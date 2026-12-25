@@ -1,0 +1,463 @@
+namespace latech.core.biblatex
+
+// Exercise the control file and databases from the 3f0caf69 BibLaTeX suite.
+priv fn bcf(sorting: str, section: str) -> str {
+    let source = """
+<?xml version="1.0" encoding="UTF-8"?>
+<bcf:controlfile version="3.11" bltxversion="3.21">
+  <bcf:sourcemap>
+    <bcf:maps datatype="bibtex" level="driver">
+      <bcf:map><bcf:map_step map_field_set="day" map_null="1"/></bcf:map>
+      <bcf:map>
+        <bcf:map_step map_type_source="conference" map_type_target="inproceedings"/>
+        <bcf:map_step map_type_source="www" map_type_target="online"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_type_source="phdthesis" map_type_target="thesis" map_final="1"/>
+        <bcf:map_step map_field_set="type" map_field_value="phdthesis"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="address" map_field_target="location"/>
+        <bcf:map_step map_field_source="journal" map_field_target="journaltitle"/>
+      </bcf:map>
+    </bcf:maps>
+  </bcf:sourcemap>
+  <bcf:datamodel>
+    <bcf:entrytypes>
+      <bcf:entrytype>article</bcf:entrytype>
+      <bcf:entrytype>book</bcf:entrytype>
+      <bcf:entrytype>inproceedings</bcf:entrytype>
+      <bcf:entrytype>misc</bcf:entrytype>
+      <bcf:entrytype>online</bcf:entrytype>
+      <bcf:entrytype>thesis</bcf:entrytype>
+    </bcf:entrytypes>
+    <bcf:fields>
+      <bcf:field fieldtype="list" datatype="name">author</bcf:field>
+      <bcf:field fieldtype="list" datatype="name">editor</bcf:field>
+      <bcf:field fieldtype="list" datatype="name">translator</bcf:field>
+      <bcf:field fieldtype="list" datatype="literal">publisher</bcf:field>
+      <bcf:field fieldtype="list" datatype="literal">location</bcf:field>
+      <bcf:field fieldtype="list" datatype="literal">institution</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">title</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">booktitle</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">journaltitle</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">journal</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">address</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">note</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">type</bcf:field>
+      <bcf:field fieldtype="field" datatype="integer">volume</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">number</bcf:field>
+      <bcf:field fieldtype="field" datatype="datepart">year</bcf:field>
+      <bcf:field fieldtype="field" datatype="datepart">month</bcf:field>
+      <bcf:field fieldtype="field" datatype="datepart">day</bcf:field>
+      <bcf:field fieldtype="field" datatype="date">date</bcf:field>
+      <bcf:field fieldtype="field" datatype="date">urldate</bcf:field>
+      <bcf:field fieldtype="field" datatype="range">pages</bcf:field>
+      <bcf:field fieldtype="field" datatype="verbatim">doi</bcf:field>
+      <bcf:field fieldtype="field" datatype="uri">url</bcf:field>
+    </bcf:fields>
+  </bcf:datamodel>
+  <bcf:bibdata section="0">
+    <bcf:datasource type="file" datatype="bibtex" glob="false">refs.bib</bcf:datasource>
+  </bcf:bibdata>
+  <bcf:section number="0">
+{section}
+  </bcf:section>
+  <bcf:sortingtemplate name="nty">
+    <bcf:sort order="1"><bcf:sortitem order="1">presort</bcf:sortitem></bcf:sort>
+    <bcf:sort order="2">
+      <bcf:sortitem order="1">sortname</bcf:sortitem>
+      <bcf:sortitem order="2">author</bcf:sortitem>
+      <bcf:sortitem order="3">editor</bcf:sortitem>
+      <bcf:sortitem order="4">translator</bcf:sortitem>
+      <bcf:sortitem order="5">sorttitle</bcf:sortitem>
+      <bcf:sortitem order="6">title</bcf:sortitem>
+    </bcf:sort>
+    <bcf:sort order="3">
+      <bcf:sortitem order="1">sorttitle</bcf:sortitem>
+      <bcf:sortitem order="2">title</bcf:sortitem>
+    </bcf:sort>
+    <bcf:sort order="4">
+      <bcf:sortitem order="1">sortyear</bcf:sortitem>
+      <bcf:sortitem order="2">year</bcf:sortitem>
+    </bcf:sort>
+    <bcf:sort order="5">
+      <bcf:sortitem order="1">volume</bcf:sortitem>
+      <bcf:sortitem order="2" literal="1">0</bcf:sortitem>
+    </bcf:sort>
+  </bcf:sortingtemplate>
+  <bcf:sortingtemplate name="none">
+    <bcf:sort order="1"><bcf:sortitem order="1">citeorder</bcf:sortitem></bcf:sort>
+    <bcf:sort order="2"><bcf:sortitem order="1">intciteorder</bcf:sortitem></bcf:sort>
+  </bcf:sortingtemplate>
+  <bcf:datalist section="0" name="{sorting_template}/global//global/global/global"
+    type="entry" sortingtemplatename="{sorting_template}"></bcf:datalist>
+</bcf:controlfile>
+"""
+    source.replace("{sorting_template}", sorting).replace("{section}", section)
+}
+
+priv fn cite(order: u64, n: u64, key: str) -> str {
+    "<bcf:citekey order=\"$order\" intorder=\"$n\">$key</bcf:citekey>"
+}
+
+priv fn run_bcf(source: str, data: str) -> PreparedJob {
+    let input = latech.core.bibtex.InputFile.new("job/main.bcf", source)
+    prepare_job(input) { reference, limit =>
+        if !reference.name.view_of().eq("refs.bib") || data.len() > limit {
+            .Err(latech.core.bibtex.ResolveError { message: "no datasource" })
+        } else { .Ok(latech.core.bibtex.InputFile.new("job/refs.bib", data).with_name(reference.name)) }
+    }
+}
+
+priv fn output(job: PreparedJob) -> str {
+    if job.bbl is .Some(bytes) { std.text.from_utf8_lossy(bytes) } else { "" }
+}
+
+priv fn record(text: str, key: str) -> str {
+    let rest = text.split("\\entry{$key}").get(1) ?? ""
+    rest.split("\\endentry").get(0) ?? ""
+}
+
+test "book BBL and log" {
+    let db = """
+@book{knuth84,
+          author = {Donald E. Knuth},
+          title = {The TeXbook},
+          publisher = {Addison-Wesley},
+          year = {1984}
+        }
+"""
+    let job = run_bcf(bcf("nty", cite(1,1,"knuth84")), db)
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    assert text.starts_with("% $$ biblatex auxiliary file $$\n% $$ biblatex bbl format version 3.3 $$\n")
+    assert text.contains("\\refsection{0}\n  \\datalist[entry]{nty/global//global/global/global}")
+    assert text.contains("\\entry{knuth84}{book}{}{}")
+    assert text.contains("\\name{author}{1}{}{%")
+    assert text.contains("family={Knuth}")
+    assert text.contains("given={Donald\\bibnamedelima E.}")
+    assert text.contains("giveni={D\\bibinitperiod\\bibinitdelim E\\bibinitperiod}")
+    assert text.contains("\\list{publisher}{1}{%\n        {Addison-Wesley}%")
+    assert text.contains("\\field{title}{The TeXbook}") && text.contains("\\field{year}{1984}")
+    assert text.ends_with("\\endrefsection\n\\endinput\n")
+    let log = std.text.from_utf8_lossy(job.log)
+    assert log.contains("Reading 'main.bcf'") && log.contains("Writing 'main.bbl' with encoding 'UTF-8'")
+    assert log.contains("Found BibTeX data source 'refs.bib'")
+}
+
+test "name sorting, wildcard and citation ordering" {
+    let db = """
+@book{b, title={Beta}, author={Baker, Ann}, year={2001}}
+@book{a, title={Alpha}, author={Adams, Bob}, year={2000}}
+"""
+    let wildcard = "<bcf:citekey order=\"1\" intorder=\"2\" nocite=\"1\">*</bcf:citekey>"
+    let text = output(run_bcf(bcf("nty", "${cite(1,1,"b")}$wildcard"), db))
+    assert text.split("\\entry{")[1].starts_with("a}")
+    assert record(text,"a").contains("\\true{nocite}") && !record(text,"b").contains("\\true{nocite}")
+    let ordered = output(run_bcf(bcf("none", "${cite(1,1,"b")}${cite(1,2,"a")}"), db))
+    assert ordered.split("\\entry{")[1].starts_with("b}")
+}
+
+test "source aliases, protected names, dates, verbatim URIs and ranges" {
+    let db = """
+@article{article1,
+  author = {M{\\\"u}ller, Hans and de la Cruz, Juan and others},
+  title = {A Study},
+  journal = {Annals},
+  address = {Berlin},
+  volume = {12},
+  number = {3},
+  pages = {45--67},
+  year = {2020},
+  doi = {10.1000/example},
+  url = {https://example.com/a}
+}
+@book{dated,
+  author = {Zed, Zoe},
+  title = {Dated Book},
+  date = {2020-05-01},
+  publisher = {Press}
+}
+@phdthesis{thesis1,
+  author = {Miller, Frank},
+  title = {Doctoral Research},
+  institution = {Test University},
+  year = {2021}
+}
+@misc{others1,
+  author = {{Bureau of Standards}},
+  title = {Report},
+  month = jan,
+  year = {2010},
+  note = {A note}
+}
+"""
+    let job = run_bcf(bcf("none", cite(1, 1, "*")), db)
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    assert text.contains("family={M{\\\"u}ller}")
+    assert text.contains("family={Cruz}")
+    assert text.contains("prefix={de\\bibnamedelima la}")
+    assert text.contains("\\true{moreauthor}") && text.contains("\\true{morelabelname}")
+    assert text.contains("\\field{journaltitle}{Annals}") && text.contains("\\list{location}{1}{%\n        {Berlin}%")
+    assert text.contains("\\field{pages}{45\\bibrangedash 67}") && text.contains("\\range{pages}{23}")
+    assert text.contains("\\verb{doi}\n      \\verb 10.1000/example\n      \\endverb")
+    assert text.contains("\\verb{urlraw}") && text.contains("\\verb{url}")
+    assert text.contains("\\field{day}{1}") && text.contains("\\field{month}{5}") && text.contains("\\field{dateera}{ce}")
+    assert text.contains("\\entry{thesis1}{thesis}{}{}") && text.contains("\\field{type}{phdthesis}")
+    assert text.contains("family={{Bureau of Standards}}") && text.contains("\\field{month}{1}")
+}
+
+priv fn xdata_control(section: str) -> str {
+    let fields = """
+<bcf:field fieldtype="field" format="xsv" datatype="entrykey" skip_output="true">xdata</bcf:field>
+<bcf:field fieldtype="field" format="xsv" datatype="keyword">keywords</bcf:field>
+</bcf:fields>
+"""
+    bcf("nty", section).replace("</bcf:fields>", fields).replace("</bcf:entrytypes>", "<bcf:entrytype skip_output=\"true\">xdata</bcf:entrytype></bcf:entrytypes>")
+}
+
+test "nested whole and granular XDATA references fetch uncited records" {
+    let db = """
+@xdata{base,
+  publisher = {Base Press and Other Press},
+  location = {Base City},
+  date = {2001-02-03},
+  url = {https://example.com/base},
+  pages = {10--20},
+  keywords = {alpha, beta}
+}
+@xdata{extra,
+  xdata = {base},
+  author = {Ada Lovelace and Grace Hopper},
+  publisher = {Shared Press},
+  journal = {Journal of Tests},
+  note = {Shared Note},
+  title = {Shared Title}
+}
+@book{child,
+  xdata = {extra},
+  title = {Child Book},
+  location = {Child City},
+  year = {2024}
+}
+@book{gran,
+  author = {xdata=extra-author-2},
+  publisher = {xdata=extra-publisher},
+  title = {xdata=extra-title},
+  year = {2020}
+}
+@book{other,
+  author = {Alan Turing},
+  title = {Other Book},
+  publisher = {Own Press},
+  year = {1952}
+}
+"""
+    let job = run_bcf(xdata_control("${cite(1,1,"child")}${cite(2,2,"gran")}"), db)
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    assert !text.contains("{xdata}") && !text.contains("\\entry{other}")
+    let child = record(text,"child")
+    assert child.contains("\\name{author}{2}{}{%") && child.contains("family={Lovelace}") && child.contains("family={Hopper}")
+    assert child.contains("\\list{publisher}{2}{%") && child.contains("{Base Press}%") && child.contains("{Other Press}%")
+    assert child.contains("{Base City}%") && child.contains("\\field{note}{Shared Note}")
+    assert child.contains("\\field{title}{Shared Title}") && child.contains("\\field{journaltitle}{Journal of Tests}")
+    assert child.contains("\\field{year}{2001}") && !child.contains("\\field{dateera}")
+    assert child.contains("\\range{pages}{11}") && child.contains("\\keyw{alpha,beta}")
+    let gran = record(text,"gran")
+    assert gran.contains("family={Hopper}") && !gran.contains("family={Lovelace}")
+    assert gran.contains("\\field{year}{2020}") && gran.contains("\\field{title}{Shared Title}")
+    assert gran.contains("\\list{publisher}{2}{%")
+}
+
+test "whole and granular XDATA diagnostics and cycle rejection" {
+    let source = xdata_control(cite(1,1,"child"))
+    let db = """
+@xdata{common,
+  author = {Ada Lovelace and Grace Hopper},
+  publisher = {Shared Press},
+  title = {Common Title}
+}
+@xdata{solo, author = {Zed Zulu}}
+@book{notx, title = {Not XData}}
+@book{child,
+  author = {xdata=solo-author-1 and xdata=common-author-9},
+  title = {xdata=missing-title-1},
+  publisher = {xdata=common-publisher},
+  xdata = {notx,missing},
+  year = {2020}
+}
+"""
+    let job = run_bcf(source, db)
+    assert job.status == .Success && job.diagnostics.len() == 5
+    let child = record(output(job), "child")
+    assert child.contains("\\name{author}{2}{}{%") && child.contains("family={Zulu}")
+    assert child.contains("\\field{title}{xdata=missing-title-1}")
+    assert child.split("\\warn{\\item ").len() == 5
+    assert child.contains("position 9 in entry 'common' and this position does not exist")
+    assert child.contains("references XDATA entry 'notx' which is not an XDATA entry")
+    assert child.contains("references XDATA entry 'missing' which does not exist")
+    let cycle = run_bcf(source, "@xdata{a,xdata={b}} @xdata{b,xdata={a}} @book{child,title={Cycle},xdata={a}}")
+    assert cycle.status == .BibliographyError && cycle.bbl.is_none()
+    assert cycle.diagnostics[0].message.contains("Circular XDATA inheritance between 'a'<->'b'")
+}
+
+test "malformed XML, unsupported version, unavailable and glob sources" {
+    let source = bcf("nty", cite(1,1,"a"))
+    let bad = source.replace("bltxversion=\"3.21\"", "bltxversion=\"9.99\"")
+    let glob = source.replace("glob=\"false\"", "glob=\"true\"")
+    let cases: Vec<str> = ["<bcf:controlfile>", bad, glob, source.replace("refs.bib","missing.bib")]
+    for item in cases {
+        let job = run_bcf(item, "@book{a,title={A}}")
+        assert job.status == .BibliographyError && job.bbl.is_none()
+        assert job.diagnostics[0].severity == .Error && std.text.from_utf8_lossy(job.log).contains("ERROR")
+    }
+}
+
+test "repeated sections and missing references retain section-specific ordering" {
+    let source = bcf("none", "${cite(1,1,"b")}${cite(1,2,"a")}")
+    let extra = """
+<bcf:bibdata section="1">
+    <bcf:datasource type="file" datatype="bibtex" glob="false">refs.bib</bcf:datasource>
+  </bcf:bibdata>
+  <bcf:section number="1">
+    <bcf:citekey order="1" intorder="1">a</bcf:citekey>
+    <bcf:citekey order="1" intorder="2">absent</bcf:citekey>
+    <bcf:citekey order="1" intorder="3">b</bcf:citekey>
+  </bcf:section>
+  <bcf:section number="0">
+    <bcf:citekey order="2" intorder="1">a</bcf:citekey>
+  </bcf:section>
+  <bcf:datalist section="1" name="none/global//global/global/global"
+    type="entry" sortingtemplatename="none"></bcf:datalist>
+</bcf:controlfile>
+"""
+    let db = """
+@book{a, title={Alpha}, author={Adams, Bob}, year={2000}}
+@book{b, title={Beta}, author={Baker, Ann}, year={2001}}
+"""
+    let job = run_bcf(source.replace("</bcf:controlfile>", extra), db)
+    assert job.status == .Success && job.diagnostics.len() == 1
+    assert job.diagnostics[0].message.contains("'absent' (section 1)")
+    let sections = output(job).split("\\refsection{")
+    assert sections.len() == 3 && sections[1].starts_with("0}") && sections[2].starts_with("1}")
+    assert sections[1].split("\\entry{")[1].starts_with("b}") && !sections[1].contains("\\missing{")
+    assert sections[2].split("\\entry{")[1].starts_with("a}")
+    assert sections[2].contains("\\enddatalist\n  \\missing{absent}\n")
+    let log = std.text.from_utf8_lossy(job.log)
+    assert log.contains("Found 3 citekeys in bib section 0") && log.contains("Found 3 citekeys in bib section 1")
+}
+
+priv fn mapped(source: str, maps: str) -> str {
+    let fields = """
+<bcf:field fieldtype="field" datatype="literal">shorthand</bcf:field>
+<bcf:field fieldtype="field" datatype="literal">entrysubtype</bcf:field>
+<bcf:field fieldtype="field" datatype="keyword">keywords</bcf:field>
+</bcf:fields>
+"""
+    source.replace("<bcf:sourcemap>", "<bcf:sourcemap>$maps").replace("</bcf:fields>", fields)
+}
+
+test "regex replacement, captures, fixed comparisons and conditions across user and driver maps" {
+    let maps = """
+    <bcf:maps datatype="bibtex" level="user">
+      <bcf:map>
+        <bcf:map_step map_field_source="journal" map_match="Journal of Tests" map_replace="J. Test."/>
+        <bcf:map_step map_field_source="journal" map_matchi="j\\. test\\." map_replace="JOURNAL"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="note" map_match="foo" map_replace="bar"/>
+        <bcf:map_step map_field_source="title" map_match="^(.+), (.+)$$" map_replace="$$2 / $$1"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="author" map_match="\\A([^,]+)\\s*," map_final="1"/>
+        <bcf:map_step map_field_set="keywords" map_field_value="$$1"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="type" map_notmatch="Alpha" map_final="1"/>
+        <bcf:map_step map_field_set="shorthand" map_field_value="not-alpha"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="publisher" map_matchesi="press,other" map_replace="P1,P2"/>
+      </bcf:map>
+    </bcf:maps>
+"""
+    let db = """
+@article{a,
+  author = {Author, Alice},
+  title = {Alpha, Title},
+  journal = {Journal of Tests},
+  note = {foo foo},
+  publisher = {Press},
+  type = {Alpha},
+  year = {2000}
+}
+@book{b,
+  author = {Brown, Bob},
+  title = {Beta},
+  note = {keep foo},
+  publisher = {Other},
+  type = {Beta},
+  year = {2001}
+}
+"""
+    let job = run_bcf(mapped(bcf("none", "${cite(1,1,"a")}${cite(1,2,"b")}"), maps), db)
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let first = record(output(job), "a")
+    assert first.contains("\\field{journaltitle}{JOURNAL}") && first.contains("\\field{note}{bar bar}")
+    assert first.contains("\\field{title}{Title / Alpha}") && first.contains("{P1}%")
+    assert first.contains("\\keyw{Author}") && !first.contains("\\field{shorthand}")
+    let second = record(output(job), "b")
+    assert second.contains("\\field{note}{keep bar}") && second.contains("{P2}%")
+    assert second.contains("\\field{shorthand}{not-alpha}") && second.contains("\\keyw{Brown}")
+}
+
+test "new and cloned entries, capture targets and deterministic map loop keys" {
+    let maps = """
+    <bcf:maps datatype="bibtex" level="user">
+      <bcf:map>
+        <bcf:map_step map_field_source="title" map_match="Alpha" map_final="1"/>
+        <bcf:map_step map_entry_new="created" map_entry_newtype="misc" map_entry_nocite="1"/>
+        <bcf:map_step map_entrytarget="created" map_field_set="title" map_field_value="Created Entry"/>
+        <bcf:map_step map_entrytarget="created" map_field_set="author" map_field_value="Zeta, Zoe"/>
+        <bcf:map_step map_entrytarget="created" map_field_set="year" map_field_value="1999"/>
+      </bcf:map>
+      <bcf:map map_overwrite="1">
+        <bcf:map_step map_field_source="title" map_match="^Alpha (.+)$$" map_final="1"/>
+        <bcf:map_step map_entry_clone="clone-$$1" map_entry_nocite="1"/>
+        <bcf:map_step map_entrytarget="clone-$$1" map_field_set="title" map_field_value="Cloned $$1"/>
+        <bcf:map_step map_entrytarget="clone-$$1" map_field_set="note" map_field_value="Clone Note"/>
+      </bcf:map>
+      <bcf:map map_foreach="tags">
+        <bcf:map_step map_field_source="tags" map_match="." map_final="1"/>
+        <bcf:map_step map_entry_new="made-$$MAPLOOP-$$MAPUNIQ" map_entry_newtype="misc" map_entry_nocite="1"/>
+        <bcf:map_step map_entrytarget="made-$$MAPLOOP-$$MAPUNIQVAL" map_field_set="title" map_field_value="Made $$MAPLOOP"/>
+        <bcf:map_step map_entrytarget="made-$$MAPLOOP-$$MAPUNIQVAL" map_field_set="note" map_field_value="loop-$$MAPLOOP"/>
+      </bcf:map>
+      <bcf:map>
+        <bcf:map_step map_field_source="title" map_match="Alpha" map_final="1"/>
+        <bcf:map_step map_entry_new="cited-new" map_entry_newtype="misc"/>
+        <bcf:map_step map_entrytarget="cited-new" map_field_set="title" map_field_value="Cited New"/>
+        <bcf:map_step map_entrytarget="cited-new" map_field_set="year" map_field_value="1998"/>
+      </bcf:map>
+    </bcf:maps>
+"""
+    let db = """
+@article{alpha, author={Author, Alice}, title={Alpha Study}, journal={Journal of Tests}, year={2000}, tags={one,two}}
+@book{beta, author={Brown, Bob}, title={Beta Book}, year={2001}}
+"""
+    let source = mapped(bcf("nty", "${cite(1,1,"alpha")}${cite(2,2,"cited-new")}"), maps)
+    let job = run_bcf(source, db)
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    let created = record(text, "created")
+    assert created.contains("family={Zeta}") && created.contains("\\field{title}{Created Entry}") && created.contains("\\true{nocite}")
+    let clone = record(text, "clone-Study")
+    assert clone.contains("family={Author}") && clone.contains("\\field{title}{Cloned Study}") && clone.contains("\\field{year}{2000}")
+    assert record(text, "made-one-ltmap00000001").contains("\\field{title}{Made one}")
+    assert record(text, "made-two-ltmap00000002").contains("\\field{note}{loop-two}")
+    assert record(text, "cited-new").contains("\\field{title}{Cited New}") && !text.contains("\\missing{")
+    assert output(run_bcf(source, db)) == text
+}

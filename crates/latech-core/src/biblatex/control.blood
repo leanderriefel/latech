@@ -1,0 +1,371 @@
+namespace latech.core.biblatex
+
+pub struct FieldSpec {
+    pub fieldtype: str
+    pub datatype: str
+    pub format: str
+    pub skip_output: bool
+}
+
+pub struct MapStep {
+    pub attrs: Map<str, str>
+    pub pattern: str = ""
+    pub insensitive: bool = false
+    pub negated: bool = false
+    pub expression: Option<Regex> = .None
+}
+
+pub fn MapStep.get(step: MapStep, name: str) -> str { step.attrs.get("map_$name") ?? "" }
+pub fn MapStep.has(step: MapStep, name: str) -> bool { step.attrs.contains("map_$name") }
+pub fn MapStep.flag(step: MapStep, name: str) -> bool { parse_bool(step.get(name)) }
+
+pub struct SourceMap {
+    pub steps: Vec<MapStep> = []
+    pub overwrite: bool
+    pub unsupported: bool
+    pub foreach: Option<str>
+    pub refsection: Option<u64> = .None
+    pub types: Vec<str> = []
+    pub excluded: Vec<str> = []
+    pub sources: Vec<str> = []
+}
+
+pub struct DataSource {
+    pub section: u64
+    pub path: str
+    pub kind: str
+    pub datatype: str
+    pub glob: bool
+    pub span: latech.core.source.Span
+}
+
+pub struct Citekey {
+    pub section: u64
+    pub key: str
+    pub order: u64
+    pub intorder: u64
+    pub nocite: bool
+    pub span: latech.core.source.Span
+}
+
+pub struct SortItem {
+    pub field: str
+    pub literal: bool
+    pub order: u64
+}
+
+pub struct Filter { pub kind: str, pub value: str }
+
+@derive(Eq)
+pub struct ListId {
+    pub section: u64
+    pub name: str
+    pub kind: str = "entry"
+    pub sorting: str
+    pub sortname: str = "global"
+    pub prefix: str = ""
+    pub unique: str = "global"
+    pub alpha: str = "global"
+    pub hash: str = "global"
+}
+
+pub struct DataList {
+    pub id: ListId
+    pub filters: Vec<Vec<Filter>> = []
+}
+
+pub struct Issue {
+    pub span: latech.core.source.Span
+    pub message: str
+    pub warning: bool = false
+}
+
+pub struct BcfControl {
+    pub version: str
+    pub bbl_version: str = "3.3"
+    pub presort: str = "mm"
+    pub fields: Map<str, FieldSpec> = Map.new()
+    pub field_sets: Map<str, Vec<str>> = Map.new()
+    pub types: Set<str> = Set.new()
+    pub hidden: Set<str> = Set.new()
+    pub maps: Vec<SourceMap> = []
+    pub sources: Vec<DataSource> = []
+    pub citekeys: Vec<Citekey> = []
+    pub templates: Map<str, Vec<Vec<SortItem>>> = Map.new()
+    pub lists: Vec<DataList> = []
+    pub sections: Vec<u64> = []
+    pub sorting: str = ""
+    pub issues: Vec<Issue> = []
+}
+
+priv fn parse_bool(value: str) -> bool { value == "1" || value == "true" }
+
+priv fn Node.number(n: Node, name: str) -> u64 { std.num.parse_u64(n.attr(name)) ?? 0 }
+
+priv fn BcfControl.issue(mut ctrl: BcfControl, node: Node, message: str, warning: bool) {
+    ctrl.issues.push(Issue { span: node.span, message: message.clone(), warning })
+}
+
+priv fn BcfControl.model(mut ctrl: BcfControl, model: Node) {
+    for group in model.children {
+        for node in group.children {
+            let name = node.text.trim().ascii_lower_str()
+            if name.is_empty() { continue }
+            if group.local == "entrytypes" && node.local == "entrytype" {
+                if parse_bool(node.attr("skip_output")) { let _ = ctrl.hidden.insert(name.clone()) }
+                let _ = ctrl.types.insert(name.clone())
+            }
+            if group.local == "fields" && node.local == "field" {
+                ctrl.fields.insert(name, FieldSpec {
+                    fieldtype: node.attrs.get("fieldtype") ?? "field"
+                    datatype: node.attrs.get("datatype") ?? "literal"
+                    format: node.attrs.get("format") ?? "default"
+                    skip_output: node.attr("skip_output") == "true"
+                })
+            }
+        }
+    }
+}
+
+priv fn BcfControl.field_set(mut ctrl: BcfControl, node: Node) {
+    let .Some(name) = node.attrs.lookup("name") else { return }
+    let members: Set<str> = Set.new()
+    for member in node.children {
+        if member.local != "member" { continue }
+        let field = member.attr("field").trim().ascii_lower_str()
+        if !field.is_empty() { let _ = members.insert(field) }
+        if !member.attrs.contains("fieldtype") && !member.attrs.contains("datatype") { continue }
+        for key in ctrl.fields.keys_view() {
+            let .Some(spec) = ctrl.fields.get_view(key) else { continue }
+            if member.attrs.contains("fieldtype") && member.attr("fieldtype") != spec.fieldtype { continue }
+            if member.attrs.contains("datatype") && member.attr("datatype") != spec.datatype { continue }
+            let _ = members.insert(key.clone())
+        }
+    }
+    ctrl.field_sets.insert(name.ascii_lower_str(), members.items_view().to_vec())
+}
+
+priv fn BcfControl.step(mut ctrl: BcfControl, node: Node) -> Option<MapStep> {
+    let step = MapStep { attrs: node.attrs.clone() }
+    for key in step.attrs.keys_view() {
+        match key {
+            "map_type_source" | "map_type_target" | "map_entry_new" | "map_entry_newtype" | "map_entry_clone" |
+            "map_entrytarget" | "map_entry_nocite" | "map_field_source" | "map_field_target" | "map_field_set" |
+            "map_field_value" | "map_notfield" | "map_null" | "map_origfieldval" | "map_origfield" |
+            "map_origentrytype" | "map_append" | "map_appendstrict" | "map_entry_null" | "map_entrykey_cited" |
+            "map_entrykey_nocited" | "map_entrykey_citedornocited" | "map_entrykey_allnocited" |
+            "map_entrykey_starnocited" | "map_final" | "map_overwrite" | "map_match" | "map_matchi" |
+            "map_notmatch" | "map_notmatchi" | "map_matches" | "map_matchesi" | "map_replace" => ()
+            _ => {
+                ctrl.issue(node, "unsupported BCF source map attribute \"$key\"; map skipped", true)
+                return .None
+            }
+        }
+    }
+    step.negated = step.has("notmatch") || step.has("notmatchi")
+    step.insensitive = step.has("matchi") || step.has("notmatchi")
+    step.pattern = if step.has("matchi") { step.get("matchi") }
+        else if step.has("notmatchi") { step.get("notmatchi") }
+        else if step.negated { step.get("notmatch") }
+        else { step.get("match") }
+    if !step.pattern.is_empty() {
+        let expression = Regex.compile(step.pattern, step.insensitive) catch {
+            ExpressionError { message } => {
+                ctrl.issue(node, "unsupported BCF source map expression \"${step.pattern}\": $message; map skipped", true)
+                return .None
+            }
+        }
+        step.expression = .Some(expression)
+    }
+    .Some(step)
+}
+
+priv fn BcfControl.source_maps(mut ctrl: BcfControl, group: Node) {
+    if group.local != "maps" || (group.attrs.get("datatype") ?? "bibtex") != "bibtex" { return }
+    let unsupported = false
+    for key in group.attrs.keys_view() {
+        if key != "datatype" && key != "level" && key != "map_overwrite" {
+            ctrl.issue(group, "unsupported BCF source map attribute \"$key\"; maps skipped", true)
+            unsupported = true
+        }
+    }
+    for node in group.children {
+        if node.local != "map" { continue }
+        let map = SourceMap {
+            overwrite: parse_bool(node.attrs.get("map_overwrite") ?? group.attr("map_overwrite"))
+            foreach: node.attrs.lookup("map_foreach")
+            unsupported
+        }
+        for key in node.attrs.keys_view() {
+            if key == "refsection" {
+                let value = node.attr(key)
+                let parsed: Option<u64> = try std.num.parse_u64(value.trim())
+                if parsed is .Some(n) { map.refsection = .Some(n) }
+                else {
+                    ctrl.issue(node, "invalid BCF source map refsection \"$value\"; map skipped", true)
+                    map.unsupported = true
+                }
+            } else if key != "map_overwrite" && key != "map_foreach" {
+                ctrl.issue(node, "unsupported BCF source map attribute \"$key\"; map skipped", true)
+                map.unsupported = true
+            }
+        }
+        for child in node.children {
+            let value = child.text.trim()
+            match child.local {
+                "map_step" => {
+                    if ctrl.step(child) is .Some(step) { map.steps.push(step) }
+                    else { map.unsupported = true }
+                }
+                "per_type" => { if !value.is_empty() { map.types.push(value.ascii_lower_str()) } }
+                "per_nottype" => { if !value.is_empty() { map.excluded.push(value.ascii_lower_str()) } }
+                "per_datasource" => { if !value.is_empty() { map.sources.push(value) } }
+                _ => {
+                    ctrl.issue(child, "unsupported BCF source map element \"${child.local}\"; map skipped", true)
+                    map.unsupported = true
+                }
+            }
+        }
+        ctrl.maps.push(map)
+    }
+}
+
+priv fn BcfControl.order(mut ctrl: BcfControl, node: Node, name: str) -> u64 {
+    let value = node.attr(name)
+    if value.trim().is_empty() { return 0 }
+    let order = std.num.parse_u64(value.trim()) ?? std.u64.MAX
+    if order <= 0xffffffff { return order }
+    ctrl.issue(node, "invalid BCF citekey $name \"$value\"; using 0", true)
+    0
+}
+
+priv fn BcfControl.filter(mut ctrl: BcfControl, node: Node) -> Option<Filter> {
+    let kind = node.attr("type").trim()
+    let value = node.text.trim()
+    if !(kind is "type" | "nottype" | "subtype" | "notsubtype" | "keyword" | "notkeyword" | "field" | "notfield") {
+        ctrl.issue(node, "unsupported BCF datalist filter type \"$kind\"; filter ignored", true)
+        return .None
+    }
+    if value.is_empty() {
+        ctrl.issue(node, "BCF datalist filter \"$kind\" has an empty value; filter ignored", true)
+        return .None
+    }
+    .Some(Filter { kind, value })
+}
+
+priv fn BcfControl.list(mut ctrl: BcfControl, node: Node) {
+    let .Some(name) = node.attrs.lookup("name") else {
+        ctrl.issue(node, "BCF datalist has no name", false)
+        return
+    }
+    let id = ListId {
+        name, section: node.number("section")
+        kind: node.attrs.get("type") ?? "entry"
+        sorting: node.attr("sortingtemplatename")
+        sortname: node.attrs.get("sortingnamekeytemplatename") ?? "global"
+        prefix: node.attr("labelprefix")
+        unique: node.attrs.get("uniquenametemplatename") ?? "global"
+        alpha: node.attrs.get("labelalphanametemplatename") ?? "global"
+        hash: node.attrs.get("namehashtemplatename") ?? "global"
+    }
+    for list in ctrl.lists { if list.id == id { return } }
+    let list = DataList { id }
+    for child in node.children {
+        let group: Vec<Filter> = []
+        if child.local == "filter" && ctrl.filter(child) is .Some(filter) { group.push(filter) }
+        if child.local == "filteror" {
+            for item in child.children {
+                if item.local == "filter" && ctrl.filter(item) is .Some(filter) { group.push(filter) }
+            }
+        }
+        if !group.is_empty() { list.filters.push(group) }
+    }
+    ctrl.lists.push(list)
+}
+
+priv fn BcfControl.template(mut ctrl: BcfControl, node: Node) {
+    let .Some(name) = node.attrs.lookup("name") else { return }
+    let passes: Vec<Vec<SortItem>> = []
+    for sort in node.children {
+        if sort.local != "sort" { continue }
+        let items: Vec<SortItem> = []
+        for item in sort.children {
+            if item.local != "sortitem" { continue }
+            let field = item.text.trim()
+            let order = std.num.parse_u64(item.attr("order").trim()) ?? items.len()
+            if !field.is_empty() { items.push(SortItem { field, literal: item.attr("literal") == "1", order }) }
+        }
+        items.sort_by { a, b => a.order.cmp(b.order) }
+        passes.push(items)
+    }
+    ctrl.templates.insert(name, passes)
+}
+
+pub fn parse_control(root: Node) -> BcfControl {
+    let ctrl = BcfControl { version: root.attr("version") }
+    if root.local != "controlfile" { ctrl.issue(root, "unexpected XML root element ${root.name}", false) }
+    let version = root.attr("bltxversion")
+    if version != "3.21" { ctrl.issue(root, "unsupported biblatex control file version \"$version\" (BibLaTeX 3.21 is supported)", false) }
+    if root.child("presort") is .Some(node) { ctrl.presort = node.text.trim() }
+    if root.child("datamodel") is .Some(model) { ctrl.model(model) }
+    else { ctrl.issue(root, "BCF control file has no datamodel", false) }
+    let sections: Set<u64> = Set.new()
+    for node in root.children {
+        match node.local {
+            "options" if node.attr("component") == "biblatex" && node.attr("type") == "global" => {
+                for option in node.children {
+                    if option.local == "option" && option.child("key") is .Some(key) && key.text.trim() == "sortingtemplatename" && option.child("value") is .Some(value) && !value.text.trim().is_empty() {
+                        ctrl.sorting = value.text.trim()
+                    }
+                }
+            }
+            "datafieldset" => ctrl.field_set(node)
+            "sourcemap" => { for group in node.children { ctrl.source_maps(group) } }
+            "bibdata" => {
+                let section = node.number("section")
+                for source in node.children {
+                    if source.local != "datasource" { continue }
+                    let path = source.text.trim()
+                    if path.is_empty() {
+                        ctrl.issue(source, "BCF bibdata datasource is empty", false)
+                        continue
+                    }
+                    ctrl.sources.push(DataSource {
+                        section, path, kind: source.attr("type"), datatype: source.attr("datatype")
+                        glob: source.attr("glob") == "true", span: source.span
+                    })
+                }
+            }
+            "section" => {
+                let section = node.number("number")
+                let _ = sections.insert(section)
+                for cite in node.children {
+                    if cite.local != "citekey" { continue }
+                    let key = cite.text.trim()
+                    if key.is_empty() {
+                        ctrl.issue(cite, "BCF citekey is empty", false)
+                        continue
+                    }
+                    let order = ctrl.order(cite, "order")
+                    let intorder = ctrl.order(cite, "intorder")
+                    ctrl.citekeys.push(Citekey { section, key, order, intorder, nocite: parse_bool(cite.attr("nocite")), span: cite.span })
+                }
+            }
+            "sortingtemplate" => ctrl.template(node)
+            "datalist" => {
+                let _ = sections.insert(node.number("section"))
+                ctrl.list(node)
+            }
+            _ => ()
+        }
+    }
+    if ctrl.sorting.is_empty() { ctrl.sorting = if ctrl.lists.is_empty() { "nty" } else { ctrl.lists[0].id.sorting.clone() } }
+    ctrl.sections = sections.items_view().to_vec()
+    ctrl.sections.sort()
+    for section in ctrl.sections {
+        let id = ListId { section, name: "${ctrl.sorting}/global//global/global/global", sorting: ctrl.sorting.clone() }
+        let found = for list in ctrl.lists { if list.id == id { break true } } else { false }
+        if !found { ctrl.lists.push(DataList { id }) }
+    }
+    ctrl
+}

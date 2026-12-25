@@ -1,0 +1,1031 @@
+namespace latech.core.biblatex
+
+pub struct PreparedJob {
+    pub bbl: Option<Vec<u8>>
+    pub log: Vec<u8>
+    pub diagnostics: Vec<latech.core.bibtex.Diagnostic>
+    pub messages: Vec<Vec<u8>>
+    pub status: latech.core.bibtex.JobStatus
+}
+
+priv struct Reporter {
+    path: str
+    diagnostics: Vec<latech.core.bibtex.Diagnostic> = []
+    messages: Vec<Vec<u8>> = []
+    warnings: u64 = 0
+    errors: u64 = 0
+}
+
+priv fn Reporter.info(mut r: Reporter, module: str, message: str) {
+    r.messages.push(std.bytes.of_str("[0] $module> INFO - $message"))
+}
+
+priv fn Reporter.add(mut r: Reporter, move loc: latech.core.bibtex.Location, message: str, severity: latech.core.lint.Severity) {
+    if severity == .Error {
+        r.errors += 1
+        r.messages.push(std.bytes.of_str("[0] Biber.pm:130> ERROR - $message"))
+    } else {
+        r.warnings += 1
+        r.messages.push(std.bytes.of_str("[0] Biber.pm:132> WARN - $message"))
+    }
+    if r.diagnostics.len() < 1024 {
+        r.diagnostics.push(latech.core.bibtex.Diagnostic { severity, location: loc, message: message.clone() })
+    }
+}
+
+priv fn Reporter.issue(mut r: Reporter, span: latech.core.source.Span, message: str, warning: bool) {
+    let path = r.path.clone()
+    r.add(latech.core.bibtex.Location { path, span }, message, if warning { .Warning } else { .Error })
+}
+
+priv fn Reporter.finish(move r: Reporter, move bbl: Option<Vec<u8>>) -> PreparedJob {
+    let log: Vec<u8> = []
+    for line in r.messages {
+        log.push_bytes(line)
+        log.push('\n')
+    }
+    if r.errors > 0 { log.push_str("[0] Biber.pm:136> INFO - ERRORS: ${r.errors}\n") }
+    if r.warnings > 0 { log.push_str("[0] Biber.pm:134> INFO - WARNINGS: ${r.warnings}\n") }
+    PreparedJob {
+        bbl: if r.errors == 0 { bbl } else { .None }
+        log, diagnostics: r.diagnostics, messages: r.messages
+        status: if r.errors == 0 { .Success } else { .BibliographyError }
+    }
+}
+
+priv fn basename(path: str) -> str {
+    let start: u64 = 0
+    let end = path.len()
+    for i in 0..path.len() {
+        if path.byte(i) == '/' {
+            start = i+1
+            end = path.len()
+        } else if path.byte(i) == '.' && i > start { end = i }
+    }
+    if start < end { path[start..end] } else { "job" }
+}
+
+priv fn months() -> Vec<str> {
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+}
+
+priv fn schema_for(ctrl: BcfControl) -> latech.core.bibtex.ReadSchema {
+    let fields: Set<str> = Set.new()
+    for key in ctrl.fields.keys_view() { let _ = fields.insert(key.clone()) }
+    let types = ctrl.types.clone()
+    for map in ctrl.maps {
+        if map.foreach is .Some(raw) {
+            for name in split_fixed_list(raw) {
+                if !name.is_empty() && !name.contains("$") { let _ = fields.insert(name.ascii_lower_str()) }
+            }
+        }
+        let field_args: Vec<str> = ["field_source", "field_target", "field_set", "notfield"]
+        let type_args: Vec<str> = ["type_source", "type_target", "entry_newtype"]
+        for step in map.steps {
+            for arg in field_args {
+                let name = step.get(arg)
+                if !name.is_empty() && !name.contains("$") { let _ = fields.insert(name.ascii_lower_str()) }
+            }
+            for arg in type_args {
+                let name = step.get(arg)
+                if !name.is_empty() && !name.contains("$") { let _ = types.insert(name.ascii_lower_str()) }
+            }
+        }
+    }
+    let schema = latech.core.bibtex.ReadSchema {}
+    for key in fields.items_view() { schema.fields.push(std.bytes.of_str(key)) }
+    for key in types.items_view() { schema.entry_types.push(std.bytes.of_str(key)) }
+    for month in months() { schema.macros.push((std.bytes.of_str(month[..3].clone().ascii_lower_str()), std.bytes.of_str(month))) }
+    schema
+}
+
+priv struct Section {
+    number: u64
+    sources: Vec<latech.core.bibtex.Reference> = []
+    citations: Vec<latech.core.bibtex.Reference> = []
+    keys: Map<str, Citekey> = Map.new()
+    count: u64 = 0
+    wildcard: Option<u64> = .None
+    star_nocite: bool = false
+    max_order: u64 = 0
+}
+
+priv fn section_for(ctrl: BcfControl, number: u64, path: str) -> Section {
+    let section = Section { number }
+    let seen: Set<str> = Set.new()
+    for source in ctrl.sources {
+        if source.section == number && seen.insert(source.path.clone()) {
+            section.sources.push(latech.core.bibtex.Reference {
+                name: std.bytes.of_str(source.path)
+                location: latech.core.bibtex.Location { path: path.clone(), span: source.span }
+            })
+        }
+    }
+    for cite in ctrl.citekeys {
+        if cite.section != number { continue }
+        section.count += 1
+        let folded = cite.key.ascii_lower_str()
+        if section.keys.contains(folded) { continue }
+        section.max_order = std.num.max(section.max_order, cite.order)
+        if cite.key == "*" {
+            section.wildcard = .Some(cite.order)
+            section.star_nocite = section.star_nocite || cite.nocite
+        } else {
+            section.keys.insert(folded, cite.clone())
+            section.citations.push(latech.core.bibtex.Reference {
+                name: std.bytes.of_str(cite.key)
+                location: latech.core.bibtex.Location { path: path.clone(), span: cite.span }
+            })
+        }
+    }
+    section
+}
+
+pub fn prepare_job(main: latech.core.bibtex.InputFile, resolve: (latech.core.bibtex.Reference, u64) -> Result<latech.core.bibtex.InputFile, latech.core.bibtex.ResolveError>) -> PreparedJob {
+    let r = Reporter { path: main.path.clone() }
+    let base = basename(main.path)
+    let span = latech.core.source.Span { start: 0, end: main.bytes.len() }
+    r.info("Config.pm:328", "This is Latech Biber 0.1.0 (native BibLaTeX backend)")
+    r.info("Config.pm:331", "Logfile is '$base.blg'")
+    r.info("Biber.pm:421", "Reading '$base.bcf'")
+    if main.bytes.len() > MAX_BCF_BYTES {
+        r.issue(span, "BCF control file exceeds $MAX_BCF_BYTES bytes", false)
+        return r.finish(.None)
+    }
+    let root = parse_xml(main.bytes, "$base.bcf") catch { error => {
+        r.issue(error.span, "invalid BCF XML: ${error.message}", false)
+        return r.finish(.None)
+    } }
+    let ctrl = parse_control(root)
+    for issue in ctrl.issues { r.issue(issue.span, issue.message, issue.warning) }
+    if r.errors > 0 { return r.finish(.None) }
+    if ctrl.version.is_empty() { r.issue(span, "BCF control file has no version attribute", true) }
+    for map in ctrl.maps {
+        if map.unsupported { r.issue(span, "some BCF source map steps are unsupported and were skipped", true) }
+    }
+    for list in ctrl.lists {
+        if !ctrl.templates.contains(list.id.sorting) {
+            r.issue(span, "BCF sorting template \"${list.id.sorting}\" is missing", false)
+            return r.finish(.None)
+        }
+    }
+    let sources: Set<str> = Set.new()
+    for source in ctrl.sources {
+        if source.kind != "file" {
+            r.issue(source.span, "unsupported BibLaTeX datasource type \"${source.kind}\" (only file datasources are supported)", false)
+        } else if source.datatype != "bibtex" {
+            r.issue(source.span, "unsupported BibLaTeX datasource datatype \"${source.datatype}\" (only bibtex is supported)", false)
+        } else if source.glob { r.issue(source.span, "BibLaTeX glob datasources are unsupported", false) }
+        else { let _ = sources.insert(source.path.clone()) }
+    }
+    if r.errors > 0 { return r.finish(.None) }
+    let sections: Vec<Section> = []
+    for number in ctrl.sections {
+        let section = section_for(ctrl, number, main.path)
+        if section.count == 0 { continue }
+        r.info("Biber.pm:1002", "Found ${section.count} citekeys in bib section $number")
+        sections.push(section)
+    }
+    let schema = schema_for(ctrl)
+    let uniq = Unique {}
+    let bbl = header(ctrl.bbl_version)
+    let first = true
+    for section in sections {
+        let number = section.number
+        if section.sources.is_empty() {
+            r.issue(span, "BCF section $number has citekeys but no BibTeX datasource", false)
+            return r.finish(.None)
+        }
+        r.info("Biber.pm:4487", "Processing section $number")
+        let wildcard: Option<u64> = if section.wildcard.is_some() { .Some(section.citations.len()) } else { .None }
+        let raw = latech.core.bibtex.read_biblatex_databases(main, section.sources, section.citations, wildcard, schema, resolve)
+        let .Some(data) = consume_read(raw, mut r) else { return r.finish(.None) }
+        let rows: Vec<Pending> = []
+        let known: Set<str> = Set.new()
+        let generated: u64 = 0
+        for i in 0..data.entries.len() {
+            add_entry(ctrl, section, data.entries[i], i, false, mut rows, mut known, mut generated, mut uniq, mut r)
+        }
+        let missing: Vec<str> = []
+        for cite in section.citations {
+            let key = std.text.from_utf8_lossy(cite.name)
+            if !known.contains(key.ascii_lower_str()) {
+                r.add(cite.location.clone(), "I didn't find a database entry for '$key' (section $number)", .Warning)
+                missing.push(key)
+            }
+        }
+        missing.sort()
+        resolve_dependencies(main, ctrl, section, schema, mut rows, mut known, mut generated, mut uniq, mut r, resolve)
+        if r.errors > 0 { return r.finish(.None) }
+        let entries: Vec<EntryData> = []
+        for row in rows {
+            if !row.dependency && !ctrl.hidden.contains(row.kind) {
+                entries.push(parse_entry(ctrl, row, section, generated, data.entries.len()))
+            }
+        }
+        let body = render_section(ctrl, number, entries, mut r)
+        if !entries.is_empty() {
+            if !first { bbl.push("\n") }
+            first = false
+            bbl.push("\\refsection{$number}\n")
+            bbl.push(body)
+            for key in missing { bbl.push("  \\missing{$key}\n") }
+            bbl.push("\\endrefsection\n")
+        }
+    }
+    for path in sources.items_view() { r.info("bibtex.pm:1519", "Found BibTeX data source '$path'") }
+    r.info("bbl.pm:676", "Writing '$base.bbl' with encoding 'UTF-8'")
+    bbl.push("\\endinput\n")
+    r.info("bbl.pm:779", "Output to $base.bbl")
+    r.finish(.Some(std.bytes.of_str(bbl)))
+}
+
+priv fn consume_read(move raw: latech.core.bibtex.Outcome<latech.core.bibtex.ReadData>, mut r: Reporter) -> Option<latech.core.bibtex.ReadData> {
+    for d in raw.diagnostics {
+        if d.severity == .Warning && d.message.starts_with("no bibliography entry for") { continue }
+        r.add(d.location.clone(), d.message, d.severity)
+    }
+    if r.errors > 0 { .None } else { raw.data }
+}
+
+priv struct Pending {
+    key: str
+    entrykey: str
+    kind: str
+    fields: Map<str, str> = Map.new()
+    location: latech.core.bibtex.Location
+    warnings: Vec<str> = []
+    index: u64
+    scan: u64
+    generated: Option<u64> = .None
+    nocite: bool = false
+    dependency: bool = false
+}
+
+priv struct Unique {
+    next: u64 = 0
+    last: str = ""
+}
+
+priv fn truth(value: str) -> bool { !value.is_empty() && value != "0" }
+
+priv fn Unique.expand(mut uniq: Unique, raw: str, item: str) -> str {
+    if !truth(item) { return raw.clone() }
+    let out = raw.replace(r"$MAPLOOP", item).replace(r"$MAPUNIQVAL", uniq.last)
+    if out.contains(r"$MAPUNIQ") {
+        uniq.next += 1
+        uniq.last = "ltmap${std.text.fmt_hex_u64(uniq.next, 8)}"
+        out = out.replace(r"$MAPUNIQ", uniq.last)
+    }
+    out
+}
+
+priv fn generated_index(states: [Pending], key: str) -> Option<u64> {
+    for i in 1..states.len() { if states[i].key == key { return .Some(i) } }
+    .None
+}
+
+priv fn add_entry(ctrl: BcfControl, section: Section, entry: latech.core.bibtex.Entry, index: u64, dependency: bool, mut rows: Vec<Pending>, mut known: Set<str>, mut generated: u64, mut uniq: Unique, mut r: Reporter) {
+    let key = std.text.from_utf8_lossy(entry.key)
+    let folded = key.ascii_lower_str()
+    let _ = known.insert(folded.clone())
+    let original = Pending {
+        key: key.clone(), entrykey: key.clone(), kind: std.text.from_utf8_lossy(entry.entry_type)
+        location: entry.location.clone(), index, scan: entry.scan_order, dependency
+    }
+    for name in entry.field_order {
+        if entry.fields.get_view(name) is .Some(value) {
+            original.fields.insert(std.text.from_utf8_lossy(name), std.text.from_utf8_lossy(value.bytes))
+        }
+    }
+    let states: Vec<Pending> = [original]
+    if !apply_maps(ctrl, section, mut states, mut uniq, mut r) {
+        if section.wildcard.is_none() && (section.keys.contains(folded) || dependency) {
+            r.add(entry.location.clone(), "Entry with key '$key' in section '${section.number}' is cited and found but not created (likely due to sourcemap)", .Warning)
+        }
+        return
+    }
+    for i in 0..states.len() {
+        if i != 0 {
+            let newkey = states[i].key.ascii_lower_str()
+            let _ = known.insert(newkey.clone())
+            if !states[i].nocite && !section.keys.contains(newkey) && section.wildcard.is_none() { continue }
+            states[i].generated = .Some(generated)
+            generated += 1
+            states[i].dependency = false
+        }
+        parse_dates(mut states[i], mut r)
+        rows.push(states[i].clone())
+    }
+}
+
+priv fn apply_maps(ctrl: BcfControl, section: Section, mut states: Vec<Pending>, mut uniq: Unique, mut r: Reporter) -> bool {
+    let entry = states[0].key.clone()
+    let path = states[0].location.path.clone()
+    let span = states[0].location.span
+    let explicit = section.keys.lookup(entry.ascii_lower_str())
+    let cited = explicit is .Some(cite) && !cite.nocite
+    let nocited = !cited && (explicit.is_some() || section.star_nocite)
+    for map in ctrl.maps {
+        if map.unsupported || (map.refsection is .Some(n) && n != section.number) { continue }
+        if !map.types.is_empty() && !map.types.contains(states[0].kind) { continue }
+        if map.excluded.contains(states[0].kind) { continue }
+        if !map.sources.is_empty() {
+            let applies = for name in map.sources {
+                if path == name || path.ends_with("/$name") { break true }
+            } else { false }
+            if !applies { continue }
+        }
+        let items: Vec<str> = if map.foreach is .Some(raw) {
+            let name = raw.ascii_lower_str()
+            if ctrl.field_sets.lookup(name) is .Some(set) { set }
+            else if states[0].fields.lookup(name) is .Some(values) && truth(values) { split_fixed_list(values) }
+            else { split_fixed_list(raw) }
+        } else { [""] }
+        let last_type = states[0].kind.clone()
+        let last_field = ""
+        let last_value = ""
+        let captures: Vec<str> = []
+        for item in items {
+            for step in map.steps {
+                if step.flag("entry_null") { return false }
+                let overwrite = if step.has("overwrite") { step.flag("overwrite") } else { map.overwrite }
+                let stop = step.flag("final")
+                if step.has("entry_new") || step.has("entry_clone") {
+                    let clone = step.has("entry_clone")
+                    let raw = step.get(if clone { "entry_clone" } else { "entry_new" })
+                    let newkey = expand_field_captures(uniq.expand(raw, item), captures)
+                    if truth(newkey) {
+                        let state = states[0].clone()
+                        state.key = newkey.clone()
+                        state.nocite = step.flag("entry_nocite")
+                        if !clone {
+                            state.kind = uniq.expand(step.get("entry_newtype"), item).ascii_lower_str()
+                            if !truth(state.kind) {
+                                r.issue(span, "BCF source map entry creation is missing entrynewtype; step skipped", true)
+                                continue
+                            }
+                            state.fields = Map.new()
+                            state.entrykey = newkey.clone()
+                        }
+                        if generated_index(states, newkey) is .Some(existing) {
+                            state.nocite = state.nocite || states[existing].nocite
+                            states[existing] = state
+                        } else { states.push(state) }
+                    }
+                }
+                let target = expand_field_captures(uniq.expand(step.get("entrytarget"), item), captures)
+                let i: u64 = if truth(target) {
+                    let .Some(index) = generated_index(states, target) else {
+                        r.issue(span, "BCF source map entry \"$entry\" targets missing entry \"$target\"; step skipped", true)
+                        continue
+                    }
+                    index
+                } else { 0 }
+                if step.has("type_source") {
+                    let source = uniq.expand(step.get("type_source"), item).ascii_lower_str()
+                    if states[i].kind != source {
+                        if stop { break }
+                        continue
+                    }
+                    last_type = states[i].kind.clone()
+                    if step.has("type_target") { states[i].kind = uniq.expand(step.get("type_target"), item).ascii_lower_str() }
+                }
+                let missing = uniq.expand(step.get("notfield"), item).ascii_lower_str()
+                if (step.has("notfield") && states[i].fields.contains(missing)) ||
+                    (step.flag("entrykey_citedornocited") && explicit.is_none()) ||
+                    (step.flag("entrykey_cited") && !cited) ||
+                    (step.flag("entrykey_nocited") && !nocited) ||
+                    (step.flag("entrykey_allnocited") && !section.star_nocite) ||
+                    (step.flag("entrykey_starnocited") && section.star_nocite && explicit.is_some()) {
+                    if stop { break }
+                    continue
+                }
+                if step.has("field_source") {
+                    let source = uniq.expand(step.get("field_source"), item).ascii_lower_str()
+                    if source != "entrykey" && !states[i].fields.contains(source) {
+                        if stop { break }
+                        continue
+                    }
+                    last_field = source.clone()
+                    last_value = if source == "entrykey" { states[i].entrykey.clone() } else { states[i].fields.get(source) ?? "" }
+                    if step.has("matches") || step.has("matchesi") {
+                        let insensitive = step.has("matchesi")
+                        let wanted = split_fixed_list(step.get(if insensitive { "matchesi" } else { "matches" }))
+                        let replacements = split_fixed_list(step.get("replace"))
+                        if wanted.len() != replacements.len() { continue }
+                        for j in 0..wanted.len() {
+                            if fixed_equal(last_value, wanted[j], insensitive) { states[i].fields.insert(source.clone(), replacements[j].clone()) }
+                        }
+                    }
+                    if step.expression is .Some(expression) {
+                        let pattern = uniq.expand(step.pattern, item)
+                        let replacement = uniq.expand(step.get("replace"), item)
+                        if source == "entrykey" && step.has("replace") { continue }
+                        let result = try {
+                            if pattern == step.pattern {
+                                apply_expression(expression, step, last_value, replacement, mut captures)?
+                            } else {
+                                let dynamic = Regex.compile(pattern, step.insensitive)?
+                                apply_expression(dynamic, step, last_value, replacement, mut captures)?
+                            }
+                        } catch { ExpressionError { message } => {
+                            r.issue(span, "BCF source map $message; step skipped", true)
+                            continue
+                        } }
+                        if result is .Some(value) {
+                            if step.has("replace") { states[i].fields.insert(source.clone(), value) }
+                        } else {
+                            if stop { break }
+                            continue
+                        }
+                    }
+                    if step.has("field_target") {
+                        if source == "entrykey" { continue }
+                        let field = uniq.expand(step.get("field_target"), item).ascii_lower_str()
+                        if states[i].fields.contains(field) && !overwrite { continue }
+                        let value = states[0].fields.get(source) ?? ""
+                        states[i].fields.insert(field, value)
+                        let _ = states[i].fields.remove(source)
+                    }
+                } else if step.has("notfield") {
+                    last_field = ""
+                    last_value = ""
+                }
+                if step.has("field_set") {
+                    let name = uniq.expand(step.get("field_set"), item).ascii_lower_str()
+                    if step.flag("null") {
+                        let _ = states[i].fields.remove(name)
+                        continue
+                    }
+                    if states[i].fields.contains(name) && !overwrite {
+                        if stop { break }
+                        continue
+                    }
+                    let value = if step.flag("origentrytype") { last_type.clone() }
+                        else if step.flag("origfieldval") { last_value.clone() }
+                        else if step.flag("origfield") { last_field.clone() }
+                        else if step.has("field_value") { expand_field_captures(uniq.expand(step.get("field_value"), item), captures) }
+                        else {
+                            r.issue(span, "BCF source map sets field \"$name\" without a value", true)
+                            continue
+                        }
+                    if !truth(value) && (step.flag("origentrytype") || step.flag("origfieldval") || step.flag("origfield")) { continue }
+                    let combined = if step.flag("append") || step.flag("appendstrict") {
+                        let orig = states[i].fields.get(name) ?? ""
+                        if truth(orig) { "$orig$value" } else if step.flag("appendstrict") { "" } else { value }
+                    } else { value }
+                    states[i].fields.insert(name, combined)
+                }
+            }
+        }
+    }
+    true
+}
+
+priv fn apply_expression(re: Regex, step: MapStep, subject: str, replacement: str, mut captures: Vec<str>) -> Option<str> fails { ExpressionError } {
+    if step.has("replace") { return .Some(re.replace_all(subject, replacement)?) }
+    let found = re.find(subject)?
+    captures.clear()
+    if found.is_some() == step.negated { return .None }
+    if found is .Some(result) { captures = result.captures } else { captures.push("1") }
+    .Some("")
+}
+
+priv fn parse_dates(mut row: Pending, mut r: Reporter) {
+    let prefixes: Vec<str> = ["", "event", "orig", "url"]
+    for prefix in prefixes {
+        let field = "${prefix}date"
+        let .Some(raw) = row.fields.remove(field) else { continue }
+        let start = raw.split("/").get(0) ?? ""
+        let parts = start.trim().split("-")
+        let limits: Vec<u64> = [9999, 12, 31]
+        let names: Vec<str> = ["year", "month", "day"]
+        let values: Vec<(str, str)> = []
+        let valid = !parts.is_empty() && parts.len() <= 3
+        for i in 0..std.num.min(parts.len(), 3) {
+            if i > 0 && parts[i].is_empty() { continue }
+            let n = std.num.parse_u64(parts[i].trim()) ?? 0
+            if n == 0 || n > limits[i] { valid = false }
+            values.push(("$prefix${names[i]}", "$n"))
+        }
+        if !valid {
+            r.add(row.location.clone(), "invalid BibLaTeX $field date \"$raw\"; ignored", .Warning)
+            continue
+        }
+        for (name, value) in values { row.fields.insert(name.clone(), value.clone()) }
+        row.fields.insert("${prefix}dateera", "ce")
+    }
+    if row.fields.lookup("month") is .Some(raw) {
+        let text = raw.trim().replace("{","").replace("}","").trim().ascii_lower_str()
+        let month = std.num.parse_u64(text) ?? 0
+        let labels = months()
+        for i in 0..labels.len() {
+            if text.starts_with(labels[i][..3].clone().ascii_lower_str()) { month = i+1 }
+        }
+        if month > 0 && month <= 12 { row.fields.insert("month", "$month") }
+        else { r.add(row.location.clone(), "invalid BibLaTeX month \"$raw\"; kept as text", .Warning) }
+    }
+}
+
+priv struct EntryData {
+    key: str
+    kind: str
+    fields: Map<str, str>
+    names: Map<str, NameList> = Map.new()
+    lists: Map<str, Vec<str>> = Map.new()
+    labelname: str = ""
+    labeltitle: str = ""
+    sortinit: str = ""
+    order: u64 = 0
+    intorder: u64 = 0
+    index: u64
+    nocite: bool
+    warnings: Vec<str>
+}
+
+priv fn parse_entry(ctrl: BcfControl, row: Pending, section: Section, generated: u64, count: u64) -> EntryData {
+    let cite = section.keys.lookup(row.key.ascii_lower_str())
+    let entry = EntryData {
+        key: row.key.clone(), kind: row.kind.clone(), fields: row.fields.clone(), index: row.index
+        nocite: row.nocite || (cite is .Some(key) && key.nocite) || (section.wildcard.is_some() && cite.is_none())
+        warnings: row.warnings.clone()
+    }
+    if section.wildcard is .Some(wildcard) {
+        let rank = row.generated ?? generated+row.scan
+        entry.index = row.generated ?? generated+row.index
+        if cite is .Some(key) && key.order <= wildcard {
+            entry.order = key.order
+            entry.intorder = key.intorder
+        } else { entry.order = std.num.min(0xffffffff, section.max_order+rank+1) }
+    } else {
+        if row.generated is .Some(rank) { entry.index = count+rank }
+        if cite is .Some(key) {
+            entry.order = key.order
+            entry.intorder = key.intorder
+        } else if row.generated.is_some() {
+            entry.order = 2000000000
+            entry.intorder = 2000000000
+        } else { entry.intorder = row.index }
+    }
+    for field in row.fields.keys_view() {
+        let .Some(spec) = ctrl.fields.get_view(field) else { continue }
+        if spec.fieldtype != "list" { continue }
+        let .Some(raw) = entry.fields.remove(field) else { continue }
+        let pieces = split_name_pieces(raw)
+        if spec.datatype == "name" {
+            let names: Vec<Name> = []
+            let more = false
+            for piece in pieces {
+                if piece.eq_ignore_ascii_case("others") { more = true }
+                else if marker(piece, field, 0) is .Some(x) && !x.source.is_empty() {
+                    names.push(Name { family: "", given: "", prefix: "", suffix: "", familyi: "", giveni: "", prefixi: "", suffixi: "", hash: hash_hex("") })
+                } else if parse_name_piece(piece) is .Some(person) { names.push(person) }
+            }
+            if !names.is_empty() { entry.names.insert(field.clone(), finalize_name_list(names, more)) }
+        } else if !pieces.is_empty() { entry.lists.insert(field.clone(), pieces) }
+    }
+    let names: Vec<str> = ["shortauthor", "author", "shorteditor", "editor", "translator"]
+    let titles: Vec<str> = ["shorttitle", "title", "maintitle"]
+    entry.labelname = for name in names { if entry.names.contains(name) { break name.clone() } } else { "" }
+    entry.labeltitle = for name in titles { if entry.fields.get_view(name) is .Some(t) && !t.is_empty() { break name.clone() } } else { "" }
+    entry.sortinit = sort_initial(entry)
+    entry
+}
+
+priv fn sort_initial(e: EntryData) -> str {
+    if e.names.get_view(e.labelname) is .Some(list) && !list.names.is_empty() {
+        let first = list.names[0]
+        if first_letter(first.family) is .Some(c) { return std.text.from_scalar(c).upper() }
+        if first_letter(first.prefix) is .Some(c) { return std.text.from_scalar(c).upper() }
+        if first_letter(first.given) is .Some(c) { return std.text.from_scalar(c).upper() }
+    }
+    if e.fields.get_view(e.labeltitle) is .Some(t) && first_letter(t) is .Some(c) { return std.text.from_scalar(c).upper() }
+    for c in e.key.chars() {
+        if alphabetic(c) || category(c).starts_with("N") { return std.text.from_scalar(c).upper() }
+    }
+    ""
+}
+
+priv fn normalize(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let d = text.decode_char(i)
+        i += d.len
+        if d.c == '\\' {
+            if i < text.len() && std.text.is_ascii_alpha(text.byte(i)) {
+                while i < text.len() && std.text.is_ascii_alpha(text.byte(i)) { i += 1 }
+            } else if i < text.len() { i += text.decode_char(i).len }
+            continue
+        }
+        let c = d.c
+        if unicode_space(c) {
+            if !out.is_empty() && !out.ends_with(" ") { out.push(" ") }
+        } else if alphabetic(c) || category(c).starts_with("N") {
+            let s = std.text.from_scalar(c).lower()
+            out.push(match s {
+                "à" | "á" | "â" | "ã" | "ä" | "å" | "æ" => "a"
+                "ç" => "c"
+                "è" | "é" | "ê" | "ë" => "e"
+                "ì" | "í" | "î" | "ï" => "i"
+                "ñ" => "n"
+                "ò" | "ó" | "ô" | "õ" | "ö" | "ø" => "o"
+                "ù" | "ú" | "û" | "ü" => "u"
+                "ý" | "ÿ" => "y"
+                "ß" => "s"
+                _ => s
+            })
+        }
+    }
+    out.trim()
+}
+
+@derive(Eq, Ord)
+priv enum SortValue { Absent, Integer(i64), Text(str) }
+
+priv fn sort_value(e: EntryData, item: SortItem, ctrl: BcfControl) -> SortValue {
+    let key = item.field.clone()
+    if !item.literal {
+        if key == "citeorder" { return .Integer(e.order.to_i64()) }
+        if key == "intciteorder" { return .Integer(e.intorder.to_i64()) }
+        if key != "sortname" && key != "sortkey" && e.names.get_view(key) is .Some(list) {
+            let parts: Vec<str> = []
+            for n in list.names { parts.push("${normalize(n.prefix)} ${normalize(n.family)} ${normalize(n.given)} ${normalize(n.suffix)}") }
+            return .Text(std.text.join(parts, "\u{1f}").trim())
+        }
+        if e.lists.get_view(key) is .Some(items) { return .Text(normalize(std.text.join(items, " "))) }
+    }
+    let raw = if item.literal { key.clone() } else if key == "presort" { e.fields.get(key) ?? ctrl.presort.clone() } else { e.fields.get(key) ?? "" }
+    if raw.is_empty() { return .Absent }
+    if item.literal || (key is "sortyear" | "year" | "volume") || (ctrl.fields.get_view(key) is .Some(spec) && spec.datatype == "integer") {
+        let number: Option<i64> = try std.num.parse_i64(raw.trim())
+        if number is .Some(n) { return .Integer(n) }
+    }
+    let text = normalize(raw)
+    if text.is_empty() { .Absent } else { .Text(text) }
+}
+
+priv fn matches_filter(e: EntryData, filter: Filter) -> bool {
+    let value = filter.value.clone()
+    let yes = match filter.kind {
+        "type" | "nottype" => e.kind == value.ascii_lower_str()
+        "subtype" | "notsubtype" => (e.fields.get("entrysubtype") ?? "") == value.ascii_lower_str()
+        "keyword" | "notkeyword" => split_fixed_list(e.fields.get("keywords") ?? "").contains(value)
+        _ => e.fields.contains(value) || e.names.contains(value) || e.lists.contains(value)
+    }
+    yes != filter.kind.starts_with("not")
+}
+
+priv fn included(e: EntryData, list: DataList) -> bool {
+    for group in list.filters {
+        let ok = for filter in group { if matches_filter(e, filter) { break true } } else { false }
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn render_section(ctrl: BcfControl, section: u64, entries: [EntryData], mut r: Reporter) -> str {
+    let lists: Vec<u64> = []
+    let globals: Vec<u64> = []
+    for i in 0..ctrl.lists.len() {
+        let id = ctrl.lists[i].id
+        if id.section != section { continue }
+        if id.kind == "entry" && id.sorting == ctrl.sorting { globals.push(i) } else { lists.push(i) }
+    }
+    lists.sort_by { a, b =>
+        let cmp = ctrl.lists[a].id.sorting.cmp(ctrl.lists[b].id.sorting)
+        if cmp is .Equal { a.cmp(b) } else { cmp }
+    }
+    lists.append_move(globals)
+    let out = ""
+    for i in lists {
+        let list = ctrl.lists[i]
+        let .Some(passes) = ctrl.templates.get_view(list.id.sorting) else { continue }
+        let keys: Vec<Vec<SortValue>> = []
+        let order: Vec<u64> = []
+        for j in 0..entries.len() {
+            let values: Vec<SortValue> = []
+            if included(entries[j], list) {
+                for pass in passes.view_of() {
+                    let value = for item in pass {
+                        let part = sort_value(entries[j], item, ctrl)
+                        if !(part is .Absent) { break part }
+                    } else { SortValue.Absent }
+                    values.push(value)
+                }
+                order.push(j)
+            }
+            keys.push(values)
+        }
+        order.sort_by { a, b =>
+            let cmp = for k in 0..keys[a].len() {
+                let part = keys[a][k].cmp(keys[b][k])
+                if !(part is .Equal) { break part }
+            } else { Ordering.Equal }
+            if cmp is .Equal { entries[a].index.cmp(entries[b].index) } else { cmp }
+        }
+        r.info("Biber.pm:4307", "Sorting list '${list.id.name}' of type '${list.id.kind}' with template '${list.id.sorting}'")
+        if order.is_empty() { continue }
+        out.push("  \\datalist[${list.id.kind}]{${list.id.name}}\n")
+        for j in order { render_entry(mut out, ctrl, entries[j]) }
+        out.push("  \\enddatalist\n")
+    }
+    out
+}
+
+priv fn header(version: str) -> str {
+    let out = "% $ biblatex auxiliary file $\n% $ biblatex bbl format version $version $\n"
+    out.push("% Do not modify the above lines!\n%\n% This is an auxiliary file used by the 'biblatex' package.\n")
+    out.push("% This file may safely be deleted. It will be recreated by\n% biber as required.\n%\n")
+    out.push("\\begingroup\n\\makeatletter\n\\@ifundefined{ver@biblatex.sty}\n  {\\@latex@error\n")
+    out.push("     {Missing 'biblatex' package}\n     {The bibliography requires the 'biblatex' package.}\n")
+    out.push("      \\aftergroup\\endinput}\n  {}\n\\endgroup\n\n\n")
+    out
+}
+
+priv fn render_verb(mut out: str, key: str, value: str) {
+    out.push("      \\verb{$key}\n      \\verb $value\n      \\endverb\n")
+}
+
+priv fn render_name(mut out: str, n: Name) {
+    out.push("        {{hash=${n.hash}}{%\n")
+    let parts: Vec<(str,str)> = [
+        ("family", n.family.clone()), ("familyi", n.familyi.clone()), ("given", n.given.clone()), ("giveni", n.giveni.clone()),
+        ("prefix", n.prefix.clone()), ("prefixi", n.prefixi.clone()), ("suffix", n.suffix.clone()), ("suffixi", n.suffixi.clone())
+    ]
+    let separator = ""
+    for (name, value) in parts {
+        if value.is_empty() { continue }
+        out.push(separator)
+        out.push("           $name={$value}")
+        separator = ",\n"
+    }
+    out.push("}}%\n")
+}
+
+priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData) {
+    out.push("    \\entry{${e.key}}{${e.kind}}{}{}\n")
+    let names = e.names.keys_view().to_vec()
+    names.sort()
+    for key in names {
+        if e.names.get_view(key) is .Some(list) && list.more {
+            out.push("      \\true{more$key}\n")
+            if e.labelname == key { out.push("      \\true{morelabelname}\n") }
+        }
+    }
+    for key in names {
+        let .Some(list) = e.names.get_view(key) else { continue }
+        out.push("      \\name{$key}{${list.names.len()}}{}{%\n")
+        for n in list.names { render_name(mut out, n) }
+        out.push("      }\n")
+    }
+    let lists = e.lists.keys_view().to_vec()
+    lists.sort()
+    for key in lists {
+        let .Some(items) = e.lists.get_view(key) else { continue }
+        out.push("      \\list{$key}{${items.len()}}{%\n")
+        for item in items.view_of() { out.push("        {$item}%\n") }
+        out.push("      }\n")
+    }
+    if !names.is_empty() {
+        let first = if e.labelname.is_empty() { names[0].clone() } else { e.labelname.clone() }
+        if e.names.get_view(first) is .Some(list) {
+            let fields: Vec<str> = ["namehash", "fullhash", "fullhashraw", "bibnamehash"]
+            for field in fields { out.push("      \\strng{$field}{${list.hash}}\n") }
+        }
+        let suffixes: Vec<str> = ["bibnamehash", "namehash", "fullhash", "fullhashraw"]
+        for key in names {
+            let .Some(list) = e.names.get_view(key) else { continue }
+            for suffix in suffixes { out.push("      \\strng{$key$suffix}{${list.hash}}\n") }
+        }
+    }
+    if !e.sortinit.is_empty() {
+        out.push("      \\field{sortinit}{${e.sortinit}}\n      \\field{sortinithash}{${hash_hex(std.bytes.of_str(e.sortinit))}}\n")
+    }
+    if !e.labelname.is_empty() { out.push("      \\field{labelnamesource}{${e.labelname}}\n") }
+    if !e.labeltitle.is_empty() { out.push("      \\field{labeltitlesource}{${e.labeltitle}}\n") }
+    let range: Option<i64> = .None
+    let fields = e.fields.keys_view().to_vec()
+    fields.sort()
+    for key in fields {
+        let .Some(value) = e.fields.get_view(key) else { continue }
+        if key == "keywords" || value.is_empty() { continue }
+        if key.ends_with("dateera") {
+            out.push("      \\field{$key}{$value}\n")
+            continue
+        }
+        let .Some(spec) = ctrl.fields.get_view(key) else { continue }
+        if spec.skip_output { continue }
+        if spec.datatype == "verbatim" || spec.datatype == "uri" {
+            if key == "url" { render_verb(mut out, "urlraw", value) }
+            render_verb(mut out, key, value)
+        } else if spec.datatype == "range" && key == "pages" {
+            let formatted = value.trim().replace("--", "\\bibrangedash ")
+            while formatted.contains("\\bibrangedash  ") { formatted = formatted.replace("\\bibrangedash  ", "\\bibrangedash ") }
+            let parts = formatted.split("\\bibrangedash ")
+            if parts.len() == 2 {
+                let start: Option<i64> = try std.num.parse_i64(parts[0].trim())
+                let end: Option<i64> = try std.num.parse_i64(parts[1].trim())
+                if start is .Some(a) && end is .Some(b) && b >= a && a >= 0 && b-a < std.i64.MAX { range = .Some(b-a+1) }
+            }
+            out.push("      \\field{pages}{$formatted}\n")
+        } else { out.push("      \\field{$key}{$value}\n") }
+    }
+    if range is .Some(n) { out.push("      \\range{pages}{$n}\n") }
+    if e.nocite { out.push("      \\true{nocite}\n") }
+    if e.fields.get_view("keywords") is .Some(raw) { out.push("      \\keyw{${std.text.join(split_fixed_list(raw), ",")}}\n") }
+    for warning in e.warnings { out.push("      \\warn{\\item $warning}\n") }
+    out.push("    \\endentry\n")
+}
+
+priv struct XdataRef {
+    source: str
+    field: str = ""
+    target: str = ""
+    piece: u64 = 0
+    position: Option<u64> = .None
+}
+
+priv fn marker(text: str, target: str, piece: u64) -> Option<XdataRef> {
+    let raw = text.trim()
+    if raw.len() <= 6 || !raw.ascii_lower_str().starts_with("xdata=") { return .None }
+    for ch in raw.chars() { if unicode_space(ch) { return .None } }
+    let parts = raw[6..].clone().split("-")
+    let invalid = XdataRef { source: "" }
+    if parts.len() < 2 || parts.len() > 3 || parts[0].is_empty() || parts[1].is_empty() { return .Some(invalid) }
+    let ref = XdataRef { source: parts[0].clone(), field: parts[1].clone(), target: target.clone(), piece }
+    if parts.len() == 3 {
+        ref.position = try std.num.parse_u64(parts[2])
+        if ref.position.is_none() { return .Some(invalid) }
+    }
+    .Some(ref)
+}
+
+priv fn warn_xdata(mut row: Pending, mut r: Reporter, message: str) {
+    r.add(row.location.clone(), message, .Warning)
+    row.warnings.push(message.clone())
+}
+
+priv fn references(ctrl: BcfControl, section: u64, mut row: Pending, mut r: Reporter) -> Vec<XdataRef> {
+    let refs: Vec<XdataRef> = []
+    let fields = row.fields.keys_view().to_vec()
+    for field in fields {
+        let raw = row.fields.get(field) ?? ""
+        if field == "xdata" {
+            for source in split_fixed_list(raw) { refs.push(XdataRef { source: source.clone() }) }
+            continue
+        }
+        let .Some(spec) = ctrl.fields.get_view(field) else { continue }
+        let pieces: Vec<str> = if spec.fieldtype == "list" { split_name_pieces(raw) } else { [raw] }
+        for i in 0..pieces.len() {
+            if marker(pieces[i], field, i) is .Some(xref) {
+                if xref.source.is_empty() {
+                    let msg = "${row.kind} entry '${row.key}' has XDATA reference from field '$field' that contains no source field (section $section)"
+                    warn_xdata(mut row, mut r, msg)
+                } else { refs.push(xref) }
+            }
+        }
+    }
+    refs
+}
+
+priv fn inherit_value(mut row: Pending, mut size: u64, name: str, value: str, mut r: Reporter) {
+    size += value.len()+name.len()
+    if size > 64*1024*1024 {
+        r.add(row.location.clone(), "bibliography inherited text limit exceeded", .Error)
+        return
+    }
+    row.fields.insert(name.clone(), value.clone())
+}
+
+priv fn inherit(ctrl: BcfControl, section: u64, mut row: Pending, source: Pending, x: XdataRef, mut size: u64, mut r: Reporter) {
+    if x.target.is_empty() {
+        for name in source.fields.keys_view() {
+            if name == "ids" || name.ends_with("dateera") { continue }
+            if source.fields.lookup(name) is .Some(value) && !value.is_empty() {
+                inherit_value(mut row, mut size, name, value, mut r)
+                if r.errors > 0 { return }
+            }
+        }
+        return
+    }
+    let prefix = "Field '${x.target}' in ${row.kind} entry '${row.key}'"
+    let suffix = "field '${x.field}' in entry '${x.source}'"
+    let .Some(spec) = ctrl.fields.get_view(x.target) else { return }
+    let compatible = ctrl.fields.get_view(x.field) is .Some(other) && spec.fieldtype == other.fieldtype && spec.datatype == other.datatype
+    if !compatible {
+        warn_xdata(mut row, mut r, "$prefix which xdata references $suffix are not the same types, not resolving (section $section)")
+        return
+    }
+    let raw = source.fields.get(x.field) ?? ""
+    if raw.is_empty() {
+        warn_xdata(mut row, mut r, "$prefix references XDATA $suffix and this field does not exist, not resolving (section $section)")
+        return
+    }
+    if spec.fieldtype != "list" {
+        inherit_value(mut row, mut size, x.target, raw, mut r)
+        return
+    }
+    let values = split_name_pieces(raw)
+    let target = split_name_pieces(row.fields.get(x.target) ?? "")
+    let insert = raw.clone()
+    if x.position is .Some(n) {
+        let i = if n > 0 { n-1 } else if spec.datatype == "name" || values.is_empty() { 0 } else { values.len()-1 }
+        if i >= values.len() {
+            warn_xdata(mut row, mut r, "$prefix references field '${x.field}' position $n in entry '${x.source}' and this position does not exist, not resolving (section $section)")
+            return
+        }
+        insert = values[i].clone()
+    }
+    if x.piece < target.len() { target[x.piece] = insert } else { target.push(insert) }
+    inherit_value(mut row, mut size, x.target, std.text.join(target, " and "), mut r)
+}
+
+priv fn resolve_dependencies(main: latech.core.bibtex.InputFile, ctrl: BcfControl, section: Section, schema: latech.core.bibtex.ReadSchema, mut rows: Vec<Pending>, mut known: Set<str>, mut generated: u64, mut uniq: Unique, mut r: Reporter, resolve: (latech.core.bibtex.Reference, u64) -> Result<latech.core.bibtex.InputFile, latech.core.bibtex.ResolveError>) {
+    let index: Map<str,u64> = Map.new()
+    let missing: Set<str> = Set.new()
+    let refs: Vec<Vec<XdataRef>> = []
+    let state: Vec<u8> = []
+    let cursor: Vec<u64> = []
+    while refs.len() < rows.len() {
+        let needed: Vec<latech.core.bibtex.Reference> = []
+        for i in refs.len()..rows.len() {
+            index.insert(rows[i].key.ascii_lower_str(), i)
+            let links = references(ctrl, section.number, mut rows[i], mut r)
+            for x in links {
+                if known.insert(x.source.ascii_lower_str()) {
+                    needed.push(latech.core.bibtex.Reference { name: std.bytes.of_str(x.source), location: main.location(0,0) })
+                }
+            }
+            refs.push(links)
+            state.push(0)
+            cursor.push(0)
+        }
+        if needed.is_empty() { break }
+        let raw = latech.core.bibtex.read_biblatex_databases(main, section.sources, needed, .None, schema, resolve)
+        let .Some(data) = consume_read(raw, mut r) else { return }
+        let found: Set<str> = Set.new()
+        for entry in data.entries {
+            let _ = found.insert(std.text.from_utf8_lossy(entry.key).ascii_lower_str())
+            let i = rows.len()
+            add_entry(ctrl, section, entry, i, true, mut rows, mut known, mut generated, mut uniq, mut r)
+        }
+        for reference in needed {
+            let folded = std.text.from_utf8_lossy(reference.name).ascii_lower_str()
+            if !found.contains(folded) { let _ = missing.insert(folded) }
+        }
+    }
+    if !missing.is_empty() {
+        for i in 0..rows.len() {
+            let .Some(raw) = rows[i].fields.lookup("xdata") else { continue }
+            let kept: Vec<str> = []
+            let warned: Set<str> = Set.new()
+            for key in split_fixed_list(raw) {
+                let folded = key.ascii_lower_str()
+                if !missing.contains(folded) { kept.push(key.clone()) }
+                else if warned.insert(folded) {
+                    r.add(rows[i].location.clone(), "I didn't find a database entry for xdata entry '$key' in entry '${rows[i].key}' - ignoring (section ${section.number})", .Warning)
+                }
+            }
+            if !warned.is_empty() { rows[i].fields.insert("xdata", std.text.join(kept, ",")) }
+        }
+    }
+
+    // Traverse the inheritance graph without consuming native stack for deep chains.
+    let size: u64 = 0
+    let stack: Vec<u64> = []
+    for root in 0..rows.len() {
+        if state[root] == 2 { continue }
+        stack.push(root)
+        while !stack.is_empty() {
+            let i = stack[stack.len()-1]
+            state[i] = 1
+            if cursor[i] == refs[i].len() {
+                state[i] = 2
+                let _ = stack.pop() ?? 0
+                continue
+            }
+            let x = refs[i][cursor[i]]
+            let source = index.lookup(x.source.ascii_lower_str())
+            if source is .Some(j) && rows[j].kind == "xdata" {
+                if state[j] == 1 {
+                    r.issue(rows[i].location.span, "Circular XDATA inheritance between '${x.source}'<->'${rows[i].key}'", false)
+                    return
+                }
+                if state[j] == 0 {
+                    stack.push(j)
+                    continue
+                }
+                let base = rows[j].clone()
+                inherit(ctrl, section.number, mut rows[i], base, x, mut size, mut r)
+                if r.errors > 0 { return }
+            } else {
+                let reason = if source.is_none() { "does not exist" } else { "is not an XDATA entry" }
+                let msg = "${rows[i].kind} entry '${rows[i].key}' references XDATA entry '${x.source}' which $reason, not resolving (section ${section.number})"
+                warn_xdata(mut rows[i], mut r, msg)
+            }
+            cursor[i] += 1
+        }
+    }
+}
