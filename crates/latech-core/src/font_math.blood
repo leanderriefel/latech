@@ -1,0 +1,261 @@
+namespace latech.core.font_math
+
+pub struct MathTableError { pub message: str }
+@derive(Copy)
+pub struct MathTable { priv data: [u8] }
+@derive(Copy)
+pub struct MathConstants { priv data: [u8] }
+@derive(Copy)
+pub struct MathGlyphInfo { priv data: [u8] }
+@derive(Copy)
+pub struct MathKern { priv data: [u8] }
+@derive(Copy)
+pub struct MathVariants { priv data: [u8] }
+@derive(Copy)
+pub struct MathGlyphConstruction { priv data: [u8] }
+@derive(Copy)
+pub struct MathGlyphAssembly { priv data: [u8] }
+@derive(Copy, Eq)
+pub enum MathKernCorner { TopRight, TopLeft, BottomRight, BottomLeft }
+@derive(Copy, Eq)
+pub enum MathDirection { Vertical, Horizontal }
+@derive(Copy, Eq)
+pub struct MathGlyphVariant { pub glyph_id: u16, pub advance: u16 }
+@derive(Copy, Eq)
+pub struct MathGlyphPart {
+    pub glyph_id: u16, pub start_connector_length: u16, pub end_connector_length: u16
+    pub full_advance: u16, pub is_extender: bool
+}
+@derive(Copy, Eq)
+pub enum MathConstant {
+    MathLeading, AxisHeight, AccentBaseHeight, FlattenedAccentBaseHeight
+    SubscriptShiftDown, SubscriptTopMax, SubscriptBaselineDropMin, SuperscriptShiftUp
+    SuperscriptShiftUpCramped, SuperscriptBottomMin, SuperscriptBaselineDropMax
+    SubSuperscriptGapMin, SuperscriptBottomMaxWithSubscript, SpaceAfterScript
+    UpperLimitGapMin, UpperLimitBaselineRiseMin, LowerLimitGapMin, LowerLimitBaselineDropMin
+    StackTopShiftUp, StackTopDisplayStyleShiftUp, StackBottomShiftDown, StackBottomDisplayStyleShiftDown
+    StackGapMin, StackDisplayStyleGapMin, StretchStackTopShiftUp, StretchStackBottomShiftDown
+    StretchStackGapAboveMin, StretchStackGapBelowMin, FractionNumeratorShiftUp
+    FractionNumeratorDisplayStyleShiftUp, FractionDenominatorShiftDown, FractionDenominatorDisplayStyleShiftDown
+    FractionNumeratorGapMin, FractionNumDisplayStyleGapMin, FractionRuleThickness
+    FractionDenominatorGapMin, FractionDenomDisplayStyleGapMin, SkewedFractionHorizontalGap
+    SkewedFractionVerticalGap, OverbarVerticalGap, OverbarRuleThickness, OverbarExtraAscender
+    UnderbarVerticalGap, UnderbarRuleThickness, UnderbarExtraDescender, RadicalVerticalGap
+    RadicalDisplayStyleVerticalGap, RadicalRuleThickness, RadicalExtraAscender
+    RadicalKernBeforeDegree, RadicalKernAfterDegree
+}
+
+priv fn word(d: [u8], at: u64) -> u64 { d.load_u16_be(at).to_u64() }
+priv fn child(d: [u8], at: u64) -> [u8] from { d } { d[word(d, at)..d.len()] }
+pub fn MathTable.constants(m: MathTable) -> MathConstants { MathConstants { data: child(m.data, 4) } }
+pub fn MathTable.glyph_info(m: MathTable) -> MathGlyphInfo { MathGlyphInfo { data: child(m.data, 6) } }
+pub fn MathTable.variants(m: MathTable) -> MathVariants { MathVariants { data: child(m.data, 8) } }
+pub fn MathConstants.script_percent_scale_down(c: MathConstants) -> i16 { c.data.load_u16_be(0).to_i16() }
+pub fn MathConstants.script_script_percent_scale_down(c: MathConstants) -> i16 { c.data.load_u16_be(2).to_i16() }
+pub fn MathConstants.delimited_sub_formula_min_height(c: MathConstants) -> u16 { c.data.load_u16_be(4) }
+pub fn MathConstants.display_operator_min_height(c: MathConstants) -> u16 { c.data.load_u16_be(6) }
+pub fn MathConstants.axis_height(c: MathConstants) -> i16 { c.get(.AxisHeight) }
+pub fn MathConstants.radical_degree_bottom_raise_percent(c: MathConstants) -> i16 { c.data.load_u16_be(212).to_i16() }
+pub fn MathConstants.get(c: MathConstants, key: MathConstant) -> i16 {
+    let i: u64 = match key {
+        .MathLeading => 0, .AxisHeight => 1, .AccentBaseHeight => 2, .FlattenedAccentBaseHeight => 3,
+        .SubscriptShiftDown => 4, .SubscriptTopMax => 5, .SubscriptBaselineDropMin => 6, .SuperscriptShiftUp => 7,
+        .SuperscriptShiftUpCramped => 8, .SuperscriptBottomMin => 9, .SuperscriptBaselineDropMax => 10,
+        .SubSuperscriptGapMin => 11, .SuperscriptBottomMaxWithSubscript => 12, .SpaceAfterScript => 13,
+        .UpperLimitGapMin => 14, .UpperLimitBaselineRiseMin => 15, .LowerLimitGapMin => 16, .LowerLimitBaselineDropMin => 17,
+        .StackTopShiftUp => 18, .StackTopDisplayStyleShiftUp => 19, .StackBottomShiftDown => 20, .StackBottomDisplayStyleShiftDown => 21,
+        .StackGapMin => 22, .StackDisplayStyleGapMin => 23, .StretchStackTopShiftUp => 24, .StretchStackBottomShiftDown => 25,
+        .StretchStackGapAboveMin => 26, .StretchStackGapBelowMin => 27, .FractionNumeratorShiftUp => 28,
+        .FractionNumeratorDisplayStyleShiftUp => 29, .FractionDenominatorShiftDown => 30, .FractionDenominatorDisplayStyleShiftDown => 31,
+        .FractionNumeratorGapMin => 32, .FractionNumDisplayStyleGapMin => 33, .FractionRuleThickness => 34,
+        .FractionDenominatorGapMin => 35, .FractionDenomDisplayStyleGapMin => 36, .SkewedFractionHorizontalGap => 37,
+        .SkewedFractionVerticalGap => 38, .OverbarVerticalGap => 39, .OverbarRuleThickness => 40, .OverbarExtraAscender => 41,
+        .UnderbarVerticalGap => 42, .UnderbarRuleThickness => 43, .UnderbarExtraDescender => 44, .RadicalVerticalGap => 45,
+        .RadicalDisplayStyleVerticalGap => 46, .RadicalRuleThickness => 47, .RadicalExtraAscender => 48,
+        .RadicalKernBeforeDegree => 49, .RadicalKernAfterDegree => 50
+    }
+    c.data.load_u16_be(8 + 4 * i).to_i16()
+}
+
+priv fn covered(d: [u8], field: u64, glyph: u16) -> Option<u64> {
+    let at = word(d, field)
+    if at == 0 { return .None }
+    latech.core.shaping.coverage(d, at, glyph)
+}
+priv fn value(d: [u8], field: u64, glyph: u16) -> Option<i16> {
+    if word(d, field) == 0 { return .None }
+    let table = child(d, field)
+    .Some(table.load_u16_be(4 + 4 * covered(table, 0, glyph)?).to_i16())
+}
+pub fn MathGlyphInfo.italic_correction(g: MathGlyphInfo, glyph_id: u16) -> Option<i16> { value(g.data, 0, glyph_id) }
+pub fn MathGlyphInfo.top_accent_attachment(g: MathGlyphInfo, glyph_id: u16) -> Option<i16> { value(g.data, 2, glyph_id) }
+pub fn MathGlyphInfo.is_extended_shape(g: MathGlyphInfo, glyph_id: u16) -> bool { covered(g.data, 4, glyph_id).is_some() }
+pub fn MathGlyphInfo.kern(g: MathGlyphInfo, glyph_id: u16, corner: MathKernCorner) -> Option<MathKern> {
+    if word(g.data, 6) == 0 { return .None }
+    let d = child(g.data, 6)
+    let field: u64 = match corner { .TopRight => 0, .TopLeft => 2, .BottomRight => 4, .BottomLeft => 6 }
+    let at = 4 + 8 * covered(d, 0, glyph_id)? + field
+    if word(d, at) == 0 { return .None }
+    .Some(MathKern { data: child(d, at) })
+}
+pub fn MathKern.at_height(k: MathKern, height: i32) -> i16 {
+    let n = word(k.data, 0)
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi {
+        let i = (hi + lo) / 2
+        if k.data.load_u16_be(2 + 4 * i).to_i16().to_i32() <= height { lo = i + 1 } else { hi = i }
+    }
+    k.data.load_u16_be(2 + 4 * (n + lo)).to_i16()
+}
+pub fn MathVariants.min_connector_overlap(v: MathVariants) -> u16 { v.data.load_u16_be(0) }
+pub fn MathVariants.construction(v: MathVariants, glyph_id: u16, direction: MathDirection) -> Option<MathGlyphConstruction> {
+    let vertical = direction == .Vertical
+    let index = covered(v.data, if vertical { 2 } else { 4 }, glyph_id)?
+    let start: u64 = if vertical { 10 } else { 10 + word(v.data, 6) * 2 }
+    .Some(MathGlyphConstruction { data: child(v.data, start + index * 2) })
+}
+pub fn MathGlyphConstruction.variants(c: MathGlyphConstruction) -> Vec<MathGlyphVariant> {
+    let values: Vec<MathGlyphVariant> = []
+    for i in 0..word(c.data, 2) {
+        values.push(MathGlyphVariant { glyph_id: c.data.load_u16_be(4 + i * 4), advance: c.data.load_u16_be(6 + i * 4) })
+    }
+    values
+}
+pub fn MathGlyphConstruction.assembly(c: MathGlyphConstruction) -> Option<MathGlyphAssembly> {
+    if word(c.data, 0) == 0 { return .None }
+    .Some(MathGlyphAssembly { data: child(c.data, 0) })
+}
+pub fn MathGlyphAssembly.italic_correction(a: MathGlyphAssembly) -> i16 { a.data.load_u16_be(0).to_i16() }
+pub fn MathGlyphAssembly.parts(a: MathGlyphAssembly) -> Vec<MathGlyphPart> {
+    let parts: Vec<MathGlyphPart> = []
+    for i in 0..word(a.data, 4) {
+        let p = 6 + i * 10
+        parts.push(MathGlyphPart {
+            glyph_id: a.data.load_u16_be(p), start_connector_length: a.data.load_u16_be(p + 2)
+            end_connector_length: a.data.load_u16_be(p + 4), full_advance: a.data.load_u16_be(p + 6)
+            is_extender: (a.data.load_u16_be(p + 8) & 1) != 0
+        })
+    }
+    parts
+}
+
+@derive(Copy, Eq)
+priv enum Kind { Header, Constants, Info, Coverage, Values, Kerns, Kern, Variants, Construction, Assembly }
+@derive(Copy, Eq)
+priv struct Claim { kind: Kind, size: u64 }
+priv struct Validator { glyphs: u16, occupied: Vec<bool>, claimed: Map<u64, Claim> }
+priv fn read(d: [u8], at: u64) -> u64 fails { MathTableError } {
+    if at + 2 > d.len() { fail MathTableError { message: "truncated MATH table" } }
+    word(d, at)
+}
+priv fn claim(mut v: Validator, start: u64, size: u64, kind: Kind) -> bool fails { MathTableError } {
+    let end = start + size
+    if end > v.occupied.len() { fail MathTableError { message: "MATH subtable outside bounds" } }
+    let item = Claim { kind, size }
+    if v.claimed.lookup(start) == .Some(item) { return false }
+    for i in start..end {
+        if v.occupied[i] { fail MathTableError { message: "overlapping MATH subtables" } }
+        v.occupied[i] = true
+    }
+    v.claimed.insert(start, item)
+    true
+}
+priv fn coverage(mut v: Validator, d: [u8], start: u64) -> u64 fails { MathTableError } {
+    let kind = read(d, start)?
+    if !(kind is 1 | 2) { fail MathTableError { message: "unsupported MATH coverage format" } }
+    let n = read(d, start + 2)?
+    let stride: u64 = if kind == 1 { 2 } else { 6 }
+    let _ = claim(mut v, start, 4 + stride * n, .Coverage)?
+    let count: u64 = 0
+    let floor: u64 = 0
+    for i in 0..n {
+        let p = start + 4 + stride * i
+        let first = word(d, p)
+        let last = if kind == 1 { first } else { word(d, p + 2) }
+        if first < floor || first > last || last >= v.glyphs.to_u64() || (kind == 2 && word(d, p + 4) != count) {
+            fail MathTableError { message: "invalid MATH coverage range" }
+        }
+        floor = last + 1
+        count += floor - first
+    }
+    count
+}
+priv fn check_count(mut v: Validator, d: [u8], base: u64, field: u64, count: u64) fails { MathTableError } {
+    let off = word(d, base + field)
+    let n: u64 = if off == 0 { 0 } else { coverage(mut v, d, base + off)? }
+    if n != count { fail MathTableError { message: "MATH coverage count differs from record count" } }
+}
+priv fn info(mut v: Validator, d: [u8], base: u64) fails { MathTableError } {
+    let _ = claim(mut v, base, 8, .Info)?
+    for i in 0..4 {
+        let off = word(d, base + 2 * i)
+        if off == 0 { continue }
+        let start = base + off
+        if i == 2 {
+            let _ = coverage(mut v, d, start)?
+            continue
+        }
+        let n = read(d, start + 2)?
+        let width: u64 = if i == 3 { 8 } else { 4 }
+        if !claim(mut v, start, 4 + n * width, if i == 3 { .Kerns } else { .Values })? { continue }
+        check_count(mut v, d, start, 0, n)?
+        if i != 3 { continue }
+        for j in 0..4 * n {
+            let rel = word(d, start + 4 + j * 2)
+            if rel == 0 { continue }
+            let at = start + rel
+            let count = read(d, at)?
+            if !claim(mut v, at, 6 + count * 8, .Kern)? { continue }
+            for k in 1..count {
+                let p = at + 2 + k * 4
+                if d.load_u16_be(p).to_i16() < d.load_u16_be(p - 4).to_i16() { fail MathTableError { message: "unsorted MATH kern heights" } }
+            }
+        }
+    }
+}
+priv fn variants(mut v: Validator, d: [u8], base: u64) fails { MathTableError } {
+    let vertical = read(d, base + 6)?
+    let horizontal = read(d, base + 8)?
+    let n = vertical + horizontal
+    let _ = claim(mut v, base, 10 + n * 2, .Variants)?
+    check_count(mut v, d, base, 2, vertical)?
+    check_count(mut v, d, base, 4, horizontal)?
+    for i in 0..n {
+        let start = base + word(d, base + 10 + i * 2)
+        let count = read(d, start + 2)?
+        if !claim(mut v, start, 4 + 4 * count, .Construction)? { continue }
+        for j in 0..count {
+            if d.load_u16_be(start + 4 + j * 4) >= v.glyphs { fail MathTableError { message: "MATH variant outside font" } }
+        }
+        let off = word(d, start)
+        if off == 0 { continue }
+        let at = start + off
+        let parts = read(d, at + 4)?
+        if !claim(mut v, at, 6 + 10 * parts, .Assembly)? { continue }
+        for j in 0..parts {
+            if d.load_u16_be(at + 6 + 10 * j) >= v.glyphs { fail MathTableError { message: "MATH assembly glyph outside font" } }
+        }
+    }
+}
+pub fn MathTable.parse(d: [u8], glyph_count: u16) -> Option<MathTable> from { d } fails { MathTableError } {
+    if d.len() < 4 { fail MathTableError { message: "truncated MATH version" } }
+    if word(d, 0) != 1 { return .None }
+    // At most three nested 16-bit offsets and 65535 ten-byte records are reachable.
+    let v = Validator { glyphs: glyph_count, occupied: Vec.filled<bool>(std.num.min(d.len(), 1048576), false), claimed: [] }
+    let _ = claim(mut v, 0, 10, .Header)?
+    let _ = claim(mut v, word(d, 4), 214, .Constants)?
+    info(mut v, d, word(d, 6))?
+    variants(mut v, d, word(d, 8))?
+    .Some(MathTable { data: d })
+}
+
+namespace latech.core.font
+
+pub fn Font.math_table(f: Font) -> Option<latech.core.font_math.MathTable> from { f } fails { latech.core.font_math.MathTableError } {
+    let .Some(d) = f.table_bytes("MATH") else { return .None }
+    latech.core.font_math.MathTable.parse(d, f.glyph_count())?
+}
+pub fn Font.math(f: Font) -> Option<latech.core.font_math.MathTable> from { f } fails { latech.core.font_math.MathTableError } {
+    f.math_table()?
+}

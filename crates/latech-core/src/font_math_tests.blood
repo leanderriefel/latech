@@ -1,0 +1,63 @@
+namespace latech.core.font_math
+
+priv fn words(mut d: Vec<u8>, at: u64, values: [u16]) {
+    for i in 0..values.len() { d.put_u16_be(at + 2 * i, values[i]) }
+}
+priv fn fixture() -> Vec<u8> {
+    let d = Vec.filled<u8>(332, 0)
+    words(mut d, 0, [1, 0, 10, 224, 232])
+    words(mut d, 10, [70, 50, 900, 1300, 0, 0, 250])
+    words(mut d, 218, [65516, 0, 60])
+    words(mut d, 224, [68, 68, 88, 76])
+    words(mut d, 232, [25, 12, 0, 1, 0, 22])
+    words(mut d, 244, [2, 1, 4, 4, 0])
+    words(mut d, 254, [12, 2, 4, 890, 5, 1200])
+    words(mut d, 266, [4, 0, 2, 6, 0, 36, 600, 0, 7, 45, 50, 330, 1])
+    words(mut d, 292, [20, 1, 65524, 0])
+    words(mut d, 300, [12, 1, 18, 0, 18, 0])
+    words(mut d, 312, [1, 1, 4])
+    words(mut d, 318, [1, 120, 0, 65534, 0, 15, 0])
+    d
+}
+test "MATH constants, vertical variants and connector parts retain design units" {
+    let d = fixture()
+    let .Some(m) = MathTable.parse(d, 8)? else { fail NotFound {} }
+    assert m.constants().display_operator_min_height() == 1300
+    assert m.constants().axis_height() == 250
+    assert m.constants().get(.RadicalKernAfterDegree) == -20
+    assert m.constants().radical_degree_bottom_raise_percent() == 60
+    assert m.variants().min_connector_overlap() == 25
+    assert m.variants().construction(4, .Horizontal).is_none()
+    let .Some(c) = m.variants().construction(4, .Vertical) else { fail NotFound {} }
+    assert c.variants()[1] == MathGlyphVariant { glyph_id: 5, advance: 1200 }
+    let .Some(a) = c.assembly() else { fail NotFound {} }
+    assert a.italic_correction() == 4
+    let parts = a.parts()
+    assert parts[0].end_connector_length == 36 && !parts[0].is_extender
+    assert parts[1].glyph_id == 7 && parts[1].start_connector_length == 45 && parts[1].full_advance == 330 && parts[1].is_extender
+}
+test "MATH shared coverage, glyph values and kern threshold" {
+    let d = fixture()
+    let .Some(m) = MathTable.parse(d, 8)? else { fail NotFound {} }
+    let g = m.glyph_info()
+    assert g.italic_correction(4) == .Some(-12)
+    assert g.top_accent_attachment(4) == .Some(-12)
+    assert g.is_extended_shape(4) && !g.is_extended_shape(3)
+    let .Some(k) = g.kern(4, .TopRight) else { fail NotFound {} }
+    assert k.at_height(119) == -2 && k.at_height(120) == 15
+    assert g.kern(4, .BottomRight).is_some() && g.kern(4, .BottomLeft).is_none()
+}
+test "MATH validation rejects overlapping tables, missing glyphs, truncation and bad range indexes" {
+    let d = fixture()
+    for i in 0..d.len() { assert (try MathTable.parse(d[0..i], 8)).is_err() }
+    assert (try MathTable.parse(d, 7)).is_err()
+    d.put_u16_be(252, 1)
+    assert (try MathTable.parse(d, 8)).is_err()
+    d.put_u16_be(252, 0)
+    d.put_u16_be(6, 222)
+    assert (try MathTable.parse(d, 8)).is_err()
+    d.put_u16_be(0, 2)
+    assert MathTable.parse(d, 8)?.is_none()
+    let f = latech.core.font.Font.bundled()?
+    assert f.math_table()?.is_none()
+}
