@@ -1,0 +1,11 @@
+namespace latech.workbench.assets
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let root = "packages/latech-math"
+        std.sys.Fs.make_dir_all("$root/dist")?
+        for name in ["index.js", "index.d.ts", "wasm.js"] {
+            std.sys.Fs.write("$root/dist/$name", std.sys.Fs.read("$root/src/$name")?)?
+        }
+    }
+}

@@ -1,5 +1,5 @@
 import {
-  MAX_RETAINED_FORMAT_BYTES, MAX_SOURCE_BYTES, checkCaptureFields, checkSourcePasses, retainedFormatCharge,
+  MAX_RETAINED_FORMAT_BYTES, MAX_SOURCE_BYTES, workbench, retainedFormatCharge,
 } from "../engine/source-request.js";
 import {browserStore, canonicalPath, fileName} from "./project.js";
 
@@ -7,16 +7,6 @@ const manifestName = "latech-source.json";
 const maxManifestBytes = 1024 * 1024;
 const maxResources = 1024;
 const maxManagedOutputs = 256;
-const options = [
-  "searchRoots", "fontMap", "encodings", "unicodeMap", "backend", "psHeaders", "eps", "dvipsMaps", "managedOutputs",
-  "rerun", "maxPasses", "bibtex", "maxTokens", "clock", "paper",
-];
-const manifestFields = new Set(["version", "name", "format", "initialization", "files", "binaryFiles", ...options]);
-
-function isRecord(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function checkedPath(value, name) {
   if (typeof value !== "string") throw new Error(name + " must be a relative file path.");
   try {
@@ -24,33 +14,6 @@ function checkedPath(value, name) {
   } catch {
     throw new Error(name + " must be relative to the bundle.");
   }
-}
-
-function managedOutputPaths(value) {
-  if (value === undefined) return new Set();
-  if (!Array.isArray(value) || value.length > maxManagedOutputs) {
-    throw new Error("managedOutputs must be an array of up to 256 virtual paths.");
-  }
-  const paths = new Set();
-  for (const path of value) {
-    if (typeof path !== "string" || path.includes("\0")) {
-      throw new Error("Each managed output must be a virtual path.");
-    }
-    // Match MemoryFiles' path normalization so grants and journal paths agree.
-    const parts = [];
-    for (const part of path.replaceAll("\\", "/").split("/")) {
-      if (!part || part === ".") continue;
-      if (part === "..") {
-        if (!parts.length) throw new Error("A managed output cannot escape the virtual project.");
-        parts.pop();
-      } else {
-        parts.push(part);
-      }
-    }
-    if (!parts.length) throw new Error("Each managed output needs a filename.");
-    paths.add(parts.join("/"));
-  }
-  return paths;
 }
 
 function filesByPath(selected, folder) {
@@ -64,34 +27,6 @@ function filesByPath(selected, folder) {
   return files;
 }
 
-function resourceMappings(mapping, label, files, claimed) {
-  if (mapping === undefined) return [];
-  if (!isRecord(mapping)) throw new Error(label + " must map virtual paths to selected files.");
-  return Object.entries(mapping).map(([virtual, relative]) => {
-    const virtualPath = checkedPath(virtual, label + " path");
-    const path = checkedPath(relative, virtualPath);
-    const file = files.get(path);
-    if (!file) throw new Error("Bundle file " + path + " is missing.");
-    if (claimed.has(virtualPath)) throw new Error("More than one bundle resource uses " + virtualPath + ".");
-    claimed.add(virtualPath);
-    return [virtualPath, file, path];
-  });
-}
-
-function bindings(manifest, key, resources) {
-  const value = manifest[key];
-  if (value === undefined) return undefined;
-  if (!isRecord(value)) throw new Error(key + " must map names to virtual resource paths.");
-  const entries = Object.entries(value);
-  if (entries.length > 256) throw new Error(key + " exceeds the 256 binding limit.");
-  return Object.fromEntries(entries.map(([name, path]) => {
-    if (!name) throw new Error(key + " binding names must be nonempty.");
-    const target = checkedPath(path, key + " binding " + name);
-    if (!resources.has(target)) throw new Error(key + " binding " + name + " refers to missing resource " + target + ".");
-    return [name, target];
-  }));
-}
-
 async function readManifest(file) {
   if (file.size > maxManifestBytes) throw new Error(manifestName + " exceeds 1 MiB.");
   let value;
@@ -101,22 +36,7 @@ async function readManifest(file) {
   } catch {
     throw new Error(manifestName + " must be valid UTF-8 JSON.");
   }
-  if (!isRecord(value) || value.version !== 1) throw new Error(manifestName + " must be a version 1 object.");
-  for (const key of Object.keys(value)) {
-    if (!manifestFields.has(key)) throw new Error("Unknown manifest field " + key + ".");
-  }
-  if (Object.hasOwn(value, "format") === Object.hasOwn(value, "initialization")) {
-    throw new Error("Specify exactly one of format or initialization in " + manifestName + ".");
-  }
-  if (value.name !== undefined && (typeof value.name !== "string" || !value.name.trim())) {
-    throw new Error("name must be a nonempty string.");
-  }
-  if (value.backend !== undefined && value.backend !== "native" && value.backend !== "dvips") {
-    throw new Error("backend must be native or dvips.");
-  }
-  if (value.eps !== undefined && value.backend !== "dvips") throw new Error("eps requires the dvips backend.");
-  checkSourcePasses(value);
-  return value;
+  return workbench("manifest", {manifest:value});
 }
 
 export async function readSourceBundle(selected, folder, makeFormat) {
@@ -124,13 +44,15 @@ export async function readSourceBundle(selected, folder, makeFormat) {
 }
 
 function resources(manifest, files) {
-  const claimed = new Set();
-  const text = resourceMappings(manifest.files, "files", files, claimed);
-  const binary = resourceMappings(manifest.binaryFiles, "binaryFiles", files, claimed);
-  if (claimed.size > maxResources) throw new Error("A source bundle can contain up to 1024 virtual resources.");
-  const entries = [...text, ...binary];
-  const inputs = new Map(entries.map(([, file, path]) => [path, file]));
-  const resourceBytes = entries.reduce((sum, [, file]) => sum + file.size, 0);
+  const sizes = Object.fromEntries([...files].map(([path, file]) => [path, file.size]));
+  const plan = workbench("resources", {manifest, sizes});
+  const entries = group => Object.entries(group).map(([name, path]) => [name, files.get(path), path]);
+  const text = entries(plan.files);
+  const binary = entries(plan.binaryFiles);
+  const all = [...text, ...binary];
+  const claimed = new Set(all.map(([name]) => name));
+  const inputs = new Map(all.map(([, file, path]) => [path, file]));
+  const {resourceBytes, settings} = plan;
   const loaded = new Map();
   function bytes(file) {
     if (!loaded.has(file)) {
@@ -145,7 +67,7 @@ function resources(manifest, files) {
     const [files, binaryFiles] = await Promise.all([contents(text), contents(binary)]);
     return {files, binaryFiles};
   }
-  return {claimed, inputs, resourceBytes, read, bytes};
+  return {claimed, inputs, resourceBytes, read, bytes, settings};
 }
 
 async function buildFormat(init, files, outputPath, makeFormat) {
@@ -179,31 +101,12 @@ async function parseBundle(files, makeFormat) {
   if (!manifestFile) throw new Error("Choose a bundle containing " + manifestName + " at its root.");
   const {initialization, ...manifest} = await readManifest(manifestFile);
   if (initialization !== undefined) {
-    checkCaptureFields(initialization);
     manifest.format = initialization.outputPath === undefined ? "kernel.ltf" : initialization.outputPath;
   }
   const formatPath = checkedPath(manifest.format, "format");
   if (!formatPath.toLowerCase().endsWith(".ltf")) throw new Error("The format path must end in .ltf.");
-  const {claimed, inputs, resourceBytes, read, bytes} = resources(manifest, files);
-  if (resourceBytes > MAX_SOURCE_BYTES) throw new Error("Bundle resources exceed the 64 MiB job limit.");
-  const settings = Object.fromEntries(options.filter(key => manifest[key] !== undefined).map(key => [key, manifest[key]]));
-  const managedOutputs = managedOutputPaths(manifest.managedOutputs);
-  if (manifest.managedOutputs !== undefined) settings.managedOutputs = Array.from(managedOutputs);
-  for (const key of ["fontMap", "encodings", "unicodeMap", "psHeaders", "eps"]) {
-    if (settings[key] !== undefined) settings[key] = bindings(manifest, key, claimed);
-  }
-  if (manifest.dvipsMaps !== undefined) {
-    if (!Array.isArray(manifest.dvipsMaps) || manifest.dvipsMaps.length > 16) {
-      throw new Error("dvipsMaps must be an array of up to 16 virtual map paths.");
-    }
-    settings.dvipsMaps = manifest.dvipsMaps.map((path) => {
-      const target = checkedPath(path, "dvipsMaps entry");
-      if (!claimed.has(target)) {
-        throw new Error("dvipsMaps entry refers to missing resource " + target + ".");
-      }
-      return target;
-    });
-  }
+  const {claimed, inputs, resourceBytes, read, bytes, settings} = resources(manifest, files);
+  const managedOutputs = new Set(settings.managedOutputs);
 
   let formatFile = files.get(formatPath);
   let captured;
@@ -277,73 +180,46 @@ export async function reopenBundle(key) {
   return bundle;
 }
 
-function canRetain(bundle, project, path) {
-  return bundle.managedOutputs.has(path) && !project.files.has(path) && !project.figures?.has(path) && path !== bundle.format.path &&
-    !Object.hasOwn(bundle.files, path) && !Object.hasOwn(bundle.binaryFiles, path);
-}
-
-export function sourcePassMode({rerun, maxPasses, bibtex}) {
-  if (bibtex) return "bibtex";
-  return rerun || maxPasses !== undefined ? "auto" : "single";
-}
-
-export function sourceJob(bundle, project, journal = new Map(), mode = sourcePassMode(bundle.settings)) {
-  if (project.missingFigures) throw new Error("Saved figures are unavailable. Download your edits and open the original folder again.");
-  const {root, files, figures = new Map()} = project;
-  const text = new Map(Object.entries(bundle.files));
-  for (const path of [...files.keys(), ...figures.keys()]) {
-    if (text.has(path) || Object.hasOwn(bundle.binaryFiles, path) || path === bundle.format.path) {
-      throw new Error("Project file " + path + " also appears in the source-format bundle.");
-    }
-  }
-  for (const [path, source] of files) {
-    if (path !== root) text.set(path, source);
-  }
-  for (const [path, source] of journal) {
-    if (canRetain(bundle, project, path)) text.set(path, source);
-  }
-  const settings = {...bundle.settings};
-  if (project.searchRoots && settings.searchRoots === undefined) settings.searchRoots = project.searchRoots;
-  if (mode !== sourcePassMode(settings)) {
-    delete settings.bibtex;
-    delete settings.rerun;
-    if (mode === "single") delete settings.maxPasses;
-    if (mode === "auto") settings.rerun = true;
-    if (mode === "bibtex") settings.bibtex = true;
-  }
+function paths(bundle, project) {
   return {
-    ...settings,
-    format: bundle.format,
-    path: root,
-    source: files.get(root),
-    files: Object.fromEntries(text),
-    binaryFiles: {...bundle.binaryFiles, ...Object.fromEntries(figures)},
+    project: [...project.files.keys(), ...(project.figures?.keys() ?? [])],
+    resources: [...Object.keys(bundle.files), ...Object.keys(bundle.binaryFiles), bundle.format.path],
+    managed: [...bundle.managedOutputs],
   };
 }
 
-function fitsSourceJob(bundle, project, files) {
-  const figures = project.figures ?? new Map();
-  if (bundle.resourceCount + project.files.size + figures.size - 1 + files.size > maxResources) return false;
-  let bytes = bundle.jobBytes;
-  for (const data of figures.values()) bytes += data.byteLength;
-  for (const text of [...project.files.values(), ...files.values()]) {
-    if (text.length > MAX_SOURCE_BYTES - bytes) return false;
-    bytes += new Blob([text]).size;
-    if (bytes > MAX_SOURCE_BYTES) return false;
-  }
-  return true;
+export function sourcePassMode(settings) {
+  return workbench("mode", {settings});
+}
+
+export function sourceJob(bundle, project, journal = new Map(), mode) {
+  const {root, files, figures = new Map()} = project;
+  const {settings, keep} = workbench("sourceJob", {
+    ...paths(bundle, project), settings:bundle.settings, mode, searchRoots:project.searchRoots,
+    missing:Boolean(project.missingFigures),
+  });
+  const text = new Map(Object.entries(bundle.files));
+  for (const [path, source] of files) if (path !== root) text.set(path, source);
+  for (const path of keep) if (journal.has(path)) text.set(path, journal.get(path));
+  return {
+    ...settings,
+    format:bundle.format,
+    path:root,
+    source:files.get(root),
+    files:Object.fromEntries(text),
+    binaryFiles:{...bundle.binaryFiles, ...Object.fromEntries(figures)},
+  };
 }
 
 export function nextSourceJournal(bundle, project, previous, generatedFiles = [], bbl) {
-  const files = new Map(Array.from(previous).filter(([path]) => canRetain(bundle, project, path)));
-  let changed = false;
-  for (const {path, text} of bbl ? [...generatedFiles, bbl] : generatedFiles) {
-    if (!canRetain(bundle, project, path)) continue;
-    if (files.get(path) !== text) changed = true;
-    files.set(path, text);
-  }
-  if (changed && !fitsSourceJob(bundle, project, files)) {
-    return {files: previous, changed: false, limited: true};
-  }
-  return {files, changed, limited: false};
+  const figures = project.figures ?? new Map();
+  let bytes = bundle.jobBytes;
+  for (const data of figures.values()) bytes += data.byteLength;
+  for (const text of project.files.values()) bytes += new Blob([text]).size;
+  const generated = (bbl ? [...generatedFiles, bbl] : generatedFiles).map(({path,text}) => ({path,text}));
+  const result = workbench("journal", {
+    ...paths(bundle, project), previous:Object.fromEntries(previous), generated, bytes,
+    count:bundle.resourceCount + project.files.size + figures.size - 1,
+  });
+  return {...result, files:result.limited ? previous : new Map(Object.entries(result.files))};
 }

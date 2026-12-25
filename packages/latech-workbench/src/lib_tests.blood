@@ -1,0 +1,125 @@
+namespace latech.workbench
+
+priv fn run(json: str) -> std.json.Value fails { latech.math.Error } {
+    execute(std.json.Value.parse(json) ?? .Null)?
+}
+
+test "worker rejects invalid ids, types, paths and stale handle numbers" {
+    assert dispatch(r#"{"action":"job","id":"","type":"probe"}"#).contains("requestId")
+    assert dispatch(r#"{"action":"job","id":9007199254740992,"type":"probe"}"#).contains("requestId")
+    assert dispatch(r#"{"action":"job","id":1,"type":"nope"}"#).contains("Unknown engine")
+    assert dispatch(r#"{"action":"job","id":1,"type":"compile","source":"x","files":{"../a.tex":"x"}}"#).contains("project-relative")
+    assert dispatch(r#"{"action":"job","id":1,"type":"release-source-format","formatId":0}"#).contains("formatHandle")
+    let job = run(r#"{"action":"job","id":0,"type":"diagnose","source":"x"}"#)?
+    assert job.get("path")? == .Str("main.tex")
+    assert job.get("includeNodes")? == .Bool(false)
+    assert job.get("method")? == .Str("analyze")
+}
+
+test "references skip unsafe paths individually" {
+    let paths = run(r#"{"action":"job","id":"batch","type":"references","files":{"valid.tex":"x","../bad":"y","a//b":"z"}}"#)?
+    assert paths.get("paths")?.encode() == r#"["valid.tex"]"#
+}
+
+test "job budget charges unique backing bytes and large snapshots independently" {
+    assert dispatch(r#"{"action":"budget","size":1,"backing":67108865}"#).contains("inputLimit")
+    assert dispatch(r#"{"action":"budget","size":10,"backing":10,"retained":67108864}"#).contains("inputLimit")
+    assert run(r#"{"action":"budget","size":10,"backing":10,"retained":67108865}"#)?.is_null()
+    assert run(r#"{"action":"budget","type":"load","size":100663296,"backing":0,"blob":true}"#)?.is_null()
+    assert dispatch(r#"{"action":"budget","type":"load","size":100663297,"backing":0,"blob":true}"#).contains("inputLimit")
+    assert dispatch(r#"{"action":"budget","size":0,"backing":0,"count":1025}"#).contains("inputLimit")
+}
+
+test "summary reads literal include at a UTF-16 column and skips nested labels" {
+    let result = run(r#"{"action":"summary","source":"a\r\n😀\\input{./x}","symbols":[{"kind":"LabelDefinition","scopeKind":"Environment","name":"ok"},{"kind":"LabelDefinition","scopeKind":"Group","name":"ignored"},{"kind":"MacroReference","scopeKind":"Document","name":"\\input","target":null,"range":{"end":{"line":1,"character":8}}}]}"#)?
+    assert result.get("inputs")?.encode() == r#"["x"]"#
+    assert result.get("labels")?.encode() == r#"["ok"]"#
+}
+
+test "conditional input defeats static label suppression" {
+    let result = run(r#"{"action":"summary","source":"","symbols":[{"kind":"LabelDefinition","scopeKind":"Document","name":"x"},{"kind":"MacroReference","scopeKind":"Document","name":"\\ifx"}]}"#)?
+    assert result.get("labels")?.len() == 0
+}
+
+test "reference traversal resolves cycles and refuses ambiguous includes" {
+    let json = r#"{"action":"references","root":"main.tex","active":"sub/a.tex","sizes":{"main.tex":10,"sub/a.tex":20,"sub/b.tex":12},"summaries":{"main.tex":{"inputs":["sub/a"]},"sub/a.tex":{"inputs":["b"]},"sub/b.tex":{"labels":["x"],"inputs":["main"]}},"references":[{"name":"x","start":17},{"name":"y","start":18}]}"#
+    let result = run(json)?
+    assert result.get("pending")?.len() == 0
+    assert result.get("resolved")?.encode() == "[17]"
+    assert run(json.replace("\"sub/b.tex\":12", "\"sub/b.tex\":12,\"b.tex\":1"))?.get("resolved")?.len() == 0
+    let pending = run(r#"{"action":"references","root":"main.tex","sizes":{"main.tex":11}}"#)?
+    assert pending.get("pending")?.encode() == r#"["main.tex"]"#
+}
+
+test "warnings preserve dependency paths and bibliography output" {
+    let rows = run(r#"{"action":"diagnostics","path":"main.tex","warnings":[{"message":"a"},{"message":"b","path":"other.sty"}],"bibliography":["c"],"blg":"paper.blg"}"#)?
+    assert rows.at(0)?.get("path")? == .Str("main.tex")
+    assert rows.at(1)?.get("path")? == .Str("other.sty")
+    assert rows.at(2)?.get("path")? == .Str("paper.blg")
+    assert rows.at(2)?.get("code")? == .Str("bibtexWarning")
+}
+
+test "examples, relative project paths and bidirectional file collisions" {
+    assert run(r#"{"action":"examples"}"#)?.len() == 3
+    assert canonical("  papers\\one.tex ")? == "papers/one.tex"
+    for input in ["", "C:/file", "./a", "a//b", "/a", "../a", "a\0b"] { assert (try canonical(input)).is_err() }
+    assert dispatch(r#"{"action":"add","path":"a","paths":["a/b"]}"#).contains("folder")
+    assert dispatch(r#"{"action":"add","path":"a/b","paths":["a"]}"#).contains("folder")
+}
+
+test "folder chooses a document before a commented main and favors shallower files" {
+    let doc = run(r#"{"action":"root","files":{"main.tex":"% \\documentclass{article}","paper.tex":"\\begin {document}","dir/main.tex":"\\input{a}"}}"#)?
+    assert doc == .Str("paper.tex")
+    assert run(r#"{"action":"root","files":{"main.tex":"\\input{a}","b.ltx":"\\begin{document}"}}"#)? == .Str("main.tex")
+}
+
+test "renaming and deleting active root preserves selected tab" {
+    let renamed = run(r#"{"action":"tabs","operation":"rename","path":"new.tex","old":"main.tex","root":"main.tex","active":"main.tex","tabs":["main.tex","b"]}"#)?
+    assert renamed.get("root")? == .Str("new.tex")
+    assert renamed.get("tabs")?.encode() == r#"["new.tex","b"]"#
+    let deleted = run(r#"{"action":"tabs","operation":"delete","path":"main.tex","root":"main.tex","active":"main.tex","files":["b.sty","c.tex"],"tabs":["main.tex"]}"#)?
+    assert deleted.get("root")? == .Str("c.tex")
+    assert deleted.get("tabs")?.encode() == r#"["c.tex"]"#
+}
+
+test "text highlighting preserves escaped percent and non-BMP source" {
+    let row = highlight("α\\% $$x$$% 😀")
+    assert row.at(1)?.encode() == r#"["command","\\%"]"#
+    assert row.at(3)?.encode() == r#"["math","$"]"#
+    assert row.at(6)?.encode() == r#"["comment","% 😀"]"#
+    let selected = run(r#"{"action":"selection","source":"😀\r\nαz","span":{"start":6,"end":8}}"#)?
+    assert selected.encode() == r#"{"start":3,"end":4}"#
+}
+
+test "source bundles validate grants, mappings and aggregate byte charges" {
+    let value = run(r#"{"action":"manifest","manifest":{"version":1,"format":"x.ltf","managedOutputs":["./a.aux","x/../a.aux"]}}"#)?
+    assert value.get("managedOutputs")?.encode() == r#"["a.aux"]"#
+    assert dispatch(r#"{"action":"manifest","manifest":{"version":1,"format":"x.ltf","initialization":{}}}"#).contains("exactly one")
+    assert dispatch(r#"{"action":"resources","manifest":{"fontMap":{"x":"unknown"}},"sizes":{}}"#).contains("missing resource")
+    let plan = run(r#"{"action":"resources","manifest":{"files":{"a.tex":"a"},"binaryFiles":{"font":"file.ttf"},"fontMap":{"x":"font"}},"sizes":{"a":4,"file.ttf":17}}"#)?
+    assert plan.get("resourceBytes")?.as_u64() == .Some(21)
+    assert plan.get("settings")?.get("fontMap")?.get("x")? == .Str("font")
+}
+
+test "journal protects inputs and rolls back oversized writes" {
+    let json = r#"{"action":"journal","project":["main.tex"],"resources":["f.ltf"],"managed":["main.tex","a.aux","f.ltf"],"previous":{"a.aux":"x"},"generated":[{"path":"main.tex","text":"z"},{"path":"a.aux","text":"α"},{"path":"f.ltf","text":"z"}],"bytes":67108862}"#
+    let accepted = run(json)?
+    assert accepted.get("changed")? == .Bool(true)
+    assert accepted.get("files")?.encode() == r#"{"a.aux":"α"}"#
+    let limited = run(json.replace("67108862","67108863"))?
+    assert limited.get("limited")? == .Bool(true)
+    assert limited.get("files")?.encode() == r#"{"a.aux":"x"}"#
+}
+
+test "source jobs switch pass policy and reject mixed bibliography runs" {
+    let job = run(r#"{"action":"sourceJob","settings":{"bibtex":true,"maxPasses":4},"mode":"single","resources":[],"project":[]}"#)?
+    assert job.get("settings")?.len() == 0
+    assert dispatch(r#"{"action":"passes","options":{"bibtex":true,"biber":true}}"#).contains("mutually exclusive")
+    assert dispatch(r#"{"action":"sourceJob","project":["a"],"resources":["a"]}"#).contains("also appears")
+}
+
+test "preview distinguishes fresh, obsolete and failed builds" {
+    assert run(r#"{"action":"preview","fresh":true,"rerun":true}"#)? == .Str("rerun")
+    assert run(r#"{"action":"preview","status":"failed","current":true,"pdf":true}"#)? == .Str("failed")
+    assert run(r#"{"action":"preview","status":"obsolete"}"#)? == .Str("stale")
+}

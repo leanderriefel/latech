@@ -1,30 +1,16 @@
-// This colors visible source. The raw analyzer and execution tokenizer live in Rust.
-const visibleToken = /(\\(?:[a-zA-Z@]+|[^\n])|%[^\n]*|\$\$?|[{}])/;
-const coloredLimit = 100_000;
-const directives = new Set(["\\documentclass", "\\usepackage", "\\begin", "\\end", "\\input", "\\include"]);
-const decoder = new TextDecoder();
-const encoder = new TextEncoder();
-
-function colorClass(token) {
-  if (token[0] === "\\") return directives.has(token) ? "directive" : "command";
-  if (token[0] === "%") return "comment";
-  if (token[0] === "$") return "math";
-  return "group";
-}
+import {workbench} from "../engine/source-request.js";
 
 function sourceRow(text, colored) {
   const element = document.createElement("span");
   element.className = "source-row";
-  // Captured tokens occupy odd slots. Even slots hold the uncolored text between them.
-  const parts = colored ? text.split(visibleToken) : [text];
-  for (let index = 0; index < parts.length; index++) {
-    if (!parts[index]) continue;
-    if (index % 2 === 0) {
-      element.append(parts[index]);
+  const parts = colored ? workbench("highlight", {text}) : [["", text]];
+  for (const [kind, value] of parts) {
+    if (!kind) {
+      element.append(value);
     } else {
       const token = document.createElement("span");
-      token.className = "tok-" + colorClass(parts[index]);
-      token.textContent = parts[index];
+      token.className = "tok-" + kind;
+      token.textContent = value;
       element.append(token);
     }
   }
@@ -97,7 +83,7 @@ export function attachEditor(onChange) {
     const range = first + ":" + last;
     if (range !== shownRange || text !== shownText) {
       const end = last < starts.length ? starts[last] - 1 : text.length;
-      rows = showRows(highlight, rows, text.slice(starts[first], end).split("\n"), text.length <= coloredLimit);
+      rows = showRows(highlight, rows, text.slice(starts[first], end).split("\n"), text.length <= 100_000);
       shownText = text;
     }
     if (range !== shownRange) {
@@ -152,9 +138,7 @@ export function attachEditor(onChange) {
     if (location.range) {
       source.setSelectionRange(point(location.range.start), point(location.range.end));
     } else if (location.localSpan) {
-      const bytes = encoder.encode(original);
-      const start = decoder.decode(bytes.subarray(0, location.localSpan.start)).replace(/\r\n?/g, "\n").length;
-      const end = decoder.decode(bytes.subarray(0, location.localSpan.end)).replace(/\r\n?/g, "\n").length;
+      const {start, end} = workbench("selection", {source:original, span:location.localSpan});
       source.setSelectionRange(start, end);
     } else {
       return;

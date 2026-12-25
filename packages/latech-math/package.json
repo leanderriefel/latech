@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Native Rust math, PDF compilation, and source analysis through WebAssembly",
+  "description": "Blood math, PDF compilation, and source analysis through WebAssembly",
   "types": "./dist/index.d.ts",
   "repository": {
     "type": "git",
@@ -22,10 +22,9 @@
   },
   "files": ["dist", "latech_wasm.wasm", "latech_math.wasm", "latech_analysis.wasm", "README.md", "FONT-LICENSE.txt"],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "build:wasm": "powershell -NoProfile -ExecutionPolicy Bypass -File ../../scripts/build-wasm.ps1",
+    "build": "cd ../.. && blood run latech.workbench.assets.main && blood build latech-math --target wasm32 --emit cdylib -o packages/latech-math/dist/adapter.wasm",
+    "build:wasm": "cd ../.. && blood build latech-wasm --target wasm32 --emit cdylib -o packages/latech-math/latech_wasm.wasm",
     "demo": "node demo/serve.mjs",
     "test": "node test/parity.mjs"
-  },
-  "devDependencies": { "typescript": "^5.1.6" }
+  }
 }

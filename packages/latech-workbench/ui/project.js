@@ -1,100 +1,6 @@
-import {MAX_SOURCE_BYTES} from "../engine/source-request.js";
+import {MAX_SOURCE_BYTES, workbench} from "../engine/source-request.js";
 
-function source(strings) {
-  return String.raw(strings).trimStart() + "\n";
-}
-
-export const examples = [
-  {
-    id: "reading-notes",
-    name: "Reading notes",
-    description: "An article with a chapter, a local package, and display equations.",
-    root: "main.tex",
-    files: {
-      "main.tex": source`
-% Reading notes
-\documentclass[11pt,a4paper]{article}
-\usepackage{notation}
-
-\title{Notes on the Gaussian Integral}
-\author{A short derivation}
-\date{}
-
-\begin{document}
-\maketitle
-
-\begin{abstract}
-We evaluate the Gaussian integral by symmetry
-and a change to polar coordinates.
-\end{abstract}
-
-\section{Setup}
-Let $I$ be the integral of the Gaussian function
-over the real line:
-\[
-  I = \int_{-\infty}^{\infty} e^{-x^2}\,\dd{x}.
-\]
-
-\input{sections/derivation}
-\end{document}`,
-      "sections/derivation.tex": source`
-\section{Change of coordinates}
-Squaring the integral turns it into an integral
-over the plane. In polar coordinates this gives
-\[
-  I^2 = \int_0^{2\pi}\!\int_0^\infty
-    e^{-r^2}r\,\dd{r}\,\dd{\theta} = \pi.
-\]
-Taking the positive square root gives $I = \sqrt{\pi}$.`,
-      "notation.sty": source`
-\ProvidesPackage{notation}
-\newcommand{\dd}[1]{\mathrm{d}#1}`,
-    },
-  },
-  {
-    id: "formula-sheet",
-    name: "Formula sheet",
-    description: "An aligned derivation, a matrix, and two pages of output.",
-    root: "formulas.tex",
-    files: {
-      "formulas.tex": source`
-\documentclass{article}
-\begin{document}
-\section{Series}
-An aligned derivation of the geometric sum:
-\begin{align*}
-  S &= 1 + r + r^2 + \cdots \\
-  rS &= r + r^2 + r^3 + \cdots \\
-  S &= \frac{1}{1-r}, \qquad |r| < 1.
-\end{align*}
-\newpage
-\section{Matrices}
-The rotation matrix of angle $\theta$ is
-\[
-  R_\theta = \begin{pmatrix}
-    \cos\theta & -\sin\theta \\
-    \sin\theta & \cos\theta
-  \end{pmatrix}.
-\]
-\end{document}`,
-    },
-  },
-  {
-    id: "blank-article",
-    name: "Blank article",
-    description: "A minimal document for your own text.",
-    root: "main.tex",
-    files: {
-      "main.tex": source`
-\documentclass{article}
-
-\begin{document}
-\section{Introduction}
-Write here.
-\end{document}`,
-    },
-  },
-];
+export const examples = workbench("examples");
 
 const storagePrefix = "latech.workbench.v1";
 const folderPrefix = "folder-";
@@ -103,48 +9,20 @@ const readBatch = 64;
 export const sourceExtensions = /\.(?:tex|sty|cls|bib|ltx|def|cfg|clo|bst|txt|fd|dtx|ins)$/i;
 const figureExtensions = /\.(?:png|jpe?g|pdf)$/i;
 
-export function canonicalPath(input) {
-  const path = input.trim().replaceAll("\\", "/");
-  if (!path || /[:*?"<>|\u0000-\u001f]/.test(path) ||
-      path.split("/").some(part => !part || part === "." || part === "..")) {
-    throw new Error("Enter a relative path such as sections/results.tex.");
-  }
-  return path;
+export function canonicalPath(path) {
+  return workbench("canonical", {path});
 }
 
 export function fileName(path) {
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
-export function includedPath(files, parent, input) {
-  const directory = parent.slice(0, parent.lastIndexOf("/") + 1);
-  const paths = new Set([input, directory + input, input + ".tex", directory + input + ".tex"]);
-  const matches = [...paths].filter(path => files.has(path));
-  if (matches.length === 1) return matches[0];
-}
-
-// The index rejects a file that would replace a folder, in either insertion order.
 export function projectPaths(...groups) {
-  const files = new Set();
-  const folders = new Set();
-  function parents(path) {
-    const found = [];
-    for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1)) found.push(path.slice(0, end));
-    return found;
-  }
-  function insert(path, above) {
-    files.add(path);
-    for (const folder of above) folders.add(folder);
-  }
-  for (const group of groups) for (const path of group) insert(path, parents(path));
+  const paths = groups.flatMap(group => [...group]);
   return {
     add(path) {
-      if (files.has(path)) throw new Error("A file already uses this path.");
-      const above = parents(path);
-      if (folders.has(path) || above.some(folder => files.has(folder))) {
-        throw new Error("A file and a folder cannot use the same path.");
-      }
-      insert(path, above);
+      workbench("add", {path, paths});
+      paths.push(path);
     },
   };
 }
@@ -184,22 +62,6 @@ export async function browserStore(collection, mode, action) {
   }
 }
 
-function findRoot(files) {
-  const candidates = [];
-  for (const [path, text] of files) {
-    if (!/\.(?:tex|ltx)$/i.test(path)) continue;
-    const main = /^main\.(tex|ltx)$/i.test(fileName(path));
-    const candidate = main ? /\\(?:documentclass|begin|input|include)/ : /\\(?:documentclass|begin)/;
-    const source = candidate.test(text) ? text.replace(/%.*/g, "") : "";
-    const document = /\\documentclass\b|\\begin\s*\{document\}/.test(source) ||
-      (main && /\\(?:input|include)\b/.test(source));
-    candidates.push({path, document, main, depth: path.split("/").length});
-  }
-  if (!candidates.length) throw new Error("Choose a folder containing a .tex or .ltx file.");
-  candidates.sort((a, b) => b.document - a.document || a.depth - b.depth || b.main - a.main || a.path.localeCompare(b.path));
-  return candidates[0].path;
-}
-
 export async function readProjectFolder(selected, profile, signal) {
   const folder = selected[0].webkitRelativePath.split("/")[0];
   if (!folder) throw new Error("This browser did not provide a folder path.");
@@ -236,7 +98,7 @@ export async function readProjectFolder(selected, profile, signal) {
       throw new Error(path + " could not be read as UTF-8 text.");
     }
   });
-  const root = findRoot(files);
+  const root = workbench("root", {files:Object.fromEntries(files)});
   const output = root.replace(/\.[^.]+$/, ".pdf");
   for (const path of inputs.keys()) {
     if (path.replace(/\.pdf$/i, ".pdf") === output) inputs.delete(path);

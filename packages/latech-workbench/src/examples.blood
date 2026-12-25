@@ -1,0 +1,33 @@
+namespace latech.workbench
+
+priv const EXAMPLES: str = r#"[
+  {
+    "id": "reading-notes",
+    "name": "Reading notes",
+    "description": "An article with a chapter, a local package, and display equations.",
+    "root": "main.tex",
+    "files": {
+      "main.tex": "% Reading notes\n\\documentclass[11pt,a4paper]{article}\n\\usepackage{notation}\n\n\\title{Notes on the Gaussian Integral}\n\\author{A short derivation}\n\\date{}\n\n\\begin{document}\n\\maketitle\n\n\\begin{abstract}\nWe evaluate the Gaussian integral by symmetry\nand a change to polar coordinates.\n\\end{abstract}\n\n\\section{Setup}\nLet $I$ be the integral of the Gaussian function\nover the real line:\n\\[\n  I = \\int_{-\\infty}^{\\infty} e^{-x^2}\\,\\dd{x}.\n\\]\n\n\\input{sections/derivation}\n\\end{document}\n",
+      "sections/derivation.tex": "\\section{Change of coordinates}\nSquaring the integral turns it into an integral\nover the plane. In polar coordinates this gives\n\\[\n  I^2 = \\int_0^{2\\pi}\\!\\int_0^\\infty\n    e^{-r^2}r\\,\\dd{r}\\,\\dd{\\theta} = \\pi.\n\\]\nTaking the positive square root gives $I = \\sqrt{\\pi}$.\n",
+      "notation.sty": "\\ProvidesPackage{notation}\n\\newcommand{\\dd}[1]{\\mathrm{d}#1}\n"
+    }
+  },
+  {
+    "id": "formula-sheet",
+    "name": "Formula sheet",
+    "description": "An aligned derivation, a matrix, and two pages of output.",
+    "root": "formulas.tex",
+    "files": {
+      "formulas.tex": "\\documentclass{article}\n\\begin{document}\n\\section{Series}\nAn aligned derivation of the geometric sum:\n\\begin{align*}\n  S &= 1 + r + r^2 + \\cdots \\\\\n  rS &= r + r^2 + r^3 + \\cdots \\\\\n  S &= \\frac{1}{1-r}, \\qquad |r| < 1.\n\\end{align*}\n\\newpage\n\\section{Matrices}\nThe rotation matrix of angle $\\theta$ is\n\\[\n  R_\\theta = \\begin{pmatrix}\n    \\cos\\theta & -\\sin\\theta \\\\\n    \\sin\\theta & \\cos\\theta\n  \\end{pmatrix}.\n\\]\n\\end{document}\n"
+    }
+  },
+  {
+    "id": "blank-article",
+    "name": "Blank article",
+    "description": "A minimal document for your own text.",
+    "root": "main.tex",
+    "files": {
+      "main.tex": "\\documentclass{article}\n\n\\begin{document}\n\\section{Introduction}\nWrite here.\n\\end{document}\n"
+    }
+  }
+]"#

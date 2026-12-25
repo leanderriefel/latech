@@ -1,9 +1,9 @@
-import {MAX_PROJECT_BYTES, REFERENCE_BATCH} from "./engine/source-request.js";
+import {workbench} from "./engine/source-request.js";
 import {attachEditor} from "./ui/editor.js";
 import {icon, installIcons} from "./ui/icons.js";
 import {updateBuild, updatePreview, updateProblems} from "./ui/panels.js";
 import {
-  canonicalPath, examples, fileName, fileTree, forgetFolder, includedPath, openProject,
+  canonicalPath, examples, fileName, fileTree, forgetFolder, openProject,
   projectPaths, readProjectFolder, savedFolders, saveProject, sourceExtensions,
 } from "./ui/project.js";
 import {
@@ -250,9 +250,8 @@ function openFile(path, focus) {
   setPane("source");
   if (project.active !== path) {
     treeButtons.get(project.active)?.removeAttribute("aria-current");
-    project.active = path;
+    project.active = tabs("open", path);
     treeButtons.get(path)?.setAttribute("aria-current", "true");
-    if (!project.tabs.includes(path)) project.tabs.push(path);
     renderActiveFile();
     scheduleAnalysis();
     saveSoon();
@@ -260,13 +259,21 @@ function openFile(path, focus) {
   if (focus) editor.focus();
 }
 
+function tabs(operation, path, old) {
+  const {tabs, root, active} = workbench("tabs", {
+    operation, path, old, tabs:project.tabs, root:project.root, active:project.active,
+    files:operation === "delete" ? [...project.files.keys()] : undefined,
+  });
+  project.tabs = tabs;
+  setRoot(root);
+  return active;
+}
+
 function closeTab(path) {
   if (project.tabs.length === 1) return;
-  const index = project.tabs.indexOf(path);
-  project.tabs.splice(index, 1);
-  if (path === project.active) {
-    openFile(project.tabs[Math.max(0, index - 1)], true);
-  } else {
+  const active = tabs("close", path);
+  if (path === project.active) openFile(active, true);
+  else {
     renderTabs();
     editor.focus();
     saveSoon();
@@ -417,50 +424,26 @@ async function editorDiagnostics({path: active, diagnostics, references, summary
   if (!references) return diagnostics;
   const {files, root} = project;
   referenceSummaries.set(active, {...summary, source: files.get(active)});
-  const paths = new Set([root]);
-  const labels = new Set();
-  const queue = [root];
-  for (let start = 0; start < queue.length;) {
-    // Limit both the number of small files and the size of the strings cloned
-    // in one message. The worker applies the exact UTF-8 limit per file.
-    const pending = new Map();
-    let remaining = MAX_PROJECT_BYTES;
-    let end = start;
-    while (end < queue.length && pending.size < REFERENCE_BATCH) {
-      const path = queue[end];
-      const source = files.get(path);
-      const size = path.length + source.length;
-      if (size <= MAX_PROJECT_BYTES && referenceSummaries.get(path)?.source !== source) {
-        if (size > remaining) break;
-        remaining -= size;
-        pending.set(path, source);
-      }
-      end++;
+  const sizes = Object.fromEntries([...files].map(([path,text]) => [path,path.length + text.length]));
+  const summaries = Object.create(null);
+  for (const [path, item] of referenceSummaries) {
+    if (item.source === files.get(path)) summaries[path] = {labels:item.labels,inputs:item.inputs};
+  }
+  for (;;) {
+    const {pending,resolved} = workbench("references", {root,active,sizes,summaries,references});
+    if (!pending.length) {
+      const offsets = new Set(resolved);
+      return diagnostics.filter(item => item.code !== "L0011" || !offsets.has(item.span.start));
     }
-    if (pending.size) {
-      const {summaries} = await analyzer.request("references", {files: Object.fromEntries(pending)});
-      if (id !== analysisRequest) return diagnostics;
-      for (const [path, value] of Object.entries(summaries)) {
-        referenceSummaries.set(path, {...value, source: pending.get(path)});
-      }
-    }
-    while (start < end) {
-      const path = queue[start++];
-      const file = referenceSummaries.get(path);
-      if (!file || file.source !== files.get(path)) continue;
-      for (const name of file.labels) labels.add(name);
-      for (const input of file.inputs) {
-        const child = includedPath(files, path, input);
-        if (child && !paths.has(child)) {
-          paths.add(child);
-          queue.push(child);
-        }
-      }
+    const batch = Object.fromEntries(pending.map(path => [path,files.get(path)]));
+    const reply = await analyzer.request("references", {files:batch});
+    if (id !== analysisRequest) return diagnostics;
+    for (const path of pending) {
+      const entry = Object.hasOwn(reply.summaries,path) ? reply.summaries[path] : undefined;
+      summaries[path] = entry ?? {};
+      if (entry) referenceSummaries.set(path,{...entry,source:batch[path]});
     }
   }
-  if (!paths.has(active)) return diagnostics;
-  const resolved = new Set(references.filter(item => labels.has(item.name)).map(item => item.start));
-  return diagnostics.filter(item => item.code !== "L0011" || !resolved.has(item.span.start));
 }
 
 function scheduleAnalysis(delay = 0) {
@@ -500,12 +483,10 @@ function renderBuild() {
   compileButton.disabled = waiting || Boolean(blocked);
   compileButton.setAttribute("aria-busy", waiting);
   byId("compile-label").textContent = waiting ? "Compiling…" : "Compile PDF";
-  let state = "idle";
-  if (blocked) state = "blocked";
-  else if (waiting) state = "working";
-  else if (build?.status === "failed" && build.revision === revision) state = "failed";
-  else if (pdf?.revision === revision) state = build?.needsRerun ? "rerun" : "ready";
-  else if (pdf || build?.status === "obsolete") state = "stale";
+  const state = workbench("preview", {
+    blocked:Boolean(blocked), status:build?.status, current:build?.revision === revision,
+    fresh:pdf?.revision === revision, pdf:Boolean(pdf), rerun:!!build?.needsRerun,
+  });
   updatePreview(pdf, state, blocked);
   if (build !== renderedBuild) {
     updateBuild(build, project, openFile);
@@ -875,13 +856,10 @@ function addOrRename(event) {
     project.files.set(path, project.files.get(renamingPath));
     project.files.delete(renamingPath);
     referenceSummaries.delete(renamingPath);
-    if (project.root === renamingPath) setRoot(path);
-    project.tabs = project.tabs.map(tab => tab === renamingPath ? path : tab);
   } else {
     project.files.set(path, "");
-    project.tabs.push(path);
   }
-  project.active = path;
+  project.active = tabs(renamingPath ? "rename" : "open", path, renamingPath ?? undefined);
   renderProject();
   sourceChanged();
   setPane("source");
@@ -902,13 +880,7 @@ function deleteFile() {
   const deletingRoot = project.root === deletingPath;
   project.files.delete(deletingPath);
   referenceSummaries.delete(deletingPath);
-  project.tabs = project.tabs.filter(tab => tab !== deletingPath);
-  if (deletingRoot) {
-    const remaining = Array.from(project.files.keys());
-    setRoot(remaining.find(path => /\.(?:tex|ltx)$/i.test(path)) ?? remaining[0]);
-  }
-  project.active = project.tabs.at(-1) ?? project.root;
-  if (!project.tabs.length) project.tabs.push(project.active);
+  project.active = tabs("delete", deletingPath);
   renderProject();
   sourceChanged();
   if (deletingRoot) status("Root file changed to " + project.root + ".");

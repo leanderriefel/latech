@@ -1,0 +1,192 @@
+namespace latech.math
+
+pub const SOURCE_LIMIT: u64 = 67_108_864
+pub const FORMAT_LIMIT: u64 = 100_663_296
+
+priv struct Upload {
+    priv limit: u64 = SOURCE_LIMIT
+    priv length: u64 = 0
+    priv parts: Vec<u64> = []
+}
+
+priv fn Upload.add(mut upload: Upload, item: std.json.Value, text: bool) -> Fields fails { Error } {
+    let descriptor = fields(item)?
+    if descriptor.has("invalidUnicode") { fail Error { message: "Source text must be valid Unicode" } }
+    let .Some(index) = descriptor.get("part").as_u64() else { fail Error { message: "Expected a Uint8Array" } }
+    let .Some(size) = descriptor.get("byteLength").as_u64() else { fail Error { message: "Missing input byte length" } }
+    if !text && descriptor.flag("text", false)? { fail Error { message: "Expected a Uint8Array" } }
+    if size > upload.limit - upload.length {
+        fail Error { code: "inputLimit", message: "Source inputs exceed the ${upload.limit} byte job limit" }
+    }
+    let range = Fields {}
+    range.put("offset", number(upload.length))
+    range.put("byteLength", number(size))
+    upload.length += size
+    upload.parts.push(index)
+    range
+}
+
+priv fn Upload.files(mut upload: Upload, files: Fields, text: bool) -> std.json.Value fails { Error } {
+    let names: Vec<str> = []
+    for path in files.data.keys_view() { names.push(path.clone()) }
+    names.sort()
+    let ranges = Fields {}
+    for path in names {
+        let _ = virtual_path(path)?
+        let range = upload.add(files.get(path), text)?
+        ranges.put(path, Fields.value(move range))
+    }
+    Fields.value(move ranges)
+}
+
+priv fn Upload.finish(upload: Upload, mut plan: Fields) {
+    let order = std.buf.new<std.json.Value>()
+    for part in upload.parts { order.push(number(part)) }
+    plan.put("parts", .List(move order))
+    plan.put("byteLength", number(upload.length))
+}
+
+priv fn register(mut files: Map<str, bool>, path: str, writable: bool) fails { Error } {
+    let name = virtual_path(path)?
+    if files.contains(name) { fail Error { code: "files", message: "Duplicate virtual input path ${std.json.encode(name)}" } }
+    files.insert(move name, writable)
+}
+
+priv fn format_path(path: str) -> str {
+    let start = (path.rfind("/") ?? 0)
+    if (try path.rfind(".")).ok() is .Some(dot) && dot > start && path.byte(dot - 1) != '/' {
+        return "${path[0..dot]}.ltf"
+    }
+    "$path.ltf"
+}
+
+pub fn pass_options(options: Fields) fails { Error } {
+    let _ = options.flag("rerun", false)?
+    let bibtex = options.flag("bibtex", false)?
+    let biber = options.flag("biber", false)?
+    if bibtex && biber { fail Error { code: "options", message: "bibtex and biber are mutually exclusive" } }
+    if options.has("maxPasses") { let _ = options.integer("maxPasses", 2, 16)? }
+}
+
+priv fn paint(options: Fields) fails { Error } {
+    let backend = options.choice("backend", "native dvips", "native")?
+    for key in ["fontMap", "encodings", "unicodeMap", "psHeaders", "eps"] {
+        if backend != "dvips" && options.has(key) && (key == "psHeaders" || key == "eps") {
+            fail Error { code: "options", message: "$key requires the dvips backend" }
+        }
+        let targets = options.object(key)?
+        if targets.data.len() > 256 { fail Error { code: "inputLimit", message: "$key exceeds the 256 binding limit" } }
+        for name in targets.data.keys_view() {
+            if name.is_empty() { fail Error { code: "options", message: "$key binding names must be nonempty" } }
+            let _ = virtual_path(targets.text(name, "")?)?
+        }
+    }
+    for path in options.names("dvipsMaps", 16)? { let _ = virtual_path(path)? }
+    let paper = options.object("paper")?
+    paper.only("widthSp heightSp offsetXSp offsetYSp")?
+    for key in paper.data.keys_view() { let _ = paper.integer(key, -9007199254740991, 9007199254740991)? }
+}
+
+priv fn source_request(method: str, call: Fields, move options: Fields, mut plan: Fields) -> Fields fails { Error } {
+    let capture = method == "makeSourceFormat"
+    let load = method == "loadSourceFormat"
+    let main = virtual_path(options.text("path", if capture { "init.tex" } else { "main.tex" })?)?
+    let retained = call.object("retained")?
+    let allowed = "source path files binaryFiles searchRoots managedOutputs maxTokens codeLimits clock inputMode interaction"
+    if capture { allowed.push(" pdftexCompat outputPath") }
+    else if load { allowed = "format" }
+    else {
+        allowed.push(" rerun maxPasses bibtex biber")
+        if !retained.has("id") { allowed.push(" format") }
+        if method == "compileSourcePdf" {
+            allowed.push(" fontMap encodings unicodeMap backend psHeaders eps dvipsMaps paper")
+            paint(options)?
+        }
+    }
+    options.only(allowed)?
+    pass_options(options)?
+    let mode = options.choice("inputMode", "unicode classic-bytes", "")?
+    if mode == "unicode" && options.flag("pdftexCompat", false)? {
+        fail Error { message: "pdftexCompat requires classic-bytes input" }
+    }
+    let _ = options.flag("pdftexCompat", false)?
+    let _ = options.choice("codeLimits", "native tex82 etex", "")?
+    let _ = options.choice("interaction", "nonstopmode scrollmode", "")?
+    if options.has("maxTokens") {
+        let _ = options.integer("maxTokens", 1, if capture { 512000000 } else { 160000000 })?
+    }
+    let features = call.object("features")?
+    if options.has("inputMode") && !capture && !features.flag("supportsSourceInputMode", true)? {
+        fail Error { code: "sourceInputModeUnavailable", message: "This Latech WASM module cannot assert the saved source input mode" }
+    }
+    if options.has("codeLimits") && !features.flag("supportsSourceCodeLimits", true)? {
+        fail Error { code: "sourceCodeLimitsUnavailable", message: "This Latech WASM module cannot select source code limits" }
+    }
+    if options.has("dvipsMaps") && !features.flag("supportsSourceDvipsMaps", true)? {
+        fail Error { code: "sourceDvipsMapsUnavailable", message: "This Latech WASM module cannot load explicit dvips map files" }
+    }
+    if options.flag("biber", false)? && !features.flag("supportsSourceBiber", true)? {
+        fail Error { code: "sourceBiberUnavailable", message: "This Latech WASM module cannot run BibLaTeX/Biber source passes" }
+    }
+    if options.has("interaction") {
+        if capture && !features.flag("supportsSourceCaptureInteraction", true)? {
+            fail Error { code: "sourceCaptureInteractionUnavailable", message: "This Latech WASM module cannot enable TeX error recovery during format capture" }
+        }
+        if !capture && !features.flag("supportsSourceInteraction", true)? {
+            fail Error { code: "sourceInteractionUnavailable", message: "This Latech WASM module cannot enable TeX source error recovery" }
+        }
+    }
+    let supplied: Map<str, bool> = []
+    let upload = Upload {}
+    if capture {
+        register(mut supplied, options.text("outputPath", format_path(main))?, false)?
+    } else if retained.has("id") {
+        register(mut supplied, retained.text("path", "")?, false)?
+        let size = retained.get("byteLength").as_u64() ?? 0
+        if size <= SOURCE_LIMIT { upload.limit -= size }
+        options.put("format", retained.get("id"))
+    } else {
+        let format = options.object("format")?
+        if format.has("inputMode") && format.has("tokenCount") && format.has("sourceMap") {
+            format.only("path bytes inputMode codeLimits tokenCount diagnostics sourceMap")?
+        } else { format.only("path bytes")? }
+        let path = virtual_path(format.text("path", "")?)?
+        register(mut supplied, path, false)?
+        if load { upload.limit = FORMAT_LIMIT }
+        let range = upload.add(format.get("bytes"), false)?
+        range.put("path", .Str(move path))
+        options.put("format", Fields.value(move range))
+    }
+    if !load {
+        register(mut supplied, main, false)?
+        let files = options.object("files")?
+        let binaries = options.object("binaryFiles")?
+        if files.data.len() + binaries.data.len() > 1024 {
+            fail Error { code: "inputLimit", message: "Source projects are limited to 1024 virtual input files" }
+        }
+        for path in files.data.keys_view() { register(mut supplied, path, true)? }
+        for path in binaries.data.keys_view() { register(mut supplied, path, false)? }
+        for root in options.names("searchRoots", 64)? {
+            if root != "." && root != "/" { let _ = virtual_path(root)? }
+        }
+        for output in options.names("managedOutputs", 256)? {
+            let path = virtual_path(output)?
+            if !(supplied.get(path) ?? true) {
+                fail Error { code: "files", message: "Managed output ${std.json.encode(path)} refers to a protected input" }
+            }
+        }
+        let source = upload.add(options.take("source"), true)?
+        options.put("source", Fields.value(move source))
+        options.put("files", upload.files(files, true)?)
+        options.put("binaryFiles", upload.files(binaries, false)?)
+    }
+    upload.finish(mut plan)
+    move options
+}
+
+priv fn binary_upload(mut options: Fields, mut plan: Fields) fails { Error } {
+    let upload = Upload {}
+    let ranges = upload.files(options.object("binaryFiles")?, false)?
+    options.put("binaryFiles", move ranges)
+    upload.finish(mut plan)
+}

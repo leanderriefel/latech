@@ -1,1 +1,61 @@
 namespace latech.workbench
+
+priv const PROJECT_LIMIT: u64 = 1048576
+priv const BATCH: u64 = 64
+
+priv fn invalid(message: str) -> latech.math.Error {
+    latech.math.Error { code: "request", message: message.clone() }
+}
+
+priv fn limited(message: str) -> latech.math.Error {
+    latech.math.Error { code: "inputLimit", message: message.clone() }
+}
+
+priv fn settings() -> std.json.Value {
+    let limits = latech.math.Fields {}
+    limits.put("project", latech.math.number(PROJECT_LIMIT))
+    limits.put("batch", latech.math.number(BATCH))
+    limits.put("source", latech.math.number(latech.math.SOURCE_LIMIT))
+    limits.put("format", latech.math.number(latech.math.FORMAT_LIMIT))
+    latech.math.Fields.value(move limits)
+}
+
+priv fn execute(input: std.json.Value) -> std.json.Value fails { latech.math.Error } {
+    let call = latech.math.fields(input)?
+    let action = call.text("action", "")?
+    match action {
+        "limits" => settings()
+        "examples" => std.json.Value.parse(EXAMPLES) ?? .Null
+        "job" => job(call)?
+        "summary" => summary(call)?
+        "diagnostics" => diagnostics(call)?
+        "budget" => budget(call)?
+        "passes" => {
+            latech.math.pass_options(call.object("options")?)?
+            .Null
+        }
+        "capture" => {
+            capture_fields(call.object("options")?)?
+            .Null
+        }
+        _ => ui(action, call)?
+    }
+}
+
+pub fn dispatch(input: [u8]) -> str {
+    let value = std.json.decode_value_bytes(input, 48) catch {
+        std.json.Bad { .. } => return latech.math.failure(invalid("Invalid workbench request"))
+    }
+    let result = execute(value) catch {
+        latech.math.Error { code, message } => {
+            let category = if code == "type" { "request" } else { code.clone() }
+            return latech.math.failure(latech.math.Error { code: category, message })
+        }
+    }
+    "{\"ok\":true,\"result\":${result.encode()}}"
+}
+
+@export("latech_workbench")
+pub fn bridge(input: [u8], mut out: [u8]) -> u32 {
+    latech.math.write_response(dispatch(input), mut out)
+}

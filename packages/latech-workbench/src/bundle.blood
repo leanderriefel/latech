@@ -1,0 +1,145 @@
+namespace latech.workbench
+
+priv fn mode(settings: latech.math.Fields) -> str fails { latech.math.Error } {
+    if settings.flag("bibtex", false)? { return "bibtex" }
+    if settings.flag("rerun", false)? || settings.has("maxPasses") { return "auto" }
+    "single"
+}
+
+priv fn manifest(move value: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    if value.get("version").as_u64() != .Some(1) { fail invalid("latech-source.json must be a version 1 object.") }
+    value.only("version name format initialization files binaryFiles searchRoots fontMap encodings unicodeMap backend psHeaders eps dvipsMaps managedOutputs rerun maxPasses bibtex maxTokens clock paper")?
+    if value.has("format") == value.has("initialization") {
+        fail invalid("Specify exactly one of format or initialization in latech-source.json.")
+    }
+    if value.has("name") && value.text("name", "")?.trim().is_empty() { fail invalid("name must be a nonempty string.") }
+    let driver = value.choice("backend", "native dvips", "native")?
+    if value.has("eps") && driver != "dvips" { fail invalid("eps requires the dvips backend.") }
+    latech.math.pass_options(value)?
+    if value.has("initialization") { capture_fields(value.object("initialization")?)? }
+    if value.has("managedOutputs") {
+        let paths: Vec<str> = []
+        for raw in value.names("managedOutputs", 256)? {
+            let path = latech.math.virtual_path(raw)?
+            if !paths.contains(path) { paths.push(move path) }
+        }
+        value.put("managedOutputs", latech.math.strings(paths))
+    }
+    latech.math.Fields.value(move value)
+}
+
+priv fn resources(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let config = call.object("manifest")?
+    let available = call.object("sizes")?
+    let out = latech.math.Fields {}
+    let claimed: Set<str> = []
+    let total: u64 = 0
+    for key in ["files", "binaryFiles"] {
+        let files = config.object(key)?
+        let entries = latech.math.Fields {}
+        for name in files.data.keys_view() {
+            let path = canonical(name)?
+            let source = canonical(files.text(name, "")?)?
+            let .Some(bytes) = available.get(source).as_u64() else { fail invalid("Bundle file $source is missing.") }
+            if !claimed.insert(path.clone()) { fail invalid("More than one bundle resource uses $path.") }
+            if claimed.len() > 1024 { fail limited("A source bundle can contain up to 1024 virtual resources.") }
+            if bytes > latech.math.SOURCE_LIMIT - total { fail limited("Bundle resources exceed the 64 MiB job limit.") }
+            total += bytes
+            entries.put(path, .Str(move source))
+        }
+        out.put(key, latech.math.Fields.value(move entries))
+    }
+    let settings = latech.math.Fields {}
+    for key in ["searchRoots","backend","managedOutputs","rerun","maxPasses","bibtex","maxTokens","clock","paper"] {
+        if config.has(key) { settings.put(key, config.get(key)) }
+    }
+    for key in ["fontMap", "encodings", "unicodeMap", "psHeaders", "eps"] {
+        if !config.has(key) { continue }
+        let data = config.object(key)?
+        if data.data.len() > 256 { fail limited("$key exceeds the 256 binding limit.") }
+        let bindings = latech.math.Fields {}
+        for name in data.data.keys_view() {
+            if name.is_empty() { fail invalid("$key binding names must be nonempty.") }
+            let target = canonical(data.text(name, "")?)?
+            if !claimed.contains(target) { fail invalid("$key binding $name refers to missing resource $target.") }
+            bindings.put(name, .Str(move target))
+        }
+        settings.put(key, latech.math.Fields.value(move bindings))
+    }
+    if config.has("dvipsMaps") {
+        let maps: Vec<str> = []
+        for path in config.names("dvipsMaps", 16)? {
+            let target = canonical(path)?
+            if !claimed.contains(target) { fail invalid("dvipsMaps entry refers to missing resource $target.") }
+            maps.push(move target)
+        }
+        settings.put("dvipsMaps", latech.math.strings(maps))
+    }
+    out.put("settings", latech.math.Fields.value(move settings))
+    out.put("resourceBytes", latech.math.number(total))
+    latech.math.Fields.value(move out)
+}
+
+priv fn retained(call: latech.math.Fields) -> Set<str> fails { latech.math.Error } {
+    let files = call.names("project", 65536)?
+    let bundle = call.names("resources", 1025)?
+    let valid: Set<str> = []
+    for path in call.names("managed", 256)? {
+        if !files.contains(path) && !bundle.contains(path) { let _ = valid.insert(path.clone()) }
+    }
+    valid
+}
+
+priv fn source_job(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    if call.flag("missing", false)? { fail invalid("Saved figures are unavailable. Download your edits and open the original folder again.") }
+    let bundle = call.names("resources", 1025)?
+    for path in call.names("project", 65536)? {
+        if bundle.contains(path) { fail invalid("Project file $path also appears in the source-format bundle.") }
+    }
+    let settings = call.object("settings")?
+    if !settings.has("searchRoots") && call.has("searchRoots") { settings.put("searchRoots", call.get("searchRoots")) }
+    let selected = call.choice("mode", "single auto bibtex", mode(settings)?)?
+    if selected != mode(settings)? {
+        let _ = settings.take("bibtex")
+        let _ = settings.take("rerun")
+        if selected == "single" { let _ = settings.take("maxPasses") }
+        if selected == "auto" { settings.put("rerun", .Bool(true)) }
+        if selected == "bibtex" { settings.put("bibtex", .Bool(true)) }
+    }
+    let out = latech.math.Fields {}
+    out.put("settings", latech.math.Fields.value(move settings))
+    let valid = retained(call)?
+    let keep: Vec<str> = []
+    for path in valid.items_view() { keep.push(path.clone()) }
+    out.put("keep", latech.math.strings(keep))
+    latech.math.Fields.value(move out)
+}
+
+priv fn journal(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let previous = call.object("previous")?
+    let keep = retained(call)?
+    let files = latech.math.Fields {}
+    for path in previous.data.keys_view() {
+        if keep.contains(path) { files.put(path, previous.get(path)) }
+    }
+    let changed = false
+    if call.get("generated") is .List(items) {
+        for i in 0..items.len() {
+            let file = latech.math.fields(items.get(i))?
+            let path = file.text("path", "")?
+            if !keep.contains(path) { continue }
+            let text = file.get("text")
+            if text != files.get(path) { changed = true }
+            files.put(path, move text)
+        }
+    }
+    let bytes = call.get("bytes").as_u64() ?? 0
+    for path in files.data.keys_view() { bytes += files.text(path, "")?.len() }
+    let count = files.data.len() + (call.get("count").as_u64() ?? 0)
+    let limited = changed && (count > 1024 || bytes > latech.math.SOURCE_LIMIT)
+    let result = latech.math.Fields {}
+    result.put("changed", .Bool(changed && !limited))
+    result.put("limited", .Bool(limited))
+    result.put("files", if limited { latech.math.Fields.value(move previous) } else { latech.math.Fields.value(move files) })
+    latech.math.Fields.value(move result)
+}

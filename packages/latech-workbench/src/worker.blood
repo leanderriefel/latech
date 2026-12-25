@@ -1,0 +1,208 @@
+namespace latech.workbench
+
+priv fn relative_path(path: str) fails { latech.math.Error } {
+    if path.contains("\\") || path.contains("\0") || (path.len() >= 2 && letter(path.byte(0)) && path.byte(1) == ':') {
+        fail invalid("Use a project-relative path with forward slashes and a filename")
+    }
+    for part in path.split("/") {
+        if part == "" || part == "." || part == ".." {
+            fail invalid("Use a project-relative path with forward slashes and a filename")
+        }
+    }
+}
+
+priv fn utf16(text: str) -> u64 {
+    let count: u64 = 0
+    for cp in text.chars() { count += if cp > 65535 { 2 } else { 1 } }
+    count
+}
+
+priv fn job(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let id = call.get("id")
+    let valid = match id {
+        .Str(s) => !s.is_empty() && utf16(s) <= 128
+        .Number(_) => (id.as_i64() ?? std.i64.MAX) >= -9007199254740991 && (id.as_i64() ?? std.i64.MAX) <= 9007199254740991
+        _ => false
+    }
+    if !valid { fail latech.math.Error { code: "requestId", message: "Every engine request needs a numeric or string id" } }
+    let kind = call.text("type", "")?
+    let method = match kind {
+        "probe" => "probe"
+        "analyze" | "diagnose" | "references" => "analyze"
+        "math" => "renderMath"
+        "compile" => "compilePdf"
+        "make-source-format" => "makeSourceFormat"
+        "load-source-format" => "loadSourceFormat"
+        "release-source-format" => "dispose"
+        "compile-source" | "compile-source-with-format" => "compileSourcePdf"
+        _ => fail invalid("Unknown engine request type")
+    }
+    let path = call.text("path", if kind == "make-source-format" { "init.tex" } else { "main.tex" })?
+    relative_path(path)?
+    let info = latech.math.Fields {}
+    info.put("path", .Str(path.clone()))
+    info.put("analysis", .Bool(method == "analyze"))
+    info.put("method", .Str(method.clone()))
+    if kind == "compile-source-with-format" || kind == "release-source-format" {
+        let handle = call.get("formatId").as_u64() ?? 0
+        if handle == 0 || handle > 9007199254740991 {
+            fail latech.math.Error { code: "formatHandle", message: "A retained source format needs a positive integer handle" }
+        }
+    }
+    if method == "analyze" || kind == "compile" || kind == "math" {
+        if kind == "references" && !call.has("files") { fail invalid("Reference checks require files") }
+        let files = call.object("files")?
+        if kind == "references" && files.data.len() > BATCH { fail invalid("Reference checks accept up to 64 files") }
+        if files.data.len() > 1024 { fail limited("Virtual project exceeds the 1024 auxiliary file limit") }
+        let total = path.len()
+        if kind != "references" {
+            if !call.has("source") { fail invalid("source must be a string") }
+            total += call.text("source", "")?.len()
+            let _ = call.flag("displayMode", false)?
+            let nodes = call.flag("includeNodes", true)?
+            info.put("includeNodes", .Bool(kind == "analyze" && nodes))
+        }
+        let accepted: Vec<str> = []
+        for name in files.data.keys_view() {
+            let length = files.text(name, "")?.len() + name.len()
+            if kind == "references" {
+                if length <= PROJECT_LIMIT && (try relative_path(name)).is_ok() { accepted.push(name.clone()) }
+            } else {
+                relative_path(name)?
+                total += length
+            }
+        }
+        if kind == "references" { info.put("paths", latech.math.strings(accepted)) }
+        if total > PROJECT_LIMIT { fail limited("Virtual project text exceeds the 1 MiB input limit") }
+    } else if path.len() > PROJECT_LIMIT { fail limited("Project path exceeds the 1 MiB input limit") }
+    latech.math.Fields.value(move info)
+}
+
+priv fn capture_fields(options: latech.math.Fields) fails { latech.math.Error } {
+    options.only("source path outputPath files binaryFiles searchRoots managedOutputs inputMode pdftexCompat maxTokens clock codeLimits interaction")?
+}
+
+priv fn budget(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let kind = call.text("type", "")?
+    let retained = call.get("retained").as_u64() ?? 0
+    let size = call.get("size").as_u64() ?? std.u64.MAX
+    let backing = call.get("backing").as_u64() ?? std.u64.MAX
+    let count = call.get("count").as_u64() ?? 0
+    if count > 1024 { fail limited("Source-format projects are limited to 1024 virtual input files") }
+    let charge = if retained <= latech.math.SOURCE_LIMIT { retained } else { 0 }
+    let limit = if kind == "load" && (size > latech.math.SOURCE_LIMIT || call.flag("blob", false)?) {
+        latech.math.FORMAT_LIMIT
+    } else { latech.math.SOURCE_LIMIT - charge }
+    if size > limit || backing > limit {
+        if kind == "load" { fail limited("Retained format or its backing buffer exceeds the upload limit") }
+        fail limited("Source-format job inputs or backing buffers exceed the 64 MiB limit")
+    }
+    if call.has("formatPath") { relative_path(call.text("formatPath", "")?)? }
+    if call.has("path") { relative_path(call.text("path", "")?)? }
+    if call.has("outputPath") { relative_path(call.text("outputPath", "")?)? }
+    .Null
+}
+
+priv fn letter(b: u8) -> bool { (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') }
+priv fn word(b: u8) -> bool { letter(b) || (b >= '0' && b <= '9') || b == '_' }
+
+priv fn offset(text: str, column: u64) -> u64 {
+    let units: u64 = 0
+    let i: u64 = 0
+    while i < text.len() && units < column {
+        let b = text.byte(i)
+        if b >= 240 { units += 2 } else { units += 1 }
+        i += if b < 128 { 1 } else if b < 224 { 2 } else if b < 240 { 3 } else { 4 }
+    }
+    i
+}
+
+priv fn literal(line: str, column: u64) -> str {
+    let i = offset(line, column)
+    while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+    if i == line.len() || line.byte(i) != '{' { return "" }
+    i += 1
+    let start = i
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == '}' {
+            let path: view str = line[start..i]
+            if path.starts_with("./") { return path[2..path.len()] }
+            return path.to_owned()
+        }
+        if !word(b) && b != '.' && b != '-' && b != '/' { return "" }
+        i += 1
+    }
+    ""
+}
+
+priv fn summary(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let labels: Vec<str> = []
+    let inputs: Vec<str> = []
+    let refs = std.buf.new<std.json.Value>()
+    let lines = call.text("source", "")?.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    let dynamic = false
+    if call.get("symbols") is .List(items) {
+        for i in 0..items.len() {
+            let symbol = latech.math.fields(items.get(i))?
+            let kind = symbol.text("kind", "")?
+            let name = symbol.text("name", "")?
+            if kind == "LabelReference" {
+                let item = latech.math.Fields {}
+                item.put("name", .Str(name.clone()))
+                item.put("start", symbol.object("span")?.get("start"))
+                refs.push(latech.math.Fields.value(move item))
+            }
+            let scope = symbol.get("scopeKind").as_str() ?? ""
+            if scope != "Document" && scope != "Environment" { continue }
+            if kind == "LabelDefinition" && !name.contains("\\") { labels.push(name.clone()) }
+            if kind != "MacroReference" { continue }
+            if name.starts_with("\\if") || name == "\\includeonly" || name == "\\endinput" { dynamic = true }
+            if !symbol.get("target").is_null() || (name != "\\input" && name != "\\include") { continue }
+            if !symbol.get("range").is_object() { continue }
+            let end = symbol.object("range")?.object("end")?
+            let line = end.get("line").as_u64() ?? lines.len()
+            if line < lines.len() {
+                let path = literal(lines[line], end.get("character").as_u64() ?? 0)
+                if !path.is_empty() { inputs.push(path.clone()) }
+            }
+        }
+    }
+    if dynamic {
+        labels.clear()
+        inputs.clear()
+    }
+    let result = latech.math.Fields {}
+    result.put("labels", latech.math.strings(labels))
+    result.put("inputs", latech.math.strings(inputs))
+    if call.flag("includeReferences", false)? { result.put("references", .List(move refs)) }
+    latech.math.Fields.value(move result)
+}
+
+priv fn diagnostics(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let path = call.text("path", "main.tex")?
+    let rows = std.buf.new<std.json.Value>()
+    if call.has("error") {
+        let error = call.object("error")?
+        error.put("severity", .Str("error"))
+        if !error.has("path") { error.put("path", .Str(call.text("errorPath", path)?)) }
+        rows.push(latech.math.Fields.value(move error))
+    }
+    for key in ["diagnostics", "warnings", "bibliography"] {
+        if call.get(key) is .List(items) {
+            for i in 0..items.len() {
+                let value = items.get(i)
+                let row = if key == "bibliography" { latech.math.Fields {} } else { latech.math.fields(value)? }
+                if key == "bibliography" {
+                    row.put("message", value.clone())
+                    row.put("code", .Str("bibtexWarning"))
+                    row.put("path", .Str(call.text("blg", path)?))
+                } else if key == "warnings" { row.put("code", .Str("compileWarning")) }
+                if key != "diagnostics" { row.put("severity", .Str("warning")) }
+                if key == "diagnostics" || row.get("path").is_null() { row.put("path", .Str(path.clone())) }
+                rows.push(latech.math.Fields.value(move row))
+            }
+        }
+    }
+    .List(move rows)
+}

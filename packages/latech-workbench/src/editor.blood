@@ -1,0 +1,56 @@
+namespace latech.workbench
+
+priv fn token(mut parts: buf<std.json.Value>, kind: str, text: str) {
+    if text.is_empty() { return }
+    parts.push(latech.math.strings([kind.clone(), text.clone()]))
+}
+
+priv fn highlight(text: str) -> std.json.Value {
+    let parts = std.buf.new<std.json.Value>()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        let at = i
+        i += 1
+        let kind = ""
+        if b == '\\' && i < text.len() {
+            if letter(text.byte(i)) || text.byte(i) == '@' {
+                while i < text.len() && (letter(text.byte(i)) || text.byte(i) == '@') { i += 1 }
+            } else {
+                i += 1
+                while i < text.len() && !text.is_char_boundary(i) { i += 1 }
+            }
+            kind = match text[at..i] {
+                "\\documentclass" | "\\usepackage" | "\\begin" | "\\end" | "\\input" | "\\include" => "directive"
+                _ => "command"
+            }
+        } else if b == '%' { kind = "comment"
+            i = text.len()
+        } else if b == '$' {
+            kind = "math"
+            if i < text.len() && text.byte(i) == '$' { i += 1 }
+        } else if b == '{' || b == '}' { kind = "group" }
+        else { continue }
+        token(mut parts, "", text[start..at].clone())
+        token(mut parts, kind, text[at..i].clone())
+        start = i
+    }
+    token(mut parts, "", text[start..text.len()].clone())
+    .List(move parts)
+}
+
+priv fn byte_point(source: str, point: u64) -> u64 {
+    let at = source.floor_char_boundary(std.num.min(point, source.len()))
+    utf16(source[0..at].clone().replace("\r\n", "\n").replace("\r", "\n"))
+}
+
+priv fn selection(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let source = call.text("source", "")?
+    let span = call.object("span")?
+    let out = latech.math.Fields {}
+    for key in ["start", "end"] {
+        out.put(key, latech.math.number(byte_point(source, span.get(key).as_u64() ?? 0)))
+    }
+    latech.math.Fields.value(move out)
+}

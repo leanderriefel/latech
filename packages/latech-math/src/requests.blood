@@ -1,0 +1,195 @@
+namespace latech.math
+
+pub fn number(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+
+pub fn Fields.integer(f: Fields, key: str, min: i64, max: i64) -> i64 fails { Error } {
+    let n = f.get(key).as_i64() ?? std.i64.MIN
+    if n < min || n > max { fail Error { message: "$key must be an integer in $min..$max" } }
+    n
+}
+
+pub fn Fields.choice(f: Fields, key: str, choices: str, fallback: str) -> str fails { Error } {
+    if !f.has(key) { return fallback.clone() }
+    let value = f.get(key).as_str() ?? ""
+    let values = choices.split(" ")
+    if values.contains(value) { return value }
+    let quoted: Vec<str> = []
+    for item in values { quoted.push(std.json.encode(item)) }
+    let allowed = std.text.join(quoted, " or ")
+    fail Error { message: "$key must be $allowed" }
+}
+
+pub fn list(items: Vec<std.json.Value>) -> std.json.Value { .List(items.items.clone()) }
+
+pub fn strings(names: Vec<str>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for name in names { items.push(.Str(name.clone())) }
+    .List(move items)
+}
+
+pub fn Fields.names(f: Fields, key: str, limit: u64) -> Vec<str> fails { Error } {
+    let .Some(value) = f.data.get_view(key) else { return [] }
+    let .List(items) = value else { fail Error { message: "$key must be an array of strings" } }
+    if items.len() > limit { fail Error { code: "inputLimit", message: "$key exceeds the $limit item limit" } }
+    let result: Vec<str> = []
+    for i in 0..items.len() {
+        let .Str(name) = items.get(i) else { fail Error { message: "$key[$i] must be a string" } }
+        result.push(name.clone())
+    }
+    result
+}
+
+priv fn checked_clock(clock: Fields) fails { Error } {
+    clock.only("year month day time second utcOffsetMinutes")?
+    let year = clock.integer("year", 1, 9999)?
+    let month = clock.integer("month", 1, 12)?
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let days: [i64; 12] = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    let _ = clock.integer("day", 1, days[month.to_u64() - 1])?
+    let _ = clock.integer("time", 0, 1439)?
+    if clock.has("second") || clock.has("utcOffsetMinutes") {
+        let _ = clock.integer("second", 0, 59)?
+        let _ = clock.integer("utcOffsetMinutes", -1439, 1439)?
+    }
+}
+
+priv fn string_values(options: Fields, key: str) fails { Error } {
+    let record = options.object(key)?
+    for name in record.data.keys_view() { let _ = record.text(name, "")? }
+}
+
+priv fn raster(options: Fields) fails { Error } {
+    if options.has("pixelsPerEm") && options.get("pixelsPerEm").as_f64().is_none() {
+        fail Error { message: "pixelsPerEm must be a finite number" }
+    }
+    if options.has("subpixelRows") && options.get("subpixelRows").as_i64().is_none() {
+        fail Error { message: "subpixelRows must be an integer" }
+    }
+    if options.has("color") {
+        let color = options.get("color")
+        let valid = color.is_array() && color.len() == 4
+        for i in 0..4 {
+            if color.at_view(i) is .Some(v) && (v.as_u64() ?? 256) > 255 { valid = false }
+        }
+        if !valid { fail Error { message: "color must contain four byte channels" } }
+    }
+}
+
+priv fn plan(method: str, call: Fields) -> std.json.Value fails { Error } {
+    let options = call.object("options")?
+    let source = call.text("source", "")?
+    let plan = Fields {}
+    let request = Fields {}
+    let operation = if method == "renderToString" { "renderMath" } else { method.clone() }
+    let source_job = method == "makeSourceFormat" || method == "compileSourcePdf" || method == "compileSourceDvi" || method == "loadSourceFormat"
+    if (source_job && method != "loadSourceFormat") || method == "compilePdf" {
+        if !options.has("clock") { options.put("clock", call.get("clock")) }
+        checked_clock(options.object("clock")?)?
+    }
+    if source_job {
+        request = source_request(method, call, move options, mut plan)?
+    } else {
+        if !call.has("source") { fail Error { message: "source must be a string" } }
+        if method == "analyze" {
+            options.only("includeTokens includeNodes includeSymbols lint")?
+            for key in ["includeTokens", "includeNodes", "includeSymbols"] { let _ = options.flag(key, true)? }
+            string_values(options, "lint")?
+            let _ = options.take("includeNodes")
+            let _ = options.take("includeSymbols")
+            request = move options
+        } else if method == "compilePdf" {
+            options.only("path files binaryFiles clock includeLayout font")?
+            let _ = options.flag("includeLayout", false)?
+            let _ = virtual_path(options.text("path", "main.tex")?)?
+            string_values(options, "files")?
+            let files = options.object("files")?
+            for path in files.data.keys_view() { let _ = virtual_path(path)? }
+            if options.has("binaryFiles") { binary_upload(mut options, mut plan)? }
+            request = move options
+        } else if method == "rasterizeGlyph" {
+            options.only("pixelsPerEm color subpixelRows font")?
+            raster(options)?
+            request = move options
+        } else {
+            if method == "rasterizeMath" {
+                options.only("displayMode macros font pixelsPerEm color subpixelRows")?
+                raster(options)?
+            } else if method == "renderToString" {
+                options.only("displayMode macros font output throwOnError")?
+                let _ = options.choice("output", "svgAndMathml svg mathml htmlAndMathml html", "svgAndMathml")?
+                let _ = options.flag("throwOnError", true)?
+                let _ = options.take("output")
+                let _ = options.take("throwOnError")
+            } else if method == "renderMath" { options.only("displayMode macros font")? }
+            else { fail Error { message: "Unknown operation $method" } }
+            let _ = options.flag("displayMode", false)?
+            string_values(options, "macros")?
+            request.put("options", Fields.value(move options))
+        }
+        request.put("source", .Str(move source))
+    }
+    request.put("operation", .Str(move operation))
+    plan.put("request", Fields.value(move request))
+    let binary = match method {
+        "compilePdf" | "compileSourcePdf" => "pdf"
+        "compileSourceDvi" => "dvi"
+        "makeSourceFormat" => "bytes"
+        "rasterizeGlyph" | "rasterizeMath" => "rgba"
+        _ => ""
+    }
+    if !binary.is_empty() { plan.put("binary", .Str(move binary)) }
+    Fields.value(move plan)
+}
+
+priv fn html(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+priv fn markup(call: Fields) -> str fails { Error } {
+    let options = call.object("options")?
+    if call.has("error") {
+        let message = html(call.object("error")?.text("message", "")?)
+        let source = html(call.text("source", "")?)
+        return "<span class=\"latech-error\" role=\"alert\" title=\"$message\" style=\"color:#b91c1c;white-space:pre-wrap\">$source</span>"
+    }
+    let result = call.object("result")?
+    let output = options.text("output", "svgAndMathml")?
+    let mathml = result.text("mathml", "")?
+    if output == "mathml" { return mathml }
+    let svg = result.text("svg", "")?
+    let display = options.flag("displayMode", false)?
+    let class_name = if display { "latech-math latech-display" } else { "latech-math" }
+    let style = if display { "display:block;text-align:center" } else { "display:inline-block" }
+    let text = "<span class=\"$class_name\" style=\"$style\">"
+    let both = output == "svgAndMathml" || output == "htmlAndMathml"
+    if both {
+        text.push("<span class=\"latech-mathml\" style=\"position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap\">$mathml</span>")
+    }
+    let hidden = if both { " aria-hidden=\"true\"" } else { "" }
+    text.push("<span class=\"latech-svg\"$hidden>$svg</span></span>")
+    text
+}
+
+priv fn project_analysis(call: Fields) -> std.json.Value fails { Error } {
+    let result = call.object("result")?
+    let options = call.object("options")?
+    let nodes = options.flag("includeNodes", true)?
+    let symbols = options.flag("includeSymbols", true)?
+    if !symbols { result.put("symbols", strings([])) }
+    if !nodes {
+        let tree = result.take("nodes")
+        result.put("nodes", strings([]))
+        let rows = std.buf.new<std.json.Value>()
+        if result.take("symbols") is .List(items) {
+            for i in 0..items.len() {
+                let symbol = fields(items.get(i))?
+                if symbol.get("scope").as_u64() is .Some(scope) && tree.at_view(scope) is .Some(node) {
+                    if node.get_view("kind") is .Some(kind) { symbol.put("scopeKind", kind.to_owned()) }
+                }
+                rows.push(Fields.value(move symbol))
+            }
+        }
+        result.put("symbols", .List(move rows))
+    }
+    Fields.value(move result)
+}

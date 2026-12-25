@@ -1,0 +1,71 @@
+namespace latech.math
+
+test "virtual paths are rooted and canonical" {
+    assert virtual_path("a/./b/../c")? == "a/c"
+    assert (try virtual_path("../c")).is_err()
+    assert (try virtual_path("a/..")).is_err()
+    assert (try virtual_path("a\0b")).is_err()
+    assert dispatch(r#"{"method":"virtualPath","source":"a/b/../c"}"#) == r#"{"ok":true,"result":"a/c"}"#
+}
+
+priv fn execute(json: str) -> std.json.Value fails { Error } {
+    adapter(std.json.Value.parse(json) ?? .Null)?
+}
+
+test "v1 render strips browser-only options from engine input" {
+    let result = execute(r#"{"method":"renderToString","source":"α","options":{"displayMode":true,"output":"html","throwOnError":false,"macros":{"x":"y"}}}"#)?
+    let req = result.get("request")?
+    assert req.get("operation")? == .Str("renderMath")
+    assert req.get("source")? == .Str("α")
+    assert req.get("options")?.encode() == r#"{"displayMode":true,"macros":{"x":"y"}}"#
+    assert (try execute(r#"{"method":"renderMath","source":"x","options":{"output":"mathml"}}"#)).is_err()
+}
+
+test "accessible output and escaped parse errors" {
+    let output = execute(r#"{"method":"markup","options":{"displayMode":true},"result":{"mathml":"<math/>","svg":"<svg/>"}}"#)?
+    let text = output.as_str() ?? ""
+    assert text.contains("latech-display")
+    assert text.contains("aria-hidden=\"true\"><svg/>")
+    assert text.contains("<math/>")
+    let fallback = execute(r#"{"method":"markup","source":"<script>&","error":{"message":"\"'&"}}"#)?
+    assert (fallback.as_str() ?? "").contains("&quot;&#39;&amp;")
+    assert (fallback.as_str() ?? "").contains("&lt;script&gt;&amp;")
+}
+
+test "analysis projects enclosing node kinds before releasing nodes" {
+    let analysis = execute(r#"{"method":"analysis","options":{"includeNodes":false},"result":{"nodes":[{"kind":"Document"}],"symbols":[{"scope":0}],"diagnostics":[]}}"#)?
+    assert analysis.get("nodes")?.len() == 0
+    assert analysis.get("symbols")?.at(0)?.get("scopeKind")? == .Str("Document")
+}
+
+test "raster byte bounds and job clock" {
+    assert (try execute(r#"{"method":"rasterizeGlyph","source":"a","options":{"color":[0,1,2,256]}}"#)).is_err()
+    assert (try execute(r#"{"method":"rasterizeMath","source":"a","options":{"color":[0,1,2,255]}}"#)).is_ok()
+    assert (try execute(r#"{"method":"compilePdf","source":"x","clock":{"year":1900,"month":2,"day":29,"time":0}}"#)).is_err()
+    let job = execute(r#"{"method":"compilePdf","source":"x","clock":{"year":2000,"month":2,"day":29,"time":0}}"#)?
+    assert job.get("binary")? == .Str("pdf")
+}
+
+test "source plan sorts files and assigns disjoint byte ranges after snapshot and root" {
+    let result = execute(r#"{"method":"compileSourcePdf","clock":{"year":2024,"month":4,"day":5,"time":1},"options":{"source":{"part":0,"byteLength":3,"text":true},"format":{"path":"latex.ltf","bytes":{"part":1,"byteLength":20}},"files":{"z":{"part":2,"byteLength":6},"a":{"part":3,"byteLength":4}}}}"#)?
+    assert result.get("parts")?.encode() == "[1,0,3,2]"
+    assert result.get("byteLength")?.as_u64() == .Some(33)
+    assert result.get("request")?.get("files")?.get("z")?.get("offset")?.as_u64() == .Some(27)
+}
+
+test "source format limits and retained format protection" {
+    let call = r#"{"method":"compileSourceDvi","clock":{"year":2024,"month":1,"day":1,"time":0},"retained":{"id":17,"byteLength":67108864,"path":"f.ltf"},"options":{"source":{"part":0,"byteLength":1},"managedOutputs":["a.aux"]}}"#
+    assert dispatch(call).contains("inputLimit")
+    let big = call.replace("67108864", "67108865")
+    assert execute(big)?.get("request")?.get("format")?.as_u64() == .Some(17)
+    assert dispatch(big.replace("a.aux", "sub/../f.ltf")).contains("protected input")
+    assert dispatch(big.replace("a.aux", "main.tex")).contains("protected input")
+    assert dispatch(big.replace("a.aux", "../escape")).contains("escapes")
+}
+
+test "bounded slice response is all or nothing" {
+    let small: [u8; 3] = [1, 2, 3]
+    assert write_response("über", mut small) == 5
+    assert small[0] == 1
+    assert dispatch("[").contains("Invalid request JSON")
+}

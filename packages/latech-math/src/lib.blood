@@ -1,1 +1,111 @@
 namespace latech.math
+
+@derive(std.Json)
+pub struct Error {
+    pub code: str = "type"
+    pub message: str
+}
+
+pub struct Fields {
+    pub data: Map<str, std.json.Value> = []
+}
+
+pub fn fields(value: std.json.Value) -> Fields fails { Error } {
+    let .Object { keys, values } = value else { fail Error { message: "Options must be an object" } }
+    let out = Fields {}
+    for i in 0..keys.len() {
+        out.data.insert(keys.get(i).clone(), values.get(i).clone())
+    }
+    out
+}
+
+pub fn Fields.value(move f: Fields) -> std.json.Value {
+    let result = std.json.object()
+    for key in f.data.keys_view() {
+        if f.data.get_view(key) is .Some(v) { result.push(key, v) }
+    }
+    std.json.ObjectBuilder.finish(move result)
+}
+
+pub fn Fields.get(f: Fields, key: str) -> std.json.Value {
+    f.data.get(key) ?? .Null
+}
+
+pub fn Fields.text(f: Fields, key: str, fallback: str) -> str fails { Error } {
+    let .Some(v) = f.data.get_view(key) else { return fallback.clone() }
+    let .Str(s) = v else { fail Error { message: "$key must be a string" } }
+    s.clone()
+}
+
+pub fn Fields.flag(f: Fields, key: str, fallback: bool) -> bool fails { Error } {
+    let .Some(v) = f.data.get_view(key) else { return fallback }
+    let .Bool(b) = v else { fail Error { message: "$key must be a boolean" } }
+    b
+}
+
+pub fn Fields.object(f: Fields, key: str) -> Fields fails { Error } {
+    let .Some(v) = f.data.get_view(key) else { return Fields {} }
+    fields(v)?
+}
+
+pub fn Fields.only(f: Fields, allowed: str) fails { Error } {
+    let names = allowed.split(" ")
+    for key in f.data.keys_view() {
+        if !names.contains(key) { fail Error { message: "Unsupported option ${std.json.encode(key)}" } }
+    }
+}
+
+pub fn Fields.put(mut f: Fields, key: str, move value: std.json.Value) {
+    f.data.insert(key.clone(), move value)
+}
+
+pub fn Fields.take(mut f: Fields, key: str) -> std.json.Value {
+    f.data.remove(key) ?? .Null
+}
+
+pub fn Fields.has(f: Fields, key: str) -> bool { f.data.contains(key) }
+
+pub fn failure(error: Error) -> str {
+    "{\"ok\":false,\"error\":${std.json.encode(error)}}"
+}
+
+pub fn write_response(text: str, mut out: [u8]) -> u32 {
+    if text.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, text) }
+    text.len().to_u32()
+}
+
+pub fn dispatch(input: [u8]) -> str {
+    let value = std.json.decode_value_bytes(input, 48) catch {
+        std.json.Bad { .. } => return failure(Error { message: "Invalid request JSON" })
+    }
+    let result = adapter(value) catch { Error { code, message } => return failure(Error { code, message }) }
+    "{\"ok\":true,\"result\":${result.encode()}}"
+}
+
+@export("latech_adapter")
+pub fn bridge(input: [u8], mut out: [u8]) -> u32 { write_response(dispatch(input), mut out) }
+
+priv fn adapter(input: std.json.Value) -> std.json.Value fails { Error } {
+    let call = fields(input)?
+    let method = call.text("method", "")?
+    if method == "virtualPath" { return .Str(virtual_path(call.text("source", "")?)?) }
+    if method == "markup" { return .Str(markup(call)?) }
+    if method == "analysis" { return project_analysis(call)? }
+    plan(method, call)?
+}
+
+pub fn virtual_path(path: str) -> str fails { Error } {
+    if path.is_empty() || path.contains("\0") {
+        fail Error { code: "files", message: "input path must be nonempty and contain no NUL" }
+    }
+    let parts: Vec<str> = []
+    for part in path.replace("\\", "/").split("/") {
+        if part == "" || part == "." { continue }
+        if part == ".." {
+            if parts.is_empty() { fail Error { code: "files", message: "input path escapes the virtual project root" } }
+            parts.truncate(parts.len() - 1)
+        } else { parts.push(part.clone()) }
+    }
+    if parts.is_empty() { fail Error { code: "files", message: "input path has no filename" } }
+    std.text.join(parts, "/")
+}

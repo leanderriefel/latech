@@ -2,4 +2,7 @@ Package {
     name: "latech-math"
     version: "0.1.0"
     caps: []
+    ffi: Ffi {
+        symbols: ["latech_adapter"]
+    }
 }

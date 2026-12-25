@@ -1,0 +1,190 @@
+namespace latech.workbench
+
+priv fn ui(action: str, call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    match action {
+        "canonical" => .Str(canonical(call.text("path", "")?)?)
+        "add" => {
+            let path = call.text("path", "")?
+            for existing in call.names("paths", 65536)? {
+                if existing == path { fail invalid("A file already uses this path.") }
+                if path.starts_with("$existing/") || existing.starts_with("$path/") {
+                    fail invalid("A file and a folder cannot use the same path.")
+                }
+            }
+            .Null
+        }
+        "root" => .Str(root(call.object("files")?)?)
+        "references" => references(call)?
+        "tabs" => tabs(call)?
+        "preview" => .Str(preview(call)?)
+        "highlight" => highlight(call.text("text", "")?)
+        "selection" => selection(call)?
+        "manifest" => manifest(call.object("manifest")?)?
+        "resources" => resources(call)?
+        "mode" => .Str(mode(call.object("settings")?)?)
+        "sourceJob" => source_job(call)?
+        "journal" => journal(call)?
+        _ => fail invalid("Unknown workbench operation $action")
+    }
+}
+
+priv fn canonical(raw: str) -> str fails { latech.math.Error } {
+    let path = raw.trim().replace("\\", "/")
+    let message = "Enter a relative path such as sections/results.tex."
+    if path.is_empty() { fail invalid(message) }
+    for cp in path.chars() {
+        if cp < 32 || cp == ':' || cp == '*' || cp == '?' || cp == '"' || cp == '<' || cp == '>' || cp == '|' {
+            fail invalid(message)
+        }
+    }
+    for part in path.split("/") {
+        if part == "" || part == "." || part == ".." { fail invalid(message) }
+    }
+    path
+}
+
+priv fn document(source: str, main: bool) -> bool {
+    for line in source.replace("\r", "\n").split("\n") {
+        let text: str = line[0..(line.find("%") ?? line.len())].clone()
+        if !text.contains("\\") { continue }
+        let commands = text.split("\\")
+        for i in 1..commands.len() {
+            let command = commands[i].clone()
+            if command.starts_with("begin") && command[5..command.len()].trim().starts_with("{document}") { return true }
+            for name in ["documentclass", "input", "include"] {
+                if name != "documentclass" && !main { continue }
+                if command.starts_with(name) && (command.len() == name.len() || !word(command.byte(name.len()))) { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn root(files: latech.math.Fields) -> str fails { latech.math.Error } {
+    let best = ""
+    let weight = std.u64.MAX
+    for path in files.data.keys_view() {
+        let lower = path.ascii_lower_str()
+        if !lower.ends_with(".tex") && !lower.ends_with(".ltx") { continue }
+        let parts = lower.split("/")
+        let name = parts[parts.len() - 1]
+        let main = name == "main.tex" || name == "main.ltx"
+        let score = parts.len() * 2
+        if !main { score += 1 }
+        if !document(files.text(path, "")?, main) { score += 4294967296 }
+        if score < weight || (score == weight && path < best) {
+            best = path.clone()
+            weight = score
+        }
+    }
+    if best.is_empty() { fail invalid("Choose a folder containing a .tex or .ltx file.") }
+    best
+}
+
+priv fn included(files: latech.math.Fields, parent: str, input: str) -> str {
+    let start = if (try parent.rfind("/")).ok() is .Some(i) { i + 1 } else { 0 }
+    let dir: view str = parent[0..start]
+    let found = ""
+    for path in [input.clone(), "$dir$input", "$input.tex", "$dir$input.tex"] {
+        if files.has(path) {
+            if !found.is_empty() && found != path { return "" }
+            found = path.clone()
+        }
+    }
+    found
+}
+
+priv fn references(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let files = call.object("sizes")?
+    let summaries = call.object("summaries")?
+    let start = call.text("root", "")?
+    let pending: Vec<str> = []
+    let queue: Vec<str> = [start.clone()]
+    let seen: Set<str> = []
+    let _ = seen.insert(move start)
+    let labels: Set<str> = []
+    let available = PROJECT_LIMIT
+    let at: u64 = 0
+    while at < queue.len() {
+        let path = queue[at].clone()
+        at += 1
+        if !summaries.has(path) {
+            let size = files.get(path).as_u64() ?? std.u64.MAX
+            if size <= available && pending.len() < BATCH {
+                pending.push(path.clone())
+                available -= size
+            }
+            continue
+        }
+        let file = summaries.object(path)?
+        for name in file.names("labels", PROJECT_LIMIT)? { let _ = labels.insert(name.clone()) }
+        for input in file.names("inputs", PROJECT_LIMIT)? {
+            let child = included(files, path, input)
+            if !child.is_empty() && seen.insert(child.clone()) { queue.push(move child) }
+        }
+    }
+    let resolved = std.buf.new<std.json.Value>()
+    if seen.contains(call.text("active", "")?) && call.get("references") is .List(items) {
+        for i in 0..items.len() {
+            let item = latech.math.fields(items.get(i))?
+            if labels.contains(item.text("name", "")?) { resolved.push(item.get("start")) }
+        }
+    }
+    let out = latech.math.Fields {}
+    out.put("pending", latech.math.strings(pending))
+    out.put("resolved", .List(move resolved))
+    latech.math.Fields.value(move out)
+}
+
+priv fn tabs(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let action = call.text("operation", "")?
+    let path = call.text("path", "")?
+    let old = call.text("old", "")?
+    let root = call.text("root", "")?
+    let active = call.text("active", "")?
+    let tabs = call.names("tabs", 65536)?
+    let next: Vec<str> = []
+    let previous: u64 = 0
+    for tab in tabs {
+        if (action == "delete" || action == "close") && tab == path {
+            if !next.is_empty() { previous = next.len() - 1 }
+        } else if action == "rename" && tab == old { next.push(path.clone()) }
+        else { next.push(tab.clone()) }
+    }
+    if action == "delete" {
+        if root == path {
+            let remaining = call.names("files", 65536)?
+            if remaining.is_empty() { fail invalid("Keep at least one source file.") }
+            root = remaining[0].clone()
+            for item in remaining {
+                let name = item.ascii_lower_str()
+                if name.ends_with(".tex") || name.ends_with(".ltx") { root = item.clone()
+                    break
+                }
+            }
+        }
+        active = if next.is_empty() { root.clone() } else { next[next.len() - 1].clone() }
+    } else if action == "close" {
+        if next.is_empty() { next = tabs.clone() }
+        if path == active && !next.is_empty() { active = next[previous].clone() }
+    } else {
+        if action == "rename" && root == old { root = path.clone() }
+        active = path.clone()
+    }
+    if !next.contains(active) { next.push(active.clone()) }
+    let out = latech.math.Fields {}
+    out.put("root", .Str(move root))
+    out.put("active", .Str(move active))
+    out.put("tabs", latech.math.strings(next))
+    latech.math.Fields.value(move out)
+}
+
+priv fn preview(call: latech.math.Fields) -> str fails { latech.math.Error } {
+    let status = call.text("status", "")?
+    if call.flag("blocked", false)? { return "blocked" }
+    if status == "working" { return "working" }
+    if status == "failed" && call.flag("current", false)? { return "failed" }
+    if call.flag("fresh", false)? { return if call.flag("rerun", false)? { "rerun" } else { "ready" } }
+    if call.flag("pdf", false)? || status == "obsolete" { return "stale" }
+    "idle"
+}

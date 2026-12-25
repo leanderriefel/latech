@@ -1,16 +1,7 @@
-export const MAX_PROJECT_BYTES = 1_048_576;
-export const REFERENCE_BATCH = 64;
-export const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
-export const MAX_RETAINED_FORMAT_BYTES = 96 * 1024 * 1024;
+import {instantiate, slices} from "../../latech-math/dist/wasm.js";
 
-export function retainedFormatCharge(byteLength) {
-  return byteLength <= MAX_SOURCE_BYTES ? byteLength : 0;
-}
-const MAX_SOURCE_FILES = 1024;
-const captureFields = new Set([
-  "source", "path", "outputPath", "files", "binaryFiles", "searchRoots", "managedOutputs",
-  "inputMode", "pdftexCompat", "maxTokens", "clock",
-]);
+const core = (await instantiate(new URL("../workbench.wasm", import.meta.url))).exports;
+core.__wasm_call_ctors?.();
 
 export class RequestError extends Error {
   constructor(code, message) {
@@ -19,123 +10,76 @@ export class RequestError extends Error {
   }
 }
 
-export function isRecord(value) {
-  if (value === null || typeof value !== "object") return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
+export function workbench(action, input = {}) {
+  const reply = slices(core, core.latech_workbench, {...input,action}, 128 * 1024 * 1024);
+  if (!reply.ok) throw new RequestError(reply.error.code, reply.error.message);
+  return reply.result;
 }
 
-function pathsIn(files, label) {
-  if (files === undefined) return [];
-  if (!isRecord(files)) throw new RequestError("request", `${label} must be a virtual file record`);
-  return Object.keys(files);
-}
+const limits = workbench("limits");
+export const MAX_PROJECT_BYTES = limits.project;
+export const REFERENCE_BATCH = limits.batch;
+export const MAX_SOURCE_BYTES = limits.source;
+export const MAX_RETAINED_FORMAT_BYTES = limits.format;
+export const retainedFormatCharge = length => length <= MAX_SOURCE_BYTES ? length : 0;
+export const checkSourcePasses = ({rerun,maxPasses,bibtex,biber}) => workbench("passes",{options:{rerun,maxPasses,bibtex,biber}});
+export const checkCaptureFields = options => workbench("capture",{options:Object.fromEntries(Object.keys(options).map(k => [k,true]))});
 
-function checkFormatPath(format) {
-  if (!isRecord(format) || typeof format.path !== "string") {
-    throw new RequestError("request", "format.path must be a virtual path string");
+function record(value, label) {
+  if (!value || typeof value !== "object" || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+    throw new RequestError("request",label + " must be an object");
   }
+  return value;
 }
 
-function sourceBudget(retainedBytes = 0) {
-  const buffers = new Set();
-  let viewBytes = retainedBytes;
-  let cloneBytes = retainedBytes;
-  return function count(value, label, allowText = false) {
-    if (allowText && typeof value === "string") {
-      viewBytes += value.length;
-      cloneBytes += value.length;
-    } else if (value instanceof Uint8Array && value.buffer instanceof ArrayBuffer) {
-      viewBytes += value.byteLength;
-      // The structured clone includes the whole backing buffer of any view.
-      if (!buffers.has(value.buffer)) {
-        buffers.add(value.buffer);
-        cloneBytes += value.buffer.byteLength;
-      }
+// Structured cloning copies each complete backing buffer once, even for subarrays.
+function sizes() {
+  const seen = new Set();
+  const total = {size:0,backing:0};
+  function add(data, text = false) {
+    if (text && typeof data === "string") {
+      total.size += data.length;
+      total.backing += data.length;
     } else {
-      const expected = allowText ? "a string or an unshared Uint8Array" : "an unshared Uint8Array";
-      throw new RequestError("request", `${label} must be ${expected}`);
+      if (!(data instanceof Uint8Array) || !(data.buffer instanceof ArrayBuffer)) {
+        throw new RequestError("request",text ? "Expected text or an unshared Uint8Array" : "Expected an unshared Uint8Array");
+      }
+      total.size += data.byteLength;
+      if (!seen.has(data.buffer)) total.backing += data.buffer.byteLength;
+      seen.add(data.buffer);
     }
-    if (viewBytes > MAX_SOURCE_BYTES || cloneBytes > MAX_SOURCE_BYTES) {
-      throw new RequestError("inputLimit", "Source-format job inputs or backing buffers exceed the 64 MiB limit");
-    }
-  };
+  }
+  return {total,add};
 }
 
 export function checkSourceFormat(format) {
-  checkFormatPath(format);
-  if (Object.hasOwn(format, "file")) {
-    if (Object.keys(format).some(key => key !== "path" && key !== "file") || !(format.file instanceof Blob)) {
-      throw new RequestError("request", "A source format file must be a Blob with a virtual path");
-    }
-    if (format.file.size > MAX_RETAINED_FORMAT_BYTES) {
-      throw new RequestError("inputLimit", "Retained format exceeds the 96 MiB upload limit");
-    }
-    return;
-  }
-  if (Object.keys(format).some(key => key !== "path" && key !== "bytes")) {
-    throw new RequestError("request", "A source format can only contain path and bytes");
-  }
-  const bytes = format.bytes;
-  if (bytes instanceof Uint8Array && bytes.buffer instanceof ArrayBuffer && bytes.byteLength > MAX_SOURCE_BYTES) {
-    if (bytes.byteLength > MAX_RETAINED_FORMAT_BYTES || bytes.buffer.byteLength > MAX_RETAINED_FORMAT_BYTES) {
-      throw new RequestError("inputLimit", "Retained format or its backing buffer exceeds the 96 MiB upload limit");
-    }
-    return;
-  }
-  sourceBudget()(bytes, "format.bytes");
+  record(format, "format");
+  const {path:formatPath, file, bytes} = format;
+  if (typeof formatPath !== "string" || Object.keys(format).length !== 2) throw new RequestError("request","A format requires a path and file or bytes");
+  if (file instanceof Blob) return workbench("budget",{type:"load",formatPath,blob:true,size:file.size,backing:0});
+  const {total,add} = sizes();
+  add(bytes);
+  workbench("budget",{type:"load",formatPath,...total});
 }
 
-export function checkSourcePasses({rerun, maxPasses, bibtex}) {
-  if (rerun !== undefined && typeof rerun !== "boolean") {
-    throw new RequestError("request", "rerun must be a boolean.");
+function checkInputs(request, retained, capture) {
+  record(request, "Source job");
+  const {source, files = {}, binaryFiles = {}, format, path, outputPath} = request;
+  const {total,add} = sizes();
+  if (capture) checkCaptureFields(request);
+  else {
+    checkSourcePasses(request);
+    if (retained === undefined) {
+      checkSourceFormat(format);
+      add(format.bytes);
+    } else if (Object.hasOwn(request,"format")) throw new RequestError("request","A retained-format job must omit format bytes");
   }
-  if (bibtex !== undefined && typeof bibtex !== "boolean") {
-    throw new RequestError("request", "bibtex must be a boolean.");
-  }
-  if (maxPasses !== undefined && (!Number.isInteger(maxPasses) || maxPasses < 2 || maxPasses > 16)) {
-    throw new RequestError("request", "maxPasses must be an integer from 2 to 16.");
-  }
+  add(source,true);
+  const sources = Object.values(record(files,"files"));
+  const binaries = Object.values(record(binaryFiles,"binaryFiles"));
+  for (const data of sources) add(data,true);
+  for (const data of binaries) add(data);
+  workbench("budget",{...total,retained,count:sources.length+binaries.length,path,outputPath,formatPath:format?.path});
 }
-
-// Bound the source data before structured cloning. The adapter checks exact
-// UTF-8 sizes and validates the virtual project manifest before staging it.
-export function checkSourcePayload(request, retainedBytes) {
-  if (!isRecord(request) || (retainedBytes === undefined && !isRecord(request.format))) {
-    throw new RequestError("request", "Source-format compilation requires a format with a path and bytes");
-  }
-  checkSourcePasses(request);
-  const { format } = request;
-  if (retainedBytes === undefined) {
-    checkFormatPath(format);
-  } else if (Object.hasOwn(request, "format")) {
-    throw new RequestError("request", "A retained-format job must omit format bytes");
-  }
-  const count = sourceBudget(retainedFormatCharge(retainedBytes ?? 0));
-  if (retainedBytes === undefined) count(format.bytes, "format.bytes");
-  checkInputs(request, count);
-}
-
-export function checkCaptureFields(request) {
-  if (!isRecord(request)) throw new RequestError("request", "initialization must describe a virtual TeX project.");
-  for (const key of Object.keys(request)) {
-    if (!captureFields.has(key)) throw new RequestError("request", "Unknown initialization field " + key + ".");
-  }
-}
-
-export function checkSourceCapture(request) {
-  checkCaptureFields(request);
-  checkInputs(request, sourceBudget());
-}
-
-function checkInputs({ source, files, binaryFiles }, count) {
-  const sources = pathsIn(files, "files");
-  const binaries = pathsIn(binaryFiles, "binaryFiles");
-  if (sources.length + binaries.length > MAX_SOURCE_FILES) {
-    throw new RequestError("inputLimit", `Source-format projects are limited to ${MAX_SOURCE_FILES} virtual input files`);
-  }
-
-  count(source, "source", true);
-  for (const path of sources) count(files[path], `Source file ${JSON.stringify(path)}`, true);
-  for (const path of binaries) count(binaryFiles[path], `Binary file ${JSON.stringify(path)}`);
-}
+export const checkSourcePayload = (request,retained) => checkInputs(request,retained,false);
+export const checkSourceCapture = request => checkInputs(request,undefined,true);

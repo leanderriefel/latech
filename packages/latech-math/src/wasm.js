@@ -1,0 +1,114 @@
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", {fatal:true});
+const MAX_OUTPUT = 32 * 1024 * 1024;
+
+export async function instantiate(source) {
+  if (typeof source === "string") source = new URL(source, new URL("../", import.meta.url));
+  if (source instanceof URL) {
+    source = source.protocol === "file:"
+      ? await (await import("node:fs/promises")).readFile(source)
+      : await fetch(source);
+  }
+  if (typeof Response !== "undefined" && source instanceof Response) {
+    if (!source.ok) throw new Error("Could not load Latech WASM: HTTP " + source.status);
+    source = source.headers.get("content-type")?.split(";")[0] === "application/wasm" && WebAssembly.compileStreaming
+      ? await WebAssembly.compileStreaming(source)
+      : await source.arrayBuffer();
+  }
+  const module = source instanceof WebAssembly.Module ? source : await WebAssembly.compile(source);
+  return WebAssembly.instantiate(module, {});
+}
+
+function bytes(e, pointer, size, limit) {
+  const offset = pointer >>> 0;
+  if (!Number.isInteger(size) || size < 0 || size > limit || offset + size > e.memory.buffer.byteLength) {
+    throw new Error("Invalid Latech WASM memory range");
+  }
+  return new Uint8Array(e.memory.buffer, offset, size);
+}
+
+export function slices(e, fn, request, limit = MAX_OUTPUT) {
+  const input = encoder.encode(JSON.stringify(request));
+  const p = e.blood_alloc(input.length, 16) >>> 0;
+  if (!p) throw new Error("Could not allocate the request buffer");
+  try {
+    bytes(e, p, input.length, input.length).set(input);
+    let capacity = Math.min(limit, Math.max(4096, input.length));
+    for (let attempt = 0; attempt < 2; ++attempt) {
+      const out = e.blood_alloc(capacity, 16) >>> 0;
+      if (!out) throw new Error("Could not allocate the output buffer");
+      let length;
+      try {
+        length = fn(p, input.length, out, capacity) >>> 0;
+        if (!length || length > limit) throw new Error("Invalid Latech WASM output length");
+        if (length <= capacity) return JSON.parse(decoder.decode(bytes(e, out, length, limit)));
+      } finally {
+        e.blood_free(out, capacity);
+      }
+      capacity = length;
+    }
+    throw new Error("Unstable Latech WASM output length");
+  } finally {
+    e.blood_free(p, input.length);
+  }
+}
+
+export function legacyResponse(e) {
+  return JSON.parse(decoder.decode(bytes(e, e.latech_output_ptr(), e.latech_output_len(), MAX_OUTPUT)));
+}
+
+export function binary(e, envelope, key) {
+  const value = envelope.binary ?? envelope.result[key];
+  const limit = key === "bytes" ? 96 * 1024 * 1024 : MAX_OUTPUT;
+  if (Array.isArray(value)) {
+    if (value.length > limit || value.some(n => !Number.isInteger(n) || n < 0 || n > 255)) {
+      throw new Error("Invalid binary data in WASM response");
+    }
+    return Uint8Array.from(value);
+  }
+  if (!e.latech_binary_ptr || !e.latech_binary_len) throw new Error("Missing binary data in WASM response");
+  return bytes(e, e.latech_binary_ptr(), e.latech_binary_len(), limit).slice();
+}
+
+export function execute(e, plan, data) {
+  const {request, byteLength, parts} = plan;
+  const maxInput = e.latech_max_input_len?.() ?? 1048576;
+  if (parts?.length && request.operation === "compilePdf" && e.latech_compile_pdf_source_abi_version?.() !== 1) {
+    if (byteLength > maxInput) return {ok:false,error:{code:"inputLimit",message:"Binary files exceed input limit"}};
+    for (const [path, part] of data.binaries) request.binaryFiles[path] = Array.from(data.bytes[part]);
+  }
+  const raw = encoder.encode(JSON.stringify(request));
+  if (raw.length > maxInput) return {ok:false,error:{code:"inputLimit",message:"Request exceeds the " + maxInput + " byte input limit"}};
+  if (!e.latech_dispatch && e.latech_input_begin(raw.length) !== 1) throw new Error("Could not allocate the Latech request buffer");
+  if (parts && !(request.operation === "compilePdf" && e.latech_compile_pdf_source_abi_version?.() !== 1)) {
+    const large = request.operation === "loadSourceFormat" && byteLength > e.latech_max_source_input_len();
+    const begin = large ? e.latech_source_format_input_begin : e.latech_source_input_begin;
+    const max = large ? e.latech_max_source_format_input_len?.() : e.latech_max_source_input_len?.();
+    if (!max || byteLength > max) return {ok:false,error:{code:"inputLimit",message:"Source upload exceeds the engine limit"}};
+    if (begin(byteLength) !== 1) return legacyResponse(e);
+    const target = bytes(e, e.latech_source_input_ptr(), byteLength, max);
+    let at = 0;
+    for (const index of parts) {
+      target.set(data.bytes[index], at);
+      at += data.bytes[index].byteLength;
+    }
+    if (at !== byteLength) throw new Error("Source bytes changed during upload");
+  }
+  if (e.latech_dispatch) return slices(e, e.latech_dispatch, request);
+  bytes(e, e.latech_input_ptr(), raw.length, maxInput).set(raw);
+  e.latech_execute();
+  return legacyResponse(e);
+}
+
+export function uploadFont(e, data) {
+  if (!(data instanceof Uint8Array)) throw new TypeError("font bytes must be a Uint8Array");
+  if (e.latech_font_abi_version?.() !== 1) throw new Error("This Latech WASM module does not support supplied fonts");
+  const max = e.latech_max_font_bytes();
+  if (data.length > max) return {ok:false,error:{code:"fontLimit",message:"Font exceeds the " + max + " byte font limit"}};
+  const copy = data.buffer === e.memory.buffer ? Uint8Array.from(data) : data;
+  if (e.latech_font_begin(copy.length) === 1) {
+    bytes(e, e.latech_font_input_ptr(), copy.length, max).set(copy);
+    e.latech_font_commit();
+  }
+  return legacyResponse(e);
+}
