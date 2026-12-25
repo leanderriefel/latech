@@ -1,0 +1,230 @@
+namespace latech.core.dvi
+
+// Classic id-2 DVI. All positions, rule extents and font sizes are scaled points.
+priv const ID: u8 = 2
+priv const SET1: u8 = 128
+priv const PUT_RULE: u8 = 137
+priv const BOP: u8 = 139
+priv const EOP: u8 = 140
+priv const RIGHT1: u8 = 143
+priv const DOWN1: u8 = 157
+priv const FNT_NUM_0: u8 = 171
+priv const FNT1: u8 = 235
+priv const XXX1: u8 = 239
+priv const XXX4: u8 = 242
+priv const FNT_DEF1: u8 = 243
+priv const PRE: u8 = 247
+priv const POST: u8 = 248
+priv const POST_POST: u8 = 249
+
+priv fn error(origin: latech.core.source.Origin, message: str) -> latech.core.tex.ShippedLayoutError {
+    latech.core.tex.ShippedLayoutError { origin, message: message.clone() }
+}
+
+priv struct Font {
+    metrics: latech.core.tfm.ScaledTfm
+    definition: Vec<u8>
+}
+
+priv fn font_number(mut w: std.bytes.Writer, opcode: u8, number: u16) {
+    if number <= 255 {
+        w.push_u8(opcode)
+        w.push_u8(number.to_u8())
+    } else {
+        w.push_u8(opcode + 1)
+        w.push_u16_be(number)
+    }
+}
+
+priv fn define_font(snapshot: latech.core.tex.TexFontSnapshot, number: u16, origin: latech.core.source.Origin) -> Font fails { latech.core.tex.ShippedLayoutError } {
+    let .Metric { metrics, .. } = snapshot.source else { fail error(origin, "classic DVI requires a TFM font") }
+    if snapshot.id != number + 1 || snapshot.design_size_sp != metrics.design_size_sp() {
+        fail error(origin, "DVI font snapshot does not match the requested font")
+    }
+    let name: [u8] = snapshot.name
+    if name.is_empty() || name.len() > 255 || (name.any { c => c < 32 || c > 126 || c == '/' || c == '\\' }) {
+        fail error(origin, "DVI requires a printable ASCII font name of 1..255 bytes")
+    }
+    let scaled = metrics.scaled(snapshot.size_sp) ?? fail error(origin, "invalid scaled TFM metrics for DVI")
+    let w = std.bytes.Writer.new()
+    font_number(mut w, FNT_DEF1, number)
+    w.push_u32_be(metrics.checksum())
+    w.push_u32_be(scaled.size_sp().to_u32())
+    w.push_u32_be(metrics.design_size_sp().to_u32())
+    w.push_u8(0)
+    w.push_u8(name.len().to_u8())
+    w.push_bytes(name)
+    Font { metrics: scaled, definition: w.into_vec() }
+}
+
+priv fn check_size(w: std.bytes.Writer, additional: u64, origin: latech.core.source.Origin) fails { latech.core.tex.ShippedLayoutError } {
+    if additional > 2147483647 - w.len() { fail error(origin, "DVI output exceeds the signed file pointer range") }
+}
+
+priv fn signed32(n: i64, at: latech.core.source.Origin, message: str) -> u32 fails { latech.core.tex.ShippedLayoutError } {
+    if n < -2147483648 || n > 2147483647 { fail error(at, message) }
+    n.to_u32()
+}
+
+priv fn coordinate(offset: i64, point: i64, at: latech.core.source.Origin) -> i64 fails { latech.core.tex.ShippedLayoutError } {
+    let target = offset.checked_add(point) ?? fail error(at, "DVI coordinate out of range")
+    let _ = signed32(target, at, "DVI coordinate out of range")?
+    target
+}
+
+@derive(Copy)
+priv struct Pen { x: i64 = 0, y: i64 = 0 }
+
+priv fn movement(mut w: std.bytes.Writer, opcode: u8, delta: i64, at: latech.core.source.Origin) fails { latech.core.tex.ShippedLayoutError } {
+    if delta == 0 { return }
+    let value = signed32(delta, at, "DVI movement out of range")?
+    let extra: u8 = if delta >= -128 && delta <= 127 { 0 }
+        else if delta >= -32768 && delta <= 32767 { 1 }
+        else if delta >= -8388608 && delta <= 8388607 { 2 }
+        else { 3 }
+    w.push_u8(opcode + extra)
+    if extra >= 3 { w.push_u8((value >> 24).to_u8()) }
+    if extra >= 2 { w.push_u8((value >> 16).to_u8()) }
+    if extra >= 1 { w.push_u8((value >> 8).to_u8()) }
+    w.push_u8(value.to_u8())
+}
+
+priv fn position(mut w: std.bytes.Writer, mut pen: Pen, page: latech.core.tex.ShippedPage, x: i64, y: i64, at: latech.core.source.Origin) fails { latech.core.tex.ShippedLayoutError } {
+    let left = coordinate(page.hoffset_sp, x, at)?
+    let top = coordinate(page.voffset_sp, y, at)?
+    movement(mut w, RIGHT1, left - pen.x, at)?
+    movement(mut w, DOWN1, top - pen.y, at)?
+    pen.x = left
+    pen.y = top
+}
+
+priv fn units(mut w: std.bytes.Writer, mag: u32) {
+    w.push_u32_be(25_400_000)
+    w.push_u32_be(473_628_672)
+    w.push_u32_be(mag)
+}
+
+priv fn write_page(mut w: std.bytes.Writer, mut fonts: Map<u16, Font>, page: latech.core.tex.ShippedPage, previous: u32,
+    resolve: |u16| -> Option<latech.core.tex.TexFontSnapshot>) fails { latech.core.tex.ShippedLayoutError } {
+    check_size(w, 45, page.origin)?
+    w.push_u8(BOP)
+    for count in page.counts {
+        w.push_u32_be(signed32(count, page.origin, "DVI page count register out of range")?)
+    }
+    w.push_u32_be(previous)
+    let pen = Pen {}
+    let selected: Option<u16> = .None
+    for item in page.display_list() {
+        match item {
+            .Glyph { font, character, x_sp, baseline_sp, advance_sp, size_sp, expansion, origin, .. } => {
+                if expansion != 0 { fail error(origin, "classic DVI export of auto-expanded fonts is not implemented") }
+                if character > 255 { fail error(origin, "classic DVI requires an eight-bit TFM character") }
+                if font == 0 { fail error(origin, "DVI cannot select the null font") }
+                let code = character.to_u8()
+                let number = font - 1
+                if !fonts.contains(number) {
+                    let snapshot = resolve(font) ?? fail error(origin, "missing DVI font snapshot")
+                    let face = define_font(snapshot, number, origin)?
+                    check_size(w, face.definition.len(), origin)?
+                    w.push_bytes(face.definition)
+                    fonts.insert(number, face)
+                }
+                let face = fonts.get_view(number) ?? fail error(origin, "missing DVI font snapshot")
+                if face.metrics.size_sp() != size_sp || !(face.metrics.glyph(code) is .Some(g) && g.width_sp == advance_sp) {
+                    fail error(origin, "DVI character does not match its scaled TFM metrics")
+                }
+                check_size(w, 15, origin)?
+                position(mut w, mut pen, page, x_sp, baseline_sp, origin)?
+                if selected != .Some(number) {
+                    if number < 64 { w.push_u8(FNT_NUM_0 + number.to_u8()) }
+                    else { font_number(mut w, FNT1, number) }
+                    selected = .Some(number)
+                }
+                if code >= 128 { w.push_u8(SET1) }
+                w.push_u8(code)
+                pen.x = coordinate(pen.x, advance_sp, origin)?
+            }
+            .Rule { x_sp, y_sp, width_sp, height_sp, origin } => {
+                check_size(w, 19, origin)?
+                let height = signed32(height_sp, origin, "DVI rule height out of range")?
+                let width = signed32(width_sp, origin, "DVI rule width out of range")?
+                let bottom = y_sp.checked_add(height_sp) ?? fail error(origin, "DVI rule bottom overflow")
+                position(mut w, mut pen, page, x_sp, bottom, origin)?
+                w.push_u8(PUT_RULE)
+                w.push_u32_be(height)
+                w.push_u32_be(width)
+            }
+            .Special { payload, x_sp, y_sp, origin } => {
+                check_size(w, 15 + payload.len(), origin)?
+                position(mut w, mut pen, page, x_sp, y_sp, origin)?
+                if payload.len() <= 255 {
+                    w.push_u8(XXX1)
+                    w.push_u8(payload.len().to_u8())
+                } else {
+                    w.push_u8(XXX4)
+                    w.push_u32_be(payload.len().to_u32())
+                }
+                w.push_bytes(payload)
+            }
+            .Form { origin, .. } => fail error(origin, "classic DVI cannot encode native images")
+        }
+    }
+    check_size(w, 1, page.origin)?
+    w.push_u8(EOP)
+}
+
+/// Serialize positioned pages as classic DVI. Resolve each used TeX font ID once,
+/// retaining its portable TFM name and checksum. Specials remain opaque bytes.
+pub fn serialize_dvi(pages: [latech.core.tex.ShippedPage], font: |u16| -> Option<latech.core.tex.TexFontSnapshot>) -> Vec<u8> fails { latech.core.tex.ShippedLayoutError } {
+    if pages.is_empty() {
+        fail error(latech.core.source.Origin { span: latech.core.source.Span { start: 0, end: 0 } }, "DVI requires at least one shipped page")
+    }
+    let at = pages[0].origin
+    if pages.len() > 65535 { fail error(at, "DVI page count exceeds 65535") }
+    let mag = pages[0].magnification
+    let w = std.bytes.Writer.new()
+    let fonts: Map<u16, Font> = []
+    w.push_u8(PRE)
+    w.push_u8(ID)
+    units(mut w, mag)
+    w.push_u8(0)
+    let previous: u32 = 0xffffffff
+    let height: i64 = 0
+    let width: i64 = 0
+    for page in pages {
+        if page.magnification != mag { fail error(page.origin, "DVI magnification changed between pages") }
+        let extent = "DVI page extent out of range"
+        let x = page.width_sp.checked_add(page.hoffset_sp) ?? fail error(page.origin, extent)
+        let h = page.height_sp.checked_add(page.depth_sp) ?? fail error(page.origin, extent)
+        let y = h.checked_add(page.voffset_sp) ?? fail error(page.origin, extent)
+        if x > 2147483647 || y > 2147483647 { fail error(page.origin, extent) }
+        width = std.num.max(width, x)
+        height = std.num.max(height, y)
+        let bop = w.len().to_u32()
+        write_page(mut w, mut fonts, page, previous, font)?
+        previous = bop
+    }
+    let post = w.len().to_u32()
+    let required: u64 = 42
+    for face in fonts.values_view() { required += face.definition.len() }
+    check_size(w, required, at)?
+    w.push_u8(POST)
+    w.push_u32_be(previous)
+    units(mut w, mag)
+    w.push_u32_be(height.to_u32())
+    w.push_u32_be(width.to_u32())
+    w.push_u16_be(0)
+    w.push_u16_be(pages.len().to_u16())
+    let ids = fonts.keys_view().to_vec()
+    ids.sort_by { a, b => b.cmp(a) }
+    for id in ids {
+        let face = fonts.get_view(id) ?? fail error(at, "missing DVI font snapshot")
+        w.push_bytes(face.definition)
+    }
+    w.push_u8(POST_POST)
+    w.push_u32_be(post)
+    w.push_u8(ID)
+    let padding = 4 + (4 - w.len() % 4) % 4
+    for _ in 0..padding { w.push_u8(223) }
+    w.into_vec()
+}

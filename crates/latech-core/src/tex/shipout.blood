@@ -183,3 +183,9 @@ pub fn TexEngine.take_shipped_forms<P>(mut e: TexEngine<P>) -> Vec<ShippedForm> 
     }
     output
 }
+
+@derive(Eq, Show)
+pub struct ShippedLayoutError {
+    pub origin: latech.core.source.Origin
+    pub message: str
+}

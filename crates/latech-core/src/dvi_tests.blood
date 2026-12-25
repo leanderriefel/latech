@@ -1,0 +1,100 @@
+namespace latech.core.dvi
+
+// Decode position changes independently of the encoder and compare the resulting
+// coordinates to the checked-in TeX golden file, including negative movements.
+priv fn rule_page(bytes: [u8]) -> str fails { NotFound } {
+    let reader = std.bytes.Reader.new(bytes[60..])
+    let x: i64 = 0
+    let y: i64 = 0
+    let text = ""
+    loop {
+        let op = reader.u8() ?? fail NotFound {}
+        if op == 140 { return text }
+        if op == 137 {
+            let height = reader.u32_be() ?? fail NotFound {}
+            let width = reader.u32_be() ?? fail NotFound {}
+            let top = y - height.to_i64()
+            text.push("rule\t$x\t$top\t$width\t$height\n")
+        } else if op == 239 {
+            let n = reader.u8() ?? fail NotFound {}
+            let payload = reader.take(n.to_u64()) ?? fail NotFound {}
+            let name = payload.to_str() ?? fail NotFound {}
+            text.push("special\t$name\t$x\t$y\n")
+        } else {
+            if (op < 143 || op > 146) && (op < 157 || op > 160) { fail NotFound {} }
+            let n = if op < 157 { op - 142 } else { op - 156 }
+            let delta: i64 = 0
+            let limit: i64 = 1
+            for _ in 0..n.to_u64() {
+                let b = reader.u8() ?? fail NotFound {}
+                delta = delta * 256 + b.to_i64()
+                limit *= 256
+            }
+            if delta >= limit / 2 { delta -= limit }
+            if op < 157 { x += delta } else { y += delta }
+        }
+    }
+}
+
+test "classic DVI reproduces all 11 shipout fixture positions and valid page pointers" {
+    let source = provide { std.sys.Host } { std.sys.Fs.read_text("conformance/fixtures/shipout/layout.tex")? }
+    let expected = provide { std.sys.Host } { std.sys.Fs.read_text("conformance/fixtures/shipout/layout.expected.tsv")? }
+    let e = latech.core.tex.TexEngine.new_initialization(source)
+    e.run_format_initialization()?
+    let bytes = serialize_dvi(e.shipped_pages(), { id => e.font_snapshot(id) })?
+    assert rule_page(bytes)? == expected
+    assert bytes[0] == 247 && bytes[1] == 2 && bytes[14] == 0
+    assert bytes.view_of().load_u32_be(2) == 25400000 && bytes.view_of().load_u32_be(6) == 473628672
+    assert bytes.view_of().load_u32_be(10) == 1000 && bytes[15] == 139 && bytes.view_of().load_u32_be(56) == 0xffffffff
+    let end = bytes.len()
+    while bytes[end - 1] == 223 { end -= 1 }
+    assert bytes.len() % 4 == 0 && bytes.len() - end >= 4 && bytes.len() - end <= 7
+    assert bytes[end - 1] == 2 && bytes[end - 6] == 249
+    let post = bytes.view_of().load_u32_be(end - 5).to_u64()
+    assert bytes[post] == 248 && bytes.view_of().load_u32_be(post + 1) == 15
+    assert bytes.view_of().load_u16_be(post + 25) == 0 && bytes.view_of().load_u16_be(post + 27) == 1
+    assert bytes.view_of().load_u32_be(post + 17) == 24 * 65536 && bytes.view_of().load_u32_be(post + 21) == 30 * 65536
+}
+
+test "two pages share one scaled metric font definition and preserve classic special bytes" {
+    let tfm: Vec<u8> = []
+    let sizes: [u16; 12] = [14, 2, 200, 200, 2, 1, 1, 1, 0, 0, 0, 0]
+    let words: [u32; 8] = [5, 10 << 20, 1 << 24, 0, 1 << 19, 0, 0, 0]
+    for v in sizes { tfm.push_u16_be(v) }
+    for v in words { tfm.push_u32_be(v) }
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", tfm)?
+    let source = r"\catcode123=1 \catcode125=2 \catcode94=7 \font\face=single scaled 1200 \face\count0=-1 \shipout\hbox{\char200\special{^^ff}}\shipout\hbox{\char200}\end"
+    let e = latech.core.tex.TexEngine.initialization_with_provider(source, "source.tex", move files)
+    e.set_input_mode(.ClassicBytes)?
+    e.run_format_initialization()?
+    let pages = e.take_shipped_pages()
+    let bytes = serialize_dvi(pages, { id => e.font_snapshot(id) })?
+    assert bytes.view_of().load_u32_be(16) == 0xffffffff
+    assert bytes[60] == 243 && bytes[61] == 0 && bytes.view_of().load_u32_be(62) == 5
+    assert bytes.view_of().load_u32_be(66) == 12 * 65536 && bytes.view_of().load_u32_be(70) == 10 * 65536
+    assert bytes[74] == 0 && bytes[75] == 6 && bytes[76..82].eq(b"single")
+    assert bytes[82..89].eq(b"\xab\x80\xc8\xef\x01\xff\x8c")
+    assert bytes[89] == 139 && bytes.view_of().load_u32_be(130) == 15
+    assert bytes[134..138].eq(b"\xab\x80\xc8\x8c")
+    assert bytes[138] == 248 && bytes.view_of().load_u32_be(139) == 89
+    assert bytes.view_of().load_u16_be(165) == 2 && bytes[167..189].eq(bytes[60..82])
+    assert (try serialize_dvi(pages, { _ => .None })) is .Err(err) && err.message == "missing DVI font snapshot"
+    pages[1].magnification = 1200
+    assert (try serialize_dvi(pages, { id => e.font_snapshot(id) })) is .Err(err) && err.message.contains("magnification changed")
+}
+
+test "large opaque specials use xxx4 and malformed pages fail with the original location" {
+    let e = latech.core.tex.TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \shipout\hbox{}\end")
+    e.run_format_initialization()?
+    let pages = e.take_shipped_pages()
+    let origin = pages[0].origin
+    let payload: Vec<u8> = []
+    for i in 0..256 { payload.push(i.to_u8()) }
+    pages[0].items.push(.Special { payload: payload.clone(), x_sp: 0, y_sp: 0, origin })
+    let bytes = serialize_dvi(pages, { _ => .None })?
+    assert bytes[60] == 242 && bytes.view_of().load_u32_be(61) == 256 && bytes[65..321].eq(payload)
+    pages[0].items.push(.Rule { x_sp: 0, y_sp: std.i64.MAX, height_sp: 1, width_sp: 1, origin })
+    assert (try serialize_dvi(pages, { _ => .None })) is .Err(err) && err.origin == origin && err.message == "DVI rule bottom overflow"
+    assert (try serialize_dvi([], { _ => .None })) is .Err(err) && err.message.contains("at least one shipped page")
+}
