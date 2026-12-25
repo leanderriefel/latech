@@ -79,7 +79,7 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
         let render = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
         for notice in notices { std.sys.Stdio.eprintln(notice) }
         bibliography_messages([], messages)?
-        let .Some((data, font_summary)) = render_job(options, mut job, files)? else { return 1 }
+        let .Some((data, font_summary)) = render_job(options, mut job, mut files)? else { return 1 }
         source_messages(options, job.map, .None, .Some(files))
         let phase: Option<latech.host.Initialization> = if captured is .Some(init) {
             let first = combine_initialization(mut job.map, init.map)

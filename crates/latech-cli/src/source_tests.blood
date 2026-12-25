@@ -247,3 +247,52 @@ test "stock format cache invalidates corrupt snapshots and changed installation 
         assert std.sys.Fs.read(cache)? == bytes
     }
 }
+
+test "TFM source fonts share a Type 1 program and protect explicit mappings" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-fontmap")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("root.tex")?
+        let pdf = tmp.join("root.pdf")?
+        let pfb = tmp.join("cmr10.pfb")?
+        let metrics = tmp.join("single.tfm")?
+        let enc = tmp.join("letters.enc")?
+        let unicode = tmp.join("override.txt")?
+        let data: Vec<u8> = []
+        let sizes: [u16; 12] = [16, 2, 65, 67, 2, 1, 1, 1, 0, 0, 0, 0]
+        let words: [u32; 10] = [5, 10 << 20, 1 << 24, 1 << 24, 1 << 24, 0, 1 << 19, 0, 0, 0]
+        for n in sizes { data.push_u16_be(n) }
+        for n in words { data.push_u32_be(n) }
+        std.sys.Fs.write(metrics, data)?
+        std.sys.Fs.write(pfb, std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")?)?
+        let names = Vec.filled<str>(256, "/.notdef")
+        names[65] = "/B"
+        names[66] = "/A"
+        std.sys.write_text(enc, "/Test [ ${std.text.join(names, " ")} ] def")?
+        std.sys.write_text(unicode, "B;1D401\n")?
+        std.sys.write_text(path, r"\catcode123=1 \catcode125=2 \font\a=single at 10pt \font\b=single at 12pt \shipout\hbox{\a A\b B}\end")?
+        assert run(["source-pdf", path.clone(), "--font-map", "single=cmr10.pfb", "--encoding", "single=letters.enc",
+            "--unicode-map", "single=override.txt"]) == 0
+        assert Recording.take().stdout.contains("2 mapped font instance(s)")
+        let bytes = std.sys.Fs.read(pdf)?
+        let stream = bytes.view_of()
+        let at = stream.find(0, stream.len(), "/Length2 ")
+        assert at < stream.len() && stream.find(at + 1, stream.len(), "/Length2 ") == stream.len()
+        assert stream.find(0, stream.len(), "<41> <D835DC01>") < stream.len()
+        assert run(["source-pdf", path.clone(), "--font-map", "single=cmr10.pfb", "--unicode-map", "single=override.txt",
+            "-o", unicode.clone()]) == 1
+        assert Recording.take().stderr.contains("primary output path refers to an input dependency")
+        assert std.sys.Fs.read_text(unicode)? == "B;1D401\n"
+        let map = tmp.join("local.map")?
+        std.sys.write_text(map, "single CMR10 <cmr10.pfb")?
+        assert run(["source-pdf", path.clone(), "--dvips-map", "local.map"]) == 0
+        assert Recording.take().stdout.contains("2 mapped font instance(s)")
+        let original = std.sys.Fs.read(pdf)?
+        std.sys.write_text(map, "single WrongName <cmr10.pfb")?
+        assert run(["source-pdf", path.clone(), "--dvips-map", "local.map"]) == 1
+        assert Recording.take().stderr.contains("expected /FontName")
+        assert std.sys.Fs.read(pdf)? == original
+        assert run(["source-pdf", path, "--font-map", "single=missing.pfb", "--font-map", "single=other.pfb"]) == 1
+        assert Recording.take().stderr.contains("duplicate mapping")
+    }
+}
