@@ -1,0 +1,75 @@
+namespace latech.wasm
+
+pub const MAX_SOURCE_INPUT: u64 = 67_108_864
+pub const MAX_FORMAT_INPUT: u64 = 100_663_296
+
+priv fn source_request(engine: Engine, object: latech.json.Object, name: str) -> Response fails { Error } {
+    if engine.upload == .LargeFormat && name != "loadSourceFormat" {
+        fail Error { code: "protocol", message: "A large format upload requires loadSourceFormat" }
+    }
+    if !(engine.upload is .Job | .LargeFormat) {
+        let purpose = match name {
+            "loadSourceFormat" => "loading a source format"
+            "makeSourceFormat" => "capturing a format"
+            _ => "compiling a source job"
+        }
+        fail Error { code: "protocol", message: "Call latech_source_input_begin before $purpose" }
+    }
+    if name is "compileSourcePdf" | "compileSourceDvi" | "loadSourceFormat" | "makeSourceFormat" {
+        fail Error { code: "format", message: "The Blood core does not yet support portable format serialization" }
+    }
+    fail Error { code: "protocol", message: "Source input requires a source job, compilePdf or format request" }
+}
+
+priv fn prepare_upload(mut state: State, length: u32, kind: Upload) -> u32 {
+    discard_upload(mut state.engine)
+    state.output = []
+    state.binary = []
+    if kind == .Job && length > MAX_SOURCE_INPUT {
+        state.ready = false
+        return publish(mut state, failure("inputLimit", "Source upload exceeds the 64 MiB limit"))
+    }
+    if kind == .LargeFormat && length > MAX_FORMAT_INPUT {
+        state.ready = false
+        return publish(mut state, failure("inputLimit", "Retained format exceeds the 96 MiB upload limit"))
+    }
+    if kind == .LargeFormat && length <= MAX_SOURCE_INPUT {
+        state.ready = false
+        return publish(mut state, failure("protocol", "Use the job upload for formats up to 64 MiB"))
+    }
+    state.engine.upload = kind
+    state.engine.data = Vec.filled<u8>(length.to_u64(), 0)
+    1
+}
+
+@export("latech_max_source_input_len")
+pub fn max_source_input() -> u32 { MAX_SOURCE_INPUT.to_u32() }
+
+@export("latech_max_source_format_input_len")
+pub fn max_format_input() -> u32 { MAX_FORMAT_INPUT.to_u32() }
+
+@export("latech_source_format_upload_abi_version")
+pub fn format_upload_version() -> u32 { 1 }
+
+@export("latech_source_input_begin")
+pub fn source_input_begin(length: u32) -> u32 needs { Storage } {
+    with_state { mut state => prepare_upload(mut state, length, .Job) }
+}
+
+@export("latech_source_format_input_begin")
+pub fn source_format_input_begin(length: u32) -> u32 needs { Storage } {
+    with_state { mut state => prepare_upload(mut state, length, .LargeFormat) }
+}
+
+@export("latech_source_input_ptr")
+pub fn source_input_ptr() -> std.ffi.CSize needs { Storage } {
+    pointer { state => if state.engine.upload is .Job | .LargeFormat { state.engine.data.view_of() } else { state.engine.data[..0] } }
+}
+
+@export("latech_source_input_byte")
+pub fn source_input_byte(index: u32, byte: u32) -> u32 needs { Storage } {
+    with_state { mut state =>
+        if !(state.engine.upload is .Job | .LargeFormat) { return 0 }
+        put_byte(mut state.engine.data, index, byte)
+    }
+}

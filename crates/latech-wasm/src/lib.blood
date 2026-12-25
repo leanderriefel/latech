@@ -80,20 +80,30 @@ priv fn flag(object: latech.json.Object, key: str, fallback: bool) -> bool fails
     value.as_bool() ?? fail Error { code: "options", message: "$key must be a boolean" }
 }
 
-priv fn request(input: [u8]) -> Response fails { Error } {
+priv fn request(engine: Engine, input: [u8]) -> Response fails { Error } {
     let value = parse_request(input)?
     let object = value.as_object() ?? fail Error { code: "request", message: "Request must be an object" }
     let operation = value.get("operation") ?? fail Error { code: "request", message: "operation must be a string" }
     let name = operation.as_str() ?? fail Error { code: "request", message: "operation must be a string" }
+    if engine.upload is .Job | .LargeFormat || name is "compileSourcePdf" | "compileSourceDvi" | "loadSourceFormat" | "makeSourceFormat" {
+        return source_request(engine, object, name)?
+    }
     if name == "analyze" { return analyze(object)? }
+    if name == "rasterizeGlyph" { return glyph(engine, object)? }
+    if name is "renderMath" | "rasterizeMath" { return render(engine, object, name == "rasterizeMath")? }
     fail Error { code: "operation", message: "Unsupported operation ${std.json.encode(name)}" }
 }
 
 pub fn run(input: [u8]) -> Response {
-    request(input) catch { Error { code, message } => failure(code, message) }
+    respond(Engine {}, input)
+}
+
+priv fn respond(engine: Engine, input: [u8]) -> Response {
+    request(engine, input) catch { Error { code, message } => failure(code, message) }
 }
 
 priv struct State {
+    priv engine: Engine = Engine {}
     priv analyzer: Analyzer = Analyzer {}
     priv input: Vec<u8> = []
     priv ready: bool = false
@@ -103,6 +113,7 @@ priv struct State {
 
 priv fn begin(mut state: State) {
     clear_analysis(mut state.analyzer)
+    discard_upload(mut state.engine)
     state.ready = false
     state.input = []
     state.output = []
@@ -163,11 +174,16 @@ pub fn max_input_len() -> u32 { MAX_INPUT.to_u32() }
 
 @export("latech_dispatch")
 pub fn dispatch(input: [u8], mut out: [u8]) -> u32 needs { Storage } {
-    let response = run(input)
+    let handle = instance()
+    let state = std.hot.box_take<State>(handle)
+    let response = respond(state.engine, input)
     let required = response.json.len().to_u32()
-    if required > out.len() { return required }
-    let _ = std.slice.copy_bytes(mut out, response.json)
-    with_state { mut state => begin(mut state) }
+    if required <= out.len() {
+        let _ = std.slice.copy_bytes(mut out, response.json)
+        begin(mut state)
+        state.binary = response.binary
+    }
+    std.hot.box_put(handle, move state)
     required
 }
 
@@ -198,7 +214,8 @@ pub fn execute() -> u32 needs { Storage } {
     with_state { mut state =>
         if !state.ready { return publish(mut state, failure("protocol", "Call latech_input_begin before execute")) }
         state.ready = false
-        let result = run(state.input)
+        let result = respond(state.engine, state.input)
+        discard_upload(mut state.engine)
         publish(mut state, move result)
     }
 }
@@ -222,5 +239,8 @@ pub fn output_byte(index: u32) -> i32 needs { Storage } {
 
 @export("latech_reset")
 pub fn reset() needs { Storage } {
-    with_state { mut state => state = State {} }
+    with_state { mut state =>
+        let next = Engine { last_font: state.engine.last_font }
+        state = State { engine: next }
+    }
 }

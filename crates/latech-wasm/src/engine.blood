@@ -1,0 +1,242 @@
+namespace latech.wasm
+
+pub const MAX_FONT_BYTES: u64 = 16_777_216
+
+@derive(Copy, Eq)
+priv enum Upload { None, Font, Job, LargeFormat }
+
+priv struct Engine {
+    priv upload: Upload = .None
+    priv data: Vec<u8> = []
+    priv fonts: Map<u32, latech.core.font.Font> = []
+    priv last_font: u32 = 0
+}
+
+priv fn discard_upload(mut engine: Engine) {
+    engine.upload = .None
+    engine.data = []
+}
+
+priv fn font_error() -> Error { Error { code: "fontHandle", message: "Unknown or released font handle" } }
+
+priv fn font_id(object: latech.json.Object) -> Option<u32> fails { Error } {
+    let .Some(value) = object.get("font") else { return .None }
+    let id = value.as_u32() ?? 0
+    if id == 0 { fail Error { code: "fontHandle", message: "font must be a positive integer handle" } }
+    .Some(id)
+}
+
+priv fn raster_options(object: latech.json.Object) -> latech.core.font_outline.RasterOptions fails { Error } {
+    let options = latech.core.font_outline.RasterOptions {}
+    if object.get("pixelsPerEm") is .Some(value) {
+        let number = latech.wasm.wire_number.as_f64(value) ?? fail Error { code: "options", message: "pixelsPerEm must be a finite number" }
+        options.pixels_per_em = number.to_f32()
+    }
+    if object.get("subpixelRows") is .Some(value) {
+        let rows = value.as_u64() ?? 0
+        if rows == 0 || rows > 16 { fail Error { code: "options", message: "subpixelRows must be an integer in 1..16" } }
+        options.subpixel_rows = rows.to_u8()
+    }
+    if object.get("color") is .Some(value) {
+        let .Some(color) = value.as_array() else { fail Error { code: "options", message: "color must contain four byte channels" } }
+        if color.len() != 4 { fail Error { code: "options", message: "color must contain four byte channels" } }
+        for i in 0..4 {
+            let channel = color[i].as_u64() ?? 256
+            if channel > 255 { fail Error { code: "options", message: "color channels must be integers in 0..255" } }
+            options.color[i] = channel.to_u8()
+        }
+    }
+    options
+}
+
+priv fn bundled() -> latech.core.font.Font fails { Error } {
+    latech.core.font.Font.bundled() catch { latech.core.font.Error { message } => fail Error { code: "font", message } }
+}
+
+priv fn glyph(engine: Engine, object: latech.json.Object) -> Response fails { Error } {
+    known_fields(object, ["operation", "source", "font", "pixelsPerEm", "subpixelRows", "color"])?
+    let .Some(.String(source)) = object.get("source") else { fail Error { code: "request", message: "source must be a string" } }
+    let cp: Option<u32> = .None
+    for ch in source.chars() {
+        if cp.is_some() { fail Error { code: "options", message: "Glyph source must contain one Unicode scalar" } }
+        cp = .Some(ch)
+    }
+    let ch = cp ?? fail Error { code: "options", message: "Glyph source must contain one Unicode scalar" }
+    let options = raster_options(object)?
+    if font_id(object)? is .Some(id) {
+        let font = engine.fonts.get_view(id) ?? fail font_error()
+        return paint_glyph(ch, options, font)?
+    }
+    paint_glyph(ch, options, bundled()?)?
+}
+
+priv fn paint_glyph(ch: u32, options: latech.core.font_outline.RasterOptions, font: latech.core.font.Font) -> Response fails { Error } {
+    let shape = font.glyph(ch) ?? fail Error { code: "font", message: "Font has no glyph for the character" }
+    let image = font.rasterize(shape.id, options) catch {
+        latech.core.font_outline.Error { message } => fail Error { code: "raster", message }
+    }
+    let out = success()
+    out.field_u64("width", image.width.to_u64())
+    out.field_u64("height", image.height.to_u64())
+    out.field_i64("left", image.left.to_i64())
+    out.field_i64("top", image.top.to_i64())
+    out.field_f64("advance", image.advance.to_f64())
+    binary_response(move out, image.rgba)?
+}
+
+priv fn binary_response(move out: std.json.Writer, move bytes: Vec<u8>) -> Response fails { Error } {
+    if bytes.len() > MAX_OUTPUT { fail Error { code: "outputLimit", message: "Output exceeds the 32 MiB bridge limit" } }
+    let result = finish(move out)?
+    result.binary = move bytes
+    result
+}
+
+priv fn prepare_font(mut state: State, length: u32) -> u32 {
+    begin(mut state)
+    if state.engine.fonts.len() >= 8 || state.engine.last_font == std.u32.MAX {
+        return publish(mut state, failure("fontLimit", "Loaded font handle limit exceeded"))
+    }
+    let used = length.to_u64()
+    state.engine.fonts.for_each { _, font => used += font.data().len() }
+    if used > MAX_FONT_BYTES { return publish(mut state, failure("fontLimit", "Loaded fonts exceed the 16 MiB byte limit")) }
+    state.engine.data = Vec.filled<u8>(length.to_u64(), 0)
+    state.engine.upload = .Font
+    1
+}
+
+priv fn commit_font(mut engine: Engine) -> Response fails { Error } {
+    if engine.upload != .Font { fail Error { code: "protocol", message: "Call latech_font_begin before font commit" } }
+    engine.upload = .None
+    let bytes = std.mem.take(mut engine.data)
+    let font = latech.core.font.Font.from_bytes(move bytes) catch {
+        latech.core.font.Error { message } => fail Error { code: "font", message }
+    }
+    let id = engine.last_font + 1
+    let out = success()
+    out.field_u64("id", id.to_u64())
+    out.field_u64("byteLength", font.data().len())
+    out.field_str("postscriptName", font.postscript_name())
+    out.field_u64("glyphCount", font.glyph_count().to_u64())
+    out.field_u64("unitsPerEm", font.units_per_em().to_u64())
+    out.field_str("outlineFormat", if font.outline_format() == .TrueType { "truetype" } else { "cff1" })
+    let result = finish(move out)?
+    engine.fonts.insert(id, move font)
+    engine.last_font = id
+    result
+}
+
+@export("latech_font_abi_version")
+pub fn font_version() -> u32 { 1 }
+
+@export("latech_max_font_bytes")
+pub fn max_font_bytes() -> u32 { MAX_FONT_BYTES.to_u32() }
+
+@export("latech_font_begin")
+pub fn font_begin(length: u32) -> u32 needs { Storage } { with_state { mut state => prepare_font(mut state, length) } }
+
+@export("latech_font_input_ptr")
+pub fn font_input_ptr() -> std.ffi.CSize needs { Storage } {
+    pointer { state => if state.engine.upload == .Font { state.engine.data.view_of() } else { state.engine.data[..0] } }
+}
+
+@export("latech_font_input_byte")
+pub fn font_input_byte(index: u32, byte: u32) -> u32 needs { Storage } {
+    with_state { mut state =>
+        if state.engine.upload != .Font { return 0 }
+        put_byte(mut state.engine.data, index, byte)
+    }
+}
+
+@export("latech_font_commit")
+pub fn font_commit() -> u32 needs { Storage } {
+    with_state { mut state =>
+        let response = commit_font(mut state.engine) catch { Error { code, message } => failure(code, message) }
+        publish(mut state, move response)
+    }
+}
+
+@export("latech_font_release")
+pub fn font_release(id: u32) -> u32 needs { Storage } {
+    with_state { mut state =>
+        if state.engine.fonts.remove(id).is_none() {
+            return publish(mut state, failure("fontHandle", "Unknown or released font handle"))
+        }
+        publish(mut state, Response { json: std.bytes.of_str(r#"{"ok":true,"result":null}"#) })
+    }
+}
+
+priv fn render(engine: Engine, object: latech.json.Object, raster: bool) -> Response fails { Error } {
+    known_fields(object, ["operation", "source", "options"])?
+    let .Some(.String(source)) = object.get("source") else { fail Error { code: "request", message: "source must be a string" } }
+    if object.get("options") is .Some(value) {
+        let options = value.as_object() ?? fail Error { code: "options", message: "options must be an object" }
+        return math_request(engine, source, options, raster)?
+    }
+    math_request(engine, source, latech.json.Object.new(), raster)?
+}
+
+priv fn math_error(error: latech.math.Error) -> Error {
+    Error { code: if error.code == "type" { "options" } else { error.code.clone() }, message: error.message.clone() }
+}
+
+priv fn math_request(engine: Engine, source: str, options: latech.json.Object, raster: bool) -> Response fails { Error } {
+    if raster {
+        known_fields(options, ["displayMode", "macros", "font", "pixelsPerEm", "color", "subpixelRows"])?
+    } else { known_fields(options, ["displayMode", "macros", "font"])? }
+    let display = flag(options, "displayMode", false)?
+    let macros = latech.math.Fields {}
+    if options.get("macros") is .Some(value) {
+        let entries = value.as_object() ?? fail Error { code: "options", message: "macros must be an object" }
+        if entries.len() > 1024 { fail Error { code: "options", message: "macros exceeds the 1024 definition limit" } }
+        for item in entries.iter() {
+            let body = item.value.as_str() ?? fail Error { code: "options", message: "Macro bodies must be strings" }
+            macros.put(item.name, .Str(body.to_owned()))
+        }
+    }
+    let input = latech.math.renderer.expression(source, macros) catch { error => fail math_error(error) }
+    let pixels: Option<latech.core.font_outline.RasterOptions> = if raster { .Some(raster_options(options)?) } else { .None }
+    if font_id(options)? is .Some(id) {
+        let font = engine.fonts.get_view(id) ?? fail font_error()
+        return paint_math(input, display, pixels, font)?
+    }
+    paint_math(input, display, pixels, bundled()?)?
+}
+
+priv fn math_failure(input: latech.math.renderer.Expression, diagnostic: latech.core.source.CompileError) -> Response fails { Error } {
+    let json = latech.math.renderer.compile_error(input, diagnostic) catch { error => fail math_error(error) }
+    Response { json: std.bytes.of_str(json), ok: false }
+}
+
+priv fn paint_math(input: latech.math.renderer.Expression, display: bool, raster: Option<latech.core.font_outline.RasterOptions>,
+    font: latech.core.font.Font) -> Response fails { Error } {
+    let out = success()
+    if raster is .Some(options) {
+        let settings = latech.core.math_raster.RasterMathOptions {
+            display_mode: display, pixels_per_em: options.pixels_per_em, color: options.color, subpixel_rows: options.subpixel_rows
+        }
+        let result = latech.core.math_raster.render_math_raster_with_font(input.source, settings, font) catch {
+            error => return math_failure(input, error)?
+        }
+        out.field_u64("width", result.width.to_u64())
+        out.field_u64("height", result.height.to_u64())
+        out.field_f64("baseline", result.baseline.to_f64())
+        out.field_f64("originX", result.origin_x.to_f64())
+        out.field_f64("logicalWidth", result.logical_width.to_f64())
+        out.field_f64("logicalHeight", result.logical_height.to_f64())
+        out.field_f64("logicalDepth", result.logical_depth.to_f64())
+        out.field_str("mathml", result.mathml)
+        latech.math.renderer.source_map(mut out, result.source_map, input) catch { error => fail math_error(error) }
+        return binary_response(move out, result.rgba)?
+    }
+    let settings = latech.core.math_render.MathOptions { display_mode: display }
+    let result = latech.core.math_render.render_math_with_font(input.source, settings, font) catch {
+        error => return math_failure(input, error)?
+    }
+    out.field_str("svg", result.svg)
+    out.field_str("mathml", result.mathml)
+    out.field_f64("width", result.width.to_f64())
+    out.field_f64("height", result.height.to_f64())
+    out.field_f64("depth", result.depth.to_f64())
+    latech.math.renderer.source_map(mut out, result.source_map, input) catch { error => fail math_error(error) }
+    finish(move out)?
+}

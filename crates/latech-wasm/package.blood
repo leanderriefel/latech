@@ -5,6 +5,8 @@ Package {
     deps: [
         Dep { name: "latech-core" }
         Dep { name: "latech-json" }
+        Dep { name: "latech-math", allow_ffi: true }
+        Dep { name: "latech-math-renderer", allow_ffi: true }
     ]
     ffi: Ffi {
         symbols: [
@@ -21,16 +23,30 @@ Package {
             "latech_dispatch",
             "latech_execute",
             "latech_execute_analysis_v3",
+            "latech_font_abi_version",
+            "latech_font_begin",
+            "latech_font_commit",
+            "latech_font_input_byte",
+            "latech_font_input_ptr",
+            "latech_font_release",
             "latech_get_handle",
             "latech_input_begin",
             "latech_input_byte",
             "latech_input_ptr",
+            "latech_max_font_bytes",
             "latech_max_input_len",
+            "latech_max_source_format_input_len",
+            "latech_max_source_input_len",
             "latech_output_byte",
             "latech_output_len",
             "latech_output_ptr",
             "latech_reset",
             "latech_set_handle",
+            "latech_source_format_input_begin",
+            "latech_source_format_upload_abi_version",
+            "latech_source_input_begin",
+            "latech_source_input_byte",
+            "latech_source_input_ptr",
         ]
         common: Link { c_sources: ["src/storage.c"] }
     }

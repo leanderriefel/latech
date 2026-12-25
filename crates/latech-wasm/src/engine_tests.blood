@@ -1,0 +1,43 @@
+namespace latech.wasm
+
+test "font uploads retain parsed handles across failures and clear them on release" {
+    let state = State {}
+    let bytes = latech.core.bundled_font.bytes()?
+    assert prepare_font(mut state, bytes.len().to_u32()) == 1
+    state.engine.data = move bytes
+    let report = commit_font(mut state.engine)?
+    assert report.ok && state.engine.last_font == 1
+    let glyph = respond(state.engine, r#"{"operation":"rasterizeGlyph","source":"M","font":1}"#)
+    assert glyph.ok && !glyph.binary.is_empty()
+    assert prepare_font(mut state, 1) == 1
+    assert (try commit_font(mut state.engine)).is_err()
+    assert state.engine.fonts.contains(1)
+    assert prepare_font(mut state, 16777216) == 0
+    assert state.engine.fonts.remove(1).is_some()
+    let released = respond(state.engine, r#"{"operation":"rasterizeGlyph","source":"M","font":1}"#)
+    assert !released.ok && released.binary.is_empty()
+}
+
+test "source uploads respect the separate job and large format budgets" {
+    let state = State {}
+    assert prepare_upload(mut state, 4, .Job) == 1
+    assert state.engine.data.len() == 4 && state.engine.data[3] == 0
+    assert prepare_upload(mut state, 67108865, .Job) == 0
+    assert state.engine.upload == .None
+    assert prepare_upload(mut state, 4, .LargeFormat) == 0
+    assert prepare_upload(mut state, 100663297, .LargeFormat) == 0
+    assert_error(r#"{"operation":"loadSourceFormat"}"#, "protocol")?
+}
+
+test "render and rasterize math with the same macro source map" {
+    let rendered = run(r##"{"operation":"renderMath","source":"\\twice{x}","options":{"macros":{"\\twice":"#1+#1"}}}"##)
+    assert rendered.ok && rendered.json.view_of().to_str()?.contains("macroDefinitions")
+    let pixels = run(r##"{"operation":"rasterizeMath","source":"\\twice{x}","options":{"macros":{"\\twice":"#1+#1"},"pixelsPerEm":32,"color":[23,45,67,255]}}"##)
+    assert pixels.ok && !pixels.binary.is_empty()
+    let result = latech.json.parse(pixels.json, latech.json.Limits {})?
+    let body = result.get("result").get()?
+    let w = body.get("width").get()?.as_u64().get()?
+    let h = body.get("height").get()?.as_u64().get()?
+    assert pixels.binary.len() == w * h * 4
+    assert body.get("sourceMap").get()?.get("macroDefinitions").get()?.get_index(0).is_some()
+}
