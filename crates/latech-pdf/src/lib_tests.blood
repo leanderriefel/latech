@@ -193,3 +193,15 @@ test "the paint font must match the source of the assigned glyphs" {
     assert (try doc.embed_font(latin, codes)) is .Err(e) && e.message.contains("differs")
     assert doc.next_id()? == 1
 }
+
+test "CLI demo has one readable Helvetica page and a valid classic xref" {
+    let bytes = demo_pdf()?
+    let data = bytes.view_of()
+    verify_xref(data, 6)
+    let doc = pdf.parse_doc(data)?
+    let pages = pdf.collect_pages_strict(data, mut doc)?
+    assert pages.len() == 1
+    let text = std.bytes.Bytes.new()
+    pdf.extract_all_text(data, mut doc, pages.view_of(), mut text)?
+    assert text.to_str()?.contains("Latech PDF backend") && text.to_str()?.contains("in Blood.")
+}
