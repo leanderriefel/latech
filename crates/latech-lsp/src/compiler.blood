@@ -4,16 +4,25 @@ priv struct CompileJob {
     priv snapshot: SourceSnapshot
     priv raw: PublishDiagnosticsParams
     priv generation: u64
+}
+
+priv struct Queued {
+    priv inputs: Vec<(str, u64)>
+    priv profile: Option<SourceProfile>
+    priv raw: PublishDiagnosticsParams
+    priv generation: u64
     priv deadline: u64
-    priv bytes: u64
 }
 
 priv struct CompileState {
-    priv pending: Map<str, CompileJob> = []
+    priv pending: Map<str, Queued> = []
     priv latest: Map<str, u64> = []
     priv next: u64 = 0
+    priv texts: Map<u64, str> = []
+    priv references: Map<u64, u64> = []
     priv bytes: u64 = 0
     priv closed: bool = false
+    priv reset_context: bool = false
 }
 
 priv struct Compiler {
@@ -26,59 +35,103 @@ priv fn release_compiler(move compiler: Compiler) {
     let _ = Mutex.into_inner(move compiler.state)
 }
 
-priv fn clear_compiler(compiler: Compiler, close: bool) {
+priv fn clear_compiler(compiler: Compiler, close: bool, reset: bool = false) {
     compiler.state.with { mut queue =>
         queue.closed = close
+        queue.reset_context = queue.reset_context || reset
         queue.pending.clear()
         queue.latest.clear()
+        queue.references.clear()
+        queue.texts.clear()
         queue.bytes = 0
     }
     if close { compiler.wake.close() } else { let _ = compiler.wake.try_send(()) }
 }
 
-priv fn remove_compile(mut state: CompileState, uri: str) -> Option<CompileJob> {
-    let item = state.pending.remove(uri)?
-    state.bytes -= item.bytes
-    .Some(item)
+priv fn release_revision(mut state: CompileState, id: u64, keep: bool) -> Option<str> {
+    let count = state.references.remove(id)?
+    if count > 1 {
+        state.references.insert(id, count - 1)
+        if keep { return state.texts.get_cloned(id) }
+        return .None
+    }
+    let text = state.texts.remove(id)?
+    state.bytes -= text.len()
+    if keep { .Some(text) } else { .None }
+}
+
+priv fn discard_compile(mut state: CompileState, uri: str) {
+    if state.pending.remove(uri) is .Some(entry) {
+        for (_, generation) in entry.inputs { let _ = release_revision(mut state, generation, false) }
+    }
+    let _ = state.latest.remove(uri)
 }
 
 priv fn invalidate_compile(compiler: Compiler, uri: str) {
-    compiler.state.with { mut queue =>
-        let _ = remove_compile(mut queue, uri)
-        let _ = queue.latest.remove(uri)
-    }
+    compiler.state.with { mut queue => discard_compile(mut queue, uri) }
 }
 
-priv fn schedule_compile(mut state: CompileState, move job: CompileJob) -> bool {
-    let key = job.raw.uri.as_str().to_owned()
-    let _ = remove_compile(mut state, key)
-    let _ = state.latest.remove(key)
-    if state.closed || state.pending.len() >= MAX_OPEN_DOCUMENTS || job.bytes > MAX_OPEN_BYTES - state.bytes { return false }
+priv enum Scheduled { QueuedJob, Stopped, Full(PublishDiagnosticsParams, u64) }
+
+priv fn schedule_compile(mut state: CompileState, docs: Documents, move raw: PublishDiagnosticsParams,
+                         move profile: Option<SourceProfile>, deadline: u64) -> Scheduled {
+    let key = raw.uri.as_str().to_owned()
+    discard_compile(mut state, key)
+    if state.closed || !docs.open.contains(key) { return .Stopped }
     state.next += 1
-    job.generation = state.next
-    state.latest.insert(key.clone(), job.generation)
-    state.bytes += job.bytes
-    state.pending.insert(move key, move job)
-    true
+    state.latest.insert(key.clone(), state.next)
+    // Each admitted document revision has one text reservation across all roots.
+    // Materialize the worker's owned overlay list only when its deadline expires.
+    let additional: u64 = 0
+    let inputs: Vec<(str, u64)> = []
+    for uri in docs.uris() {
+        if uri != key && (try file_uri_path(uri)).is_err() { continue }
+        let .Some(doc) = docs.get(uri) else { continue }
+        if !state.texts.contains(doc.generation) { additional += doc.text.len() }
+        inputs.push((uri.clone(), doc.generation))
+    }
+    if state.pending.len() >= MAX_OPEN_DOCUMENTS || additional > MAX_OPEN_BYTES - state.bytes {
+        return .Full(move raw, state.next)
+    }
+    for (uri, id) in inputs {
+        let count = state.references.lookup(id) ?? 0
+        if count == 0 && docs.get(uri) is .Some(doc) { state.texts.insert(id, doc.text.clone()) }
+        state.references.insert(id, count + 1)
+    }
+    state.bytes += additional
+    state.pending.insert(move key, Queued { inputs, raw, profile, deadline, generation: state.next })
+    .QueuedJob
 }
 
-priv fn schedule_diagnostics(compiler: Compiler, docs: Documents, settings: SourceSettings, move raw: PublishDiagnosticsParams)
-    needs { std.sys.Clock } {
+priv fn schedule_diagnostics(out: latech.lsp.wire.Outbound, compiler: Compiler, docs: Documents,
+                             settings: SourceSettings, move raw: PublishDiagnosticsParams)
+    needs { std.sys.Clock } fails { ServerError } {
     let key = raw.uri.as_str().to_owned()
     let .Some(doc) = docs.get(key) else { return }
     let selected: Option<SourceProfile> = if settings.profile is .Some(profile) && profile.root_uri == key { .Some(profile.clone()) }
         else if literal_article_candidate(doc) { .None } else { return }
-    let .Some(snapshot) = source_snapshot(docs, key, move selected) else { return }
     let deadline = std.sys.Clock.now().saturating_add(150_000_000)
-    let job = CompileJob { generation: 0, snapshot, raw, deadline, bytes: docs.bytes }
-    let _ = compiler.state.with { mut queue => schedule_compile(mut queue, move job) }
-    let _ = compiler.wake.try_send(())
+    let admission = compiler.state.with { mut queue => schedule_compile(mut queue, docs, move raw, move selected, deadline) }
+    match move admission {
+        .QueuedJob => { let _ = compiler.wake.try_send(()) },
+        .Stopped => (),
+        .Full(items, generation) => {
+            let error = "automatic compiler snapshot queue exceeds 64 MiB; analysis deferred until another edit or explicit compilation"
+            if settings.profile is .Some(profile) && profile.root_uri == key {
+                let report = configuration_error("Source execution was not admitted: $error")
+                publish_report(out, compiler, move items, generation, .Some(profile.revision), move report)
+            } else {
+                notify(out, "window/logMessage", object([("type", number(2)), ("message", .String(error))]))?
+            }
+        },
+    }
 }
 
-priv enum NextJob { Stop, Idle, Delay(u64), Ready(CompileJob) }
+priv enum NextJob { Stop, Reset, Idle, Delay(u64), Ready(CompileJob) }
 
 priv fn next_job(mut state: CompileState, now: u64) -> NextJob {
     if state.closed { return .Stop }
+    if state.reset_context { state.reset_context = false; return .Reset }
     let deadline = std.u64.MAX
     let selected: Option<str> = .None
     for uri in state.pending.keys_view() {
@@ -87,9 +140,17 @@ priv fn next_job(mut state: CompileState, now: u64) -> NextJob {
     }
     let .Some(key) = move selected else { return .Idle }
     if now < deadline { return .Delay(deadline - now) }
-    .Ready(remove_compile(mut state, key) ?? return .Idle)
+    let job = state.pending.remove(key) ?? return .Idle
+    let text = ""
+    let overlays: Vec<(str, str)> = []
+    for (uri, id) in job.inputs {
+        let data = release_revision(mut state, id, true) ?? continue
+        if uri == key { text = move data }
+        else { overlays.push((file_uri_path(uri) ?? continue, data)) }
+    }
+    let snapshot = SourceSnapshot { profile: job.profile, path: file_uri_path(key) ?? key.clone(), text, overlays }
+    .Ready(CompileJob { raw: job.raw, generation: job.generation, snapshot })
 }
-
 priv struct SourceReport {
     priv diagnostics: Vec<Diagnostic> = []
     priv pages: u64 = 0
@@ -159,51 +220,64 @@ priv fn publish_current(out: latech.lsp.wire.Outbound, compiler: Compiler, uri: 
     }
 }
 
-priv fn publish_report(out: latech.lsp.wire.Outbound, compiler: Compiler, move job: CompileJob, move report: SourceReport) {
+priv fn publish_report(out: latech.lsp.wire.Outbound, compiler: Compiler, move raw: PublishDiagnosticsParams, generation: u64,
+                       profile_revision: Option<u64>, move report: SourceReport) {
     let count = report.diagnostics.len()
-    let uri = job.raw.uri.as_str().to_owned()
-    let version = job.raw.version ?? return
-    job.raw.diagnostics.append_move(move report.diagnostics)
-    let published = publish_current(out, compiler, uri, job.generation, "textDocument/publishDiagnostics", job.raw.to_json())
-    let .Some(profile) = job.snapshot.profile else { return }
+    let uri = raw.uri.as_str().to_owned()
+    let version = raw.version ?? return
+    raw.diagnostics.append_move(move report.diagnostics)
+    let published = publish_current(out, compiler, uri, generation, "textDocument/publishDiagnostics", raw.to_json())
+    let .Some(revision) = profile_revision else { return }
     let complete = object([
-        ("uri", .String(uri.clone())), ("version", latech.json.Value.from_i64(version.to_i64())), ("generation", number(job.generation)),
-        ("profileRevision", number(profile.revision)), ("formatIdentity", report.identity),
+        ("uri", .String(uri.clone())), ("version", latech.json.Value.from_i64(version.to_i64())), ("generation", number(generation)),
+        ("profileRevision", number(revision)), ("formatIdentity", report.identity),
         ("inputMode", report.mode), ("succeeded", .Bool(report.succeeded)), ("diagnosticsPublished", .Bool(published)),
         ("compilerDiagnosticCount", number(count)), ("pages", number(report.pages)),
         ("omittedDiagnostics", number(report.omitted)), ("logMessageCount", number(report.logs)),
     ])
-    let _ = publish_current(out, compiler, uri, job.generation, "latech/sourceDiagnosticsComplete", complete)
+    let _ = publish_current(out, compiler, uri, generation, "latech/sourceDiagnosticsComplete", complete)
 }
 
 priv fn run_compiler(compiler: Compiler, out: latech.lsp.wire.Outbound) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let cached: Option<SourceContext> = .None
     let font: Option<latech.core.font.Font> = .None
+    let failed: Option<(u64, str)> = .None
     loop {
         let now = std.sys.Clock.now()
         let next = compiler.state.with { mut state => next_job(mut state, now) }
         match move next {
             .Stop => return,
+            .Reset => { cached = .None; failed = .None },
             .Idle => { if (try compiler.wake.recv()).is_err() { return } },
             .Delay(ns) => { if compiler.wake.recv_timeout(ns) is .Err(.Closed) { return } },
             .Ready(job) => {
+                let fresh = compiler.state.with { state => state.latest.lookup(job.raw.uri.as_str()) == .Some(job.generation) }
+                if !fresh { continue }
                 let .Some(profile) = job.snapshot.profile else {
                     if font.is_none() {
                         let loaded = latech.core.font.Font.bundled() catch {
-                            e => { publish_report(out, compiler, move job, configuration_error(e.message)); continue },
+                            e => { publish_report(out, compiler, move job.raw, job.generation, .None, configuration_error(e.message)); continue },
                         }
                         font = .Some(move loaded)
                     }
                     if font is .Some(face) {
                         let issues = diagnose_article(job, face)
-                        if !issues.is_empty() { publish_report(out, compiler, move job, SourceReport { diagnostics: issues }) }
+                        if !issues.is_empty() { publish_report(out, compiler, move job.raw, job.generation, .None, SourceReport { diagnostics: issues }) }
                     }
+                    continue
+                }
+                if failed is .Some((revision, message)) && revision == profile.revision {
+                    publish_report(out, compiler, move job.raw, job.generation, .Some(profile.revision), configuration_error(message))
                     continue
                 }
                 if !(cached is .Some(context) && context.revision == profile.revision) {
                     cached = .None
                     let loaded = load_context(profile) catch {
-                        PathError { message } => { publish_report(out, compiler, move job, configuration_error(message)); continue },
+                        PathError { message } => {
+                            failed = .Some((profile.revision, message.clone()))
+                            publish_report(out, compiler, move job.raw, job.generation, .Some(profile.revision), configuration_error(message))
+                            continue
+                        },
                     }
                     cached = .Some(move loaded)
                 }
@@ -211,7 +285,7 @@ priv fn run_compiler(compiler: Compiler, out: latech.lsp.wire.Outbound) needs { 
                 if !active { continue }
                 if cached is .Some(context) {
                     let report = diagnose_source(job, context)
-                    publish_report(out, compiler, move job, move report)
+                    publish_report(out, compiler, move job.raw, job.generation, .Some(profile.revision), move report)
                 }
             },
         }

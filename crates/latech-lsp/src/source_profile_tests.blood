@@ -43,31 +43,40 @@ test "source profile execution uses unsaved includes and anchors errors to the r
     }
 }
 
-priv fn test_compile_job(uri: str, text: str, deadline: u64) -> CompileJob fails { PathError, UriError } {
+priv fn test_compile_job(uri: str, text: str) -> CompileJob fails { PathError, UriError } {
     let source = object([("rootUri", .String(uri.clone())), ("format", .String("/base.fmt"))])
     let profile = SourceProfile.decode(source, 1)?
     let raw = PublishDiagnosticsParams { uri: Uri.parse(uri)?, version: .Some(1), diagnostics: [] }
-    CompileJob { raw, snapshot: SourceSnapshot { path: profile.root.clone(), profile: .Some(profile), text: text.clone() }, bytes: text.len(), deadline, generation: 0 }
+    CompileJob { raw, snapshot: SourceSnapshot { path: profile.root.clone(), profile: .Some(profile), text: text.clone() }, generation: 0 }
 }
 
 test "automatic compiler admits the latest snapshot per URI and releases byte reservations on rejection" {
     let queue = CompileState {}
     let a = "file:///a.tex"
     let b = "file:///b.tex"
-    assert schedule_compile(mut queue, test_compile_job(a, "old", 2)?)
-    assert schedule_compile(mut queue, test_compile_job(b, "first", 3)?)
-    assert schedule_compile(mut queue, test_compile_job(a, "new", 5)?)
-    assert queue.pending.len() == 2 && queue.bytes == 8
+    let docs = Documents {}
+    let _ = docs.open(open_item(a, "old")?)?
+    let _ = docs.open(open_item(b, "first")?)?
+    let raw_a = PublishDiagnosticsParams { uri: Uri.parse(a)?, diagnostics: [], version: .Some(1) }
+    let raw_b = PublishDiagnosticsParams { uri: Uri.parse(b)?, diagnostics: [], version: .Some(1) }
+    assert schedule_compile(mut queue, docs, raw_a.clone(), .None, 2) is .QueuedJob
+    assert schedule_compile(mut queue, docs, raw_b.clone(), .None, 3) is .QueuedJob
+    assert queue.pending.len() == 2 && queue.bytes == 8 && queue.texts.len() == 2
+    let _ = docs.open(open_item(a, "new")?)?
+    assert schedule_compile(mut queue, docs, raw_a.clone(), .None, 5) is .QueuedJob
+    assert queue.pending.len() == 2 && queue.bytes == 11 && queue.texts.len() == 3
     assert next_job(mut queue, 2) is .Delay(1)
-    assert next_job(mut queue, 3) is .Ready(row) && row.snapshot.text == "first"
+    assert next_job(mut queue, 3) is .Ready(row) && row.snapshot.text == "first" && row.snapshot.overlays[0].1 == "old"
+    assert queue.bytes == 8 && queue.texts.len() == 2
     assert next_job(mut queue, 4) is .Delay(1)
     assert next_job(mut queue, 5) is .Ready(row) && row.snapshot.text == "new" && row.generation == 3
     assert next_job(mut queue, 6) is .Idle
-    assert schedule_compile(mut queue, test_compile_job(a, "c", 7)?)
-    let too_large = test_compile_job(a, "d", 8)?
-    too_large.bytes = MAX_OPEN_BYTES + 1
-    assert !schedule_compile(mut queue, move too_large)
-    assert queue.bytes == 0 && queue.latest.lookup(a).is_none() && queue.pending.is_empty()
+    assert queue.texts.is_empty() && queue.references.is_empty() && queue.bytes == 0
+    assert schedule_compile(mut queue, docs, raw_a.clone(), .None, 7) is .QueuedJob
+    queue.bytes += MAX_OPEN_BYTES - 8
+    let _ = docs.open(open_item(a, "longer")?)?
+    assert schedule_compile(mut queue, docs, raw_a.clone(), .None, 9) is .Full(_, _)
+    assert queue.texts.is_empty() && queue.references.is_empty() && queue.pending.is_empty()
 }
 
 test "automatic article analysis requires a literal unconditional document start" {
@@ -89,7 +98,7 @@ test "article analysis diagnoses an included file and respects open overlay prec
         let docs = Documents {}
         let _ = docs.open(open_item(root, text)?)?
         let face = latech.core.font.Font.bundled()?
-        let job = test_compile_job(root, text, 0)?
+        let job = test_compile_job(root, text)?
         job.snapshot = source_snapshot(docs, root, .None) ?? fail NotFound {}
         let diagnostics = diagnose_article(job, face)
         assert !diagnostics.is_empty()
@@ -112,7 +121,7 @@ test "Blood snapshots load a stable identity, report source diagnostics and reje
         let profile = SourceProfile.decode(json_input(r#"{"rootUri":"file:///ws/main.tex","format":"/ws/base.fmt"}"#), 1)?
         let context = load_context(profile)?
         let text = r"\shipout\vbox{\hrule width12pt height2pt}\end"
-        let job = test_compile_job(profile.root_uri, text, 0)?
+        let job = test_compile_job(profile.root_uri, text)?
         job.snapshot.profile = .Some(profile.clone())
         let result = diagnose_source(job, context)
         assert result.identity.as_str() is .Some(id) && id.len() == 64

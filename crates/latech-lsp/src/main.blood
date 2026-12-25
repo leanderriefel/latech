@@ -266,7 +266,7 @@ priv fn publish_diagnostics(out: latech.lsp.wire.Outbound, compiler: Compiler, s
         items.diagnostics.append_move(citation_issues(project, docs, uri.as_str().to_owned(), doc))
     }
     notify(out, "textDocument/publishDiagnostics", items.to_json())?
-    schedule_diagnostics(compiler, docs, settings, move items)
+    schedule_diagnostics(out, compiler, docs, settings, move items)?
 }
 
 priv fn notification(out: latech.lsp.wire.Outbound, worker: Worker, searches: Worker, commands: Worker, compiler: Compiler,
@@ -291,8 +291,9 @@ priv fn notification(out: latech.lsp.wire.Outbound, worker: Worker, searches: Wo
         },
         "workspace/didChangeWorkspaceFolders" => { change_folders(mut folders, msg.params); return },
         "workspace/didChangeWatchedFiles" => {
-            if settings.reload(msg.params) { commands.state.with_mutex { mut s => s.project_revision = settings.revision } }
-            clear_compiler(compiler, false)
+            let reloaded = settings.reload(msg.params)
+            if reloaded { commands.state.with_mutex { mut s => s.project_revision = settings.revision } }
+            clear_compiler(compiler, false, reloaded)
             worker.state.with_mutex { mut s => s.project_revision += 1 }
             project = Project.refresh(docs)
             for key in docs.uris() { publish_diagnostics(out, compiler, settings, docs, project, Uri.parse(key) ?? continue, policy)? }
@@ -315,7 +316,7 @@ priv fn notification(out: latech.lsp.wire.Outbound, worker: Worker, searches: Wo
             }
             if changed { commands.state.with_mutex { mut s => s.project_revision = settings.revision } }
             if changed || lint_changed {
-                clear_compiler(compiler, false)
+                clear_compiler(compiler, false, changed)
                 for key in docs.uris() { publish_diagnostics(out, compiler, settings, docs, project, Uri.parse(key) ?? continue, policy)? }
             }
             return
