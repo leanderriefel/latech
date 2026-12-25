@@ -1,0 +1,444 @@
+namespace latech.core.syntax
+
+pub const NODE_WORDS: u64 = 7
+pub const NO_PARENT: u32 = 0xffffffff
+pub const ENVIRONMENT_LABEL: u32 = 0x80000000
+
+@derive(Copy, Eq, Show)
+pub enum NodeKind {
+    Document, Group, MacroBody, OptionalArgument, Command, Environment,
+    InlineMath, DisplayMath, Comment, Verbatim, Token(latech.core.lexer.TokenKind)
+}
+
+pub const LABELS: [NodeKind; 21] = [
+    .Document, .Group, .MacroBody, .OptionalArgument, .Command, .InlineMath, .DisplayMath, .Comment,
+    .Verbatim, .Token(.Text), .Token(.Whitespace), .Token(.Comment), .Token(.Command), .Token(.OpenBrace),
+    .Token(.CloseBrace), .Token(.MathShift), .Token(.Alignment), .Token(.Parameter), .Token(.Superscript),
+    .Token(.Subscript), .Token(.Active)
+]
+
+/// Preorder, seven u32 words per node, shared with the browser wire format.
+@derive(Copy, Eq, Show)
+pub struct Node {
+    pub label: u32
+    pub start: u32
+    pub end: u32
+    pub parent: u32
+    pub first_token: u32
+    pub end_token: u32
+    pub after: u32
+}
+
+pub fn Node.label(node: Node) -> u32 { node.label }
+pub fn Node.kind(node: Node) -> NodeKind {
+    if node.label < LABELS.len() { LABELS[node.label] } else { .Environment }
+}
+pub fn Node.environment(node: Node) -> Option<u32> {
+    if node.label & ENVIRONMENT_LABEL == 0 { .None } else { .Some(node.label & ~ENVIRONMENT_LABEL) }
+}
+pub fn Node.span(node: Node) -> latech.core.source.Span {
+    latech.core.source.Span { start: node.start.to_u64(), end: node.end.to_u64() }
+}
+pub fn Node.parent(node: Node) -> Option<u64> {
+    if node.parent == NO_PARENT { .None } else { .Some(node.parent.to_u64()) }
+}
+pub fn Node.token_range(node: Node) -> latech.core.source.Span {
+    latech.core.source.Span { start: node.first_token.to_u64(), end: node.end_token.to_u64() }
+}
+pub fn Node.after(node: Node) -> u64 { node.after.to_u64() }
+
+
+@derive(Copy, Eq, Show)
+pub enum SymbolKind {
+    MacroDefinition, MacroReference, EnvironmentDefinition, EnvironmentReference,
+    LabelDefinition, LabelReference, Section
+}
+
+@derive(Eq, Show)
+pub struct SymbolOccurrence {
+    pub kind: SymbolKind
+    pub name: str
+    pub name_id: u32
+    pub span: latech.core.source.Span
+    pub scope: u64
+    pub target: Option<u64> = .None
+    pub level: u8 = 0
+}
+
+pub struct SyntaxTree {
+    pub root: u64 = 0
+    pub nodes: Vec<Node> = []
+    pub tokens: Vec<latech.core.lexer.Token> = []
+    pub diagnostics: Vec<latech.core.lint.Diagnostic> = []
+    pub symbols: Vec<SymbolOccurrence> = []
+    priv reference_arguments: Map<u64, bool> = []
+    priv names: Names = Names {}
+    priv aliases: Map<latech.core.source.Span, latech.core.source.Span> = []
+}
+
+pub fn SyntaxTree.children(tree: SyntaxTree, node: u64) -> Vec<u64> {
+    let children: Vec<u64> = []
+    let child = node + 1
+    while child < tree.nodes[node].after() {
+        children.push(child)
+        child = tree.nodes[child].after()
+    }
+    children
+}
+
+pub fn SyntaxTree.environment(tree: SyntaxTree, node: Node) -> Option<view str> {
+    let name = node.environment()?
+    if name >= tree.names.len() { return .None }
+    .Some(tree.names.get(name))
+}
+
+pub fn SyntaxTree.names(tree: SyntaxTree) -> view Names { tree.names }
+
+pub fn SyntaxTree.label_reference_list(tree: SyntaxTree, opening: u64) -> Option<bool> {
+    tree.reference_arguments.lookup(opening)
+}
+
+pub fn SyntaxTree.let_source(tree: SyntaxTree, source: str, target: latech.core.source.Span) -> Option<latech.core.source.Span> {
+    let span = tree.aliases.lookup(target)?
+    if span.end > source.len() { return .None }
+    .Some(span)
+}
+
+priv fn span(start: u64, end: u64) -> latech.core.source.Span { latech.core.source.Span { start, end } }
+
+priv fn text(source: str, range: latech.core.source.Span) -> view str { source[range.start..range.end] }
+
+priv fn trim_span(source: str, range: latech.core.source.Span) -> latech.core.source.Span {
+    let raw = text(source, range)
+    let trimmed = raw.trim_view()
+    if trimmed.is_empty() { return span(range.start, range.start) }
+    let start = range.end - raw.trim_start_view().len()
+    span(start, start + trimmed.len())
+}
+
+priv fn diagnostic(range: latech.core.source.Span, severity: latech.core.lint.Severity, code: str, message: str) -> latech.core.lint.Diagnostic {
+    latech.core.lint.Diagnostic { span: range, severity, code: code.clone(), message: message.clone() }
+}
+
+priv fn leaf_label(kind: latech.core.lexer.TokenKind) -> u32 {
+    match kind {
+        .Command => 4
+        .Comment => 7
+        .Text => 9
+        .Whitespace => 10
+        .OpenBrace => 13
+        .CloseBrace => 14
+        .MathShift => 15
+        .Alignment => 16
+        .Parameter => 17
+        .Superscript => 18
+        .Subscript => 19
+        .Active => 20
+    }
+}
+
+priv fn node(mut tree: SyntaxTree, parent: u64, label: u32, range: latech.core.source.Span, first: u64, end: u64) -> u64 {
+    let id = tree.nodes.len()
+    tree.nodes.push(Node {
+        label, start: range.start.to_u32(), end: range.end.to_u32(), parent: parent.to_u32(),
+        first_token: first.to_u32(), end_token: end.to_u32(), after: (id + 1).to_u32()
+    })
+    id
+}
+
+priv fn finish(mut tree: SyntaxTree, id: u64, end: u64, token: u64) {
+    tree.nodes[id].end = end.to_u32()
+    tree.nodes[id].end_token = token.to_u32()
+    tree.nodes[id].after = tree.nodes.len().to_u32()
+}
+
+priv fn leaf(mut tree: SyntaxTree, scan: Scan, parent: u64, i: u64) {
+    let token = scan.tokens[i]
+    let _ = node(mut tree, parent, leaf_label(token.kind), token.span, i, i + 1)
+}
+
+priv fn marker(mut tree: SyntaxTree, scan: Scan, parent: u64, i: u64, end: u64) {
+    let container = parent
+    for j in i..end {
+        let token = scan.tokens[j]
+        if token.kind == .OpenBrace { container = node(mut tree, parent, 1, token.span, j, j + 1) }
+        leaf(mut tree, scan, container, j)
+        if token.kind == .CloseBrace && container != parent {
+            finish(mut tree, container, token.span.end, j + 1)
+            container = parent
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum MathDelimiter { Dollar, DoubleDollar, Parenthesis, Bracket }
+
+@derive(Copy, Eq)
+priv enum FrameKind { Root, Group, Optional(bool), Environment(u32), Math(MathDelimiter) }
+
+@derive(Copy)
+priv struct Frame {
+    node: u64
+    kind: FrameKind
+    opener: latech.core.source.Span
+    first: u64
+}
+
+priv fn incomplete(mut tree: SyntaxTree, frame: Frame, at: u64, token: u64, closing_group: bool) {
+    finish(mut tree, frame.node, at, token)
+    if closing_group && frame.kind is .Math(_) | .Environment(_) { return }
+    let (code, message) = match frame.kind {
+        .Root | .Optional(false) => return
+        .Group => ("L0002", "Opening brace has no matching closing brace")
+        .Optional(true) => ("L0005", "Optional argument has no closing bracket")
+        .Environment(id) => {
+            let quoted = std.json.encode(tree.names.get(id))
+            ("L0006", "Environment $quoted has no matching \\end")
+        }
+        .Math(_) => ("L0008", "Math delimiter has no matching close")
+    }
+    tree.diagnostics.push(diagnostic(frame.opener, .Error, code, message))
+}
+
+priv fn close_through(mut tree: SyntaxTree, mut stack: Vec<Frame>, target: u64, at: u64, token: u64) -> Frame {
+    let frame = stack[target]
+    while stack.len() > target + 1 {
+        let last = stack.len() - 1
+        incomplete(mut tree, stack[last], at, token, frame.kind == .Group)
+        stack.truncate(last)
+    }
+    stack.truncate(target)
+    frame
+}
+
+priv fn open_frame(mut tree: SyntaxTree, mut stack: Vec<Frame>, scan: Scan, i: u64, kind: FrameKind, label: u32, end: u64) -> u64 {
+    let parent = stack[stack.len() - 1].node
+    let opener = scan.tokens[i].span
+    let id = node(mut tree, parent, label, opener, i, end)
+    stack.push(Frame { node: id, kind, opener, first: i })
+    id
+}
+
+priv fn math_name(kind: MathDelimiter) -> str {
+    match kind { .Dollar => "$", .DoubleDollar => r"$$", .Parenthesis => "\\)", .Bracket => "\\]" }
+}
+
+priv fn math_node(mut tree: SyntaxTree, mut stack: Vec<Frame>, scan: Scan, i: u64, delimiter: MathDelimiter, explicit_open: bool) -> u64 {
+    let end = if delimiter == .DoubleDollar { i + 2 } else { i + 1 }
+    let range = span(scan.tokens[i].span.start, scan.tokens[end - 1].span.end)
+    let explicit_close = !explicit_open && delimiter is .Parenthesis | .Bracket
+    let top = stack.len() - 1
+    let container = stack[top].node
+    let closing = false
+    let opening = explicit_open
+    if !explicit_open {
+        let target = top
+        let in_math = false
+        while target > 0 && stack[target].kind != .Group {
+            if stack[target].kind is .Math(existing) {
+                in_math = true
+                if existing == delimiter { break }
+            }
+            target -= 1
+        }
+        if stack[target].kind == .Math(delimiter) {
+            let frame = close_through(mut tree, mut stack, target, range.start, i)
+            container = frame.node
+            closing = true
+        } else if target == 0 || (!explicit_close && !in_math) {
+            if stack[top].kind is .Math(existing) {
+                let expected = math_name(existing)
+                let actual = math_name(delimiter)
+                tree.diagnostics.push(diagnostic(range, .Error, "L0009", "Expected $expected, found $actual"))
+                stack.truncate(top)
+                closing = true
+            } else if explicit_close {
+                tree.diagnostics.push(diagnostic(range, .Error, "L0007", "Math closing delimiter has no matching opener"))
+            } else { opening = true }
+        }
+    }
+    if opening {
+        let label: u32 = if delimiter is .DoubleDollar | .Bracket { 6 } else { 5 }
+        container = open_frame(mut tree, mut stack, scan, i, .Math(delimiter), label, end)
+        stack[stack.len() - 1].opener = range
+    }
+    for j in i..end { leaf(mut tree, scan, container, j) }
+    if closing { finish(mut tree, container, range.end, end) }
+    end
+}
+
+priv fn environment_node(mut tree: SyntaxTree, mut stack: Vec<Frame>, scan: Scan, i: u64, name_span: latech.core.source.Span, end: u64, begin: bool) -> (u64, bool) {
+    let name = text(scan.source, name_span).to_owned()
+    let command = scan.tokens[i].span
+    let after = token_after(scan, end)
+    let top = stack.len() - 1
+    let parent = stack[top].node
+    if begin {
+        let id = tree.names.intern(name)
+        let container = open_frame(mut tree, mut stack, scan, i, .Environment(id), ENVIRONMENT_LABEL | id, after)
+        marker(mut tree, scan, container, i, after)
+        return (after, false)
+    }
+    let target = top
+    let group = false
+    let only_groups = true
+    while target > 0 {
+        let frame = stack[target]
+        if frame.kind is .Environment(id) && tree.names.get(id) == name { break }
+        if frame.kind == .Group { group = true }
+        else if !(frame.kind is .Optional(_)) { only_groups = false }
+        target -= 1
+    }
+    let live = false
+    if target > 0 {
+        if stack[top].kind == .Group && only_groups && mate(scan, stack[top].first).is_some() {
+            marker(mut tree, scan, parent, i, after)
+        } else {
+            let frame = close_through(mut tree, mut stack, target, command.start, i)
+            marker(mut tree, scan, frame.node, i, after)
+            finish(mut tree, frame.node, end, after)
+            live = true
+        }
+    } else if stack[top].kind is .Environment(id) {
+        let expected = tree.names.get(id).to_owned()
+        stack.truncate(top)
+        marker(mut tree, scan, parent, i, after)
+        finish(mut tree, parent, end, after)
+        tree.diagnostics.push(diagnostic(name_span, .Error, "L0014", "Expected \\end{$expected}, found \\end{$name}"))
+        live = true
+    } else {
+        marker(mut tree, scan, parent, i, after)
+        if !group {
+            tree.diagnostics.push(diagnostic(command, .Error, "L0004", "\\end{$name} has no matching \\begin"))
+            live = true
+        }
+    }
+    (after, live && stack.len() == 1 && name == "document")
+}
+
+priv fn optional(scan: Scan, i: u64) -> Option<bool> {
+    let prev = previous(scan, i)?
+    if scan.tokens[prev].kind != .Command || scan.flags[prev] & (READ | OPAQUE) != 0 { return .None }
+    let next = significant(scan, i + 1)
+    if next < scan.tokens.len() && scan.tokens[next].kind == .CloseBrace { return .None }
+    let name = spelling(scan, prev)
+    if blocks_optional(name) { return .None }
+    .Some(reports_optional(name))
+}
+
+priv fn build_nodes(mut tree: SyntaxTree, mut scan: Scan) {
+    let n = scan.tokens.len()
+    let last = scan.source.len()
+    let _ = node(mut tree, NO_PARENT.to_u64(), 0, span(0, last), 0, n)
+    let stack: Vec<Frame> = [Frame { node: 0, kind: .Root, opener: span(0, 0), first: 0 }]
+    let i: u64 = 0
+    let stopped = false
+    while i < n {
+        let token = scan.tokens[i]
+        let top = stack.len() - 1
+        let parent = stack[top].node
+        scan.scopes[i] = parent.to_u32()
+        let flags = scan.flags[i]
+        let live = flags & TEMPLATE == 0
+        if stopped || flags & (OPAQUE | READ) != 0 {
+            leaf(mut tree, scan, parent, i)
+        } else if flags & VERBATIM != 0 {
+            let _ = node(mut tree, parent, 8, token.span, i, i + 1)
+        } else if token.kind == .Command && live {
+            if scan.inline.lookup(i) is .Some(closed) {
+                let after = if i + 1 < n && scan.tokens[i + 1].kind == .Text { i + 2 } else { i + 1 }
+                let end = scan.tokens[after - 1].span.end
+                let id = node(mut tree, parent, 8, span(token.span.start, end), i, after)
+                for j in i..after { leaf(mut tree, scan, id, j) }
+                finish(mut tree, id, end, after)
+                if !closed {
+                    tree.diagnostics.push(diagnostic(token.span, .Error, "L0013", "Inline verbatim delimiter is not closed on this line"))
+                }
+                i = after
+                continue
+            }
+            let name = spelling(scan, i)
+            if name is "\\begin" | "\\end" && literal_span(scan.source, token.span.end) is .Some(arg) {
+                let environment = text(scan.source, arg.0)
+                if !environment.is_empty() && !environment.contains("#") {
+                    let closed = environment_node(mut tree, mut stack, scan, i, arg.0, arg.1, name == "\\begin")
+                    i = closed.0
+                    stopped = closed.1
+                    continue
+                }
+            }
+            if name is "\\(" | "\\[" | "\\)" | "\\]" {
+                let delim: MathDelimiter = if name is "\\(" | "\\)" { .Parenthesis } else { .Bracket }
+                i = math_node(mut tree, mut stack, scan, i, delim, name is "\\(" | "\\[")
+                continue
+            }
+            if name == "\\endinput" && top == 0 { stopped = true }
+            leaf(mut tree, scan, parent, i)
+        } else if token.kind == .MathShift && live {
+            let double = i + 1 < n && scan.tokens[i + 1].kind == .MathShift
+            i = math_node(mut tree, mut stack, scan, i, if double { .DoubleDollar } else { .Dollar }, false)
+            continue
+        } else if token.kind == .OpenBrace {
+            let label: u32 = if flags & BODY != 0 { 2 } else { 1 }
+            let id = open_frame(mut tree, mut stack, scan, i, .Group, label, i + 1)
+            leaf(mut tree, scan, id, i)
+        } else if token.kind == .CloseBrace {
+            let target = top
+            while target > 0 && stack[target].kind != .Group { target -= 1 }
+            if target == 0 {
+                leaf(mut tree, scan, parent, i)
+                tree.diagnostics.push(diagnostic(token.span, .Error, "L0001", "Closing brace has no matching opening brace"))
+            } else {
+                let frame = close_through(mut tree, mut stack, target, token.span.start, i)
+                leaf(mut tree, scan, frame.node, i)
+                finish(mut tree, frame.node, token.span.end, i + 1)
+            }
+        } else if token.kind == .Text && spelling(scan, i) == "]" && stack[top].kind is .Optional(_) {
+            leaf(mut tree, scan, parent, i)
+            finish(mut tree, parent, token.span.end, i + 1)
+            stack.truncate(top)
+        } else if token.kind == .Text && live && spelling(scan, i) == "[" && !(stack[top].kind is .Optional(_)) && optional(scan, i) is .Some(report) {
+            let id = open_frame(mut tree, mut stack, scan, i, .Optional(report), 3, i + 1)
+            leaf(mut tree, scan, id, i)
+        } else {
+            leaf(mut tree, scan, parent, i)
+        }
+        i += 1
+    }
+    while stack.len() > 1 {
+        let top = stack.len() - 1
+        incomplete(mut tree, stack[top], last, n, false)
+        stack.truncate(top)
+    }
+    finish(mut tree, 0, last, n)
+}
+
+pub fn SyntaxTree.reparse(mut tree: SyntaxTree, source: str) {
+    assert source.len() < ENVIRONMENT_LABEL
+    let scan = lex(source, false, [], [])
+    prepare(mut scan)
+    if verbatim_scan(scan) is .Some(skipped) {
+        let custom = std.mem.take(mut scan.custom)
+        scan = lex(source, true, skipped, custom)
+        prepare(mut scan)
+    }
+    tree.nodes.clear()
+    tree.symbols.clear()
+    tree.diagnostics.clear()
+    tree.aliases = []
+    tree.reference_arguments = []
+    for token in scan.tokens {
+        if token.kind == .Command { let _ = tree.names.intern(text(source, token.span).to_owned()) }
+    }
+    build_nodes(mut tree, mut scan)
+    tree.tokens = std.mem.take(mut scan.tokens)
+    tree.diagnostics.sort_by { a, b =>
+        if a.span.start == b.span.start { a.span.end.cmp(b.span.end) } else { a.span.start.cmp(b.span.start) }
+    }
+}
+
+pub fn parse(source: str) -> SyntaxTree {
+    let tree = SyntaxTree {}
+    tree.reparse(source)
+    tree
+}

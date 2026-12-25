@@ -1,0 +1,104 @@
+namespace latech.core.syntax
+
+/// The insertion order of this table determines environment labels in the wire tree.
+pub struct Names {
+    priv ids: Map<str, u32> = []
+}
+
+pub fn Names.new() -> Names { Names {} }
+pub fn Names.len(names: Names) -> u64 { names.ids.len() }
+pub fn Names.is_empty(names: Names) -> bool { names.ids.is_empty() }
+pub fn Names.get(names: Names, id: u32) -> view str { names.ids.keys_view()[id] }
+pub fn Names.find(names: Names, name: str) -> Option<u32> { names.ids.lookup(name) }
+pub fn Names.iter(names: Names) -> [str] { names.ids.keys_view() }
+
+pub fn Names.intern(mut names: Names, name: str) -> u32 {
+    if names.find(name) is .Some(id) { return id }
+    let id = names.len().to_u32()
+    names.ids.insert(name.clone(), id)
+    id
+}
+
+priv fn section_level(name: str) -> u8 {
+    match name {
+        "\\part" => 1
+        "\\chapter" => 2
+        "\\section" => 3
+        "\\subsection" => 4
+        "\\subsubsection" => 5
+        "\\paragraph" => 6
+        "\\subparagraph" => 7
+        _ => 0
+    }
+}
+
+priv fn category_switch(command: str) -> bool {
+    command is "\\catcode" | "\\ExplSyntaxOn" | "\\ExplSyntaxOff" | "\\makeatletter" | "\\makeatother"
+}
+
+priv fn operand_count(command: str) -> u64 {
+    match command {
+        "\\string" | "\\meaning" | "\\show" | "\\showthe" | "\\noexpand" | "\\futurelet" |
+        "\\ifdefined" | "\\afterassignment" | "\\aftergroup" | "\\expandafter" => 1
+        "\\ifx" => 2
+        _ => 0
+    }
+}
+
+pub fn reads_token(command: str) -> bool {
+    (operand_count(command) != 0 && command != "\\showthe") ||
+        command is "\\let" | "\\def" | "\\gdef" | "\\edef" | "\\xdef"
+}
+
+priv fn reports_optional(command: str) -> bool {
+    section_level(command) > 0 || command is "\\usepackage" | "\\RequirePackage" | "\\RequirePackageWithOptions" |
+        "\\PassOptionsToPackage" | "\\documentclass" | "\\LoadClass" | "\\LoadClassWithOptions" |
+        "\\caption" | "\\includegraphics" | "\\rotatebox" | "\\scalebox" | "\\resizebox" | "\\raisebox" |
+        "\\parbox" | "\\makebox" | "\\framebox" | "\\color" | "\\textcolor" | "\\colorbox" | "\\fcolorbox" |
+        "\\newcolumntype" | "\\newcommand" | "\\renewcommand" | "\\providecommand" | "\\newenvironment" |
+        "\\renewenvironment" | "\\provideenvironment" | "\\NewDocumentCommand" | "\\RenewDocumentCommand" |
+        "\\ProvideDocumentCommand" | "\\NewDocumentEnvironment" | "\\RenewDocumentEnvironment" |
+        "\\cite" | "\\citep" | "\\citet" | "\\citeauthor" | "\\citeyear" | "\\parencite" | "\\textcite" |
+        "\\autocite" | "\\item" | "\\sqrt" | "\\begin"
+}
+
+priv fn blocks_optional(command: str) -> bool {
+    command.starts_with("\\if") || command.contains("ifnext") || command.contains("ifbrack") ||
+        reads_token(command) || command is "\\showthe" | "\\relax" | "\\protect" | "\\csname" | "\\endcsname" |
+        "\\bgroup" | "\\egroup" | "\\begingroup" | "\\endgroup" | "\\begin" | "\\end" |
+        "\\left" | "\\right" | "\\middle" | "\\big" | "\\Big" | "\\bigg" | "\\Bigg" | "\\bigl" | "\\bigr" |
+        "\\Bigl" | "\\Bigr" | "\\biggl" | "\\biggr" | "\\Biggl" | "\\Biggr" | "\\bigm" | "\\Bigm" | "\\biggm" |
+        "\\Biggm" | "\\mathopen" | "\\mathclose" | "\\mathinner" | "\\mathord" | "\\mathbin" | "\\mathrel" |
+        "\\mathop" | "\\mathpunct" | "\\tt" | "\\ttfamily" | "\\rm" | "\\rmfamily" | "\\it" | "\\itshape" |
+        "\\bf" | "\\bfseries" | "\\sf" | "\\sffamily" | "\\sl" | "\\slshape" | "\\sc" | "\\scshape" |
+        "\\mdseries" | "\\normalfont" | "\\upshape" | "\\em" | "\\tiny" | "\\scriptsize" | "\\footnotesize" |
+        "\\small" | "\\normalsize" | "\\large" | "\\Large" | "\\LARGE" | "\\huge" | "\\Huge"
+}
+
+@derive(Copy, Eq)
+priv enum Declaration { Command, Environment, DocumentCommand, DocumentEnvironment, MathOperator, BibMacro }
+
+priv fn declaration(name: str) -> Option<Declaration> {
+    match name {
+        "\\newcommand" | "\\renewcommand" | "\\providecommand" | "\\DeclareRobustCommand" => .Some(.Command)
+        "\\newenvironment" | "\\renewenvironment" | "\\provideenvironment" => .Some(.Environment)
+        "\\DeclareMathOperator" => .Some(.MathOperator)
+        "\\NewDocumentCommand" | "\\RenewDocumentCommand" | "\\ProvideDocumentCommand" |
+        "\\DeclareDocumentCommand" | "\\NewExpandableDocumentCommand" | "\\RenewExpandableDocumentCommand" |
+        "\\ProvideExpandableDocumentCommand" | "\\DeclareExpandableDocumentCommand" => .Some(.DocumentCommand)
+        "\\NewDocumentEnvironment" | "\\RenewDocumentEnvironment" | "\\ProvideDocumentEnvironment" |
+        "\\DeclareDocumentEnvironment" => .Some(.DocumentEnvironment)
+        "\\newbibmacro" | "\\renewbibmacro" | "\\providebibmacro" => .Some(.BibMacro)
+        _ => .None
+    }
+}
+
+priv fn register_definition(command: str) -> bool {
+    command is "\\newcount" | "\\newdimen" | "\\newskip" | "\\newmuskip" | "\\newbox" | "\\newtoks" |
+        "\\newread" | "\\newwrite" | "\\newfam" | "\\newinsert" | "\\newlanguage"
+}
+
+priv fn helper_name(command: str) -> bool {
+    command is "\\cs:w" | "\\cs_end:" | "\\expandafter" | "\\csname" || command.starts_with("\\exp_not:") ||
+        command.starts_with("\\exp_after:") || command.starts_with("\\exp_args:")
+}

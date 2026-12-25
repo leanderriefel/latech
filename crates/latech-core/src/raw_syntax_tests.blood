@@ -1,0 +1,167 @@
+namespace latech.core.syntax
+
+priv fn assert_lossless(source: str, tree: SyntaxTree) {
+    let offset: u64 = 0
+    for token in tree.tokens {
+        assert token.span.start == offset && token.span.end > offset
+        assert source.is_char_boundary(token.span.start) && source.is_char_boundary(token.span.end)
+        offset = token.span.end
+    }
+    assert offset == source.len()
+    for id in 0..tree.nodes.len() {
+        let parent = tree.nodes[id]
+        assert parent.start <= parent.end && parent.end <= source.len()
+        assert parent.first_token <= parent.end_token && parent.end_token <= tree.tokens.len()
+        assert parent.after > id && parent.after <= tree.nodes.len()
+        let children = tree.children(id)
+        for child in children {
+            let item = tree.nodes[child]
+            assert item.parent() == .Some(id)
+            assert item.start >= parent.start && item.end <= parent.end
+            assert item.first_token >= parent.first_token && item.end_token <= parent.end_token
+            assert item.after <= parent.after
+        }
+    }
+}
+
+priv fn assert_errors(source: str, expected: [str]) {
+    let tree = parse(source)
+    assert_lossless(source, tree)
+    let codes: Vec<str> = []
+    for issue in tree.diagnostics {
+        if issue.severity == .Error { codes.push(issue.code.clone()) }
+    }
+    codes.sort()
+    assert codes.view_of().eq(expected)
+}
+
+test "let character operands and macro body braces stay balanced" {
+    assert_errors("\\let\\x=}\n", [])
+    assert_errors("\\let\\bgroup={\n\\def\\opener{\\bgroup}\\showtokens\\opener\\foo}\n\\showtokens\\bgroup\\foo}\n", [])
+    assert_errors("\\def\\glet{\\global\\let}\n", [])
+    assert_errors("\\def\\nextlet{\\afterassignment\\let\\next= }\n", [])
+    assert_errors("\\let[=\\[\n", [])
+}
+
+test "read and unexpanded prefixes shield structural tokens" {
+    assert_errors("\\show$$\n", [])
+    assert_errors("\\string\\end{x}\n", [])
+    assert_errors("\\noexpand\\begin{x}\n", [])
+    assert_errors("\\string\\verb\n", [])
+    assert_errors("\\noexpand\\verb\n", [])
+    assert_errors("\\detokenize{$$}\n", [])
+    assert_errors("\\show{\\show}\\show$$\\show#\\show^\\show_\\show&\n", [])
+    assert_errors("\\def\\verb{\\relax\nx}\n", [])
+    assert_errors("\\showtokens\\bgroup\\foo}\n", [])
+    assert_errors("\\expandafter\\showtokens\\expandafter{\\foo}\n", [])
+}
+
+test "macro parameter text and following brackets are delimiters" {
+    assert_errors("\\def\\foo#1\\end{bar}\n", [])
+    assert_errors("\\def\\foo#1$$#2{x}\n", [])
+    assert_errors("\\def\\foo#1] $${%\n}\n", [])
+    assert_errors("\\owneroftoc[\\def\\reserved@a]{#3}\\relax\n", [])
+    assert_errors("\\KOMAoptionOf[\\expandafter\\edef\\expandafter\\@tempa\\@firstofone]%\n{foo}{bar}\n", [])
+}
+
+test "optional brackets are not opened for operands or literal text" {
+    assert_errors("\\ifx\\next[ a\\fi\n", [])
+    assert_errors("\\expandafter\\ifx\\csname[ \\endcsname\\relax\\fi\n", [])
+    assert_errors("\\relax[ x\n", [])
+    assert_errors("\\foo{\\rotatebox[}\n", [])
+    assert_errors("{\\ttfamily[}\\meta{#1}{\\ttfamily]}\n", [])
+}
+
+test "verbatim regions are detected outside templates and common names" {
+    assert_errors("\\newcommand\\foo{\\begin{verbatim}}\n\\begin{VerbatimOut}{x}\n{ $$ not tex\n\\end{VerbatimOut}\n", [])
+    assert_errors("\\begin{defineJS}{x}\nif (a) { $$ }\n\\end{defineJS}\n", [])
+    assert_errors("\\begin{macrocode}\n{ $$ \\end{macrocode}\n", [])
+    assert_errors("\\begin{SaveVerbatim}{foo}\n{ $$\n\\end{SaveVerbatim}\n", [])
+    assert_errors("\\DefineVerbatimEnvironment{myverbatim}{Verbatim}{}{}\n\\begin{myverbatim}\n{ $$ }\n\\end{myverbatim}\n", [])
+}
+
+test "declaration templates and token strings are not live structure" {
+    assert_errors("\\DeclareRobustCommand{\\[}{x}\n\\DeclareRobustCommand{\\]}{y}\n", [])
+    assert_errors("\\newcolumntype{C}{>{$$}c<{$$}}\n", [])
+    assert_errors("\\str_if_eq_p:nn {#1} { \\) }\n", [])
+    assert_errors("\\regex_const:Nn \\c__pattern { \\]\\] }\n", [])
+    assert_errors("\\regex_replace_once:nnN{\\s*\\)$$}{}\\l_tmpa_tl\n", [])
+    assert_errors("\\BeforeBeginEnvironment{asy}{\\begin{lateximage}}\n\\AfterEndEnvironment{asy}{\\end{lateximage}}\n", [])
+    assert_errors("\\newenvironment<>{foo}[1][]{\\begin{bar}}{\\end{bar}}\n", [])
+    assert_errors("\\defbeamertemplate*{block begin}{x}{\\begin{env}}\n", [])
+    assert_errors("\\pgfkeys{a/.initial={\\begin{tabular}},b/.initial={\\end{tabular}}}\n", [])
+    assert_errors("\\tl_set:Nn \\l_tmpa_tl { \\begin{scope} }\n", [])
+}
+
+test "parameterized environment names do not open literal environments" {
+    assert_errors("\\foo{\\begin{#1}}\n", [])
+    assert_errors("\\foo{\\end{#2}}\n", [])
+}
+
+test "environment end inside argument does not close through groups" {
+    assert_errors("\\begin{document}\\ifthenelse{\\equal{a}{b}}{x}{\\end{document}}\\end{document}\n", [])
+}
+
+test "structural scanning stops after endinput and enddocument" {
+    assert_errors("\\endinput $$\n", [])
+    assert_errors("\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n$$\n", [])
+}
+
+test "verbatim tokens still round trip special characters" {
+    assert_errors("\\verb|{\\$$|\\begin{VerbatimOut}{x}\n{ $$ not tex\n\\end{VerbatimOut}\n", [])
+}
+
+test "brace scoped template fragments recover as source text" {
+    assert_errors("\\pretitle{\\begin{center}\\LARGE}\\posttitle{\\par\\end{center}}\n", [])
+    assert_errors("\\markdownSetup{rendererPrototypes={ulBeginTight={\\begin{itemize}},ulEndTight={\\end{itemize}}}}\n", [])
+    assert_errors("\\xpatchcmd{\\register}{\\centering}{\\begin{center}\\begin{lateximage}}{}{}\n", [])
+    assert_errors("\\IEEEeqnarraydefcol{l}{$$\\IEEEeqnara@mathstyle}{$$\\hfil}\n", [])
+    assert_errors("\\ConteqDefineLayout{plain}{\\begin{align*}}{#1}{\\end{align*}}\n", [])
+    assert_errors("\\Hy@Match\\foo{}{^[a-z]+$$}{}{}\n", [])
+    assert_errors("\\tcbuselayout{before upper={\\begin{tabular*}{\\linewidth}{c}}}{after upper*={\\end{tabular*}}}\n", [])
+}
+
+test "filecontents environments stay opaque verbatim regions" {
+    assert_errors("\\begin{filecontents}[overwrite]{values.tex}\n{ $$ \\end{other}\n\\end{filecontents}\n", [])
+    assert_errors("\\begin{filecontents*}{styles.css}\nbody { color: red; } $$ \\end{foo}\n\\end{filecontents*}\n", [])
+}
+
+test "real structural errors keep exact codes" {
+    assert_errors("{\n", ["L0002"])
+    assert_errors("}\n", ["L0001"])
+    assert_errors("\\begin{x}\n", ["L0006"])
+    assert_errors("\\end{x}\n", ["L0004"])
+    assert_errors("$$x\n", ["L0008"])
+    assert_errors("\\)\n", ["L0007"])
+    assert_errors("\\verb|unclosed\n", ["L0013"])
+    assert_errors("\\foo{\\begin{a}\\end{b}}\n", ["L0014"])
+    assert_errors("\\foo{\\begin{a}\n", ["L0002", "L0006"])
+    assert_errors("\\foo{$$x\n", ["L0002", "L0008"])
+    assert_errors("\\(x\\]\n", ["L0009"])
+    assert_errors("\\section[unfinished", ["L0005"])
+}
+
+test "balanced structure inside arguments stays live" {
+    let source = r"\foo{\begin{a}x\end{a}}\bar{$x$}"
+    let tree = parse(source)
+    assert_lossless(source, tree)
+    assert tree.diagnostics.is_empty()
+    assert tree.nodes.any({ item => item.kind() == .InlineMath })
+    assert tree.nodes.any({ item => tree.environment(item) is .Some(env) && env == "a" })
+}
+
+test "browser node words encode a preorder group, command, and two token leaves" {
+    let tree = parse(r"\a{x}")
+    assert tree.nodes.len() == 6
+    assert tree.nodes[0].parent == NO_PARENT
+    assert tree.nodes[0].label == 0 && tree.nodes[0].after == 6
+    assert tree.nodes[1].label == 4 && tree.nodes[1].after == 2
+    assert tree.nodes[2].label == 1 && tree.nodes[2].first_token == 1 && tree.nodes[2].end_token == 4
+    assert tree.nodes[3].label == 13 && tree.nodes[4].label == 9 && tree.nodes[5].label == 14
+}
+
+test "repository diagnostics and broken document fixtures" {
+    assert_errors("% Project-authored reference fixture; no external inputs or fonts required.\n\\batchmode\n\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6\n\\catcode`\\$$=3 \\catcode`\\&=4 \\catcode`\\^=7 \\catcode`\\_=8\n\\immediate\\write-1{START}\n\\show\\undefined\n\\show\\relax\n\\let\\alias=\\relax \\show\\alias\n\\let\\letterA=A \\show\\letterA\n\\chardef\\charA=65 \\show\\charA\n\\mathchardef\\mathA=\"7141 \\show\\mathA\n\\countdef\\counter=9 \\show\\counter\n\\dimendef\\length=7 \\show\\length\n\\skipdef\\glue=8 \\show\\glue\n\\muskipdef\\muglue=2 \\show\\muglue\n\\toksdef\\tokens=4 \\show\\tokens\n\\show\\show \\show\\showthe \\show\\showtokens\n\\show\\iftrue \\show\\fi \\show\\font \\show\\nullfont\n\\show{\\show}\\show$$\\show#\\show^\\show_\\show&\n\\show A\\show!\\show\\ \\show\\%\n\\catcode`\\~=13 \\def~{active}\\show~\n\\immediate\\write-1{END}\n\\end\n", [])
+    assert_errors("% Project-authored reference fixture; seeking the brace expands, body does not.\n\\batchmode\n\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6\n\\def\\space{ }\\def\\foo{EXPANDED}\\let\\bgroup={\n\\immediate\\write-1{START}\n\\showtokens{}\n\\showtokens{#\\foo\\noexpand\\foo{nested}}\n\\showtokens\\relax\\space{raw\\foo}\n\\showtokens\\noexpand\\foo{shielded}\n\\def\\opener{\\bgroup}\\showtokens\\opener\\foo}\n\\showtokens\\bgroup\\foo}\n\\expandafter\\showtokens\\expandafter{\\foo}\n\\showtokens\\expanded{{\\foo\\noexpand\\foo}}\n\\immediate\\write-1{END}\n\\end\n", [])
+    assert_errors("\\documentclass{article}\n\\begin{document}\nAn unmatched {group.\n\\end{document}\n", ["L0002"])
+}
