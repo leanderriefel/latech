@@ -1,0 +1,47 @@
+namespace latech.scripts.web
+
+test "workbench and math adapter routes keep their package paths and MIME types" {
+    for pair in [
+        ("/workbench/", "packages/latech-workbench/index.html"),
+        ("/workbench/workbench.wasm", "packages/latech-workbench/workbench.wasm"),
+        ("/workbench/engine/worker.js", "packages/latech-workbench/engine/worker.js"),
+        ("/workbench/ui/project.js", "packages/latech-workbench/ui/project.js"),
+        ("/latech-math/dist/adapter.wasm", "packages/latech-math/dist/adapter.wasm"),
+        ("/latech-math/dist/index.js", "packages/latech-math/dist/index.js"),
+        ("/latech-math/dist/wasm.js", "packages/latech-math/dist/wasm.js"),
+        ("/latech-math/latech_analysis.wasm", "packages/latech-math/latech_analysis.wasm"),
+        ("/dist/fast-math.wasm", "packages/latech-fast-math/dist/fast-math.wasm"),
+    ] {
+        let .Some(item) = asset(pair.0) else { fail Error { reason: pair.0.clone() } }
+        assert item.path == pair.1
+        if pair.0.ends_with(".wasm") { assert content_type(item.path) == "application/wasm" }
+    }
+}
+
+test "preview restricts paths, methods, headers and request bodies" {
+    provide { std.sys.Host } {
+        let root = std.path.resolve(".")?
+        for bad in ["/.git/config", "/workbench/../README.md", "/workbench/%2e%2e/app.js", "/dist/other.js"] {
+            assert route(root, "GET", bad).status == "404 Not Found"
+        }
+        let post = route(root, "POST", "/fast/")
+        assert post.status == "405 Method Not Allowed" && post.extra == "Allow: GET, HEAD\r\n"
+        assert route(root, "GET", "/?v=1").extra == "Location: /workbench/\r\n"
+        assert route(root, "GET", "/fast").extra == "Location: /fast/\r\n"
+        let head = response(root, "HEAD /workbench/?v=2 HTTP/1.1").to_str()?
+        assert head.starts_with("HTTP/1.1 200 OK\r\n")
+        assert head.contains("Cache-Control: no-store\r\n")
+        assert head.contains("X-Content-Type-Options: nosniff\r\n")
+        assert head.ends_with("\r\n\r\n")
+        let get = response(root, "GET /workbench/ HTTP/1.1").to_str()?
+        assert get.starts_with(head) && get.len() > head.len()
+    }
+}
+
+test "preview port accepts ephemeral ports, rejects signs and bounds five decimal digits" {
+    assert parse_port("0")? == 0
+    assert parse_port("65535")? == 65535
+    for bad in ["", "-1", "+1", "000001", "65536", "80.0", "abc", " 80"] {
+        assert (try parse_port(bad)).is_err()
+    }
+}
