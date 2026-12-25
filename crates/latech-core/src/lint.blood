@@ -10,3 +10,140 @@ pub struct Diagnostic {
     pub code: str
     pub message: str
 }
+
+pub const CATEGORY_CHANGE: str = "L0003"
+pub const DUPLICATE_LABEL: str = "L0010"
+pub const UNDEFINED_LABEL: str = "L0011"
+pub const DUPLICATE_COMMAND: str = "L0012"
+pub const PACKAGE_POSITION: str = "L0015"
+pub const PACKAGE_OPTION_CLASH: str = "L0016"
+pub const INCOMPATIBLE_PACKAGES: str = "L0017"
+pub const CODES: [str; 7] = [
+    CATEGORY_CHANGE, DUPLICATE_LABEL, UNDEFINED_LABEL, DUPLICATE_COMMAND,
+    PACKAGE_POSITION, PACKAGE_OPTION_CLASH, INCOMPATIBLE_PACKAGES
+]
+
+@derive(Eq, Show)
+pub struct PolicyError { pub message: str }
+
+@derive(Copy, Eq)
+pub struct LintPolicy {
+    priv levels: [Option<Severity>; 7] = [.Some(.Warning); 7]
+}
+
+pub fn LintPolicy.new() -> LintPolicy { LintPolicy {} }
+
+priv fn rule(code: str) -> Option<u64> {
+    for i in 0..CODES.len() { if code == CODES[i] { return .Some(i) } }
+    .None
+}
+
+pub fn LintPolicy.set(mut policy: LintPolicy, code: str, level: str) fails { PolicyError } {
+    let index = rule(code) ?? fail PolicyError { message: "unknown or non-configurable lint rule" }
+    policy.levels[index] = match level {
+        "off" => .None
+        "warning" => .Some(.Warning)
+        "error" => .Some(.Error)
+        _ => fail PolicyError { message: "lint level must be off, warning, or error" }
+    }
+}
+
+pub fn LintPolicy.enabled(policy: LintPolicy, code: str) -> bool {
+    let i = rule(code) ?? return true
+    policy.levels[i].is_some()
+}
+
+pub fn LintPolicy.severity(policy: LintPolicy, item: Diagnostic) -> Option<Severity> {
+    if item.severity == .Warning && rule(item.code) is .Some(i) { return policy.levels[i] }
+    .Some(item.severity)
+}
+
+pub fn LintPolicy.apply(policy: LintPolicy, mut items: Vec<Diagnostic>) {
+    items.retain { item => policy.severity(item).is_some() }
+    for i in 0..items.len() {
+        let level = policy.severity(items[i]) ?? continue
+        items[i].severity = level
+    }
+}
+
+pub fn lint(source: str) -> Vec<Diagnostic> { latech.core.syntax.parse(source).diagnostics }
+
+priv struct LabelSearch {
+    missing: Map<str, Vec<latech.core.source.Span>> = []
+    resolved: Set<latech.core.source.Span> = []
+    seen: Set<str> = []
+    remaining: u64 = 8388608
+    lookups: u64 = 128
+}
+
+priv fn local_path(name: str) -> bool {
+    if name.is_empty() || name.len() > 4096 || name.starts_with("/") { return false }
+    for c in name.chars() {
+        if !std.text.is_alphanumeric(c) && !(c is '.' | '_' | '-' | '/') { return false }
+    }
+    for part in name.split("/") { if part == ".." { return false } }
+    true
+}
+
+/// Stop the whole search at the first uncertain input, keeping earlier matches.
+priv fn visit<P: latech.core.project.InputProvider>(mut search: LabelSearch, path: str, source: str,
+    tree: latech.core.syntax.SyntaxTree, mut files: P, depth: u64) -> bool {
+    let visible: Vec<bool> = []
+    for node in tree.nodes {
+        visible.push(node.kind() == .Document || (node.kind() == .Environment &&
+            node.parent() is .Some(parent) && visible[parent]))
+    }
+    let shadow = source.len()
+    for symbol in tree.symbols {
+        if symbol.kind == .MacroDefinition && symbol.name is "\\input" | "\\include" | "\\label" {
+            shadow = std.num.min(shadow, symbol.span.start)
+        }
+    }
+    for symbol in tree.symbols {
+        if symbol.kind != .MacroReference || !visible[symbol.scope] { continue }
+        let command: view str = symbol.name
+        if symbol.span.start >= shadow || command.starts_with("\\if") || latech.core.syntax.reads_token(command) ||
+            command is "\\includeonly" | "\\endinput" | "\\catcode" | "\\ExplSyntaxOn" | "\\csname" ||
+            (command == "\\end" && latech.core.syntax.literal_argument(source, symbol.span.end) is .Some(arg) && arg.0 == "document") {
+            return false
+        }
+        if !(command is "\\input" | "\\include" | "\\label") { continue }
+        if symbol.target.is_some() || source[symbol.span.start..symbol.span.end] != command { return false }
+        if command == "\\label" {
+            let label = latech.core.syntax.label_argument(source, symbol.span.end) ?? return false
+            if search.missing.remove(label.0) is .Some(spans) {
+                for span in spans { let _ = search.resolved.insert(span) }
+                if search.missing.is_empty() { return false }
+            }
+            continue
+        }
+        let arg = latech.core.syntax.literal_argument(source, symbol.span.end) ?? return false
+        if depth >= 32 || !local_path(arg.0) || search.lookups == 0 { return false }
+        search.lookups -= 1
+        let child = (files.try_load(path, arg.0) ?? return false) ?? return false
+        if search.seen.insert(child.path.clone()) {
+            if child.text.len() > search.remaining { return false }
+            search.remaining -= child.text.len()
+            let nested = latech.core.syntax.parse(child.text)
+            if !visit(mut search, child.path, child.text, nested, mut files, depth + 1) { return false }
+        }
+    }
+    shadow == source.len()
+}
+
+pub fn lint_with_provider<P: latech.core.project.InputProvider>(path: str, source: str, mut files: P) -> Vec<Diagnostic> {
+    let tree = latech.core.syntax.parse(source)
+    let missing = for item in tree.diagnostics { if item.code == UNDEFINED_LABEL { break true } } else { false }
+    if missing {
+        let search = LabelSearch {}
+        let _ = search.seen.insert(path.clone())
+        for symbol in tree.symbols {
+            if symbol.kind == .LabelReference && symbol.target.is_none() {
+                search.missing.push_entry(symbol.name.clone(), symbol.span)
+            }
+        }
+        let _ = visit(mut search, path, source, tree, mut files, 0)
+        tree.diagnostics.retain { item => item.code != UNDEFINED_LABEL || !search.resolved.contains(item.span) }
+    }
+    tree.diagnostics
+}

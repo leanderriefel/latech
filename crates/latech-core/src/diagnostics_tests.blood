@@ -1,0 +1,88 @@
+namespace latech.core.lint
+
+test "package positions point at commands and clashes point at the offending package" {
+    let source = r"\usepackage{color}\documentclass{article}\title{x}\usepackage[a]{geometry}\RequirePackage[b,c]{ geometry }\begin{document}\maketitle\usepackage{natbib}\end{document}"
+    let items = lint(source)
+    assert items.len() == 3
+    assert items[0].code == PACKAGE_POSITION && items[0].message == r"Move \usepackage after \documentclass"
+    assert items[1].code == PACKAGE_OPTION_CLASH
+    assert source[items[1].span.start..items[1].span.end] == "geometry"
+    assert items[1].message == "Option clash for package geometry. Move option \"b\" to the first load"
+    assert items[2].code == PACKAGE_POSITION && items[2].message == r"Move \usepackage before \begin{document}"
+}
+
+test "forwarded uncertain or previously loaded options do not produce a clash" {
+    for source in [
+        r"\documentclass{article}\usepackage[a,b]{geometry}\RequirePackage[b]{geometry}",
+        r"\documentclass{article}\PassOptionsToPackage{b}{geometry}\usepackage{geometry}\usepackage[b]{geometry}",
+        r"\documentclass{report}\usepackage{graphicx,graphics}\usepackage[b]{graphics}",
+        r"\documentclass{book}\usepackage{hyperref,color}\usepackage[b]{color}",
+        r"\documentclass{letter}\usepackage{geometry,other}\usepackage[b]{geometry}",
+        r"\documentclass{article}\usepackage[\value]{color}\usepackage[b]{color}",
+        r"\documentclass{custom}\usepackage{geometry}\usepackage[b]{geometry}"
+    ] { assert lint(source).is_empty() }
+}
+
+test "biblatex incompatibilities survive unknown package options in either order" {
+    for other in ["amsrefs", "backref", "bibtopic", "bibunits", "chapterbib", "cite", "multibib", "natbib"] {
+        for pair in ["$other,biblatex", "biblatex,$other"] {
+            let items = lint("\\documentclass{article}\\usepackage{custom,$pair,$pair}")
+            assert items.len() == 1 && items[0].code == INCOMPATIBLE_PACKAGES
+            assert items[0].message == "Package biblatex is incompatible with $other. Load only one of them"
+        }
+    }
+}
+
+test "policy limits configuration to warnings and does not change the stored tree" {
+    let policy = LintPolicy.new()
+    for code in CODES { assert policy.enabled(code) }
+    policy.set(DUPLICATE_LABEL, "off")?
+    policy.set(UNDEFINED_LABEL, "error")?
+    assert !policy.enabled(DUPLICATE_LABEL) && policy.enabled("L0001")
+    assert (try policy.set("L0001", "off")).is_err()
+    assert (try policy.set(CATEGORY_CHANGE, "bad")).is_err()
+    let items = lint(r"\label{a}\label{a}\ref{b}}")
+    assert items.len() == 3 && policy.severity(items[0]).is_none() && policy.severity(items[1]) == .Some(.Error)
+    assert items[1].severity == .Warning
+    policy.apply(mut items)
+    assert items.len() == 2 && items[0].severity == .Error && items[1].severity == .Error
+}
+
+test "provider resolves visible nested labels once through cycles and leaves others alone" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("d/one.tex", r"\begin{figure}\label{α}\input{two}\end{figure}")?
+    files.insert("d/two.tex", r"\input{one}{\label{hidden}}\label{β}")?
+    let source = r"\begin{document}\cref{α,β,α,hidden}\input{one}\end{document}"
+    let items = lint_with_provider("d/main.tex", source, mut files)
+    assert items.len() == 1 && items[0].code == UNDEFINED_LABEL
+    assert source[items[0].span.start..items[0].span.end] == "hidden"
+}
+
+test "provider keeps matches before a gap and stops after the first uncertain input" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("a.tex", r"\label{x}")?
+    files.insert("b.tex", r"\label{y}")?
+    for gap in [r"\input{absent}", r"\input{../bad}", r"\input{/bad}", r"\input{\foo}", r"\iftrue", r"\def\label{}", r"\endinput"] {
+        let source = "\\cref{x,y}\\input{a}$gap\\input{b}"
+        let items = lint_with_provider("main.tex", source, mut files)
+        assert items.len() == 1 && items[0].code == UNDEFINED_LABEL
+        assert source[items[0].span.start..items[0].span.end] == "y"
+    }
+}
+
+test "provider bounds input depth and lookup count even for repeated paths" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("a.tex", r"\label{x}")?
+    files.insert("empty.tex", "")?
+    for i in 0..32 {
+        let next = i + 1
+        files.insert("$i.tex", "\\input{$next}")?
+    }
+    files.insert("32.tex", r"\label{x}")?
+    assert lint_with_provider("main.tex", r"\ref{x}\input{0}", mut files).len() == 1
+    assert lint_with_provider("main.tex", r"\ref{x}\input{1}", mut files).is_empty()
+    let source = r"\ref{x}"
+    for _ in 0..127 { source.push(r"\input{empty}") }
+    assert lint_with_provider("main.tex", "$source\\input{a}", mut files).is_empty()
+    assert lint_with_provider("main.tex", "$source\\input{empty}\\input{a}", mut files).len() == 1
+}

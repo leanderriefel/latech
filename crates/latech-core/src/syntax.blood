@@ -433,6 +433,8 @@ pub fn SyntaxTree.reparse(mut tree: SyntaxTree, source: str) {
     }
     build_nodes(mut tree, mut scan)
     analyze(mut tree, scan)
+    let package_warnings = check_packages(tree, source)
+    tree.diagnostics.append_move(move package_warnings)
     settle(mut tree.names)
     tree.tokens = std.mem.take(mut scan.tokens)
     tree.diagnostics.sort_by { a, b =>

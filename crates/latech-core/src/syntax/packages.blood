@@ -1,0 +1,153 @@
+namespace latech.core.syntax
+
+priv struct Preamble {
+    loaded: Set<str> = []
+    forwarded: Set<str> = []
+    options: Map<str, Set<str>> = []
+    uncertain: bool = false
+    warnings: Vec<latech.core.lint.Diagnostic> = []
+}
+
+priv fn argument(node: Node, source: str) -> Option<latech.core.source.Span> {
+    let range = node.span()
+    if range.end < range.start + 2 { return .None }
+    let raw = text(source, range)
+    if node.kind() == .Group && raw.starts_with("{") && raw.ends_with("}") ||
+        node.kind() == .OptionalArgument && raw.starts_with("[") && raw.ends_with("]") {
+        return .Some(span(range.start + 1, range.end - 1))
+    }
+    .None
+}
+
+priv fn package_names(raw: str, list: bool) -> bool {
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if std.text.is_ascii_alnum(c) || c is '-' | '_' { continue }
+        if !list || (c != ',' && !std.text.is_ascii_space(c)) { return false }
+    }
+    true
+}
+
+priv fn load_package(mut state: Preamble, name: str, range: latech.core.source.Span, options: str) {
+    if state.loaded.insert(name.clone()) {
+        for other in ["amsrefs", "backref", "bibtopic", "bibunits", "chapterbib", "cite", "multibib", "natbib"] {
+            if name == "biblatex" && state.loaded.contains(other) || name == other && state.loaded.contains("biblatex") {
+                let message = "Package biblatex is incompatible with $other. Load only one of them"
+                state.warnings.push(diagnostic(range, .Warning, "L0017", message))
+            }
+        }
+    }
+    if state.uncertain { return }
+    if name == "graphicx" { let _ = state.forwarded.insert("graphics") }
+    else if name == "hyperref" { let _ = state.forwarded.insert("color") }
+    else if !(name is "amsmath" | "color" | "geometry" | "graphics" | "inputenc" | "natbib") {
+        state.uncertain = true
+        return
+    }
+    if state.forwarded.contains(name) { return }
+    let parts: Set<str> = []
+    for part in options.split(",") {
+        let option = part.trim()
+        if option.is_empty() { continue }
+        for i in 0..option.len() {
+            let c = option.byte(i)
+            if !std.text.is_ascii_alnum(c) && !(c is '-' | '_' | '.' | '=') {
+                state.uncertain = true
+                return
+            }
+        }
+        let _ = parts.insert(option)
+    }
+    if state.options.get_view(name) is .Some(first) {
+        for option in parts.items_view() {
+            if !first.contains(option) {
+                let extra = std.json.encode(option)
+                let message = "Option clash for package $name. Move option $extra to the first load"
+                state.warnings.push(diagnostic(range, .Warning, "L0016", message))
+                break
+            }
+        }
+    } else { state.options.insert(name.clone(), parts) }
+}
+
+priv fn check_body(mut state: Preamble, tree: SyntaxTree, source: str, id: u64) {
+    for child in tree.children(id) {
+        let node = tree.nodes[child]
+        if node.kind() != .Command { continue }
+        let command = text(source, node.span())
+        if command is "\\begin" | "\\par" | "\\maketitle" | "\\section" | "\\subsection" { continue }
+        if !(command is "\\usepackage" | "\\RequirePackage" | "\\RequirePackageWithOptions" | "\\PassOptionsToPackage") {
+            break
+        }
+        state.warnings.push(diagnostic(node.span(), .Warning, "L0015", "Move $command before \\begin{document}"))
+    }
+}
+
+priv fn next_sibling(tree: SyntaxTree, from: u64, end: u64) -> u64 {
+    let i = from
+    while i < end && tree.nodes[i].kind() is .Comment | .Token(.Whitespace) { i = tree.nodes[i].after() }
+    i
+}
+
+priv fn check_packages(tree: SyntaxTree, source: str) -> Vec<latech.core.lint.Diagnostic> {
+    let state = Preamble {}
+    let before: Option<latech.core.source.Span> = .None
+    let have_class = false
+    let end = tree.nodes.len()
+    let i = next_sibling(tree, 1, end)
+    while i < end {
+        let node = tree.nodes[i]
+        if tree.environment(node) is .Some(env) {
+            if have_class && env == "document" { check_body(mut state, tree, source, i) }
+            break
+        }
+        if node.kind() != .Command { break }
+        let command = text(source, node.span())
+        i = next_sibling(tree, node.after(), end)
+        if command == "\\PassOptionsToPackage" {
+            if i == end || tree.nodes[i].kind() != .Group { break }
+            i = next_sibling(tree, tree.nodes[i].after(), end)
+        }
+        let options = span(0, 0)
+        if i < end && tree.nodes[i].kind() == .OptionalArgument {
+            options = argument(tree.nodes[i], source) ?? options
+            i = next_sibling(tree, tree.nodes[i].after(), end)
+        }
+        if i == end || tree.nodes[i].kind() != .Group { break }
+        let group = argument(tree.nodes[i], source) ?? break
+        let names = text(source, group)
+        i = next_sibling(tree, tree.nodes[i].after(), end)
+        if i < end && tree.nodes[i].kind() == .OptionalArgument { i = next_sibling(tree, tree.nodes[i].after(), end) }
+        if command == "\\documentclass" {
+            if have_class || !(names.trim() is "article" | "book" | "report" | "letter") { break }
+            have_class = true
+            if before is .Some(range) {
+                state.warnings.push(diagnostic(range, .Warning, "L0015", "Move \\usepackage after \\documentclass"))
+            }
+        } else if command == "\\PassOptionsToPackage" {
+            let name = names.trim()
+            if !package_names(name, false) { break }
+            let _ = state.forwarded.insert(name)
+        } else if command is "\\title" | "\\author" | "\\date" {
+            continue
+        } else if command is "\\usepackage" | "\\RequirePackage" {
+            if !have_class {
+                if command == "\\RequirePackage" { state.uncertain = true }
+                else if before.is_none() { before = .Some(node.span()) }
+                continue
+            }
+            if !package_names(names, true) { break }
+            let seen: Set<str> = []
+            let start = group.start
+            for part in names.to_owned().split(",") {
+                let range = trim_span(source, span(start, start + part.len()))
+                start += part.len() + 1
+                let name = text(source, range)
+                if !name.is_empty() && seen.insert(name.to_owned()) {
+                    load_package(mut state, name.to_owned(), range, text(source, options).to_owned())
+                }
+            }
+        } else { break }
+    }
+    state.warnings
+}
