@@ -1,0 +1,525 @@
+namespace latech.scripts.conformance
+
+@derive(cli.Command)
+priv struct CheckDocumentMatrix {
+    @cli.Command(default: "conformance/document-matrix.json")
+    manifest: str
+    binary: str
+    reference_bin: Option<str>
+    texlive_root: Option<str>
+    texmf_tree: Vec<str>
+    @cli.Command(default: "target/document-matrix")
+    output: str
+    @cli.Command(long: "case")
+    ids: Vec<str>
+    filter: Option<str>
+    limit: Option<u64>
+    @cli.Command(default: "600")
+    timeout: str
+    @cli.Command(default: "72")
+    render_dpi: u64
+    strict: bool
+    quiet: bool
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Matrix {
+    version: u64
+    description: str = ""
+    cases: Vec<MatrixCase>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct MatrixCase {
+    id: str
+    group: str
+    profile: str
+    path: str
+    workspace: str
+    expect: MatrixExpectation
+    description: str = ""
+    options: Vec<str> = []
+    timeout: f64 = 120.0
+    reference: Option<MatrixReference>
+    skip: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct MatrixExpectation {
+    exit: std.json.Value = .Null
+    pages: Option<u64>
+    text: Option<Vec<str>>
+    patterns: Vec<str> = []
+    sha256: Option<str>
+    geometry: Option<Geometry>
+    links: Option<u64>
+    bookmarks: Option<u64>
+    fonts_embedded: Option<bool>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Geometry {
+    page_size_pt: Option<Vec<f64>>
+    page_sizes_pt: Option<Vec<Vec<f64>>>
+    rotations: Option<Vec<u64>>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct MatrixReference {
+    engine: str
+    passes: Option<u64>
+    bibtex: bool = false
+    ignore: Map<str, str> = []
+    expect_exit: std.json.Value = .Null
+    patterns: Vec<str> = []
+}
+
+priv fn lower_hex(s: str, length: u64) -> bool {
+    if s.len() != length { return false }
+    for i in 0..length {
+        let c = s.byte(i)
+        if !std.text.is_ascii_digit(c) && !(c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+priv fn group_id(s: str) -> bool {
+    if s.is_empty() || s.starts_with("-") { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !std.text.is_ascii_digit(c) && !std.text.is_ascii_lower(c) && c != '-' { return false }
+    }
+    true
+}
+
+priv fn validate_size(pair: Vec<f64>) fails { Problem } {
+    if pair.len() != 2 || pair[0] <= 0.0 || pair[1] <= 0.0 { fail Problem { message: "page size must be two positive numbers" } }
+}
+
+priv fn validate_geometry(g: Geometry) fails { Problem } {
+    if g.page_size_pt.is_none() && g.page_sizes_pt.is_none() && g.rotations.is_none() {
+        fail Problem { message: "geometry must be a nonempty object" }
+    }
+    if g.page_size_pt is .Some(pair) { validate_size(pair)? }
+    if g.page_sizes_pt is .Some(pairs) {
+        if pairs.is_empty() { fail Problem { message: "page_sizes_pt must be a nonempty list" } }
+        for pair in pairs { validate_size(pair)? }
+    }
+    if g.rotations is .Some(values) {
+        if values.is_empty() { fail Problem { message: "rotations must be a nonempty list" } }
+        for rotation in values {
+            if rotation > 270 || rotation % 90 != 0 { fail Problem { message: "invalid page rotation" } }
+        }
+    }
+}
+
+priv fn rejection(exit: std.json.Value, patterns: Vec<str>) -> bool fails { Problem } {
+    for pattern in patterns {
+        if pattern.trim().is_empty() { fail Problem { message: "patterns must be nonempty strings" } }
+        let _ = matches_pattern("", pattern)?
+    }
+    if exit.as_str() == .Some("nonzero") {
+        if patterns.is_empty() { fail Problem { message: "rejection cases require patterns" } }
+        return true
+    }
+    if !exit.is_null() && exit.as_u64() != .Some(0) { fail Problem { message: "exit must be 0 or 'nonzero'" } }
+    false
+}
+
+priv fn validate_matrix_expect(spec: MatrixExpectation) -> bool fails { Problem } {
+    if rejection(spec.exit, spec.patterns)? {
+        if spec.pages.is_some() || spec.text.is_some() || spec.links.is_some() || spec.bookmarks.is_some() ||
+           spec.geometry.is_some() || spec.sha256.is_some() || spec.fonts_embedded.is_some() {
+            fail Problem { message: "rejection cases only declare exit and patterns" }
+        }
+        return true
+    }
+    if (spec.pages ?? 0) < 1 { fail Problem { message: "pages must be a positive integer" } }
+    let text = spec.text ?? []
+    if text.is_empty() { fail Problem { message: "expected text must be a nonempty list" } }
+    for fragment in text {
+        if fragment.trim().is_empty() { fail Problem { message: "expected text must be nonempty" } }
+    }
+    if spec.sha256 is .Some(hash) && !lower_hex(hash, 64) { fail Problem { message: "invalid PDF sha256" } }
+    if spec.geometry is .Some(geometry) { validate_geometry(geometry)? }
+    false
+}
+
+priv fn validate_reference(spec: MatrixReference, reject: bool) fails { Problem } {
+    if spec.engine != "pdflatex" { fail Problem { message: "reference engine must be 'pdflatex'" } }
+    if spec.passes is .Some(n) && (n < 1 || n > 8) { fail Problem { message: "reference passes must be an integer from 1 to 8" } }
+    if reject && ((spec.passes ?? 1) != 1 || spec.bibtex) { fail Problem { message: "rejection cases run a single reference pass without bibtex" } }
+    if rejection(spec.expect_exit, spec.patterns)? != reject { fail Problem { message: "reference expect_exit must match the case" } }
+    let checks: Vec<str> = ["pages", "geometry", "text", "links", "toc", "fonts", "render"]
+    for key in spec.ignore.keys_view() {
+        if !checks.contains(key) { fail Problem { message: "unknown check: $key" } }
+        if (spec.ignore.lookup(key) ?? "").trim().is_empty() { fail Problem { message: "ignored check needs a documented reason" } }
+    }
+}
+
+priv fn scan_workspace(dir: str, depth: u64) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if depth > 64 { fail Problem { message: "workspace nesting exceeds 64" } }
+    for entry in std.sys.Fs.list(dir)? {
+        if entry.kind is .Symlink { fail Problem { message: "workspace contains a symlink: ${entry.name}" } }
+        if entry.kind is .Dir { scan_workspace(std.path.join(dir, entry.name), depth + 1)? }
+    }
+}
+
+priv fn validate_matrix(doc: Matrix, root: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if doc.version != 1 || doc.cases.is_empty() { fail Problem { message: "matrix requires version 1 and a nonempty list of cases" } }
+    let seen: Set<str> = []
+    let checked: Set<str> = []
+    let reserved: Vec<str> = ["-o", "--output", "--texlive-root", "--texmf-tree", "--format", "--fresh",
+        "--verbose", "--max-tokens", "--input-mode", "--code-limits", "--pdftex-compat"]
+    for item in doc.cases {
+        let id = item.id
+        if !safe_id(id) || !std.text.is_ascii_alnum(id.byte(0)) || !group_id(item.group) {
+            fail Problem { message: "invalid case id or group: $id" }
+        }
+        if !seen.insert(id.clone()) { fail Problem { message: "duplicate case id: $id" } }
+        if item.profile != "build" && item.profile != "compile" { fail Problem { message: "invalid profile for $id" } }
+        if !valid_timeout(item.timeout) || item.timeout > 600.0 { fail Problem { message: "invalid timeout for $id" } }
+        if item.skip is .Some(reason) && reason.trim().is_empty() { fail Problem { message: "empty skip reason for $id" } }
+        for arg in item.options {
+            if arg.is_empty() || arg.contains("\n") || arg.contains("\r") || arg.contains("\0") {
+                fail Problem { message: "invalid option for $id" }
+            }
+            if reserved.contains(arg.split("=")[0]) { fail Problem { message: "case $id cannot override runner flag $arg" } }
+        }
+        let dir = within(root, item.workspace)?
+        let path = within(root, item.path)?
+        if dir == root || !path.ends_with(".tex") || (std.path.parent(path) ?? "") != dir ||
+            !(std.sys.Fs.stat(std.path.join(root, item.workspace))?.kind is .Dir) ||
+            !(std.sys.Fs.stat(std.path.join(root, item.path))?.kind is .File) {
+            fail Problem { message: "case $id requires a .tex file directly inside a nonsymlink workspace" }
+        }
+        if checked.insert(dir.clone()) { scan_workspace(dir, 0)? }
+        let reject = validate_matrix_expect(item.expect)?
+        if item.reference is .Some(spec) { validate_reference(spec, reject)? }
+    }
+}
+
+@derive(std.Json, Copy)
+priv struct MatrixCounts {
+    total: u64 = 0
+    passed: u64 = 0
+    rejected: u64 = 0
+    skipped: u64 = 0
+    failed: u64 = 0
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct MatrixBuild {
+    command: Vec<str>
+    exit: i64
+    timed_out: bool
+    log_limit: bool
+    stdout_log: str
+    stderr_log: str
+}
+
+@derive(std.Json)
+priv struct ReferenceStatus { requested: bool = true, status: str, reason: str }
+
+@derive(std.Json)
+priv struct MatrixResult {
+    id: str
+    group: str
+    profile: str
+    description: str
+    status: str = "FAIL"
+    reason: Option<str> = .None
+    errors: Vec<str> = []
+    compile: Option<MatrixBuild> = .None
+    observed: Option<std.json.Value> = .None
+    reference: Option<ReferenceStatus> = .None
+    artifacts: Map<str, str> = []
+}
+
+priv fn count_matrix(mut counts: MatrixCounts, status: str) {
+    counts.total += 1
+    match status {
+        "PASS" => counts.passed += 1,
+        "REJECTED" => counts.rejected += 1,
+        "SKIP" => counts.skipped += 1,
+        _ => counts.failed += 1
+    }
+}
+
+priv fn select_matrix(doc: Matrix, args: CheckDocumentMatrix) -> Vec<u64> fails { Problem } {
+    let selected: Vec<u64> = []
+    let missing: Set<str> = []
+    for id in args.ids { let _ = missing.insert(id.clone()) }
+    let filter = (args.filter ?? "").lower()
+    for i in 0..doc.cases.len() {
+        let c: view MatrixCase = doc.cases[i]
+        if !args.ids.is_empty() && !missing.remove(c.id) { continue }
+        if !filter.is_empty() && !c.id.lower().contains(filter) && !c.group.lower().contains(filter) &&
+            !c.description.lower().contains(filter) { continue }
+        if selected.len() < (args.limit ?? std.u64.MAX) { selected.push(i) }
+    }
+    if !missing.is_empty() { fail Problem { message: "unknown case id(s): ${std.text.join(missing.items(), ", ")}" } }
+    if selected.is_empty() { fail Problem { message: "no cases selected" } }
+    selected
+}
+
+priv fn check_matrix_pdf(data: [u8], expected: MatrixExpectation, mut result: MatrixResult)
+    fails { Problem, std.json.Bad } {
+    let (info, measurements) = matrix_pdf(data) catch {
+        Problem { message } => fail Problem { message: message.clone() },
+        error => fail Problem { message: pdf.format_pdf_error(error) }
+    }
+    if expected.pages is .Some(n) && info.pages != n { result.errors.push("expected $n pages, observed ${info.pages}") }
+    if expected.text is .Some(fragments) {
+        for fragment in fragments {
+            if !info.text.contains(normalize_text(fragment)) { result.errors.push("missing expected PDF text: '$fragment'") }
+        }
+    }
+    if expected.sha256 is .Some(hash) && info.sha256 != hash {
+        result.errors.push("PDF sha256 expected $hash, observed ${info.sha256}")
+    }
+    if expected.fonts_embedded == .Some(true) && !measurements.fonts_embedded { result.errors.push("expected all fonts embedded") }
+    if expected.links is .Some(n) && n != measurements.total_links {
+        result.errors.push("link count expected $n, observed ${measurements.total_links}")
+    }
+    if expected.bookmarks is .Some(n) && n != measurements.bookmarks {
+        result.errors.push("bookmark count expected $n, observed ${measurements.bookmarks}")
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("sha256", info.sha256)
+    w.field_u64("bytes", info.bytes)
+    w.field_u64("pages", info.pages)
+    w.field_str("text_sha256", std.enc.hex_32(std.crypto.sha256(info.text)))
+    w.field_bool("fonts_embedded", measurements.fonts_embedded)
+    let sizes = measurements.sizes
+    let rotations = measurements.rotations
+    w.field_u64("bookmark_count", measurements.bookmarks)
+    w.field_u64("link_count", measurements.total_links)
+    w.field("links_by_page", measurements.links)
+    w.field("page_sizes", sizes)
+    w.field("rotations", rotations)
+    w.end_object()
+    result.observed = .Some(std.json.Value.parse(w.finish())?)
+    if expected.geometry is .Some(g) {
+        if sizes.len() != info.pages { result.errors.push("page geometry missing") }
+        if g.rotations is .Some(want) && rotations != want { result.errors.push("page rotations differ") }
+        if g.page_sizes_pt is .Some(want) && want.len() != sizes.len() { result.errors.push("page size count differs") }
+        for i in 0..sizes.len() {
+            if g.page_size_pt is .Some(pair) { compare_size(i + 1, pair, sizes[i], mut result.errors) }
+            if g.page_sizes_pt is .Some(pairs) && i < pairs.len() { compare_size(i + 1, pairs[i], sizes[i], mut result.errors) }
+        }
+    }
+    if !result.errors.is_empty() { result.reason = .Some("output expectation mismatch") }
+    else { result.status = "PASS" }
+}
+
+priv fn compare_size(page: u64, expected: Vec<f64>, actual: Vec<f64>, mut errors: Vec<str>) {
+    if (expected[0] - actual[0]).abs() > 0.05 || (expected[1] - actual[1]).abs() > 0.05 {
+        errors.push("page $page size expected ${expected[0]}x${expected[1]} pt, observed ${actual[0]}x${actual[1]} pt")
+    }
+}
+
+priv fn run_matrix_case(item: MatrixCase, args: CheckDocumentMatrix, timeout: f64, mut result: MatrixResult)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env }
+    fails { Problem, std.sys.IoError, std.json.Bad } {
+    if item.skip.is_some() || item.reference.is_some() {
+        let reason = if item.skip is .Some(why) { "manifest skip: $why" } else { "reference tool unavailable (external TeX execution disabled)" }
+        result.status = "SKIP"
+        result.reason = .Some(reason.clone())
+        if item.reference.is_some() { result.reference = .Some(ReferenceStatus { status: "skipped", reason }) }
+        return
+    }
+    let relative = "cases/${item.id}"
+    let artifacts = within(args.output, relative)?
+    let source = std.path.resolve(item.workspace)?
+    if under(artifacts, source) { fail Problem { message: "keep matrix artifacts outside the source workspace" } }
+    std.sys.Fs.make_dir_all(artifacts)?
+    let scratch = std.r#test.TempDir.new_in(artifacts, "job")?
+    defer std.r#test.TempDir.close_quiet(move scratch)
+    let work = scratch.join("latech")?
+    copy_tree(source, work, [], 0)?
+    let path = std.path.join(work, "latech.pdf")
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    let main_file = std.path.file_name(item.path) ?? item.path.clone()
+    let command: Vec<str> = [args.binary.clone(), item.profile.clone(), main_file, "-o", "latech.pdf"]
+    if item.profile == "build" {
+        if args.texlive_root is .Some(root) {
+            command.push("--texlive-root")
+            command.push(root.clone())
+        }
+        for tree in args.texmf_tree {
+            command.push("--texmf-tree")
+            command.push(tree.clone())
+        }
+    }
+    command.append_cloned(item.options)
+    let stdout = std.path.join(artifacts, "latech.stdout.log")
+    let stderr = std.path.join(artifacts, "latech.stderr.log")
+    for path in [stdout.clone(), stderr.clone()] {
+        if std.sys.Fs.exists(path)? && !(std.sys.Fs.stat(path)?.kind is .File) {
+            fail Problem { message: "refusing to overwrite non-file: $path" }
+        }
+    }
+    let limit = if item.timeout < timeout { item.timeout } else { timeout }
+    let run = run_logged(command, work, .Some(native_env(work)), limit, stdout, stderr, 4194304)?
+    result.compile = .Some(MatrixBuild {
+        command, exit: run.exit, timed_out: run.timed_out, log_limit: run.log_limit,
+        stdout_log: "$relative/latech.stdout.log", stderr_log: "$relative/latech.stderr.log"
+    })
+    if run.timed_out { result.reason = .Some("latech timed out after $limit seconds"); return }
+    if run.log_limit { result.reason = .Some("latech output exceeded the log limit"); return }
+    let present = std.sys.Fs.exists(path)?
+    if present {
+        let pdf = std.sys.Fs.read_regular_bounded_nofollow(path, 134217728)?
+        std.sys.Fs.write_atomic(std.path.join(artifacts, "latech.pdf"), pdf)?
+        result.artifacts.insert("latechPdf", "$relative/latech.pdf")
+    }
+    let reject = item.expect.exit.as_str() == .Some("nonzero")
+    if reject && run.exit == 0 { result.reason = .Some("expected rejection but latech exited 0"); return }
+    if !reject && run.exit != 0 { result.reason = .Some("latech exited with status ${run.exit}"); return }
+    if !reject && !present { result.reason = .Some("latech exited 0 without writing latech.pdf"); return }
+    if !item.expect.patterns.is_empty() {
+        let combined = "${read_text(stdout, 4194304)?}\n${read_text(stderr, 4194304)?}"
+        for pattern in item.expect.patterns {
+            if !matches_pattern(combined, pattern)? { result.errors.push("missing pattern: $pattern") }
+        }
+        if !result.errors.is_empty() {
+            result.reason = .Some(if reject { "missing rejection diagnostic pattern(s)" } else { "missing expected output pattern(s)" })
+            return
+        }
+    }
+    if reject { result.status = "REJECTED"; return }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, 134217728)?
+    check_matrix_pdf(data, item.expect, mut result)?
+}
+
+priv fn matrix_counts_text(c: MatrixCounts) -> str {
+    "total=${c.total} pass=${c.passed} reject=${c.rejected} skip=${c.skipped} fail=${c.failed}"
+}
+
+priv fn matrix_directory(path: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let dir = std.path.resolve(path)?
+    if !(std.sys.Fs.stat(dir)?.kind is .Dir) { fail Problem { message: "missing TeX tree: $path" } }
+    dir
+}
+
+priv fn run_matrix(mut args: CheckDocumentMatrix) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Stdio }
+    fails { Problem, std.sys.IoError } {
+    let timeout = std.num.parse_f64(args.timeout) ?? 0.0
+    if !valid_timeout(timeout) || timeout > 600.0 { fail Problem { message: "--timeout must be in (0, 600]" } }
+    if args.render_dpi < 1 || args.render_dpi > 600 { fail Problem { message: "--render-dpi must be in 1..600" } }
+    if args.limit == .Some(0) { fail Problem { message: "--limit must be at least 1" } }
+    let text = read_text(args.manifest, 16777216)?.replace("\r\n", "\n")
+    let doc = std.json.decode<Matrix>(text) catch { std.json.Bad { .. } => fail Problem { message: "invalid document matrix manifest: ${args.manifest}" } }
+    let root = std.path.resolve(".")?
+    validate_matrix(doc, root)?
+    args.binary = std.path.resolve(args.binary)?
+    let binary = std.sys.Fs.stat(args.binary)?
+    if !(binary.kind is .File) { fail Problem { message: "missing Latech binary: ${args.binary}" } }
+    if args.texlive_root is .Some(path) { args.texlive_root = .Some(matrix_directory(path)?) }
+    for tree in mut args.texmf_tree { tree = matrix_directory(tree)? }
+    let selected = select_matrix(doc, args)?
+    args.output = std.path.resolve(args.output)?
+    std.sys.Fs.make_dir_all(args.output)?
+    let groups: Map<str, MatrixCounts> = []
+    let totals = MatrixCounts {}
+    let ids: Vec<str> = []
+    let results: Vec<MatrixResult> = []
+    let ref_count: u64 = 0
+    let manifest_hash = std.enc.hex_32(std.crypto.sha256(text))
+    let bin_hash = sha(args.binary)?
+    for index in selected {
+        let c: view MatrixCase = doc.cases[index]
+        let result = MatrixResult { id: c.id.clone(), group: c.group.clone(), profile: c.profile.clone(), description: c.description.clone() }
+        ids.push(c.id.clone())
+        try { run_matrix_case(c, args, timeout, mut result)? } catch {
+            Problem { message } => result.reason = .Some(message.clone()),
+            std.sys.IoError { path, kind } => result.reason = .Some("$path: $kind"),
+            std.json.Bad { .. } => result.reason = .Some("invalid PDF observation")
+        }
+        if result.reference.is_some() { ref_count += 1 }
+        count_matrix(mut totals, result.status)
+        let group = groups.lookup(c.group) ?? MatrixCounts {}
+        count_matrix(mut group, result.status)
+        groups.insert(c.group.clone(), group)
+        if !args.quiet { std.sys.Stdio.write_out("${result.status} ${c.id}\n")? }
+        results.push(result)
+    }
+    let label = std.path.relative(root, std.path.resolve(args.manifest)?)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("version", 1)
+    w.field_object("manifest") { mut m =>
+        m.field_str("path", label)
+        m.field_str("sha256", manifest_hash)
+        m.field_u64("cases", doc.cases.len())
+    }
+    w.field_object("scope") { mut s =>
+        s.field_u64("manifestCases", doc.cases.len())
+        s.field_u64("selectedCases", selected.len())
+        s.field("caseIds", ids)
+        s.field("filter", args.filter)
+        s.field("limit", args.limit)
+    }
+    w.field_object("binary") { mut b =>
+        b.field_str("path", args.binary)
+        b.field_str("sha256", bin_hash)
+        b.field_u64("bytes", binary.len)
+    }
+    w.field_object("reference") { mut r =>
+        r.field_bool("available", false)
+        r.field_str("reason", "external TeX execution is disabled in the Blood migration")
+    }
+    w.field_object("texlive") { mut t =>
+        t.field("root", args.texlive_root)
+        t.field("trees", args.texmf_tree)
+    }
+    w.field_u64("renderDpi", args.render_dpi)
+    w.field("counts", totals)
+    w.field("groups", groups)
+    w.field_object("referenceCounts") { mut r =>
+        r.field_u64("requested", ref_count)
+        r.field_u64("skipped", ref_count)
+        for key in ["matched", "matchedWithIgnored", "rejected", "different", "failed", "ignoredChecks"] { r.field_u64(key, 0) }
+    }
+    w.field("cases", results)
+    save_report(args.output, mut w)?
+    let summary = "Document matrix\nManifest: $label sha256=$manifest_hash\nBinary: ${args.binary} sha256=$bin_hash\n"
+    summary.push("Reference: unavailable (external TeX execution disabled)\nSelected: ${ids.len()} of ${doc.cases.len()} cases\n")
+    summary.push("Counts: ${matrix_counts_text(totals)}\nReference counts: requested=$ref_count skipped=$ref_count\nGroups:\n")
+    let keys = groups.keys()
+    keys.sort()
+    for key in keys { summary.push("  $key: ${matrix_counts_text(groups.lookup(key) ?? MatrixCounts {})}\n") }
+    summary.push("Cases:\n")
+    for result in results {
+        summary.push("  ${result.status} ${result.id}")
+        if result.reason is .Some(reason) { summary.push(": $reason") }
+        if !result.errors.is_empty() { summary.push(": ${std.text.join(result.errors, ", ")}") }
+        summary.push("\n")
+    }
+    std.sys.Fs.write_atomic(std.path.join(args.output, "summary.txt"), summary)?
+    std.sys.Stdio.write_out(summary)?
+    if totals.failed != 0 || (args.strict && totals.skipped != 0) { 1 } else { 0 }
+}
+
+pub fn matrix_main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let args = cli.parse<CheckDocumentMatrix>(std.os.args()) catch { usage => return cli.report(usage) }
+    run_matrix(mut args) catch {
+        Problem { message } => { std.sys.Stdio.eprintln("document-matrix: error: $message"); 2 },
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("document-matrix: error: $path: $kind"); 2 }
+    }
+}
+
+namespace latech.scripts.check_document_matrix
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { latech.scripts.conformance.matrix_main() }
+}

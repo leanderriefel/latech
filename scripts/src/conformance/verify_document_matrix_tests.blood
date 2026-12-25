@@ -1,0 +1,93 @@
+namespace latech.scripts.conformance
+
+priv fn matrix_fixture() -> Matrix fails { std.json.Bad } {
+    std.json.decode<Matrix>(r#"{"version":1,"cases":[{"id":"test-one","group":"article","description":"An introduction","profile":"compile","workspace":"proj","path":"proj/main.tex","expect":{"pages":1,"text":["test"]}},{"id":"test-two","group":"other","profile":"compile","workspace":"proj","path":"proj/bad.tex","expect":{"exit":"nonzero","patterns":["unknown command"]}}]}"#)?
+}
+
+test "matrix rejects duplicate cases, workspace escapes and option overrides" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src/proj")?
+        std.sys.write_text("/src/proj/main.tex", "test")?
+        std.sys.write_text("/src/proj/bad.tex", "invalid")?
+        let doc = matrix_fixture()?
+        validate_matrix(doc, "/src")?
+        doc.cases[1].id = "test-one"
+        assert try { validate_matrix(doc, "/src")?; false } catch { Problem { .. } => true, _ => ? }
+        doc.cases[1].id = "test-two"
+        doc.cases[0].options = ["--output=overwrite.pdf"]
+        assert try { validate_matrix(doc, "/src")?; false } catch { Problem { .. } => true, _ => ? }
+        doc.cases[0].options = []
+        doc.cases[0].path = "../proj/main.tex"
+        assert try { validate_matrix(doc, "/src")?; false } catch { Problem { .. } => true, _ => ? }
+    }
+}
+
+test "matrix selection preserves manifest order and rejects missing ids before applying limits" {
+    let doc = matrix_fixture()?
+    let args = cli.parse<CheckDocumentMatrix>(["--binary", "latech", "--case", "test-two", "--case", "test-one", "--limit", "1"])?
+    assert select_matrix(doc, args)? == [0]
+    args.ids.push("missing")
+    assert (try select_matrix(doc, args)).is_err()
+    args.ids = []
+    args.filter = .Some("INTRO")
+    assert select_matrix(doc, args)? == [0]
+    args.filter = .Some("none")
+    assert (try select_matrix(doc, args)).is_err()
+}
+
+test "matrix success and rejection require disjoint evidence" {
+    let doc = matrix_fixture()?
+    assert !validate_matrix_expect(doc.cases[0].expect)?
+    assert validate_matrix_expect(doc.cases[1].expect)?
+    doc.cases[1].expect.patterns = ["^.*$$"]
+    assert (try validate_matrix_expect(doc.cases[1].expect)).is_err()
+    doc.cases[1].expect.patterns = ["bad"]
+    doc.cases[1].expect.pages = .Some(1)
+    assert (try validate_matrix_expect(doc.cases[1].expect)).is_err()
+    let ref = std.json.decode<MatrixReference>(r#"{"engine":"pdflatex","passes":9}"#)?
+    assert (try validate_reference(ref, false)).is_err()
+    ref.passes = .Some(2)
+    ref.ignore.insert("text", "")
+    assert (try validate_reference(ref, false)).is_err()
+    ref.ignore.insert("text", "intentional whitespace")
+    validate_reference(ref, false)?
+}
+
+test "matrix summary keeps expected rejections out of passes" {
+    let counts = MatrixCounts {}
+    for status in ["PASS", "REJECTED", "SKIP", "FAIL"] { count_matrix(mut counts, status) }
+    assert matrix_counts_text(counts) == "total=4 pass=1 reject=1 skip=1 fail=1"
+}
+
+priv fn pdf_fixture(objects: Vec<str>) -> str {
+    let result = "%PDF-1.7\n"
+    let xref = "xref\n0 ${objects.len()+1}\n0000000000 65535 f \n"
+    for i in 0..objects.len() {
+        std.text.push_u64_pad_start(mut xref, result.len(), 10, std.text.Char('0'))
+        xref.push(" 00000 n \n")
+        result.push("${i+1} 0 obj\n${objects[i]}\nendobj\n")
+    }
+    let at = result.len()
+    result.push("${xref}trailer\n<< /Size ${objects.len()+1} /Root 1 0 R >>\nstartxref\n$at\n%%EOF\n")
+    result
+}
+
+test "matrix measures inherited bounds, rotations, links, bookmarks and text" {
+    let content = "BT 1 0 0 1 5 5 Tm (test) Tj ET"
+    let file = pdf_fixture([
+        "<< /Type /Catalog /Pages 2 0 R /Outlines << /First 5 0 R >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Rotate 90 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [<< /Subtype /Link >> << /Subtype /Text >>] >>",
+        "<< /Length ${content.len()} >>\nstream\n$content\nendstream",
+        "<< /Title (one) /First << /Title (two) >> >>"
+    ])
+    let spec = std.json.decode<MatrixExpectation>(r#"{"pages":1,"geometry":{"page_size_pt":[792,612],"rotations":[90]},"links":1,"bookmarks":2,"text":["test"]}"#)?
+    let result = MatrixResult { id: "x", group: "docs", profile: "compile", description: "" }
+    check_matrix_pdf(file, spec, mut result)?
+    assert result.status == "PASS" && result.observed.is_some()
+    spec.links = .Some(2)
+    spec.bookmarks = .Some(0)
+    let fail_result = MatrixResult { id: "y", group: "docs", profile: "compile", description: "" }
+    check_matrix_pdf(file, spec, mut fail_result)?
+    assert fail_result.status == "FAIL" && fail_result.errors.len() == 2
+}

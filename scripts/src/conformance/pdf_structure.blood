@@ -1,0 +1,151 @@
+namespace latech.scripts.conformance
+
+priv fn pdf_get(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Option<pdf.ObjId> fails { pdf.Error } {
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool, dict, key) else { return .None }
+    let resolved = pdf.resolve_obj(data, mut doc, id)?
+    if pdf.arena_get(doc.arena, resolved) is .Null { .None } else { .Some(resolved) }
+}
+
+priv fn pdf_value(data: [u8], doc: pdf.Doc, id: pdf.ObjId) -> f64 fails { Problem } {
+    let value = match pdf.arena_get(doc.arena, id) {
+        .Int(v) => v.to_f64(),
+        .Real(span) => std.num.parse_f64(pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool, span)) catch {
+            std.Malformed {} => fail Problem { message: "invalid PDF coordinate" }
+        },
+        _ => fail Problem { message: "expected a numeric PDF coordinate" }
+    }
+    if !value.is_finite() { fail Problem { message: "invalid PDF coordinate" } }
+    value
+}
+
+priv fn pdf_items(doc: pdf.Doc, id: pdf.ObjId) -> Vec<pdf.ObjId> fails { Problem } {
+    let .Array { start, len } = pdf.arena_get(doc.arena, id) else { fail Problem { message: "expected PDF array" } }
+    let values: Vec<pdf.ObjId> = []
+    for i in 0..len.to_u64() { values.push(doc.arena.items()[start.to_u64() + i]) }
+    values
+}
+
+priv struct PageMeasurements {
+    sizes: Vec<Vec<f64>> = []
+    rotations: Vec<u64> = []
+    links: Vec<u64> = []
+    total_links: u64 = 0
+    bookmarks: u64 = 0
+    fonts_embedded: bool = true
+}
+
+priv fn page_measurements(data: [u8], mut doc: pdf.Doc, pages: Vec<pdf.PageInfo>) -> PageMeasurements
+    fails { pdf.Error, Problem } {
+    let result = PageMeasurements {}
+    let annotations: u64 = 0
+    let fonts: Set<pdf.ObjId> = []
+    let inspected: Set<pdf.ObjId> = []
+    for page in pages {
+        if page.inh_resources is .Some(resources) && inspected.insert(resources) {
+            let ids = page_fonts(data, mut doc, page)?
+            for id in ids.values_view() {
+                if fonts.insert(id) && !embedded_face(data, mut doc, id)? { result.fonts_embedded = false }
+            }
+        }
+        let node = pdf.get_obj(data, mut doc, page.obj_num)?
+        let rotation = (((page.inh_rotate ?? 0) % 360 + 360) % 360).to_u64()
+        if rotation % 90 != 0 { fail Problem { message: "invalid page rotation" } }
+        result.rotations.push(rotation)
+        let bounds = if page.inh_cropbox is .Some(box) { box }
+            else if page.inh_mediabox is .Some(box) { box }
+            else { fail Problem { message: "missing page MediaBox" } }
+        let box_id = pdf.resolve_obj(data, mut doc, bounds)?
+        let coords = pdf_items(doc, box_id)?
+        if coords.len() != 4 { fail Problem { message: "invalid page bounds" } }
+        let p: Vec<f64> = []
+        for id in coords {
+            let item = pdf.resolve_obj(data, mut doc, id)?
+            p.push(pdf_value(data, doc, item)?)
+        }
+        let unit = if pdf_get(data, mut doc, node, "UserUnit")? is .Some(id) { pdf_value(data, doc, id)? } else { 1.0 }
+        let width = (p[2] - p[0]) * unit
+        let height = (p[3] - p[1]) * unit
+        if width <= 0.0 || height <= 0.0 || !width.is_finite() || !height.is_finite() {
+            fail Problem { message: "invalid page dimensions" }
+        }
+        result.sizes.push(if rotation == 90 || rotation == 270 { [height, width] } else { [width, height] })
+        let links: u64 = 0
+        if pdf_get(data, mut doc, node, "Annots")? is .Some(id) {
+            let items = pdf_items(doc, id)?
+            annotations += items.len()
+            if annotations > 1048576 { fail Problem { message: "annotation limit exceeded" } }
+            for entry in items {
+                let annotation = pdf.resolve_obj(data, mut doc, entry)?
+                if pdf_get(data, mut doc, annotation, "Subtype")? is .Some(kind) &&
+                    pdf.obj_is_name(data, doc.arena, doc.objstm_pool, kind, "Link") { links += 1 }
+            }
+        }
+        result.total_links += links
+        result.links.push(links)
+    }
+    if fonts.is_empty() { result.fonts_embedded = false }
+    let .Some((num, _)) = doc.root_ref else { fail Problem { message: "missing document catalog" } }
+    let root = pdf.get_obj(data, mut doc, num)?
+    let seen: Set<pdf.ObjId> = []
+    let pending: Vec<pdf.ObjId> = []
+    if pdf_get(data, mut doc, root, "Outlines")? is .Some(outline) &&
+        pdf_get(data, mut doc, outline, "First")? is .Some(first) { pending.push(first) }
+    while !pending.is_empty() {
+        let node = pending.pop() ?? root
+        if !seen.insert(node) || seen.len() > 1048576 { fail Problem { message: "invalid or cyclic PDF outline" } }
+        result.bookmarks += 1
+        for key in ["Next", "First"] {
+            if pdf_get(data, mut doc, node, key)? is .Some(item) { pending.push(item) }
+        }
+    }
+    result
+}
+
+priv fn matrix_pdf(data: [u8]) -> (PdfObservation, PageMeasurements) fails { pdf.Error, Problem } {
+    let doc = pdf.parse_doc(data)?
+    let pages = pdf.collect_pages_strict(data, mut doc)?
+    let measurements = page_measurements(data, mut doc, pages)?
+    if (try native_pdf(data)) is .Ok(info) {
+        if info.pages != pages.len() { fail Problem { message: "PDF page tree differs from native page count" } }
+        return (info, measurements)
+    }
+    let text = std.bytes.Bytes.new()
+    pdf.extract_all_text(data, mut doc, pages.view_of(), mut text)?
+    let info = PdfObservation {
+        pages: pages.len(), bytes: data.len(), embedded_font: false, rules: 0,
+        text: normalize_text(std.text.from_utf8_lossy(text)), sha256: std.enc.hex_32(std.crypto.sha256(data))
+    }
+    (info, measurements)
+}
+
+priv fn page_fonts(data: [u8], mut doc: pdf.Doc, page: pdf.PageInfo) -> Map<str, pdf.ObjId> fails { pdf.Error, Problem } {
+    let result: Map<str, pdf.ObjId> = []
+    let .Some(resources) = page.inh_resources else { return result }
+    let dict = pdf.resolve_obj(data, mut doc, resources)?
+    let .Some(fonts) = pdf_get(data, mut doc, dict, "Font")? else { return result }
+    let .Dict { start, len } = pdf.arena_get(doc.arena, fonts) else { fail Problem { message: "invalid page font dictionary" } }
+    if len > 65536 { fail Problem { message: "too many page fonts" } }
+    for i in 0..len.to_u64() {
+        let entry = doc.arena.entries()[start.to_u64() + i]
+        let name = pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool, entry.key)
+        if result.contains(name) { fail Problem { message: "duplicate page font name" } }
+        result.insert(name, pdf.resolve_obj(data, mut doc, entry.val)?)
+    }
+    result
+}
+
+priv fn embedded_face(data: [u8], mut doc: pdf.Doc, face: pdf.ObjId) -> bool fails { pdf.Error, Problem } {
+    let font = face
+    if pdf_get(data, mut doc, face, "DescendantFonts")? is .Some(descendants) {
+        let fonts = pdf_items(doc, descendants)?
+        if fonts.len() != 1 { return false }
+        font = pdf.resolve_obj(data, mut doc, fonts[0])?
+    }
+    let .Some(descriptor) = pdf_get(data, mut doc, font, "FontDescriptor")? else { return false }
+    for key in ["FontFile", "FontFile2", "FontFile3"] {
+        if pdf_get(data, mut doc, descriptor, key)? is .Some(id) && pdf.arena_get(doc.arena, id) is .Stream { data_len, .. } && data_len != 0 {
+            return true
+        }
+    }
+    false
+}
