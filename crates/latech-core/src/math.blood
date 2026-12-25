@@ -747,6 +747,7 @@ priv fn command(mut p: Parser, name: str, at: latech.core.source.Origin) -> Atom
             if name == "smallint" && style == .Display { stretch(mut item.value, 1.0 / 1.65, 1.0 / 1.65, true) }
             return item
         }
+        .Accent(side, mark) => return accent_atom(mut p, side, mark, at)?
         .Arrow(c) => return labeled_arrow(mut p, c, at)?
         .Operator(text, limits) => return operator(mut p, text, at, limits)?
         _ => {}

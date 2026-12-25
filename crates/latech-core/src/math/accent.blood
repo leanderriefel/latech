@@ -8,3 +8,161 @@ pub enum Mark {
     Fixed(u32), Dots(u64), Wide(u32, u32), Cover(u32, u32),
     Line, Brace, Bracket, Group, Segment
 }
+
+priv fn smooth(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
+
+pub fn brace_height(x: f32, under: bool) -> f32 {
+    let u = x.min(1.0 - x) * 2.0
+    let y: f32 = if u < 0.2 { 0.45 * smooth(u / 0.2) }
+        else if u > 0.8 { 0.45 + 0.55 * smooth((u - 0.8) / 0.2) } else { 0.45 }
+    if under { 1.0 - y } else { y }
+}
+
+pub fn scalar(mark: Mark, under: bool) -> u32 {
+    match mark {
+        .Fixed(c) | .Wide(c, _) | .Cover(c, _) => c
+        .Dots(_) => 0x02d9
+        .Line => 0xaf
+        .Brace => if under { 0x23df } else { 0x23de }
+        .Group => if under { 0x23e1 } else { 0x23e0 }
+        .Bracket => if under { 0x23b5 } else { 0x23b4 }
+        .Segment => 0x2015
+    }
+}
+
+namespace latech.core.math
+
+priv fn brace(p: Parser, width: f32, em: f32, under: bool, at: latech.core.source.Origin) -> MathBox {
+    let extent = em * 0.22
+    let t = em * 0.028
+    let value = MathBox { width, height: extent + t }
+    run(mut value, if under { '}' } else { '{' }, at)
+    let step = width / 96.0
+    for i in 0..96 {
+        let y0 = latech.core.math.accent.brace_height(i.to_f32() / 96.0, under) * extent
+        let y1 = latech.core.math.accent.brace_height((i + 1).to_f32() / 96.0, under) * extent
+        rule(p, mut value, i.to_f32() * step, y0.min(y1), step + t * 0.15, (y1 - y0).abs() + t)
+    }
+    value
+}
+
+priv fn capped_line(mut p: Parser, c: u32, width: f32, em: f32, under: bool, at: latech.core.source.Origin) -> MathBox fails { latech.core.source.CompileError } {
+    let group = c is 0x23e0 | 0x23e1
+    let segment = c == 0x2015
+    let t = em * 0.04
+    let height = em * (if group { 0.19 } else if segment { 0.33 } else { 0.30 })
+    let extent = height - t
+    let center = if segment { extent * 0.5 } else if under { 0.0 } else { extent }
+    let value = MathBox { width, height }
+    run(mut value, c, at)
+    let count: u64 = if group { 33 } else { 3 }
+    if p.remaining < count { fail p.map.error(at, "mathematical accent part limit exceeded") }
+    p.remaining -= count
+    if group {
+        let radius = (width * 0.45).min(em * 0.4)
+        rule(p, mut value, radius, center, width - 2.0 * radius, t)
+        let step = radius / 16.0
+        for i in 0..16 {
+            let a = 1.0 - i.to_f32() / 16.0
+            let b = 1.0 - (i + 1).to_f32() / 16.0
+            let start = if under { extent * a * a } else { extent - extent * a * a }
+            let end = if under { extent * b * b } else { extent - extent * b * b }
+            let x = i.to_f32() * step
+            for pos in [x, width - x - step] {
+                rule(p, mut value, pos, start.min(end), step + t * 0.15, t + (end - start).abs())
+            }
+        }
+    } else {
+        rule(p, mut value, 0.0, center, width, t)
+        rule(p, mut value, 0.0, 0.0, t, height)
+        rule(p, mut value, width - t, 0.0, t, height)
+    }
+    value
+}
+
+priv fn accent_shape(mut p: Parser, mark: latech.core.math.accent.Mark, under: bool, at: latech.core.source.Origin,
+    width: f32, em: f32) -> MathBox fails { latech.core.source.CompileError } {
+    let c = latech.core.math.accent.scalar(mark, under)
+    let minimum: f32 = match mark { .Brace => 0.4, .Bracket => 1.6, .Group | .Segment => 0.888, _ => 0.0 }
+    let target = width.max(em * minimum)
+    let preferred: Option<u32> = match mark {
+        .Wide(_, v) | .Cover(_, v) => .Some(v)
+        .Brace => .Some(c)
+        .Group | .Bracket if p.font.glyph(c).is_some() => .Some(c)
+        _ => .None
+    }
+    if preferred is .Some(v) {
+        let authored = font_stretch(mut p, c, v, at, .Horizontal, target, em)?
+        if authored.is_some() {
+            let value = authored ?? MathBox {}
+            if (mark is .Cover(_, _)) && value.width > 0.0 && value.width < target {
+                let scale = target / value.width
+                stretch(mut value, scale, 1.0, false)
+            }
+            if (mark is .Group | .Bracket) && value.width < target {
+                return capped_line(mut p, c, target, em, under, at)?
+            }
+            return value
+        }
+    }
+    if mark == .Line { return MathBox {} }
+    if mark == .Brace { return brace(p, target, em, under, at) }
+    if mark is .Bracket | .Group | .Segment { return capped_line(mut p, c, target, em, under, at)? }
+    let count = if mark is .Dots(n) { n } else { 1 }
+    let value = MathBox {}
+    for _ in 0..count {
+        let item = glyph(mut p, c, at, .Ord)?
+        append(mut value, move item)
+    }
+    if value.pieces.is_empty() { fail p.map.error(at, "missing mathematical accent glyph") }
+    let b = bounds(mut p, value.pieces[0].glyph_id, at)?
+    let bottom = b[1] * em
+    for part in mut value.pieces {
+        part.italic = false
+        part.y -= bottom
+    }
+    value.height = (value.height - bottom).max(0.0)
+    value.depth = 0.0
+    if (mark is .Wide(_, _) | .Cover(_, _)) && value.width > 0.0 {
+        let scale = (width / value.width).max(1.0)
+        stretch(mut value, scale, 1.0, false)
+    }
+    value
+}
+
+priv fn accent_atom(mut p: Parser, side: latech.core.math.accent.Side, mark: latech.core.math.accent.Mark, at: latech.core.source.Origin) -> Atom fails { latech.core.source.CompileError } {
+    let style: MathStyle = if mark is .Brace | .Bracket { .Display } else { p.context.style }
+    let body = argument(mut p, style)?
+    let limits: Limits = match mark { .Brace => .Always, .Bracket => .Bracket(side), _ => .Never }
+    if p.discard { return Atom { value: MathBox {}, limits } }
+    if style != p.context.style { body.markup = latech.core.math.markup.styled(style, body.markup) }
+    let em = style.em()
+    let under = side == .Under
+    let accent = accent_shape(mut p, mark, under, at, body.width, em)?
+    let width = body.width.max(accent.width)
+    let bx = (width - body.width) / 2.0
+    let ax = (width - accent.width) / 2.0
+    let ay = if under { -body.depth - em * 0.09 - accent.height } else { body.height + em * 0.08 + accent.depth }
+    let tag = if under { "munder" } else { "mover" }
+    let attr = if mark == .Bracket { "" } else if under { " accentunder=\"true\"" } else { " accent=\"true\"" }
+    let stretchy = !(mark is .Fixed(_) | .Dots(_))
+    let label = match mark {
+        .Cover(0x02dc, _) => "~"
+        .Segment => "⊢⊣"
+        _ => {
+            let count = if mark is .Dots(n) { n } else { 1 }
+            let text = ""
+            for _ in 0..count { latech.core.math.text.push_xml_char(mut text, latech.core.math.accent.scalar(mark, under)) }
+            text
+        }
+    }
+    let markup = "<$tag$attr>${body.markup}<mo stretchy=\"$stretchy\">$label</mo></$tag>"
+    let value = MathBox { width, markup }
+    place(mut value, move body, bx, 0.0)
+    if mark == .Line {
+        rule(p, mut value, 0.0, ay, width, em * 0.035)
+        if under { value.depth = value.depth.max(-ay) }
+        else { value.height = value.height.max(ay + em * 0.035) }
+    } else { place(mut value, move accent, ax, ay) }
+    Atom { value, limits }
+}

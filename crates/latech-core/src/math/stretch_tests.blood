@@ -26,3 +26,24 @@ test "labeled arrows keep padding, upper and lower labels and a centered shaft" 
     assert output.mathml.split("<mpadded width=\"+0.6em\" lspace=\"0.3em\">").len() == 3
     assert output.svg.contains("<rect ")
 }
+
+test "accent semantics and bracket limits retain paint and native geometry" {
+    let v = latech.core.math_render.render_math("\\widehat{ab}\\dddot{x}\\underline{y}\\utilde{z}", latech.core.math_render.MathOptions {})?
+    assert v.mathml.contains("<mover accent=\"true\">")
+    assert v.mathml.contains("<mo stretchy=\"false\">˙˙˙</mo>")
+    assert v.mathml.contains("<munder accentunder=\"true\">")
+    assert v.mathml.contains("<mo stretchy=\"true\">~</mo>")
+    let b = latech.core.math_render.render_math("\\overbrace{abc}^n+\\underbracket{x}_i", latech.core.math_render.MathOptions {})?
+    assert b.mathml.contains("<mover><mover accent=\"true\">")
+    assert b.mathml.contains("<munder><munder><mstyle displaystyle=\"true\"")
+    assert b.svg.split("<rect ").len() == 100
+}
+
+test "unselected branches discard all ink including tables, roots and accents" {
+    let options = latech.core.math_raster.RasterMathOptions { display_mode: true }
+    let unused = "{\\sqrt{\\frac{a}{b}}\\quad\\hat{x}\\overline{y}\\begin{pmatrix}1&2\\\\3&4\\end{pmatrix}}"
+    let source = "\\frac{a+\\mathchoice${unused}{x}$unused$unused+b}{c}"
+    let expected = latech.core.math_raster.render_math_raster("\\frac{a+x+b}{c}", options)?
+    let result = latech.core.math_raster.render_math_raster(source, options)?
+    assert result.logical_width == expected.logical_width && result.rgba == expected.rgba
+}
