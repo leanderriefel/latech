@@ -135,6 +135,7 @@ priv fn render(data: Catalog, current: str, catalog: bool) -> str fails { Invali
 }
 
 @derive(cli.Command)
+@cli.Command(name: "benchmark-table", about: "Validate the benchmark catalog and render the public tables.")
 priv struct Args {
     @cli.Command(default: "benchmarks/verified.json", help: "Benchmark JSON input") data: str
     @cli.Command(help: "Rewrite the README and catalog marker blocks") update: bool

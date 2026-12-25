@@ -256,6 +256,7 @@ priv fn verify_archive(bytes: [u8], spec: Target, expected: Manifest, input: str
 }
 
 @derive(cli.Command)
+@cli.Command(name: "package-release", about: "Package a native Latech executable and verify the extracted release before publishing it.")
 priv struct Args {
     @cli.Command(help: "Existing built latech binary") binary: str
     @cli.Command(help: "Release version, e.g. 0.1.0") version: str
