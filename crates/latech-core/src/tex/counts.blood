@@ -57,6 +57,9 @@ priv fn scan_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: 
         .Primitive(.Character(.Delcode)) => .DelCode(byte_code(mut e, at)?)
         .Primitive(.Character(.Lccode)) => .LcCode(character_code(mut e, at)?)
         .Primitive(.Character(.Uccode)) => .UcCode(character_code(mut e, at)?)
+        .Primitive(.Everyjob) => .EveryJob
+        .Primitive(.Everyeof) => .EveryEof
+        .Primitive(.Output) => .Output
         .Primitive(.Count) => .Count(register_index(mut e, at)?)
         .Primitive(.Catcode) => .CatCode(character_code(mut e, at)?)
         .Primitive(.Extra(.Toks)) => .Toks(register_index(mut e, at)?)
@@ -88,7 +91,7 @@ priv fn slot_value<P>(e: TexEngine<P>, key: Slot) -> i64 {
 
 priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) -> (i64, bool) fails { latech.core.source.CompileError } {
     if scan_slot(mut e, t)? is .Some(key) {
-        if key is .Toks(_) | .EveryJob | .Output { fail e.source_map.error(t.origin, "expected numeric register") }
+        if key is .Toks(_) | .EveryJob | .EveryEof | .Output { fail e.source_map.error(t.origin, "expected numeric register") }
         return (slot_value(e, key), key is .Dimen(_))
     }
     let value: i64 = match meaning(e, t.kind) {
@@ -151,13 +154,13 @@ priv fn integer<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: l
 
 priv fn assign_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, key: Slot, at: latech.core.source.Origin, global: bool) fails { latech.core.source.CompileError } {
     optional_equals(mut e)?
-    if key is .Toks(_) | .EveryJob | .Output {
+    if key is .Toks(_) | .EveryJob | .EveryEof | .Output {
         let t = required(mut e, at)?
         let list = if t.kind is .Character(_, .BeginGroup) {
             collect_list(mut e, at, false)?
         } else {
             let other = scan_slot(mut e, t)? ?? fail e.source_map.error(t.origin, "expected a token register")
-            if !(other is .Toks(_) | .EveryJob | .Output) { fail e.source_map.error(t.origin, "expected a token register") }
+            if !(other is .Toks(_) | .EveryJob | .EveryEof | .Output) { fail e.source_map.error(t.origin, "expected a token register") }
             token_list(e.state, other)
         }
         set_list(mut e.state, key, move list, global)

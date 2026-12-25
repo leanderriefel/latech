@@ -137,7 +137,7 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
 priv fn the_tokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Vec<TexToken> fails { latech.core.source.CompileError } {
     let t = required(mut e, at)?
     let (value, dim) = if scan_slot(mut e, t)? is .Some(key) {
-        if key is .Toks(_) | .EveryJob | .Output { return token_list(e.state, key) }
+        if key is .Toks(_) | .EveryJob | .EveryEof | .Output { return token_list(e.state, key) }
         (slot_value(e, key), key is .Dimen(_))
     } else { numeric_value(mut e, t)? }
     if dim {

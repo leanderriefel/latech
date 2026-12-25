@@ -11,6 +11,7 @@ priv enum Slot {
     EscapeChar
     GlobalDefs
     EveryJob
+    EveryEof
     Output
     Count(u32)
     Dimen(u32)

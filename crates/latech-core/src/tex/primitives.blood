@@ -136,6 +136,9 @@ priv enum Primitive {
     Csname
     Endcsname
     Par
+    Everyjob
+    Everyeof
+    Output
     Extra(latech.core.tex.primitives.Command)
     Expansion(latech.core.tex.expansion.Command)
     Runtime(latech.core.tex.runtime.Command)
@@ -174,6 +177,9 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "csname" => .Csname
         "endcsname" => .Endcsname
         "par" => .Par
+        "everyjob" => .Everyjob
+        "everyeof" => .Everyeof
+        "output" => .Output
         "numexpr" => .Extra(.Numexpr)
         "romannumeral" => .Extra(.Romannumeral)
         "string" => .Extra(.String)

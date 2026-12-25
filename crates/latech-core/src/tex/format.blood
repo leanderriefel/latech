@@ -1,0 +1,103 @@
+namespace latech.core.tex
+
+/// Captures initialization state. Job inputs, messages and output handles never cross this boundary.
+pub struct TexFormat {
+    priv map: latech.core.source.SourceMap
+    priv names: Map<str, u32>
+    priv state: State
+    priv dump: latech.core.source.Origin
+    priv tokens: u64
+    priv input_bytes: u64
+    priv mode: TexInputMode
+    priv limits: TexCodeLimits
+    priv interaction: TexInteractionMode
+    priv em: i64
+    priv ex: Option<i64>
+}
+
+pub fn TexEngine.enable_format_capture<P>(mut e: TexEngine<P>) fails { latech.core.source.CompileError } {
+    if !e.initialization || e.tokens != 0 || e.finished {
+        fail e.source_map.error(e.source_map.main_origin(), "format capture must be enabled before executing initialization source")
+    }
+    e.capture_enabled = true
+}
+
+pub fn TexEngine.initialization_output_allowed<P>(e: TexEngine<P>, kind: TexTokenKind) -> bool {
+    (kind is .Space | .Character(_, .BeginGroup | .EndGroup)) || meaning(e, kind) == .Primitive(.Par)
+}
+
+pub fn TexEngine.run_format_initialization<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) fails { latech.core.source.CompileError } {
+    while e.next()? is .Some(t) {
+        if !e.initialization_output_allowed(t.kind) {
+            fail e.source_map.error(t.origin, "format initialization produced document output")
+        }
+    }
+}
+
+pub fn TexEngine.capture_format<P>(e: TexEngine<P>) -> TexFormat fails { latech.core.source.CompileError } {
+    if e.source_map.main_source().is_none() {
+        fail e.source_map.error(e.source_map.main_origin(), "format provenance was already drained")
+    }
+    let dump = e.dump ?? fail e.source_map.error(e.source_map.main_origin(), "initialization did not finish with an enabled \\dump")
+    let map = e.source_map.clone()
+    map.generated_files = []
+    map.warnings = []
+    map.log_messages = []
+    map.recovered_errors = []
+    map.expansions.freeze_format()
+    TexFormat {
+        map, dump, names: e.names.clone(), state: e.state.clone(), mode: e.mode, limits: e.limits,
+        interaction: e.interaction, tokens: e.tokens, input_bytes: e.input_bytes, em: e.em, ex: e.ex
+    }
+}
+
+pub fn TexFormat.input_mode(fmt: TexFormat) -> TexInputMode { fmt.mode }
+pub fn TexFormat.code_limits(fmt: TexFormat) -> TexCodeLimits { fmt.limits }
+pub fn TexFormat.source_map(fmt: TexFormat) -> view latech.core.source.SourceMap { fmt.map }
+pub fn TexFormat.dump_origin(fmt: TexFormat) -> latech.core.source.Origin { fmt.dump }
+pub fn TexFormat.initialization_token_count(fmt: TexFormat) -> u64 { fmt.tokens }
+
+pub fn TexFormat.start_job(fmt: TexFormat, source: str, path: str) -> TexEngine<latech.core.project.MemoryFiles> fails { latech.core.source.CompileError } {
+    fmt.start_job_with_provider(source, path, latech.core.project.MemoryFiles.new())?
+}
+
+pub fn TexFormat.start_job_from_source(fmt: TexFormat, move source: latech.core.project.InputSnapshot) -> TexEngine<latech.core.project.MemoryFiles> fails { latech.core.source.CompileError } {
+    fmt.start_job_with_source(move source, latech.core.project.MemoryFiles.new())?
+}
+
+pub fn TexFormat.start_job_with_provider<P: latech.core.project.InputProvider>(fmt: TexFormat, source: str, path: str, move provider: P) -> TexEngine<P> fails { latech.core.source.CompileError } {
+    fmt.start_job_with_source(latech.core.project.InputSnapshot { path: path.clone(), text: latech.core.source.SourceText.utf8(source) }, move provider)?
+}
+
+pub fn TexFormat.start_job_with_source<P: latech.core.project.InputProvider>(fmt: TexFormat, move source: latech.core.project.InputSnapshot, move provider: P) -> TexEngine<P> fails { latech.core.source.CompileError } {
+    if fmt.mode == .Unicode && !source.text.is_utf8() {
+        fail fmt.map.error(fmt.dump, "Unicode format requires a valid UTF-8 job snapshot")
+    }
+    if source.text.len() > MAX_INPUT_BYTES - fmt.input_bytes {
+        fail fmt.map.error(fmt.dump, "format and new job exceed the source byte budget")
+    }
+    if fmt.map.sources.len() >= MAX_INPUT_FILES {
+        fail fmt.map.error(fmt.dump, "format source count leaves no room for a new job")
+    }
+    let source_map = fmt.map.clone()
+    let start = source_map.next_base()
+    let span = latech.core.source.Span { start, end: start + source.text.len() }
+    let input_bytes = fmt.input_bytes + source.text.len()
+    let index = source_map.push_source(source.path, source.text, span, .None)
+    source_map.main_source = index
+    source_map.binary_main = source_map.binary_sources.len()
+    let files = provider
+    let clock = files.job_clock()
+    let frame = InputFrame { index }
+    let bytes = source_map.source_bytes(span) ?? fail source_map.error(fmt.dump, "missing job snapshot")
+    let _ = prepare_line(mut frame, bytes, number(fmt.state, .EndLineChar, 13))
+    let e = TexEngine {
+        provider: files, clock, source_map, input_bytes, input: [frame], locked: true,
+        native_bootstrap: false, state: fmt.state.clone(), names: fmt.names.clone(),
+        mode: fmt.mode, limits: fmt.limits, interaction: fmt.interaction,
+        definition_index: latech.core.source.DefinitionIndex.new(), em: fmt.em, ex: fmt.ex
+    }
+    let hook = token_list(e.state, .EveryJob)
+    replay_tokens(mut e, move hook, fmt.dump, false, false)?
+    e
+}

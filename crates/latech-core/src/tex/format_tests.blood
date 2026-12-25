@@ -1,0 +1,40 @@
+namespace latech.core.tex
+
+test "restored jobs get fresh clocks, hooks, file spans and scoped definitions" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \def\banner#1{Saved #1}\let\original\banner\count20=41 \everyjob{\advance\count20 by1 \message{Startup: \jobname; count=\the\count20}}\message{init}\dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = init.capture_format()?
+    assert fmt.initialization_token_count() == init.execution_token_count()
+    assert fmt.source_map().source_slice(fmt.dump_origin().span) == .Some(r"\dump")
+    assert init.source_map.warnings.len() == 1
+    for name in ["first", "second"] {
+        let files = latech.core.project.MemoryFiles.new()
+        files.set_job_clock(latech.core.project.JobClock.new(2024, 8, 2, 101)?)
+        let job = fmt.start_job_with_provider(r"\def\banner{X}\original{Y}\the\time\count20=7 \end", "$name.tex", move files)?
+        assert job.execution_token_budget() == MAX_TOKEN_BUDGET
+        assert (try job.set_input_mode(.ClassicBytes)).is_err()
+        assert drain(mut job)? == "SavedY101"
+        assert job.source_map.warnings.len() == 1
+        assert job.source_map.warnings[0].message == "TeX message: Startup: $name; count=42"
+        assert job.source_map.main_source == 1
+    }
+}
+
+test "capture requires an actual enabled dump and rejects document text" {
+    let plain = TexEngine.new_initialization(r"\end")
+    plain.enable_format_capture()?
+    plain.run_format_initialization()?
+    assert (try plain.capture_format()).is_err()
+    let init = TexEngine.new_initialization(r"X\dump")
+    init.enable_format_capture()?
+    assert (try init.run_format_initialization()) is .Err(err) && err.message.contains("document output")
+}
+
+test "end of file hooks execute once and forced end suppresses the hook" {
+    let e = TexEngine.new(r"\everyeof{A}B")
+    assert drain(mut e)? == "BA"
+    let forced = TexEngine.new("\\everyeof{A}\\endinput B\nC")
+    assert drain(mut forced)? == "B"
+}

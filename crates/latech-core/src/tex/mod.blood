@@ -52,6 +52,8 @@ pub struct TexEngine<P> {
     priv interaction: TexInteractionMode = .ErrorStop
     priv initialization: bool = false
     priv native_bootstrap: bool = true
+    priv capture_enabled: bool = false
+    priv dump: Option<latech.core.source.Origin> = .None
     priv locked: bool = false
     priv finished: bool = false
     priv tokens: u64 = 0
@@ -316,6 +318,12 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
             .Primitive(.Stream(.Immediate)) => {
                 immediate(mut e, at)?
                 continue
+            }
+            .Primitive(.Runtime(.Dump)) => {
+                if !e.initialization || !e.capture_enabled { fail e.source_map.error(at, "format capture requires an enabled initialization job") }
+                finish(mut e)?
+                e.dump = .Some(at)
+                break
             }
             .Primitive(.Runtime(.End)) => {
                 finish(mut e)?
