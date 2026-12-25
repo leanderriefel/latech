@@ -3,5 +3,5 @@ Package {
     version: "0.1.0"
     entry: "latech.workbench.assets.main"
     deps: [Dep { name: "latech-math", allow_ffi: true }]
-    ffi: Ffi { symbols: ["latech_workbench"] }
+    ffi: Ffi { symbols: ["latech_workbench", "latech_root_hint"] }
 }

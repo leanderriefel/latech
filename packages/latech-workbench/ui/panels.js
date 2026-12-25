@@ -1,3 +1,4 @@
+import {workbench} from "../engine/source-request.js";
 import {icon} from "./icons.js";
 import {fileName} from "./project.js";
 
@@ -67,40 +68,23 @@ export function updateBuild(build, project, openFile) {
     panel.replaceChildren(node("p", "output-empty", "Compile the root file to see build details."));
     return;
   }
-  const states = {
-    working: "Compiling",
-    compiled: "Succeeded",
-    failed: "Failed",
-    obsolete: "Source changed during compilation",
-  };
-  const retained = build.retainedCount ?? 0;
-  const managed = retained === 1 ? "1 file retained" : retained + " files retained";
-  const journal = build.journalLimited ? "Job limit reached. " + managed : retained ? managed : "";
+  const generatedFiles = [...(build.sourceMap?.generatedFiles ?? [])];
+  if (build.bibliography) generatedFiles.push(build.bibliography.bbl, build.bibliography.blg);
+  const {fields, paths, inherited} = workbench("build", {
+    status:build.status, path:build.path, profile:build.profile, format:build.format,
+    driver:build.driver, inputMode:build.inputMode, passCount:build.passCount, engine:build.backend?.label,
+    retainedCount:build.retainedCount, journalLimited:build.journalLimited,
+    ms:build.elapsed == null ? undefined : Math.round(build.elapsed),
+    sources:build.sourceMap?.sources?.map(file => file.path), mainSource:build.sourceMap?.mainSource,
+    generated:generatedFiles.map(file => file.path),
+  });
   const info = node("dl", "build-overview");
-  const fields = [
-    ["Status", states[build.status]],
-    ["Root", build.path],
-    ["Profile", build.profile],
-    ["Format", build.format],
-    ["PDF driver", build.driver],
-    ["TeX input mode", build.inputMode],
-    ["TeX passes", build.passCount],
-    ["Managed outputs", journal],
-    ["Engine", build.backend?.label],
-    ["Duration", build.elapsed != null ? Math.round(build.elapsed) + " ms" : ""],
-  ];
   for (const [label, value] of fields) {
     if (!value) continue;
     const field = node("div", "build-field");
     field.append(node("dt", "", label), node("dd", "", value));
     info.append(field);
   }
-  const entries = build.sourceMap?.sources ?? [];
-  const generatedFiles = [...(build.sourceMap?.generatedFiles ?? [])];
-  if (build.bibliography) generatedFiles.push(build.bibliography.bbl, build.bibliography.blg);
-  const generatedPaths = new Set(generatedFiles.map(file => file.path));
-  const mainSource = build.sourceMap?.mainSource ?? 0;
-  const paths = new Set(entries.slice(mainSource).map(source => source.path).filter(path => !generatedPaths.has(path)));
   const sources = node("ul", "build-files");
   for (const path of paths) {
     const item = node("li");
@@ -125,17 +109,17 @@ export function updateBuild(build, project, openFile) {
     log.append(node("summary", "", "BibTeX log"), node("pre", "", build.bibliography.blg.text));
     panel.append(log);
   }
-  if (mainSource > 0) {
-    const inherited = node("details", "build-disclosure");
-    inherited.append(node("summary", "", "Saved format inputs (" + mainSource + ")"));
+  if (inherited.length) {
+    const details = node("details", "build-disclosure");
+    details.append(node("summary", "", "Saved format inputs (" + inherited.length + ")"));
     const saved = node("ul", "build-files");
-    for (const source of entries.slice(0, mainSource)) {
+    for (const path of inherited) {
       const item = node("li", "build-file");
-      item.append(icon("code"), source.path);
+      item.append(icon("code"), path);
       saved.append(item);
     }
-    inherited.append(saved);
-    panel.append(inherited);
+    details.append(saved);
+    panel.append(details);
   }
   if (build.texOutput?.length) {
     const output = node("details", "build-disclosure");
@@ -169,18 +153,10 @@ function pdfLink(element, href) {
   }
 }
 
-export function updatePreview(pdf, status, blocked) {
+export function updatePreview(pdf, {status, label, heading, text}) {
   const state = byId("preview-state");
   state.dataset.state = status;
-  const labels = {
-    working: pdf ? "Compiling · previous PDF" : "Compiling…",
-    ready: "Up to date",
-    rerun: "Compile again",
-    stale: pdf ? "Out of date" : "Needs a build",
-    failed: pdf ? "Failed · previous PDF" : "Build failed",
-    idle: "Waiting for a build",
-  };
-  byId("preview-label").textContent = blocked ? "Setup required" : labels[status];
+  byId("preview-label").textContent = label;
   byId("pdf-metadata").textContent = pdf ?
     (pdf.pageCount === 1 ? "1 page" : pdf.pageCount + " pages") + " · " + (pdf.bytes / 1024).toFixed(1) + " KiB" : "";
   pdfLink(byId("open-pdf"), pdf?.url);
@@ -203,14 +179,6 @@ export function updatePreview(pdf, status, blocked) {
   byId("pdf-surface").setAttribute("aria-busy", status === "working");
   byId("preview-placeholder").hidden = Boolean(embed);
   byId("view-problems").hidden = status !== "failed" || Boolean(pdf);
-  const message = {
-    working: ["Compiling the project", "The PDF will appear here when the build finishes."],
-    stale: ["Source changed", "Compile the root file to update the PDF."],
-    failed: ["No PDF was produced", "Open Problems for the compiler message and source location."],
-    idle: ["No PDF yet", "Compile the root file to preview it here."],
-  };
-  const [heading, text] = blocked ? [blocked.heading, ""] : pdf ?
-    ["PDF ready", "Use the open or download button to view this PDF."] : message[status] ?? message.idle;
   byId("placeholder-heading").textContent = heading;
   byId("placeholder-text").textContent = text;
   byId("placeholder-text").hidden = !text;

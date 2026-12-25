@@ -19,8 +19,6 @@ pub fn Fields.choice(f: Fields, key: str, choices: str, fallback: str) -> str fa
     fail Error { message: "$key must be $allowed" }
 }
 
-pub fn list(items: Vec<std.json.Value>) -> std.json.Value { .List(items.items.clone()) }
-
 pub fn strings(names: Vec<str>) -> std.json.Value {
     let items = std.buf.new<std.json.Value>()
     for name in names { items.push(.Str(name.clone())) }

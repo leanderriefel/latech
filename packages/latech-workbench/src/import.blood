@@ -1,0 +1,221 @@
+namespace latech.workbench
+
+priv const FILE_LIMIT: u64 = 1025
+priv const TOO_MANY: str = "A project can contain up to 1,025 files."
+priv const TOO_LARGE: str = "Project files exceed the 64 MiB job limit."
+
+priv struct Index {
+    priv files: Set<str> = []
+    priv folders: Set<str> = []
+}
+
+priv fn Index.add(mut index: Index, path: str) fails { latech.math.Error } {
+    if index.files.contains(path) { fail invalid("A file already uses this path.") }
+    let conflict = "A file and a folder cannot use the same path."
+    if index.folders.contains(path) { fail invalid(conflict) }
+    for i in 0..path.len() {
+        if path.byte(i) != '/' { continue }
+        if index.files.contains(path[0..i]) { fail invalid(conflict) }
+        let _ = index.folders.insert(path[0..i].clone())
+    }
+    let _ = index.files.insert(path.clone())
+}
+
+priv fn extension(path: str) -> str {
+    let .Some(dot) = (try path.rfind(".")).ok() else { return "" }
+    path[dot + 1..path.len()].clone().ascii_lower_str()
+}
+
+priv fn source_file(ext: str) -> bool {
+    match ext {
+        "tex" | "sty" | "cls" | "bib" | "ltx" | "def" | "cfg" | "clo" | "bst" | "txt" | "fd" | "dtx" | "ins" => true
+        _ => false
+    }
+}
+
+priv fn paths(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let index = Index {}
+    for path in call.names("paths", 65536)? { index.add(path)? }
+    let selected = call.names("selected", 65536)?
+    let folder = call.text("folder", "")?
+    let sources_only = call.flag("sourcesOnly", false)?
+    let sources = std.buf.new<std.json.Value>()
+    let figures = std.buf.new<std.json.Value>()
+    let sizes = call.get("sizes")
+    let bytes: u64 = 0
+    let first = ""
+    let preferred = false
+    for i in 0..selected.len() {
+        let raw = selected[i].clone()
+        let ext = extension(raw)
+        let figure = ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "pdf"
+        let path: str = ""
+        if !folder.is_empty() {
+            if !raw.starts_with("$folder/") { fail invalid("Choose one project folder.") }
+            if !source_file(ext) && !figure { continue }
+            path = canonical(raw[folder.len() + 1..raw.len()])?
+            if path.starts_with(".") || path.contains("/.") { continue }
+        } else {
+            if sources_only && !source_file(ext) { continue }
+            path = canonical(raw)?
+        }
+        index.add(path)?
+        // A folder can also contain its own compiled PDF. Exclude it after choosing the root.
+        if index.files.len() > FILE_LIMIT + (if folder.is_empty() { 0 } else { 1 }) { fail limited(TOO_MANY) }
+        let lower = path.ascii_lower_str()
+        let main = lower == "main.tex" || lower.ends_with("/main.tex")
+        if first.is_empty() || (main && !preferred) { first = path.clone() }
+        preferred = preferred || main
+        let entry = latech.math.Fields {}
+        entry.put("index", latech.math.number(i))
+        entry.put("path", .Str(move path))
+        let size = (sizes.at(i) ?? .Null).as_u64() ?? 0
+        if figure && !folder.is_empty() {
+            entry.put("size", latech.math.number(size))
+            figures.push(latech.math.Fields.value(move entry))
+        } else {
+            if size > latech.math.SOURCE_LIMIT - bytes { fail limited(TOO_LARGE) }
+            bytes += size
+            sources.push(latech.math.Fields.value(move entry))
+        }
+    }
+    let out = latech.math.Fields {}
+    out.put("files", .List(move sources))
+    out.put("figures", .List(move figures))
+    out.put("bytes", latech.math.number(bytes))
+    out.put("first", .Str(move first))
+    latech.math.Fields.value(move out)
+}
+
+priv fn folder(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let files = call.object("files")?
+    let path = root(files)?
+    let name = path[0..path.len() - 4]
+    let figures = std.buf.new<std.json.Value>()
+    let bytes = call.get("bytes").as_u64() ?? 0
+    if bytes > latech.math.SOURCE_LIMIT { fail limited(TOO_LARGE) }
+    if call.get("figures") is .List(items) {
+        for i in 0..items.len() {
+            let item = latech.math.fields(items.get(i))?
+            let asset = item.text("path", "")?
+            if extension(asset) == "pdf" && asset[0..asset.len() - 4] == name { continue }
+            let size = item.get("size").as_u64() ?? 0
+            if size > latech.math.SOURCE_LIMIT - bytes { fail limited(TOO_LARGE) }
+            bytes += size
+            figures.push(items.get(i).clone())
+        }
+    }
+    if files.data.len() + figures.len() > FILE_LIMIT { fail limited(TOO_MANY) }
+    let taken: Set<str> = []
+    for existing in call.names("names", 65536)? { let _ = taken.insert(existing.clone()) }
+    let original = call.text("name", "")?
+    let display = original.clone()
+    let copy: u64 = 2
+    while taken.contains(display) {
+        display = "$original ($copy)"
+        copy += 1
+    }
+    let out = latech.math.Fields {}
+    out.put("figures", .List(move figures))
+    out.put("root", .Str(move path))
+    out.put("name", .Str(move display))
+    latech.math.Fields.value(move out)
+}
+
+priv fn restore(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let index = Index {}
+    for path in call.names("figures", FILE_LIMIT)? { index.add(path)? }
+    let files = std.buf.new<std.json.Value>()
+    let valid: Set<str> = []
+    let first = ""
+    if call.get("entries") is .List(items) {
+        for i in 0..items.len() {
+            let path = canonical(items.get(i).as_str() ?? "") ?? ""
+            if path.is_empty() || (try index.add(path)).is_err() { continue }
+            if first.is_empty() { first = path.clone() }
+            let _ = valid.insert(path.clone())
+            let entry = latech.math.Fields {}
+            entry.put("index", latech.math.number(i))
+            entry.put("path", .Str(move path))
+            files.push(latech.math.Fields.value(move entry))
+        }
+    }
+    if first.is_empty() && call.flag("folder", false)? { fail invalid("No saved source files. Choose the folder again.") }
+    let example = call.text("exampleRoot", "")?
+    let root = call.get("root").as_str() ?? ""
+    if !valid.contains(root) { root = if valid.contains(example) || first.is_empty() { example.clone() } else { first.clone() } }
+    let active = call.get("active").as_str() ?? ""
+    if !valid.contains(active) { active = root.clone() }
+    let tabs: Vec<str> = []
+    let seen: Set<str> = []
+    if call.get("tabs") is .List(items) {
+        for i in 0..items.len() {
+            if items.get(i).as_str() is .Some(tab) && valid.contains(tab) && seen.insert(tab.clone()) { tabs.push(tab.clone()) }
+        }
+    }
+    if !seen.contains(active) { tabs.push(active.clone()) }
+    let result = latech.math.Fields {}
+    result.put("files", .List(move files))
+    result.put("root", .Str(move root))
+    result.put("active", .Str(move active))
+    result.put("tabs", latech.math.strings(tabs))
+    result.put("profile", .Str(if call.get("profile") == .Str("source-format") { "source-format" } else { "article" }))
+    latech.math.Fields.value(move result)
+}
+
+// Folder selection only needs a lexical hint. Scanning the original bytes keeps large projects out of JSON.
+priv fn hint(source: [u8]) -> u32 {
+    let i: u64 = 0
+    let seen: u32 = 0
+    while i < source.len() {
+        let ch = source[i]
+        i += 1
+        if ch == '%' {
+            while i < source.len() && source[i] != '\n' && source[i] != '\r' { i += 1 }
+            continue
+        }
+        if ch != '\\' { continue }
+        let start = i
+        while i < source.len() && word(source[i]) { i += 1 }
+        let command = source[start..i]
+        if command.eq(b"documentclass") { return 2 }
+        if command.eq(b"input") || command.eq(b"include") { seen = 1 }
+        if command.eq(b"begin") {
+            while i < source.len() && (source[i] == ' ' || source[i] == '\t' || source[i] == '\r' || source[i] == '\n') { i += 1 }
+            if source[i..source.len()].starts_with(b"{document}") { return 2 }
+        }
+    }
+    seen
+}
+
+@export("latech_root_hint")
+pub fn root_hint(source: [u8]) -> u32 { hint(source) }
+
+priv fn root(files: latech.math.Fields) -> str fails { latech.math.Error } {
+    let best = ""
+    let depth = std.u64.MAX
+    let is_main = false
+    let is_document = false
+    for path in files.data.keys_view() {
+        let ext = extension(path)
+        if ext != "tex" && ext != "ltx" { continue }
+        let parts = path.split("/")
+        let name = parts[parts.len() - 1].ascii_lower_str()
+        let main = name == "main.tex" || name == "main.ltx"
+        let rank = files.get(path).as_u64() ?? 0
+        let document = rank == 2 || (main && rank == 1)
+        if document != is_document {
+            if !document { continue }
+        } else if parts.len() != depth {
+            if parts.len() > depth { continue }
+        } else if main != is_main {
+            if !main { continue }
+        } else if path >= best { continue }
+        best = path.clone()
+        depth = parts.len()
+        is_main = main
+        is_document = document
+    }
+    if best.is_empty() { fail invalid("Choose a folder containing a .tex or .ltx file.") }
+    best
+}

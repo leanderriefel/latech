@@ -24,7 +24,7 @@
   "scripts": {
     "build": "cd ../.. && blood run latech.workbench.assets.main && blood build latech-math --target wasm32 --emit cdylib -o packages/latech-math/dist/adapter.wasm",
     "build:wasm": "cd ../.. && blood build latech-wasm --target wasm32 --emit cdylib -o packages/latech-math/latech_wasm.wasm",
-    "demo": "node demo/serve.mjs",
+    "demo": "cd ../.. && blood run latech.scripts.web.main -- serve",
     "test": "node test/parity.mjs"
   }
 }

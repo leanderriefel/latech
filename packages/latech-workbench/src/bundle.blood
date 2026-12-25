@@ -6,6 +6,37 @@ priv fn mode(settings: latech.math.Fields) -> str fails { latech.math.Error } {
     "single"
 }
 
+priv fn bundle_paths(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let saved = call.flag("saved", false)?
+    let seen: Set<str> = []
+    let files: Vec<str> = []
+    for raw in call.names("paths", if saved { 1026 } else { 65536 })? {
+        let path = canonical(raw)?
+        if saved && raw != path { fail invalid("Invalid saved bundle file.") }
+        if !seen.insert(path.clone()) { fail invalid("More than one selected file is named $path.") }
+        files.push(move path)
+    }
+    latech.math.strings(files)
+}
+
+priv fn bundle(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let path = call.text("path", "")?
+    let size = call.get("size").as_u64() ?? 0
+    if size == 0 { fail invalid("The saved format $path is missing or empty.") }
+    if size > latech.math.FORMAT_LIMIT { fail limited("The retained format exceeds 96 MiB.") }
+    let bytes = call.get("resourceBytes").as_u64() ?? 0
+    let charge = if size <= latech.math.SOURCE_LIMIT { size } else { 0 }
+    if bytes > latech.math.SOURCE_LIMIT - charge { fail limited("Format and bundle resources exceed the 64 MiB job limit.") }
+    let parts = path.split("/")
+    let name = call.text("name", parts[parts.len() - 1])?
+    let out = latech.math.Fields {}
+    out.put("name", .Str(name.trim().clone()))
+    out.put("jobBytes", latech.math.number(bytes + charge))
+    out.put("byteLength", latech.math.number(bytes + size))
+    out.put("asBlob", .Bool(charge == 0))
+    latech.math.Fields.value(move out)
+}
+
 priv fn manifest(move value: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
     if value.get("version").as_u64() != .Some(1) { fail invalid("latech-source.json must be a version 1 object.") }
     value.only("version name format initialization files binaryFiles searchRoots fontMap encodings unicodeMap backend psHeaders eps dvipsMaps managedOutputs rerun maxPasses bibtex maxTokens clock paper")?
@@ -16,7 +47,27 @@ priv fn manifest(move value: latech.math.Fields) -> std.json.Value fails { latec
     let driver = value.choice("backend", "native dvips", "native")?
     if value.has("eps") && driver != "dvips" { fail invalid("eps requires the dvips backend.") }
     latech.math.pass_options(value)?
-    if value.has("initialization") { capture_fields(value.object("initialization")?)? }
+    let format = ""
+    if value.has("initialization") {
+        let init = value.object("initialization")?
+        capture_fields(init)?
+        format = canonical(init.text("outputPath", "kernel.ltf")?)?
+        let source = canonical(init.text("source", "")?)?
+        init.put("path", .Str(canonical(init.text("path", source)?)?))
+        init.put("source", .Str(move source))
+        init.put("outputPath", .Str(format.clone()))
+        for key in ["searchRoots", "managedOutputs"] {
+            if !init.has(key) { continue }
+            let paths: Vec<str> = []
+            for path in init.names(key, if key == "managedOutputs" { 256 } else { 65536 })? {
+                paths.push(canonical(path)?)
+            }
+            init.put(key, latech.math.strings(paths))
+        }
+        value.put("initialization", latech.math.Fields.value(move init))
+    } else { format = canonical(value.text("format", "")?)? }
+    if !format.ascii_lower_str().ends_with(".ltf") { fail invalid("The format path must end in .ltf.") }
+    value.put("format", .Str(move format))
     if value.has("managedOutputs") {
         let paths: Vec<str> = []
         for raw in value.names("managedOutputs", 256)? {
@@ -34,6 +85,8 @@ priv fn resources(call: latech.math.Fields) -> std.json.Value fails { latech.mat
     let out = latech.math.Fields {}
     let claimed: Set<str> = []
     let total: u64 = 0
+    let capturing = call.flag("capturing", false)?
+    let format = config.text("format", "")?
     for key in ["files", "binaryFiles"] {
         let files = config.object(key)?
         let entries = latech.math.Fields {}
@@ -41,6 +94,9 @@ priv fn resources(call: latech.math.Fields) -> std.json.Value fails { latech.mat
             let path = canonical(name)?
             let source = canonical(files.text(name, "")?)?
             let .Some(bytes) = available.get(source).as_u64() else { fail invalid("Bundle file $source is missing.") }
+            if capturing && (source == format || path == format || source == "latech-source.json") {
+                fail invalid("PDF resources must be separate from the manifest and captured format.")
+            }
             if !claimed.insert(path.clone()) { fail invalid("More than one bundle resource uses $path.") }
             if claimed.len() > 1024 { fail limited("A source bundle can contain up to 1024 virtual resources.") }
             if bytes > latech.math.SOURCE_LIMIT - total { fail limited("Bundle resources exceed the 64 MiB job limit.") }
@@ -48,6 +104,17 @@ priv fn resources(call: latech.math.Fields) -> std.json.Value fails { latech.mat
             entries.put(path, .Str(move source))
         }
         out.put(key, latech.math.Fields.value(move entries))
+    }
+    if config.has("source") {
+        let source = config.text("source", "")?
+        let size = available.get(source).as_u64() ?? 0
+        if size == 0 { fail invalid("Initialization file $source is missing or empty.") }
+        let path = config.text("path", source)?
+        let output = config.text("outputPath", "kernel.ltf")?
+        if claimed.contains(path) || claimed.contains(output) || path == output {
+            fail invalid("Initialization source, resources and output must use distinct virtual paths.")
+        }
+        if size > latech.math.SOURCE_LIMIT - total { fail limited("Initialization inputs exceed the 64 MiB job limit.") }
     }
     let settings = latech.math.Fields {}
     for key in ["searchRoots","backend","managedOutputs","rerun","maxPasses","bibtex","maxTokens","clock","paper"] {

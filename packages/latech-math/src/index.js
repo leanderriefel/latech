@@ -62,6 +62,7 @@ function stage(e, method, input) {
 
 export class LatechMath {
   #native;
+  #features;
   #fonts = new WeakMap();
   #busy = false;
   #disposed = false;
@@ -85,6 +86,7 @@ export class LatechMath {
     }
     this.supportsSourceFormatHandles &&= !!e.latech_source_format_release;
     this.supportsCompilePdfSourceUpload = this.supportsSourcePdf && has("compile_pdf_source");
+    this.#features = Object.freeze({...this});
   }
 
   #run(action) {
@@ -110,7 +112,7 @@ export class LatechMath {
         options.font = font;
       }
       if (typeof source === "string" && /\p{Surrogate}/u.test(source)) throw new ParseError({code:"json",message:"Invalid Unicode in JSON input"});
-      const plan = adapt({method, source, options, retained, clock:localClock(), features:this});
+      const plan = adapt({method, source, options, retained, clock:localClock(), features:this.#features});
       const response = execute(e, plan, data);
       if (method === "renderToString") {
         if (response.ok || (response.error?.code === "compile" && options.throwOnError === false)) {

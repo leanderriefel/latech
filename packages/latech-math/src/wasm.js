@@ -27,12 +27,21 @@ function bytes(e, pointer, size, limit) {
   return new Uint8Array(e.memory.buffer, offset, size);
 }
 
-export function slices(e, fn, request, limit = MAX_OUTPUT) {
-  const input = encoder.encode(JSON.stringify(request));
-  const p = e.blood_alloc(input.length, 16) >>> 0;
+export function withInput(e, input, run) {
+  const size = Math.max(input.length, 1);
+  const p = e.blood_alloc(size, 16) >>> 0;
   if (!p) throw new Error("Could not allocate the request buffer");
   try {
     bytes(e, p, input.length, input.length).set(input);
+    return run(p, input.length);
+  } finally {
+    e.blood_free(p, size);
+  }
+}
+
+export function slices(e, fn, request, limit = MAX_OUTPUT) {
+  const input = request instanceof Uint8Array ? request : encoder.encode(JSON.stringify(request));
+  return withInput(e, input, p => {
     let capacity = Math.min(limit, Math.max(4096, input.length));
     for (let attempt = 0; attempt < 2; ++attempt) {
       const out = e.blood_alloc(capacity, 16) >>> 0;
@@ -48,9 +57,7 @@ export function slices(e, fn, request, limit = MAX_OUTPUT) {
       capacity = length;
     }
     throw new Error("Unstable Latech WASM output length");
-  } finally {
-    e.blood_free(p, input.length);
-  }
+  });
 }
 
 export function legacyResponse(e) {
@@ -94,7 +101,7 @@ export function execute(e, plan, data) {
     }
     if (at !== byteLength) throw new Error("Source bytes changed during upload");
   }
-  if (e.latech_dispatch) return slices(e, e.latech_dispatch, request);
+  if (e.latech_dispatch) return slices(e, e.latech_dispatch, raw);
   bytes(e, e.latech_input_ptr(), raw.length, maxInput).set(raw);
   e.latech_execute();
   return legacyResponse(e);

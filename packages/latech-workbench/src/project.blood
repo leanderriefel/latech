@@ -3,22 +3,22 @@ namespace latech.workbench
 priv fn ui(action: str, call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
     match action {
         "canonical" => .Str(canonical(call.text("path", "")?)?)
-        "add" => {
-            let path = call.text("path", "")?
-            for existing in call.names("paths", 65536)? {
-                if existing == path { fail invalid("A file already uses this path.") }
-                if path.starts_with("$existing/") || existing.starts_with("$path/") {
-                    fail invalid("A file and a folder cannot use the same path.")
-                }
-            }
-            .Null
-        }
+        "folder" => folder(call)?
+        "paths" => paths(call)?
+        "restore" => restore(call)?
         "root" => .Str(root(call.object("files")?)?)
+        "profile" => profile(call)?
+        "report" => report(call)?
+        "problems" => problems(call)
         "references" => references(call)?
         "tabs" => tabs(call)?
-        "preview" => .Str(preview(call)?)
+        "preview" => preview_panel(call)?
+        "build" => build_panel(call)?
+        "compiled" => compiled(call)?
         "highlight" => highlight(call.text("text", "")?)
         "selection" => selection(call)?
+        "bundlePaths" => bundle_paths(call)?
+        "bundle" => bundle(call)?
         "manifest" => manifest(call.object("manifest")?)?
         "resources" => resources(call)?
         "mode" => .Str(mode(call.object("settings")?)?)
@@ -41,44 +41,6 @@ priv fn canonical(raw: str) -> str fails { latech.math.Error } {
         if part == "" || part == "." || part == ".." { fail invalid(message) }
     }
     path
-}
-
-priv fn document(source: str, main: bool) -> bool {
-    for line in source.replace("\r", "\n").split("\n") {
-        let text: str = line[0..(line.find("%") ?? line.len())].clone()
-        if !text.contains("\\") { continue }
-        let commands = text.split("\\")
-        for i in 1..commands.len() {
-            let command = commands[i].clone()
-            if command.starts_with("begin") && command[5..command.len()].trim().starts_with("{document}") { return true }
-            for name in ["documentclass", "input", "include"] {
-                if name != "documentclass" && !main { continue }
-                if command.starts_with(name) && (command.len() == name.len() || !word(command.byte(name.len()))) { return true }
-            }
-        }
-    }
-    false
-}
-
-priv fn root(files: latech.math.Fields) -> str fails { latech.math.Error } {
-    let best = ""
-    let weight = std.u64.MAX
-    for path in files.data.keys_view() {
-        let lower = path.ascii_lower_str()
-        if !lower.ends_with(".tex") && !lower.ends_with(".ltx") { continue }
-        let parts = lower.split("/")
-        let name = parts[parts.len() - 1]
-        let main = name == "main.tex" || name == "main.ltx"
-        let score = parts.len() * 2
-        if !main { score += 1 }
-        if !document(files.text(path, "")?, main) { score += 4294967296 }
-        if score < weight || (score == weight && path < best) {
-            best = path.clone()
-            weight = score
-        }
-    }
-    if best.is_empty() { fail invalid("Choose a folder containing a .tex or .ltx file.") }
-    best
 }
 
 priv fn included(files: latech.math.Fields, parent: str, input: str) -> str {
@@ -158,7 +120,8 @@ priv fn tabs(call: latech.math.Fields) -> std.json.Value fails { latech.math.Err
             root = remaining[0].clone()
             for item in remaining {
                 let name = item.ascii_lower_str()
-                if name.ends_with(".tex") || name.ends_with(".ltx") { root = item.clone()
+                if name.ends_with(".tex") || name.ends_with(".ltx") {
+                    root = item.clone()
                     break
                 }
             }

@@ -25,7 +25,8 @@ priv fn highlight(text: str) -> std.json.Value {
                 "\\documentclass" | "\\usepackage" | "\\begin" | "\\end" | "\\input" | "\\include" => "directive"
                 _ => "command"
             }
-        } else if b == '%' { kind = "comment"
+        } else if b == '%' {
+            kind = "comment"
             i = text.len()
         } else if b == '$' {
             kind = "math"

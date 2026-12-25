@@ -3,8 +3,8 @@ import {attachEditor} from "./ui/editor.js";
 import {icon, installIcons} from "./ui/icons.js";
 import {updateBuild, updatePreview, updateProblems} from "./ui/panels.js";
 import {
-  canonicalPath, examples, fileName, fileTree, forgetFolder, openProject,
-  projectPaths, readProjectFolder, savedFolders, saveProject, sourceExtensions,
+  examples, fileName, fileTree, forgetFolder, openProject,
+  readProjectFolder, readSources, savedFolders, saveProject,
 } from "./ui/project.js";
 import {
   forgetBundle, nextSourceJournal, readSourceBundle, reopenBundle, saveBundle, savedBundles, sourceJob, sourcePassMode,
@@ -133,20 +133,7 @@ function replaceSourceBundle(bundle) {
 }
 
 function sourceProfileIssue() {
-  if (project.profile !== "source-format") return null;
-  if (sourceCapability === "checking") {
-    return {heading: "Checking engine support", text: "WebAssembly is loading in this browser."};
-  }
-  if (sourceCapability === "unsupported") {
-    return {heading: "Source format unavailable", text: "This WebAssembly build does not provide source-format compilation."};
-  }
-  if (sourceCapability === "unavailable") {
-    return {heading: "Engine could not start", text: "Retry the engine to check source-format support."};
-  }
-  if (!sourceBundle) {
-    return {heading: "Bundle required", text: "Load a local source-format bundle to compile this project."};
-  }
-  return null;
+  return workbench("profile", {profile:project.profile, capability:sourceCapability, loaded:!!sourceBundle});
 }
 
 function renderSourceProfile() {
@@ -415,8 +402,7 @@ function showProblems() {
 }
 
 function renderProblems() {
-  const keys = new Set(compilerDiagnostics.map(item => item.path + "\n" + item.message));
-  const diagnostics = [...compilerDiagnostics, ...analysis.diagnostics.filter(item => !keys.has(item.path + "\n" + item.message))];
+  const diagnostics = workbench("problems", {compiler:compilerDiagnostics, editor:analysis.diagnostics});
   updateProblems(diagnostics, project, jumpTo, analysis.pending, analysis.error);
 }
 
@@ -484,10 +470,10 @@ function renderBuild() {
   compileButton.setAttribute("aria-busy", waiting);
   byId("compile-label").textContent = waiting ? "Compiling…" : "Compile PDF";
   const state = workbench("preview", {
-    blocked:Boolean(blocked), status:build?.status, current:build?.revision === revision,
+    blocked:Boolean(blocked), heading:blocked?.heading, status:build?.status, current:build?.revision === revision,
     fresh:pdf?.revision === revision, pdf:Boolean(pdf), rerun:!!build?.needsRerun,
   });
-  updatePreview(pdf, state, blocked);
+  updatePreview(pdf, state);
   if (build !== renderedBuild) {
     updateBuild(build, project, openFile);
     renderedBuild = build;
@@ -530,17 +516,8 @@ function replacePdf(output, path) {
 }
 
 function reportCompilation(diagnostics) {
-  const texOutput = [];
-  compilerDiagnostics = [];
-  for (const diagnostic of diagnostics) {
-    const message = diagnostic.message;
-    const write = /^TeX write(?: \(log\))?: /.exec(message);
-    if (diagnostic.severity === "warning" && write && !/\bwarning\b/i.test(message)) {
-      texOutput.push(message.slice(write[0].length));
-    } else {
-      compilerDiagnostics.push({...diagnostic, kind: "Compiler"});
-    }
-  }
+  const {compiler, texOutput} = workbench("report", {diagnostics});
+  compilerDiagnostics = compiler;
   return texOutput;
 }
 
@@ -580,19 +557,19 @@ async function compile() {
       const texOutput = reportCompilation(result.diagnostics ?? []);
       replacePdf(result, path);
       if (journal) sourceJournal = journal.files;
+      const {needsRerun, message} = workbench("compiled", {
+        path, changed:journal?.changed, limited:journal?.limited, passCount:result.passCount,
+      });
       build = {
         ...build, status: "compiled", elapsed: performance.now() - start, backend,
         sourceMap: result.sourceMap, inputMode: result.inputMode, texOutput,
         passCount: result.passCount,
         bibliography: result.bibliography,
-        needsRerun: journal?.changed && result.passCount === undefined,
+        needsRerun,
         journalLimited: journal?.limited,
         retainedCount: journal?.files.size,
       };
-      const followUp = journal?.limited ? " Managed output exceeds the job limit. Reduce the inputs to retain it." :
-        build.needsRerun ? " Managed files changed. Compile PDF again to use them." : "";
-      const passes = result.passCount ? " in " + result.passCount + (result.passCount === 1 ? " pass" : " passes") : "";
-      status("Compiled " + path + passes + "." + followUp);
+      status(message);
     } else {
       build = {...build, status: "obsolete", elapsed: performance.now() - start, backend};
       status("Source changed during compilation. Compile again to update the PDF.");
@@ -842,9 +819,8 @@ function addOrRename(event) {
   event.preventDefault();
   let path;
   try {
-    path = canonicalPath(filePath.value);
     const others = Array.from(project.files.keys()).filter(existing => existing !== renamingPath);
-    projectPaths(others, project.figures.keys()).add(path);
+    path = workbench("paths", {selected:[filePath.value], paths:[...others,...project.figures.keys()]}).first;
   } catch (error) {
     byId("file-form-error").textContent = error.message;
     filePath.focus();
@@ -901,42 +877,19 @@ async function importFiles(input, folder) {
   input.value = "";
   if (!incoming.length) return;
   const current = project;
-  const selected = folder ? incoming.filter(file => sourceExtensions.test(file.name)) : incoming;
-  if (!selected.length) {
-    status("No TeX source files found in this folder.", true);
-    return;
-  }
+  const submitted = revision;
   try {
-    const decoder = new TextDecoder("utf-8", {fatal: true});
-    const imported = await Promise.all(selected.map(async file => {
-      const relative = folder ? file.webkitRelativePath : file.name;
-      const path = canonicalPath(relative);
-      try {
-        return [path, decoder.decode(await file.arrayBuffer())];
-      } catch {
-        throw new Error(path + " could not be read as UTF-8 text.");
-      }
-    }));
+    const {files, first} = await readSources(incoming, folder, current);
     if (project !== current) return;
-    const files = new Map(project.files);
-    const paths = projectPaths(files.keys(), project.figures.keys());
-    for (const [path, content] of imported) {
-      try {
-        paths.add(path);
-      } catch (error) {
-        throw new Error(path + ". " + error.message);
-      }
-      files.set(path, content);
-    }
-    project.files = files;
-    const first = imported.find(([path]) => fileName(path).toLowerCase() === "main.tex")?.[0] ?? imported[0][0];
-    project.active = first;
-    if (!project.tabs.includes(first)) project.tabs.push(first);
+    if (submitted !== revision) throw new Error("The project changed. Select the files again.");
+    if (!files.size) throw new Error("No TeX source files found in this folder.");
+    for (const [path, content] of files) project.files.set(path, content);
+    project.active = tabs("open", first);
     renderProject();
     sourceChanged();
     setPane("source");
-    const skipped = incoming.length - selected.length;
-    status("Imported " + imported.length + (imported.length === 1 ? " file" : " files") +
+    const skipped = incoming.length - files.size;
+    status("Imported " + files.size + (files.size === 1 ? " file" : " files") +
       (skipped ? ". Skipped " + skipped + " files outside the TeX source formats." : "."));
   } catch (error) {
     if (project === current) status("Import failed. " + error.message, true);

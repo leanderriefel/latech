@@ -1,34 +1,10 @@
-import {
-  MAX_RETAINED_FORMAT_BYTES, MAX_SOURCE_BYTES, workbench, retainedFormatCharge,
-} from "../engine/source-request.js";
-import {browserStore, canonicalPath, fileName} from "./project.js";
+import {MAX_PROJECT_BYTES, workbench} from "../engine/source-request.js";
+import {browserStore} from "./project.js";
 
 const manifestName = "latech-source.json";
-const maxManifestBytes = 1024 * 1024;
-const maxResources = 1024;
-const maxManagedOutputs = 256;
-function checkedPath(value, name) {
-  if (typeof value !== "string") throw new Error(name + " must be a relative file path.");
-  try {
-    return canonicalPath(value);
-  } catch {
-    throw new Error(name + " must be relative to the bundle.");
-  }
-}
-
-function filesByPath(selected, folder) {
-  const files = new Map();
-  for (const file of selected) {
-    const relative = folder ? file.webkitRelativePath.split("/").slice(1).join("/") : file.name;
-    const path = checkedPath(relative, file.name);
-    if (files.has(path)) throw new Error("More than one selected file is named " + path + ".");
-    files.set(path, file);
-  }
-  return files;
-}
 
 async function readManifest(file) {
-  if (file.size > maxManifestBytes) throw new Error(manifestName + " exceeds 1 MiB.");
+  if (file.size > MAX_PROJECT_BYTES) throw new Error(manifestName + " exceeds 1 MiB.");
   let value;
   try {
     const decoder = new TextDecoder("utf-8", {fatal: true});
@@ -40,17 +16,19 @@ async function readManifest(file) {
 }
 
 export async function readSourceBundle(selected, folder, makeFormat) {
-  return parseBundle(filesByPath(selected, folder), makeFormat);
+  const paths = workbench("bundlePaths", {
+    paths:Array.from(selected, file => folder ? file.webkitRelativePath.split("/").slice(1).join("/") : file.name),
+  });
+  return parseBundle(new Map(paths.map((path, i) => [path, selected[i]])), makeFormat);
 }
 
-function resources(manifest, files) {
+function resources(manifest, files, capturing = false) {
   const sizes = Object.fromEntries([...files].map(([path, file]) => [path, file.size]));
-  const plan = workbench("resources", {manifest, sizes});
+  const plan = workbench("resources", {manifest, sizes, capturing});
   const entries = group => Object.entries(group).map(([name, path]) => [name, files.get(path), path]);
   const text = entries(plan.files);
   const binary = entries(plan.binaryFiles);
   const all = [...text, ...binary];
-  const claimed = new Set(all.map(([name]) => name));
   const inputs = new Map(all.map(([, file, path]) => [path, file]));
   const {resourceBytes, settings} = plan;
   const loaded = new Map();
@@ -67,73 +45,42 @@ function resources(manifest, files) {
     const [files, binaryFiles] = await Promise.all([contents(text), contents(binary)]);
     return {files, binaryFiles};
   }
-  return {claimed, inputs, resourceBytes, read, bytes, settings};
+  return {resourceCount:all.length, inputs, resourceBytes, read, bytes, settings};
 }
 
-async function buildFormat(init, files, outputPath, makeFormat) {
+async function buildFormat(init, files, makeFormat) {
   if (!makeFormat) throw new Error("A saved bundle must contain a captured .ltf file.");
-  const sourcePath = checkedPath(init.source, "initialization.source");
-  const source = files.get(sourcePath);
-  if (!source?.size) throw new Error("Initialization file " + sourcePath + " is missing or empty.");
-  const path = init.path === undefined ? sourcePath : checkedPath(init.path, "initialization.path");
   const dependencies = resources(init, files);
-  if (dependencies.claimed.has(path) || dependencies.claimed.has(outputPath) || path === outputPath) {
-    throw new Error("Initialization source, resources and output must use distinct virtual paths.");
-  }
-  if (source.size + dependencies.resourceBytes > MAX_SOURCE_BYTES) {
-    throw new Error("Initialization inputs exceed the 64 MiB job limit.");
-  }
-  const request = {...init, path, outputPath};
-  for (const key of ["searchRoots", "managedOutputs"]) {
-    if (init[key] === undefined) continue;
-    if (!Array.isArray(init[key])) throw new Error("initialization." + key + " must be an array of paths.");
-    if (key === "managedOutputs" && init[key].length > maxManagedOutputs) {
-      throw new Error("initialization.managedOutputs must be an array of up to 256 virtual paths.");
-    }
-    request[key] = init[key].map(value => checkedPath(value, "initialization." + key));
-  }
-  const [buffer, inputs] = await Promise.all([source.arrayBuffer(), dependencies.read()]);
-  return makeFormat({...request, source: new Uint8Array(buffer), ...inputs});
+  const [buffer, inputs] = await Promise.all([files.get(init.source).arrayBuffer(), dependencies.read()]);
+  return makeFormat({...init, source:new Uint8Array(buffer), ...inputs});
 }
 
 async function parseBundle(files, makeFormat) {
   let manifestFile = files.get(manifestName);
   if (!manifestFile) throw new Error("Choose a bundle containing " + manifestName + " at its root.");
   const {initialization, ...manifest} = await readManifest(manifestFile);
-  if (initialization !== undefined) {
-    manifest.format = initialization.outputPath === undefined ? "kernel.ltf" : initialization.outputPath;
-  }
-  const formatPath = checkedPath(manifest.format, "format");
-  if (!formatPath.toLowerCase().endsWith(".ltf")) throw new Error("The format path must end in .ltf.");
-  const {claimed, inputs, resourceBytes, read, bytes, settings} = resources(manifest, files);
+  const formatPath = manifest.format;
+  const {resourceCount, inputs, resourceBytes, read, bytes, settings} = resources(manifest, files, !!initialization);
   const managedOutputs = new Set(settings.managedOutputs);
 
   let formatFile = files.get(formatPath);
   let captured;
   if (initialization) {
-    if (inputs.has(formatPath) || claimed.has(formatPath) || inputs.has(manifestName)) {
-      throw new Error("PDF resources must be separate from the manifest and captured format.");
-    }
     manifestFile = new Blob([JSON.stringify(manifest)], {type: "application/json"});
-    if (manifestFile.size > maxManifestBytes) throw new Error(manifestName + " exceeds 1 MiB.");
-    captured = await buildFormat(initialization, files, formatPath, makeFormat);
+    if (manifestFile.size > MAX_PROJECT_BYTES) throw new Error(manifestName + " exceeds 1 MiB.");
+    captured = await buildFormat(initialization, files, makeFormat);
     formatFile = new Blob([captured.bytes]);
   }
-  if (!formatFile?.size) throw new Error("The saved format " + formatPath + " is missing or empty.");
-  if (formatFile.size > MAX_RETAINED_FORMAT_BYTES) throw new Error("The retained format exceeds 96 MiB.");
-  const formatCharge = retainedFormatCharge(formatFile.size);
-  const jobBytes = formatCharge + resourceBytes;
-  if (jobBytes > MAX_SOURCE_BYTES) throw new Error("Format and bundle resources exceed the 64 MiB job limit.");
+  const {name, jobBytes, byteLength, asBlob} = workbench("bundle", {
+    path:formatPath, name:manifest.name, size:formatFile?.size, resourceBytes,
+  });
   inputs.set(manifestName, manifestFile);
   inputs.set(formatPath, formatFile);
-  const formatInput = formatCharge === 0 ? undefined : captured?.bytes ?? bytes(formatFile);
+  const formatInput = asBlob ? undefined : captured?.bytes ?? bytes(formatFile);
   const [data, contents] = await Promise.all([formatInput, read()]);
   const format = data ? {path: formatPath, bytes: data} : {path: formatPath, file: formatFile};
   return {
-    name: manifest.name?.trim() ?? fileName(formatPath),
-    resourceCount: claimed.size,
-    byteLength: formatFile.size + resourceBytes,
-    jobBytes,
+    name, resourceCount, byteLength, jobBytes,
     inputs,
     format,
     ...contents,
@@ -167,11 +114,10 @@ export function forgetBundle(key) {
 export async function reopenBundle(key) {
   const inputs = await browserStore("bundles", "readonly", store => store.get(key));
   if (inputs === undefined) throw new Error("This saved copy is gone. Choose the original files again.");
-  if (!(inputs instanceof Map) || inputs.size > maxResources + 2) throw new Error("Invalid saved bundle.");
-  for (const [path, blob] of inputs) {
-    if (checkedPath(path, "Saved file") !== path || !(blob instanceof Blob)) {
-      throw new Error("Invalid saved bundle file.");
-    }
+  if (!(inputs instanceof Map)) throw new Error("Invalid saved bundle.");
+  workbench("bundlePaths", {paths:[...inputs.keys()], saved:true});
+  for (const blob of inputs.values()) {
+    if (!(blob instanceof Blob)) throw new Error("Invalid saved bundle file.");
   }
   const bundle = await parseBundle(inputs);
   if (bundle.name !== key[1] || bundle.byteLength !== key[2] || bundle.inputs.size !== inputs.size) {

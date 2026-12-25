@@ -1,0 +1,155 @@
+namespace latech.workbench
+
+priv fn issue(heading: str, text: str) -> std.json.Value {
+    let out = latech.math.Fields {}
+    out.put("heading", .Str(heading.clone()))
+    out.put("text", .Str(text.clone()))
+    latech.math.Fields.value(move out)
+}
+
+priv fn profile(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    if call.text("profile", "")? != "source-format" { return .Null }
+    match call.text("capability", "")? {
+        "checking" => issue("Checking engine support", "WebAssembly is loading in this browser.")
+        "unsupported" => issue("Source format unavailable", "This WebAssembly build does not provide source-format compilation.")
+        "unavailable" => issue("Engine could not start", "Retry the engine to check source-format support.")
+        _ => if call.flag("loaded", false)? { .Null } else {
+            issue("Bundle required", "Load a local source-format bundle to compile this project.")
+        }
+    }
+}
+
+priv fn warning(message: str) -> bool {
+    let lower = message.ascii_lower_str()
+    if lower.len() < 7 { return false }
+    for i in 0..lower.len() - 6 {
+        if i > 0 && word(lower.byte(i - 1)) { continue }
+        if lower.byte(i) != 'w' || !lower[i..lower.len()].starts_with("warning") { continue }
+        if i + 7 == lower.len() || !word(lower.byte(i + 7)) { return true }
+    }
+    false
+}
+
+priv fn report(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let writes: Vec<str> = []
+    let compiler = std.buf.new<std.json.Value>()
+    if call.get("diagnostics") is .List(items) {
+        for i in 0..items.len() {
+            let item = latech.math.fields(items.get(i))?
+            let message = item.text("message", "")?
+            let prefix = if message.starts_with("TeX write (log): ") { "TeX write (log): " } else { "TeX write: " }
+            if item.get("severity") == .Str("warning") && message.starts_with(prefix) && !warning(message) {
+                writes.push(message[prefix.len()..message.len()].clone())
+            } else {
+                item.put("kind", .Str("Compiler"))
+                compiler.push(latech.math.Fields.value(move item))
+            }
+        }
+    }
+    let out = latech.math.Fields {}
+    out.put("compiler", .List(move compiler))
+    out.put("texOutput", latech.math.strings(writes))
+    latech.math.Fields.value(move out)
+}
+
+priv fn problems(call: latech.math.Fields) -> std.json.Value {
+    let seen: Set<str> = []
+    let result = std.buf.new<std.json.Value>()
+    for group in ["compiler", "editor"] {
+        let .List(items) = call.get(group) else { continue }
+        for i in 0..items.len() {
+            let item = items.get(i)
+            let path = item.get("path") ?? .Null
+            let message = item.get("message") ?? .Null
+            let key = "${path.encode()}\n${message.encode()}"
+            if group == "compiler" { let _ = seen.insert(move key) }
+            else if seen.contains(key) { continue }
+            result.push(item.clone())
+        }
+    }
+    .List(move result)
+}
+
+priv fn preview_panel(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let status = preview(call)?
+    let pdf = call.flag("pdf", false)?
+    let label = match status {
+        "blocked" => "Setup required"
+        "working" => if pdf { "Compiling · previous PDF" } else { "Compiling…" }
+        "ready" => "Up to date"
+        "rerun" => "Compile again"
+        "stale" => if pdf { "Out of date" } else { "Needs a build" }
+        "failed" => if pdf { "Failed · previous PDF" } else { "Build failed" }
+        _ => "Waiting for a build"
+    }
+    let placeholder = if status == "blocked" { issue(call.text("heading", "")?, "") }
+    else if pdf { issue("PDF ready", "Use the open or download button to view this PDF.") }
+    else {
+        match status {
+            "working" => issue("Compiling the project", "The PDF will appear here when the build finishes.")
+            "stale" => issue("Source changed", "Compile the root file to update the PDF.")
+            "failed" => issue("No PDF was produced", "Open Problems for the compiler message and source location.")
+            _ => issue("No PDF yet", "Compile the root file to preview it here.")
+        }
+    }
+    let panel = latech.math.fields(placeholder)?
+    panel.put("status", .Str(move status))
+    panel.put("label", .Str(move label))
+    latech.math.Fields.value(move panel)
+}
+
+priv fn build_panel(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let fields = std.buf.new<std.json.Value>()
+    let status = match call.text("status", "")? {
+        "working" => "Compiling"
+        "compiled" => "Succeeded"
+        "failed" => "Failed"
+        "obsolete" => "Source changed during compilation"
+        _ => fail invalid("Unknown build status")
+    }
+    fields.push(latech.math.strings(["Status", move status]))
+    for pair in [["path", "Root"], ["profile", "Profile"], ["format", "Format"], ["driver", "PDF driver"], ["inputMode", "TeX input mode"]] {
+        if call.get(pair[0]).as_str() is .Some(value) { fields.push(latech.math.strings([pair[1].clone(), value.clone()])) }
+    }
+    if call.get("passCount").as_u64() is .Some(count) { fields.push(latech.math.strings(["TeX passes", "$count"])) }
+    let retained = call.get("retainedCount").as_u64() ?? 0
+    let limited = call.flag("journalLimited", false)?
+    if limited || retained > 0 {
+        let prefix = if limited { "Job limit reached. " } else { "" }
+        let managed = if retained == 1 { "1 file retained" } else { "$retained files retained" }
+        fields.push(latech.math.strings(["Managed outputs", "$prefix$managed"]))
+    }
+    if call.get("engine").as_str() is .Some(name) { fields.push(latech.math.strings(["Engine", name.clone()])) }
+    if call.get("ms").as_u64() is .Some(ms) { fields.push(latech.math.strings(["Duration", "$ms ms"])) }
+
+    let main = call.get("mainSource").as_u64() ?? 0
+    let sources = call.names("sources", PROJECT_LIMIT)?
+    let hidden: Set<str> = []
+    for path in call.names("generated", PROJECT_LIMIT)? { let _ = hidden.insert(path.clone()) }
+    let paths: Vec<str> = []
+    let inherited: Vec<str> = []
+    for i in 0..sources.len() {
+        let path = sources[i].clone()
+        if i < main { inherited.push(move path) }
+        else if hidden.insert(path.clone()) { paths.push(move path) }
+    }
+    let out = latech.math.Fields {}
+    out.put("fields", .List(move fields))
+    out.put("paths", latech.math.strings(paths))
+    out.put("inherited", latech.math.strings(inherited))
+    latech.math.Fields.value(move out)
+}
+
+priv fn compiled(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let rerun = call.flag("changed", false)? && !call.has("passCount")
+    let follow = if call.flag("limited", false)? { " Managed output exceeds the job limit. Reduce the inputs to retain it." }
+        else if rerun { " Managed files changed. Compile PDF again to use them." }
+        else { "" }
+    let count = call.get("passCount").as_u64() ?? 0
+    let passes = if count == 0 { "" } else if count == 1 { " in 1 pass" } else { " in $count passes" }
+    let path = call.text("path", "")?
+    let out = latech.math.Fields {}
+    out.put("needsRerun", .Bool(rerun))
+    out.put("message", .Str("Compiled $path$passes.$follow"))
+    latech.math.Fields.value(move out)
+}

@@ -1,4 +1,4 @@
-import {instantiate, slices} from "../../latech-math/dist/wasm.js";
+import {instantiate, slices, withInput} from "../../latech-math/dist/wasm.js";
 
 const core = (await instantiate(new URL("../workbench.wasm", import.meta.url))).exports;
 core.__wasm_call_ctors?.();
@@ -16,12 +16,13 @@ export function workbench(action, input = {}) {
   return reply.result;
 }
 
+export const rootHint = data => withInput(core, new Uint8Array(data), core.latech_root_hint);
+
 const limits = workbench("limits");
 export const MAX_PROJECT_BYTES = limits.project;
 export const REFERENCE_BATCH = limits.batch;
 export const MAX_SOURCE_BYTES = limits.source;
 export const MAX_RETAINED_FORMAT_BYTES = limits.format;
-export const retainedFormatCharge = length => length <= MAX_SOURCE_BYTES ? length : 0;
 export const checkSourcePasses = ({rerun,maxPasses,bibtex,biber}) => workbench("passes",{options:{rerun,maxPasses,bibtex,biber}});
 export const checkCaptureFields = options => workbench("capture",{options:Object.fromEntries(Object.keys(options).map(k => [k,true]))});
 

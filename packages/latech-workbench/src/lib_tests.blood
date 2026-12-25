@@ -63,14 +63,17 @@ test "examples, relative project paths and bidirectional file collisions" {
     assert run(r#"{"action":"examples"}"#)?.len() == 3
     assert canonical("  papers\\one.tex ")? == "papers/one.tex"
     for input in ["", "C:/file", "./a", "a//b", "/a", "../a", "a\0b"] { assert (try canonical(input)).is_err() }
-    assert dispatch(r#"{"action":"add","path":"a","paths":["a/b"]}"#).contains("folder")
-    assert dispatch(r#"{"action":"add","path":"a/b","paths":["a"]}"#).contains("folder")
+    assert dispatch(r#"{"action":"paths","selected":["a"],"paths":["a/b"]}"#).contains("folder")
+    assert dispatch(r#"{"action":"paths","selected":["a/b"],"paths":["a"]}"#).contains("folder")
 }
 
 test "folder chooses a document before a commented main and favors shallower files" {
-    let doc = run(r#"{"action":"root","files":{"main.tex":"% \\documentclass{article}","paper.tex":"\\begin {document}","dir/main.tex":"\\input{a}"}}"#)?
+    assert hint("% \\documentclass{article}") == 0
+    assert hint("\\input{a}") == 1
+    assert hint("\\begin {document}") == 2
+    let doc = run(r#"{"action":"root","files":{"main.tex":0,"paper.tex":2,"dir/main.tex":1}}"#)?
     assert doc == .Str("paper.tex")
-    assert run(r#"{"action":"root","files":{"main.tex":"\\input{a}","b.ltx":"\\begin{document}"}}"#)? == .Str("main.tex")
+    assert run(r#"{"action":"root","files":{"main.tex":1,"b.ltx":2}}"#)? == .Str("main.tex")
 }
 
 test "renaming and deleting active root preserves selected tab" {
@@ -119,7 +122,94 @@ test "source jobs switch pass policy and reject mixed bibliography runs" {
 }
 
 test "preview distinguishes fresh, obsolete and failed builds" {
-    assert run(r#"{"action":"preview","fresh":true,"rerun":true}"#)? == .Str("rerun")
-    assert run(r#"{"action":"preview","status":"failed","current":true,"pdf":true}"#)? == .Str("failed")
-    assert run(r#"{"action":"preview","status":"obsolete"}"#)? == .Str("stale")
+    assert run(r#"{"action":"preview","fresh":true,"rerun":true}"#)?.get("status")? == .Str("rerun")
+    assert run(r#"{"action":"preview","status":"failed","current":true,"pdf":true}"#)?.get("status")? == .Str("failed")
+    assert run(r#"{"action":"preview","status":"obsolete"}"#)?.get("status")? == .Str("stale")
+}
+
+test "folder import uses original file positions and skips hidden entries and root PDF" {
+    let plan = run(r#"{"action":"paths","selected":["p/.git/config.tex","p/x.tex","p/data.JPG","p/MAIN.TeX","p/MAIN.PDF","p/build.log"],"folder":"p","sizes":[1,2,3,4,99999999,6]}"#)?
+    assert plan.get("files")?.len() == 2
+    assert plan.get("files")?.at(0)?.get("index")?.as_u64() == .Some(1)
+    assert plan.get("first")? == .Str("MAIN.TeX")
+    assert plan.get("bytes")?.as_u64() == .Some(6)
+    let selected = run(r#"{"action":"folder","files":{"x.tex":0,"MAIN.TeX":1},"name":"p","names":["p","p (2)"],"figures":[{"path":"data.JPG","size":3},{"path":"MAIN.PDF","size":99999999}],"bytes":6}"#)?
+    assert selected.get("figures")?.len() == 1
+    assert selected.get("figures")?.at(0)?.get("path")? == .Str("data.JPG")
+    assert selected.get("name")? == .Str("p (3)")
+}
+
+test "file import refuses duplicate paths and oversized reads" {
+    assert dispatch(r#"{"action":"paths","selected":["x.tex"," x.tex"]}"#).contains("already")
+    assert dispatch(r#"{"action":"paths","selected":["other/x.tex"],"folder":"p"}"#).contains("one project")
+    assert dispatch(r#"{"action":"paths","selected":["x.tex","y.tex"],"sizes":[67108864,1]}"#).contains("inputLimit")
+    assert dispatch(r#"{"action":"folder","files":{"x.tex":0},"figures":[{"path":"f.png","size":2}],"bytes":67108863}"#).contains("inputLimit")
+    let plan = run(r#"{"action":"paths","selected":["dir/x.ltx","logo.png","main.tex"],"sourcesOnly":true}"#)?
+    assert plan.get("files")?.len() == 2
+    assert plan.get("first")? == .Str("main.tex")
+}
+
+test "restore skips malformed and conflicting records and preserves valid active tabs" {
+    let state = run(r#"{"action":"restore","folder":true,"figures":["pic.png"],"entries":["../escape","a.tex"," a.tex","pic.png/b","b.tex",null],"tabs":["a.tex","bad","a.tex"],"active":"b.tex","root":"bad","profile":"source-format"}"#)?
+    assert state.get("files")?.len() == 2
+    assert state.get("files")?.at(1)?.get("index")?.as_u64() == .Some(4)
+    assert state.get("root")? == .Str("a.tex")
+    assert state.get("active")? == .Str("b.tex")
+    assert state.get("tabs")?.encode() == r#"["a.tex","b.tex"]"#
+    assert state.get("profile")? == .Str("source-format")
+    assert dispatch(r#"{"action":"restore","folder":true,"entries":[null,"../x"]}"#).contains("Choose the folder")
+    assert run(r#"{"action":"restore","exampleRoot":"sample.tex"}"#)?.get("active")? == .Str("sample.tex")
+}
+
+test "source capability gates compilation while preserving the article profile" {
+    assert run(r#"{"action":"profile","profile":"article","capability":"unavailable"}"#)?.is_null()
+    assert run(r#"{"action":"profile","profile":"source-format","capability":"checking","loaded":true}"#)?.get("heading")? == .Str("Checking engine support")
+    assert run(r#"{"action":"profile","profile":"source-format","capability":"ready"}"#)?.get("heading")? == .Str("Bundle required")
+    assert run(r#"{"action":"profile","profile":"source-format","capability":"ready","loaded":true}"#)?.is_null()
+}
+
+test "ordinary TeX writes go to output while actual warnings and errors remain problems" {
+    let report = run(r#"{"action":"report","diagnostics":[{"message":"TeX write: hello","severity":"warning"},{"message":"TeX write (log): prewarning","severity":"warning"},{"message":"TeX write: LaTeX WARNING: α","severity":"warning"},{"message":"TeX write: error","severity":"error"}]}"#)?
+    assert report.get("texOutput")?.encode() == r#"["hello","prewarning"]"#
+    assert report.get("compiler")?.len() == 2
+    assert report.get("compiler")?.at(0)?.get("kind")? == .Str("Compiler")
+    let list = run(r#"{"action":"problems","compiler":[{"message":"a","path":"x"}],"editor":[{"message":"a","path":"x"},{"message":"a","path":"z"}]}"#)?
+    assert list.len() == 2
+    assert list.at(1)?.get("path")? == .Str("z")
+}
+
+test "format capture canonicalizes input, prevents resource conflicts and validates upload size" {
+    let plan = run(r#"{"action":"manifest","manifest":{"version":1,"initialization":{"source":"tex\\init.tex","managedOutputs":["out\\file.aux"]}}}"#)?
+    assert plan.get("format")? == .Str("kernel.ltf")
+    let capture = plan.get("initialization")?
+    assert capture.get("path")? == .Str("tex/init.tex")
+    assert capture.get("outputPath")? == .Str("kernel.ltf")
+    assert capture.get("managedOutputs")?.at(0)? == .Str("out/file.aux")
+    assert dispatch(r#"{"action":"resources","manifest":{"source":"x.tex","outputPath":"x.tex"},"sizes":{"x.tex":1}}"#).contains("distinct")
+    assert dispatch(r#"{"action":"resources","capturing":true,"manifest":{"format":"x.ltf","files":{"x.ltf":"x"}},"sizes":{"x":1}}"#).contains("separate")
+    assert dispatch(r#"{"action":"resources","manifest":{"source":"x"},"sizes":{"x":67108865}}"#).contains("inputLimit")
+    assert dispatch(r#"{"action":"manifest","manifest":{"version":1,"format":"x.exe"}}"#).contains(".ltf")
+}
+
+test "saved bundle sizes use separate large snapshot storage and enforce canonical names" {
+    let big = run(r#"{"action":"bundle","path":"a/format.ltf","size":67108865,"resourceBytes":7}"#)?
+    assert big.get("name")? == .Str("format.ltf")
+    assert big.get("jobBytes")?.as_u64() == .Some(7)
+    assert big.get("byteLength")?.as_u64() == .Some(67108872)
+    assert big.get("asBlob")? == .Bool(true)
+    assert dispatch(r#"{"action":"bundle","size":67108864,"resourceBytes":1}"#).contains("inputLimit")
+    assert dispatch(r#"{"action":"bundle","size":100663297}"#).contains("inputLimit")
+    assert dispatch(r#"{"action":"bundlePaths","paths":["a"," a"]}"#).contains("More than one")
+    assert dispatch(r#"{"action":"bundlePaths","paths":[" a"],"saved":true}"#).contains("Invalid saved bundle")
+}
+
+test "build details separate generated outputs, inherited inputs and visible sources" {
+    let result = run(r#"{"action":"build","status":"compiled","sources":["init.tex","main.tex","a.tex","main.aux","a.tex"],"mainSource":1,"generated":["main.aux"],"retainedCount":1}"#)?
+    assert result.get("inherited")?.encode() == r#"["init.tex"]"#
+    assert result.get("paths")?.encode() == r#"["main.tex","a.tex"]"#
+    assert result.get("fields")?.at(1)?.at(1)? == .Str("1 file retained")
+    let done = run(r#"{"action":"compiled","path":"x.tex","changed":true,"passCount":2}"#)?
+    assert done.get("needsRerun")? == .Bool(false)
+    assert done.get("message")? == .Str("Compiled x.tex in 2 passes.")
+    assert run(r#"{"action":"compiled","path":"x.tex","changed":true}"#)?.get("needsRerun")? == .Bool(true)
 }

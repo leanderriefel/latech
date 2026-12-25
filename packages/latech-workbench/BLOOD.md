@@ -1,0 +1,120 @@
+# Browser packages in Blood
+
+The Workbench and the math adapter each build a small WebAssembly library.
+The separate engine module supplies the actual analysis, typesetting and
+rendering. Run these commands from the workspace root with Blood 0.0.23.
+
+```sh
+blood run latech.workbench.assets.main
+blood build latech-math --target wasm32 --emit cdylib -o packages/latech-math/dist/adapter.wasm
+blood build latech-workbench --target wasm32 --emit cdylib -o packages/latech-workbench/workbench.wasm
+```
+
+The asset command creates the math distribution directory and copies the
+public ES module, memory bridge and type declarations. No TypeScript compiler
+is required. Serve the Workbench directory at `/workbench/` and the math
+directory at `/latech-math/` on the same origin. Serve WebAssembly with the
+`application/wasm` media type. The workspace web tool provides these routes.
+
+```sh
+blood run latech.scripts.web.main -- serve 4173
+```
+
+Open `http://127.0.0.1:4173/workbench/`. The math demo is at
+`http://127.0.0.1:4173/latech-math/demo/`. Editing and local persistence work
+without a compiler. Place the full engine at `packages/latech-math/latech_wasm.wasm`.
+The worker tries `latech_analysis.wasm` first for analysis and falls back
+to the full module. The separate renderer factory expects `latech_math.wasm`.
+
+## Engine boundary
+
+Load the module without imports and call its optional `__wasm_call_ctors()`
+once per instance. The host checks `latech_abi_version() == 1` when exported.
+The Blood transport uses exported `memory` and the following wasm32 functions.
+
+```text
+blood_alloc(size, 16) -> ptr
+blood_free(ptr, size)
+latech_dispatch(request_ptr, request_len, out_ptr, out_capacity) -> u32
+```
+
+The request is a UTF-8 encoded v1 JSON object with an `operation` field.
+The result is the UTF-8 byte length of a complete JSON envelope. Zero means
+failure. If the output does not fit, return the required length without
+writing or committing side effects. The host retries once with that capacity,
+refreshes memory views after allocation and execution, and frees both slices.
+
+```json
+{"ok":true,"result":{"pageCount":1},"binary":[37,80,68,70,45]}
+{"ok":false,"error":{"code":"compile","message":"Missing input"}}
+```
+
+For binary output, the host accepts an array in `binary`, an array in the
+corresponding result field (`pdf`, `dvi`, `bytes` or `rgba`), or the engine-owned
+`latech_binary_ptr()` and `latech_binary_len()` pair. Keep that memory valid
+through the host's slice frees and until the next engine request. Default
+request and JSON response limits are 1 MiB and 32 MiB respectively.
+`latech_max_input_len()` overrides the request limit.
+
+The v1 shared-buffer transport uses `latech_input_begin`, `latech_input_ptr`,
+`latech_execute`, `latech_output_ptr` and `latech_output_len`. Source-format
+uploads, retained snapshots and supplied fonts require the additional v1
+capability and buffer exports. These capabilities are opt-in. The adapter
+uses the JSON path for math and analysis. The old packed shortcuts and
+short-expression cache remain outside this port.
+
+The two browser libraries use the same slice convention, with
+`latech_adapter` for request planning and markup, and `latech_workbench` for
+project, editor, worker and bundle operations. `latech_root_hint(ptr,len)`
+scans a raw source buffer during folder import. It returns 2 for a likely
+document, 1 for an include, or 0 otherwise. This lexical heuristic only
+selects a default root.
+
+## Browser and verification hosts
+
+Blood's `pkg/ui` and `pkg/ui.web` render scenes to a canvas. The current editor
+uses native textarea selection and accessibility, DOM controls, file pickers
+and the browser's PDF viewer. Keeping those controls also preserves the
+existing CSS, keyboard behavior and focus management. The following JavaScript
+remains, including controller code that still needs porting.
+
+| Location under packages | Responsibility |
+| --- | --- |
+| latech-math/src/index.js | Public ES API, sync calls after async loading, typed arrays, DOM insertion and handle lifetime |
+| latech-math/src/wasm.js | Browser and Node module loading, memory ownership, UTF-8 envelopes, binary and font transfers |
+| latech-math/demo/index.html | Inline demo controls, canvas, sample picker and PDF URLs |
+| latech-math/test/parity.mjs | Node integration checks for the public ES API |
+| latech-workbench/app.js | DOM bindings, asynchronous controller, cancellation, saves, dialogs and PDF URLs |
+| latech-workbench/engine/client.js | Worker lifetime, promises, structured cloning and retained handles |
+| latech-workbench/engine/source-request.js | Workbench module loading and Blob sizes and deduplicated ArrayBuffer measurements |
+| latech-workbench/engine/worker.js | Message queue, async module loading, worker-local handles, engine calls and result transfers |
+| latech-workbench/ui/editor.js | Textarea, viewport, line index, selection, scrolling and visible DOM rows |
+| latech-workbench/ui/icons.js | SVG templates and DOM creation |
+| latech-workbench/ui/panels.js | Diagnostic, source and PDF panels, metadata and embedded viewer |
+| latech-workbench/ui/project.js | File reads, tree construction, localStorage and IndexedDB |
+| latech-workbench/ui/source-bundle.js | File and Blob reads, byte maps, captured formats and IndexedDB copies |
+
+The two `.d.ts` files declare the math and worker APIs for consumers. They
+contain no executable implementation.
+
+## Verification
+
+```sh
+blood check packages/latech-math/ packages/latech-workbench/
+blood test packages/latech-math/ packages/latech-workbench/ --engine native
+blood test packages/latech-math/ packages/latech-workbench/ --release
+blood lint packages/latech-math/ packages/latech-workbench/
+LATECH_PARITY_LARGE=1 node packages/latech-math/test/parity.mjs
+```
+
+The last command exercises the browser API under Node. It requires the
+full, analysis-only and math-only engine artifacts alongside one another.
+An optional first argument selects a separate full module for ABI comparisons.
+Passing against a reference module verifies the adapter only.
+
+For a browser check, open Reading notes, compile the root and inspect the
+one-page preview. Edit a chapter, reload and verify that the active tab and
+text persist. Import a project containing a matching PDF and an image, then
+reopen it and check that the image was saved and the old PDF excluded.
+Capture a format from an initialization bundle and reopen the saved copy
+before testing another source-format compilation.
