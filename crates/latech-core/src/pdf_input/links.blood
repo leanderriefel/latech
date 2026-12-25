@@ -344,3 +344,267 @@ priv fn launch(d: latech.core.pdf_input.syntax.Dictionary) -> PdfLaunchTarget fa
     }
     PdfLaunchTarget { file, win, new_window: optional_bool(d, "Launch", "NewWindow")? }
 }
+
+pub enum PdfOutlineStructureElement { Reference(u32), Direct(latech.core.pdf_input.objects.PdfEntries) }
+pub enum PdfOutlineTarget {
+    Named(Vec<u8>)
+    Numeric(u32)
+    Page(PdfPageDestination)
+    GoToSourcePage { source: u32, view: latech.core.pdf_input.catalog.StartView }
+    GoToDestinationObject(u32)
+    Remote(PdfRemoteTarget)
+    Uri(PdfUriTarget)
+    Launch(PdfLaunchTarget)
+    JavaScript(PdfJavaScriptAction)
+    SetOcgState(PdfSetOcgStateAction)
+    ResetForm(PdfResetFormAction)
+    SubmitForm(PdfSubmitFormAction)
+    Thread(latech.core.pdf_input.threads.PdfThreadAction)
+    Viewer(PdfViewerAction)
+}
+
+pub struct PdfOutline {
+    pub title: Vec<u8>
+    pub target: PdfOutlineTarget
+    pub origin: Option<latech.core.source.Origin> = .None
+    pub structure: Option<PdfDestinationKey>
+    pub action_structure: Option<PdfActionStructureDestination>
+    pub action_next: Vec<PdfActionStep>
+    pub count: i32
+    pub flags: Option<u32> = .None
+    pub color: Option<[f64; 3]> = .None
+    pub structure_element: Option<PdfOutlineStructureElement> = .None
+}
+
+priv fn triple(v: latech.core.pdf_input.syntax.Value) -> [f64; 3] fails { latech.core.pdf_input.Error } {
+    let bad = "expected exactly three numbers in a PDF link array"
+    let .Array(items) = v else { fail error(bad) }
+    if items.len() != 3 { fail error(bad) }
+    let values: [f64; 3] = [0.0; 3]
+    for i in 0..3 {
+        values[i] = items[i].numeric() ?? fail error(bad)
+        if !values[i].is_finite() { fail error(bad) }
+    }
+    values
+}
+
+priv fn rgb(v: latech.core.pdf_input.syntax.Value) -> [f64; 3] fails { latech.core.pdf_input.Error } {
+    let color = triple(v)?
+    for n in color { if n < 0.0 || n > 1.0 { fail error("PDF color components must be in 0..1") } }
+    color
+}
+
+priv fn link_integer(v: latech.core.pdf_input.syntax.Value, detail: str) -> u32 fails { latech.core.pdf_input.Error } {
+    if v is .Integer(n) && n >= 0 && n <= 4294967295 { return n.to_u32() }
+    fail error(detail)
+}
+
+priv fn outline_element(v: latech.core.pdf_input.syntax.Value, mut b: latech.core.pdf_input.Budget) -> PdfOutlineStructureElement fails { latech.core.pdf_input.Error } {
+    if v is .Ref(_) { return .Reference(latech.core.pdf_input.catalog.source_reference(v, "PDF outline /SE reference")?) }
+    let .Dict(d) = v else { fail error("PDF outline /SE requires an indirect reference or direct dictionary") }
+    if !d.is_name("Type", "StructElem") { fail error("PDF outline /SE dictionary requires /Type /StructElem") }
+    if !(d.get("S") is .Some(.Name(role)) && !role.is_empty()) {
+        fail error("PDF outline /SE dictionary requires a nonempty /S role name")
+    }
+    let .Some(.Ref(parent)) = d.get("P") else { fail error("PDF outline /SE dictionary requires a /P reference") }
+    if parent.generation != 0 || parent.number == 0 { fail error("PDF outline /SE dictionary /P reference requires generation zero") }
+    .Direct(latech.core.pdf_input.objects.PdfEntries.from_dictionary(d, .None, mut b)?)
+}
+
+priv fn string_value(data: [u8], direct: bool, remote: bool, mut b: latech.core.pdf_input.Budget) -> Vec<u8> fails { latech.core.pdf_input.Error } {
+    let literal = std.bytes.Bytes.new()
+    if !direct {
+        literal.push_byte('(')
+        literal.push_bytes(data)
+        literal.push_byte(')')
+    }
+    let bytes = if direct { data } else { literal.view_of() }
+    let s = latech.core.pdf_input.syntax.Syntax { bytes }
+    let v = s.value(mut b)?
+    if v is .String(text) && (if remote { s.at_end() } else { s.offset == bytes.len() }) { return text }
+    if remote { fail error("invalid PDF remote file name") }
+    fail error("invalid PDF outline title")
+}
+
+pub fn remote_file_string(bytes: [u8], mut b: latech.core.pdf_input.Budget) -> Vec<u8> fails { latech.core.pdf_input.Error } {
+    let direct = bytes.len() >= 2 && bytes[0] == '(' && bytes[bytes.len() - 1] == ')'
+    if bytes.len() >= 2 && bytes[0] == '<' && bytes[bytes.len() - 1] == '>' && bytes.len() % 2 == 0 {
+        direct = true
+        for c in bytes[1..bytes.len() - 1] {
+            if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+                direct = false
+                break
+            }
+        }
+    }
+    let name = string_value(bytes, direct, true, mut b)?
+    if name.is_empty() { fail error("PDF remote file name must not be empty") }
+    name
+}
+
+pub fn outline(attributes: [u8], target: PdfOutlineTarget, structure: Option<PdfDestinationKey>,
+    action_structure: Option<PdfActionStructureDestination>, action_next: Vec<PdfActionStep>, count: i32,
+    title: [u8], mut b: latech.core.pdf_input.Budget) -> PdfOutline fails { latech.core.pdf_input.Error } {
+    let direct = title.len() >= 2 && title[0] == '<' && title[title.len() - 1] == '>'
+    let result = PdfOutline {
+        title: string_value(title, direct, false, mut b)?, target: target.clone(), structure: structure.clone(),
+        action_structure: action_structure.clone(), action_next: action_next.clone(), count
+    }
+    let s = latech.core.pdf_input.syntax.Syntax { bytes: attributes }
+    let fields = s.attribute_entries(mut b)?
+    for e in fields.entries {
+        match std.text.from_utf8_lossy(e.key) {
+            "F" => result.flags = .Some(link_integer(e.value, "invalid PDF link flags")?)
+            "C" => result.color = .Some(rgb(e.value)?)
+            "SE" => result.structure_element = .Some(outline_element(e.value, mut b)?)
+            _ => fail error("unsupported PDF outline attribute")
+        }
+    }
+    result
+}
+
+@derive(Copy, Eq)
+pub enum PdfLinkSubtype { Link, Widget }
+
+pub fn PdfLinkSubtype.name(t: PdfLinkSubtype) -> str { if t == .Link { "Link" } else { "Widget" } }
+
+pub struct PdfLink {
+    pub source_id: u32
+    pub subtype: PdfLinkSubtype
+    pub target: PdfLinkTarget
+    pub border: Option<[f64; 3]>
+    pub color: Option<[f64; 3]>
+    pub highlight: Option<str>
+    pub flags: Option<u32>
+    pub contents: Option<Vec<u8>>
+    pub struct_parent: Option<u32>
+    pub structure: Option<PdfDestinationKey>
+    pub action_structure: Option<PdfActionStructureDestination>
+    pub action_next: Vec<PdfActionStep>
+    pub entries: Option<latech.core.pdf_input.objects.PdfEntries>
+    pub additional_actions: Vec<latech.core.pdf_input.annotations.PdfAnnotationAdditionalAction>
+}
+
+pub struct LinkAttributes {
+    pub subtype: Option<PdfLinkSubtype> = .None
+    pub target: Option<PdfLinkTarget> = .None
+    pub border: Option<[f64; 3]> = .None
+    pub color: Option<[f64; 3]> = .None
+    pub highlight: Option<str> = .None
+    pub flags: Option<u32> = .None
+    pub contents: Option<Vec<u8>> = .None
+    pub struct_parent: Option<u32> = .None
+    pub action_structure: Option<PdfActionStructureDestination> = .None
+    pub action_next: Vec<PdfActionStep> = []
+    pub entries: Option<latech.core.pdf_input.objects.PdfEntries> = .None
+    pub additional_actions: Vec<latech.core.pdf_input.annotations.PdfAnnotationAdditionalAction> = []
+}
+
+priv fn merge<T: Clone>(mut slot: Option<T>, incoming: Option<T>, key: str) fails { latech.core.pdf_input.Error } {
+    if incoming.is_none() { return }
+    if slot.is_some() { fail error("PDF link attribute /$key conflicts between attr and user") }
+    slot = incoming.clone()
+}
+
+pub fn LinkAttributes.merge_user(mut attrs: LinkAttributes, user: LinkAttributes) fails { latech.core.pdf_input.Error } {
+    if user.subtype is .Some(kind) {
+        if attrs.subtype is .Some(existing) && existing != kind {
+            fail error("PDF link attribute /Subtype conflicts between attr and user")
+        }
+        attrs.subtype = .Some(kind)
+    }
+    merge(mut attrs.border, user.border, "Border")?
+    merge(mut attrs.color, user.color, "C")?
+    merge(mut attrs.highlight, user.highlight, "H")?
+    merge(mut attrs.flags, user.flags, "F")?
+    merge(mut attrs.contents, user.contents, "Contents")?
+    merge(mut attrs.struct_parent, user.struct_parent, "StructParent")?
+    if user.entries.is_some() {
+        if attrs.entries.is_some() { fail error("PDF link attribute widget entries conflict between attr and user") }
+        attrs.entries = user.entries.clone()
+    }
+    if !user.additional_actions.is_empty() {
+        if !attrs.additional_actions.is_empty() { fail error("PDF link attribute /AA conflicts between attr and user") }
+        attrs.additional_actions = user.additional_actions.clone()
+    }
+    if user.target.is_some() {
+        merge(mut attrs.target, user.target, "A")?
+        attrs.action_structure = user.action_structure.clone()
+        attrs.action_next = user.action_next.clone()
+    }
+}
+
+priv fn parse_link_attributes(d: latech.core.pdf_input.syntax.Dictionary, user: bool, mut b: latech.core.pdf_input.Budget) -> LinkAttributes fails { latech.core.pdf_input.Error } {
+    let widget = user && d.is_name("Subtype", "Widget")
+    let attrs = LinkAttributes {}
+    let extra = latech.core.pdf_input.syntax.Dictionary {}
+    for entry in d.entries {
+        let k = std.text.from_utf8_lossy(entry.key)
+        if k == "Subtype" && d.is_name(k, "Link") { attrs.subtype = .Some(.Link) }
+        else if k == "Subtype" && widget { attrs.subtype = .Some(.Widget) }
+        else if k == "Type" {
+            if !d.is_name(k, "Annot") { fail error("PDF annotation /Type requires /Annot") }
+        } else if k == "Rect" { fail error("PDF annotation /Rect is generated automatically") }
+        else if k == "Border" {
+            let border = triple(entry.value)?
+            for n in border { if n < 0.0 { fail error("negative PDF link border") } }
+            attrs.border = .Some(border)
+        } else if k == "C" { attrs.color = .Some(rgb(entry.value)?) }
+        else if k == "H" && entry.value is .Name(name) {
+            let mode = std.text.from_utf8_lossy(name)
+            if !(mode is "N" | "I" | "O" | "P") { fail error("unsupported PDF link highlighting mode") }
+            attrs.highlight = .Some(mode)
+        } else if k == "F" { attrs.flags = .Some(link_integer(entry.value, "invalid PDF link flags")?) }
+        else if k == "Contents" && entry.value is .String(contents) { attrs.contents = .Some(contents.clone()) }
+        else if k == "StructParent" {
+            attrs.struct_parent = .Some(link_integer(entry.value, "PDF link /StructParent requires a nonnegative integer")?)
+        } else if k == "A" {
+            match entry.value {
+                .Dict(action) => {
+                    let parsed = action_target(action)?
+                    attrs.target = .Some(parsed.target)
+                    attrs.action_structure = parsed.structure
+                    attrs.action_next = parsed.next
+                }
+                .Ref(_) => {
+                    let field = if user { "PDF user action reference" } else { "PDF link action reference" }
+                    attrs.target = .Some(.ActionObject(latech.core.pdf_input.catalog.source_reference(entry.value, field)?))
+                }
+                _ => {
+                    if user { fail error("missing /A dictionary in PDF user action") }
+                    fail error("unsupported or repeated PDF link attribute /A")
+                }
+            }
+        } else if k == "AA" { attrs.additional_actions = latech.core.pdf_input.annotations.parse_additional_actions(entry.value)? }
+        else if widget { extra.entries.push(entry.clone()) }
+        else { fail error("unsupported or repeated PDF link attribute /$k") }
+    }
+    if !extra.entries.is_empty() { attrs.entries = .Some(latech.core.pdf_input.objects.PdfEntries.from_dictionary(extra, .None, mut b)?) }
+    attrs
+}
+
+pub fn link_attributes(bytes: [u8], mut b: latech.core.pdf_input.Budget) -> LinkAttributes fails { latech.core.pdf_input.Error } {
+    let s = latech.core.pdf_input.syntax.Syntax { bytes }
+    let entries = s.attribute_entries(mut b)?
+    parse_link_attributes(entries, false, mut b)?
+}
+
+pub fn user_action(bytes: [u8], mut b: latech.core.pdf_input.Budget) -> Option<LinkAttributes> fails { latech.core.pdf_input.Error } {
+    let s = latech.core.pdf_input.syntax.Syntax { bytes }
+    let d = s.attribute_entries(mut b)?
+    if d.entries.is_empty() { return .None }
+    let is_link = d.is_name("Subtype", "Link")
+    if !(is_link || d.is_name("Subtype", "Widget")) || (is_link && d.get("A").is_none()) {
+        fail error("expected /Subtype /Link and /A in PDF user action")
+    }
+    .Some(parse_link_attributes(d, true, mut b)?)
+}
+
+pub fn link(source_id: u32, move attrs: LinkAttributes, move target: PdfLinkTarget, move structure: Option<PdfDestinationKey>) -> PdfLink {
+    PdfLink {
+        source_id, subtype: attrs.subtype ?? .Link, target, border: attrs.border,
+        color: attrs.color, highlight: attrs.highlight, flags: attrs.flags, contents: attrs.contents,
+        struct_parent: attrs.struct_parent, structure, action_structure: attrs.action_structure,
+        action_next: attrs.action_next, entries: attrs.entries, additional_actions: attrs.additional_actions
+    }
+}

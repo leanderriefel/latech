@@ -888,3 +888,68 @@ test "tiling patterns distinguish colored streams from uncolored pattern spaces"
     objects.insert(8, latech.core.pdf_input.objects.PdfObject.stream("$attrs /Matrix [1 0 0]", "")?)
     assert (try resources.check_literal(tile, { id => objects.get_view(id) }, { id => forms.get_view(id) })).is_err()
 }
+
+priv fn test_outline(attrs: [u8]) -> latech.core.pdf_input.links.PdfOutline fails { Error } {
+    let b = Budget.new()
+    latech.core.pdf_input.links.outline(attrs, .Named(b"dest"), .None, .None, [], 0, "SE outline", mut b)?
+}
+
+test "outline structure elements preserve roles and relocate nested source references" {
+    let parsed = test_outline("/F 2 /C [0.1 0.2 0.3] /SE 17 0 R")?
+    assert parsed.flags is .Some(2) && parsed.color is .Some(c) && c[0] == 0.1 && c[1] == 0.2 && c[2] == 0.3
+    assert parsed.structure_element is .Some(.Reference(17)) && parsed.title.view_of().eq("SE outline")
+    let direct = test_outline("/SE << /K [3 0 R] /P 1 0 R /S /Sect /T (Section) /Type /StructElem >>")?
+    let .Some(.Direct(entries)) = direct.structure_element else { fail Error { message: "missing direct structure" } }
+    assert entries.contains("Type") && entries.contains("S") && entries.indirect_reference("P") is .Some(1)
+    let encoded = entries.encode({ id => .Ok(id) })?
+    assert encoded.view_of().eq(" /K [3 0 R] /P 1 0 R /S /Sect /T <53656374696F6E> /Type /StructElem")
+    let relocated = entries.encode({ id => .Ok(id + 10) })?
+    assert relocated.view_of().eq(" /K [13 0 R] /P 11 0 R /S /Sect /T <53656374696F6E> /Type /StructElem")
+    let b = Budget.new()
+    let hex = latech.core.pdf_input.links.outline("", .Numeric(8), .None, .None, [], -2, "<4142>", mut b)?
+    assert hex.title.view_of().eq("AB") && hex.count == -2
+}
+
+test "user link attributes preserve widget fields and reject conflicts with link attributes" {
+    let b = Budget.new()
+    let attrs = latech.core.pdf_input.links.link_attributes("/Subtype/Link /Border [0 0 1] /C [0 1 0] /H /P /StructParent 1", mut b)?
+    let user = latech.core.pdf_input.links.user_action("/Subtype/Link /Contents (click) /A << /S /GoTo /D (chapter) /Next 8 0 R >> /AA << /U 4 0 R >>", mut b)? ?? fail Error { message: "missing user action" }
+    attrs.merge_user(user)?
+    assert attrs.target is .Some(.GoTo(name)) && name.view_of().eq("chapter")
+    assert attrs.action_next[0] is .Object(8) && attrs.additional_actions[0].action is .Object(4)
+    assert (try attrs.merge_user(user)) is .Err(e) && e.message.contains("/Contents conflicts")
+    let target = attrs.target.clone() ?? fail Error { message: "missing target" }
+    let link = latech.core.pdf_input.links.link(21, move attrs, move target, .None)
+    assert link.source_id == 21 && link.subtype.name() == "Link" && link.highlight is .Some("P")
+    let widget = latech.core.pdf_input.links.user_action("/Subtype/Widget /FT /Tx /Parent 17 0 R /T (field)", mut b)? ?? fail Error { message: "missing widget" }
+    assert widget.target.is_none() && widget.entries is .Some(entries) && entries.indirect_reference("Parent") is .Some(17)
+    assert latech.core.pdf_input.links.user_action("", mut b)?.is_none()
+    assert (try latech.core.pdf_input.links.user_action("/Subtype /Link", mut b)).is_err()
+    assert (try latech.core.pdf_input.links.user_action("/Subtype /Widget /Rect [0 0 1 1]", mut b)).is_err()
+    for bad in ["/F -1", "/Border [0 -1 0]", "/C [2 0 1]", "/H /Bad", "/Subtype /Widget", "/StructParent -1"] {
+        assert (try latech.core.pdf_input.links.link_attributes(bad, mut b)).is_err()
+    }
+    assert latech.core.pdf_input.links.remote_file_string("(a\\040b)", mut b)?.view_of().eq("a b")
+    assert latech.core.pdf_input.links.remote_file_string("<4142>", mut b)?.view_of().eq("AB")
+    assert latech.core.pdf_input.links.remote_file_string("<414>", mut b)?.view_of().eq("<414>")
+    assert (try latech.core.pdf_input.links.remote_file_string("()", mut b)).is_err()
+}
+
+test "PDF archived outline structure rejection vectors" {
+    let cases: Vec<(str, str)> = [
+        ("/SE (not a reference)", "PDF outline /SE requires an indirect reference or direct dictionary"),
+        ("/SE << /Type /Page /S /Document /P 1 0 R >>", "PDF outline /SE dictionary requires /Type /StructElem"),
+        ("/SE << /Type /StructElem >>", "PDF outline /SE dictionary requires a nonempty /S role name"),
+        ("/SE << /Type /StructElem /S () /P 1 0 R >>", "PDF outline /SE dictionary requires a nonempty /S role name"),
+        ("/SE << /Type /StructElem /S /Document >>", "PDF outline /SE dictionary requires a /P reference"),
+        ("/SE << /Type /StructElem /S /Document /P (parent) >>", "PDF outline /SE dictionary requires a /P reference"),
+        ("/SE << /Type /StructElem /S /Document /P 1 1 R >>", "PDF outline /SE dictionary /P reference requires generation zero"),
+        ("/SE << /K 2 1 R /P 1 0 R /S /Document /Type /StructElem >>", "PDF object reference 2 1 R requires generation zero"),
+        ("/SE 17 1 R", "PDF outline /SE reference requires generation zero"),
+        ("/SE 17 0 R /SE 18 0 R", "duplicate PDF dictionary key"),
+        ("/SE 0 0 R", "PDF reference object number out of range"),
+    ]
+    for pair in cases {
+        assert (try test_outline(pair.0)) is .Err(e) && e.message.contains(pair.1)
+    }
+}
