@@ -207,3 +207,43 @@ test "classic source DVI serializes shipped rules and refuses positive PDF outpu
         assert std.sys.Fs.read(dvi)? == bytes
     }
 }
+
+test "stock format cache invalidates corrupt snapshots and changed installation inputs" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-snapshot")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.resolve(tmp.join(".")?)?
+        let index = tmp.join("ls-R")?
+        let driver = tmp.join("pdflatex.ini")?
+        let source = tmp.join("settings.tex")?
+        std.sys.Fs.create_dir_mode(tmp.join("private")?, 448)?
+        let cache = tmp.join("private/stock.cache")?
+        let database = "% ls-R -- filename database for kpathsea; do not change this line.\n.:\npdflatex.ini\nsettings.tex\n"
+        std.sys.write_text(index, database)?
+        std.sys.write_text(driver, "\\input settings.tex\n\\dump")?
+        std.sys.write_text(source, r"\catcode123=1 \catcode125=2 \pdfoutput=1 ")?
+        let trees = TreePaths { paths: [root], installed: [false] }
+        let options = SourceOptions { input: driver.clone(), trees: trees.clone(), pdftex: true }
+        let captured = capture_file(driver, options, .None)?
+        let later = std.time.Timestamp { ns: std.sys.Clock.wall().ns + 1000000000 }
+        assert save_stock(cache, trees, driver, captured.format, later)
+        let bytes = std.sys.Fs.read(cache)?
+        assert stock_bytes(bytes, trees, driver).is_some()
+        if std.os.target() is .Linux {
+            assert restore_stock(cache, trees, driver).is_some()
+            assert (std.sys.Fs.lstat(cache)?.mode & 511) == 384
+        }
+        let bad = bytes.clone()
+        bad[16] ^= 1
+        assert stock_bytes(bad, trees, driver).is_none()
+        assert stock_bytes(bytes[..bytes.len() - 1], trees, driver).is_none()
+        std.sys.write_text(index, "$database\n")?
+        assert stock_bytes(bytes, trees, driver).is_none()
+        std.sys.write_text(index, database)?
+        assert stock_bytes(bytes, trees, driver).is_some()
+        std.sys.write_text(source, r"\catcode123=1 \catcode125=2 \pdfoutput=0 ")?
+        assert stock_bytes(bytes, trees, driver).is_none()
+        assert !save_stock(cache, trees, driver, captured.format, later)
+        assert std.sys.Fs.read(cache)? == bytes
+    }
+}

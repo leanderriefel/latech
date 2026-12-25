@@ -16,6 +16,7 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
     let notices: Vec<str> = []
     let messages: Vec<Vec<u8>> = []
     if options.format is .Some(snapshot) { inputs.protect(snapshot)? }
+    if captured is .Some(init) && init.cache is .Some(path) { inputs.protect(path)? }
     for tree in options.trees.paths { inputs.protect(std.path.join(tree, "ls-R"))? }
     let passes = latech.pdf.SourcePasses.new(options.limit) catch { e => fail error(e.message) }
     let files = base.for_pass([])?
