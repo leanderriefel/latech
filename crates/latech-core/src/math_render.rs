@@ -37,7 +37,7 @@ pub fn render_math(source: &str, options: MathOptions) -> Result<MathOutput, Com
         message: format!("bundled math font: {message}"),
         notes: Vec::new(),
     })?;
-    render_svg(source, options, font)
+    render_math_format_with_font(source, options, font, MathFormat::Both)
 }
 
 /// Reuse a parsed native TrueType font across expressions. Font permission,
@@ -47,7 +47,7 @@ pub fn render_math_with_font(
     options: MathOptions,
     font: &Font<'_>,
 ) -> Result<MathOutput, CompileError> {
-    render_svg(source, options, font)
+    render_math_format_with_font(source, options, font, MathFormat::Both)
 }
 
 /// Executes a bare expression and lays it out. `output` names the renderer in
@@ -95,10 +95,21 @@ pub(crate) fn lay_out_source(
     Ok((value, engine.into_source_map()))
 }
 
-fn render_svg(
+/// Text to emit for a bare math expression.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MathFormat {
+    Svg,
+    Mathml,
+    Both,
+}
+
+/// Render only the selected text. The other string stays empty. Both formats
+/// validate the same glyph outlines and enforce the same resource limits.
+pub fn render_math_format_with_font(
     source: &str,
     options: MathOptions,
     font: &Font<'_>,
+    format: MathFormat,
 ) -> Result<MathOutput, CompileError> {
     if source.len() > 8 * 1024 * 1024 {
         return Err(CompileError {
@@ -109,7 +120,10 @@ fn render_svg(
     }
     let (value, source_map) = lay_out_source(source, font, options.display_mode, "SVG")?;
     let escaped_source = escape_xml(source);
-    let mathml = value.mathml(options.display_mode, &escaped_source);
+    let mathml = match format {
+        MathFormat::Svg => String::new(),
+        _ => value.mathml(options.display_mode, &escaped_source),
+    };
     let fallback = value.first_origin().unwrap_or(Origin {
         span: Span {
             start: 0,
@@ -150,7 +164,7 @@ fn render_svg(
             }
             Ok(glyph)
         })?;
-        if !glyph.empty {
+        if format != MathFormat::Mathml && !glyph.empty {
             let bounds = glyph.outline.bounds;
             let shear = if piece.italic { 0.2 } else { 0.0 };
             let bold = if piece.bold { piece.size * 0.0125 } else { 0.0 };
@@ -169,6 +183,16 @@ fn render_svg(
                 }
             }
         }
+    }
+    if format == MathFormat::Mathml {
+        return Ok(MathOutput {
+            svg: String::new(),
+            mathml,
+            width: value.width(),
+            height,
+            depth: value.depth(),
+            source_map,
+        });
     }
     for rule in rules {
         left = left.min(rule.x);

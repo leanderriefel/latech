@@ -128,7 +128,11 @@ undelimited `\def` macros can go directly to math layout. Any uncertain input,
 including category changes, delimited arguments or execution primitives,
 starts again through the TeX engine. Both paths record the original byte
 ranges and macro expansion calls.
-PDF geometry uses the same box dimensions and source runs.
+
+The CLI selects `MathFormat::Svg` or `MathFormat::Mathml` by output extension.
+Use `render_math_format_with_font` to make the same selection in Rust. It
+leaves the other string empty and applies the same glyph validation and limits
+as `MathFormat::Both`. PDF geometry uses the same box dimensions and source runs.
 
 `render_math_raster` and `render_math_raster_with_font` return whole-expression
 top-down straight-alpha RGBA pixels, baseline/origin pixel coordinates, logical

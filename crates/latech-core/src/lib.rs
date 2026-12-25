@@ -66,7 +66,10 @@ pub use math::RgbColor;
 pub use math_raster::{
     RasterMathOptions, RasterMathOutput, render_math_raster, render_math_raster_with_font,
 };
-pub use math_render::{MathOptions, MathOutput, render_math, render_math_with_font};
+pub use math_render::{
+    MathFormat, MathOptions, MathOutput, render_math, render_math_format_with_font,
+    render_math_with_font,
+};
 pub use pdf_input::annotations::{
     PdfAnnotation, PdfAnnotationAction, PdfAnnotationAdditionalAction,
 };
