@@ -192,6 +192,7 @@ priv fn read_raw<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { latech.core
                     continue
                 }
             }
+            if e.scanning_arguments is .Some(at) { fail argument_eof(e, frame.index, at) }
             if frame.restore_at is .Some(saved) { set_number(mut e.state, .CatCode('@'), saved.number(), false) }
             e.input.truncate(i)
             continue

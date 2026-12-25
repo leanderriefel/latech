@@ -88,8 +88,20 @@ test "job clock, independent code limits and repeatable signed uniform deviates"
 }
 
 test "incomplete macro arguments identify the scanner and the invoking control" {
-    let e = TexEngine.new(r"\def\foo#1#2{#2}\foo")
-    let .Err(err) = try e.next() else { fail NotFound {} }
+    let e = TexEngine.new("\\def\\foo#1#2{#2}\n\\foo")
+    let .Err(err) = try drain(mut e) else { fail NotFound {} }
     assert err.message == "file ended while scanning macro arguments"
-    assert e.source_map.source_slice(err.span) == .Some(r"\foo")
+    assert err.span.start == 21 && err.span.end == 21
+    assert err.notes.len() == 1
+    assert err.notes[0].span.start == 17 && err.notes[0].span.end == 21
+    assert err.notes[0].message == "scanning macro arguments started here"
+}
+
+test "a macro interrupted by an included file boundary points to that file's end" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("part.tex", r"\foo")?
+    let e = TexEngine.with_provider(r"\def\foo#1{#1}\input part.tex X", "main.tex", move files)
+    let .Err(err) = try drain(mut e) else { fail NotFound {} }
+    assert err.span.start == e.source_map.sources[1].span.end && err.span.end == err.span.start
+    assert e.source_map.source_slice(err.notes[0].span) == .Some(r"\foo")
 }

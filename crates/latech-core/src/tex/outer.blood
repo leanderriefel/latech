@@ -1,0 +1,10 @@
+namespace latech.core.tex
+
+/// A scanner cannot steal its missing argument from the file that requested this input.
+priv fn argument_eof<P>(e: TexEngine<P>, source: u64, call: latech.core.source.Origin) -> latech.core.source.CompileError {
+    let end = e.source_map.sources[source].span.end
+    let at = latech.core.source.Origin { span: latech.core.source.Span { start: end, end } }
+    let error = e.source_map.error(at, "file ended while scanning macro arguments")
+    error.notes.push(latech.core.source.TraceNote { span: call.span, message: "scanning macro arguments started here" })
+    error
+}
