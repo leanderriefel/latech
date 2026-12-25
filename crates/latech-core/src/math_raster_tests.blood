@@ -1,0 +1,46 @@
+namespace latech.core.math_raster
+
+test "native RGBA math reuses SVG geometry and applies paint before coverage" {
+    let source = "\\textcolor{red}{\\frac{\\mathbf{x}}{2}}"
+    let font = latech.core.font.Font.bundled()?
+    let reference = latech.core.math_render.render_math_with_font(source, latech.core.math_render.MathOptions {}, font)?
+    let options = RasterMathOptions { pixels_per_em: 32.5, color: [0, 7, 42, 128] }
+    let image = render_math_raster_with_font(source, options, font)?
+    assert image.mathml == reference.mathml
+    assert image.logical_width == reference.width && image.logical_height == reference.height && image.logical_depth == reference.depth
+    assert image.baseline > 0.0 && image.origin_x >= 0.0 && image.baseline < image.height.to_f32()
+    assert image.rgba.len() == image.width.to_u64() * image.height.to_u64() * 4
+    let visible: u64 = 0
+    let partial: u64 = 0
+    for i in 0..image.rgba.len() / 4 {
+        let start = i * 4
+        let a = image.rgba[start + 3]
+        if a == 0 { continue }
+        visible += 1
+        if a < 128 { partial += 1 }
+        assert image.rgba[start] == 255 && image.rgba[start + 1] == 0 && image.rgba[start + 2] == 0
+    }
+    assert partial > 0 && visible > partial
+    let again = render_math_raster_with_font(source, options, font)?
+    assert again.rgba == image.rgba
+}
+
+test "raster sampling and canvas bounds reject work before allocation" {
+    let font = latech.core.font.Font.bundled()?
+    let rows: [u8; 2] = [0, 17]
+    for n in rows {
+        let result = try render_math_raster_with_font("α", RasterMathOptions { subpixel_rows: n }, font)
+        assert result is .Err(e) && e.message.contains("subpixel rows") && e.span == latech.core.source.Span { start: 0, end: 2 }
+    }
+    let sizes: [f32; 4] = [0.24, 4097.0, std.f32.INFINITY, std.f32.NAN]
+    for n in sizes {
+        let result = try render_math_raster_with_font("x", RasterMathOptions { pixels_per_em: n }, font)
+        assert result is .Err(e) && e.message.contains("pixels per em")
+    }
+    let huge = RasterMathOptions { pixels_per_em: 4096.0 }
+    assert (try render_math_raster_with_font("\\qquad\\qquad", huge, font)) is .Err(side) && side.message.contains("16384-side")
+    assert (try render_math_raster_with_font("\\phantom{WW}", huge, font)) is .Err(area) && area.message.contains("16 Mi-pixel")
+    let layout = latech.core.math_render.lay_out_source("x", font, false, "raster")?
+    let at = layout.0.first_origin() ?? fail NotFound {}
+    assert (try draw_layout(layout.0, layout.1, at, RasterMathOptions {}, font, 0)) is .Err(work) && work.message.contains("work limit")
+}

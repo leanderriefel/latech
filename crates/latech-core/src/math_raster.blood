@@ -1,0 +1,264 @@
+namespace latech.core.math_raster
+
+pub const MAX_SOURCE: u64 = latech.core.math_render.MAX_SOURCE
+pub const MAX_DIMENSION: u64 = 16_384
+pub const MAX_PIXELS: u64 = 16 * 1024 * 1024
+pub const MAX_GLYPHS: u64 = latech.core.math_render.MAX_GLYPHS
+pub const MAX_RULES: u64 = latech.core.math_render.MAX_RULES
+pub const MAX_POINTS: u64 = latech.core.math_render.MAX_POINTS
+pub const MAX_EDGES: u64 = 2 * 1024 * 1024
+pub const MAX_WORK: u64 = 256_000_000
+
+@derive(Copy)
+pub struct RasterMathOptions {
+    pub display_mode: bool = false
+    pub pixels_per_em: f32 = 32.0
+    pub color: [u8; 4] = [0, 0, 0, 255]
+    pub subpixel_rows: u8 = 8
+}
+
+pub struct RasterMathOutput {
+    pub width: u32, pub height: u32
+    pub baseline: f32, pub origin_x: f32
+    pub rgba: Vec<u8>, pub mathml: str
+    pub source_map: latech.core.source.SourceMap
+    pub logical_width: f32, pub logical_height: f32, pub logical_depth: f32
+}
+
+priv struct Draw {
+    priv edges: Vec<latech.core.glyph_raster.Edge> = []
+    priv ends: Vec<u64> = []
+    priv ink: [f32; 4] = [16_777_216.0, 16_777_216.0, -16_777_216.0, -16_777_216.0]
+    priv origin: latech.core.source.Origin
+    priv color: [u8; 4]
+}
+
+priv struct Canvas {
+    priv left: f32, priv top: f32
+    priv width: u64, priv height: u64
+    priv rgba: Vec<u8>
+}
+
+priv fn extend(mut b: [f32; 4], x: f32, y: f32) {
+    b[0] = b[0].min(x)
+    b[1] = b[1].min(y)
+    b[2] = b[2].max(x)
+    b[3] = b[3].max(y)
+}
+
+priv fn paint(color: Option<latech.core.math.color.RgbColor>, fallback: [u8; 4]) -> [u8; 4] {
+    if color is .Some(own) { own.rgba(fallback[3]) } else { fallback }
+}
+
+priv fn canvas_error(map: latech.core.source.SourceMap, at: latech.core.source.Origin, message: str) -> latech.core.source.CompileError {
+    map.error(at, "math raster: $message")
+}
+
+priv fn canvas(bounds: [f32; 4], margin: f32, map: latech.core.source.SourceMap, at: latech.core.source.Origin, mut budget: latech.core.glyph_raster.RasterBudget) -> Canvas fails { latech.core.source.CompileError } {
+    let left = (bounds[0] - margin).floor()
+    let top = (bounds[1] - margin).floor()
+    let right = (bounds[2] + margin).ceil()
+    let bottom = (bounds[3] + margin).ceil()
+    if !left.is_finite() || !right.is_finite() || !top.is_finite() || !bottom.is_finite() {
+        fail canvas_error(map, at, "non-finite canvas bounds")
+    }
+    let width = (right - left).to_u64()
+    let height = (bottom - top).to_u64()
+    if width > MAX_DIMENSION || height > MAX_DIMENSION || width * height > MAX_PIXELS {
+        fail canvas_error(map, at, "canvas dimensions exceed the 16384-side/16 Mi-pixel limit")
+    }
+    if !budget.spend(width * height) { fail canvas_error(map, at, latech.core.glyph_raster.WORK_LIMIT) }
+    Canvas { left, top, width, height, rgba: Vec.filled(width * height * 4, 0) }
+}
+
+priv fn draw_glyph(mut image: Canvas, move item: Draw, rows: u64, mut budget: latech.core.glyph_raster.RasterBudget) fails { latech.core.font_outline.Error } {
+    let draw = item
+    let x = draw.ink[0].floor()
+    let y = draw.ink[1].floor()
+    let width = (draw.ink[2].ceil() - x).to_u64()
+    let height = (draw.ink[3].ceil() - y).to_u64()
+    if draw.ends.len() == 1 && (width > 4096 || height > 4096 || width * height > 4_194_304) {
+        fail latech.core.font_outline.Error { message: "glyph raster dimensions exceed the pixel limit" }
+    }
+    let dx = x - image.left
+    let dy = y - image.top
+    if dx < 0.0 || dy < 0.0 || dx.to_u64() + width > image.width || dy.to_u64() + height > image.height {
+        fail latech.core.font_outline.Error { message: "prepared glyph exceeds the enclosing canvas" }
+    }
+    for e in mut draw.edges {
+        e.x0 -= x
+        e.x1 -= x
+        e.y0 -= y
+        e.y1 -= y
+    }
+    let patch = latech.core.glyph_raster.fill_union(draw.edges.view_of(), draw.ends.view_of(), width, height, rows, draw.color, mut budget)?
+    for j in 0..height {
+        let start = ((dy.to_u64() + j) * image.width + dx.to_u64()) * 4
+        for i in 0..width {
+            let from = (j * width + i) * 4
+            if patch[from + 3] == 0 { continue }
+            let to = start + i * 4
+            let color: [u8; 4] = [patch[from], patch[from + 1], patch[from + 2], patch[from + 3]]
+            latech.core.glyph_raster.composite(mut image.rgba.slice_mut(to, to + 4), color)
+        }
+    }
+}
+
+priv fn rectangle(mut image: Canvas, bounds: [f32; 4], color: [u8; 4], mut budget: latech.core.glyph_raster.RasterBudget) fails { latech.core.font_outline.Error } {
+    let left = bounds[0] - image.left
+    let top = bounds[1] - image.top
+    let right = bounds[2] - image.left
+    let bottom = bounds[3] - image.top
+    let x0 = left.floor().max(0.0).to_u64()
+    let x1 = std.num.min(right.ceil().max(0.0).to_u64(), image.width)
+    let y0 = top.floor().max(0.0).to_u64()
+    let y1 = std.num.min(bottom.ceil().max(0.0).to_u64(), image.height)
+    if x0 >= x1 || y0 >= y1 { return }
+    budget.charge((x1 - x0) * (y1 - y0))?
+    for j in y0..y1 {
+        let dy = (bottom.min(j.to_f32() + 1.0) - top.max(j.to_f32())).max(0.0)
+        for i in x0..x1 {
+            let dx = (right.min(i.to_f32() + 1.0) - left.max(i.to_f32())).max(0.0)
+            let alpha = (dx * dy * color[3].to_f32()).round().min(255.0).to_u8()
+            let to = (j * image.width + i) * 4
+            latech.core.glyph_raster.composite(mut image.rgba.slice_mut(to, to + 4), [color[0], color[1], color[2], alpha])
+        }
+    }
+}
+
+priv fn prepare(mut draw: Draw, g: latech.core.font_outline.GlyphOutline, matrix: [f32; 6], radius: f32,
+    mut budget: latech.core.glyph_raster.RasterBudget) -> u64 fails { latech.core.font_outline.Error } {
+    let start = draw.edges.len()
+    let count = if radius == 0.0 {
+        latech.core.glyph_raster.append_edges(g, matrix, mut draw.edges, mut budget)?
+    } else {
+        latech.core.glyph_raster.append_stroke_edges(g, matrix, radius, mut draw.edges, mut budget)?
+    }
+    if count == 0 { return 0 }
+    draw.ends.push(draw.edges.len())
+    for i in start..draw.edges.len() {
+        let edge = draw.edges[i]
+        extend(mut draw.ink, edge.x0, edge.y0)
+        extend(mut draw.ink, edge.x1, edge.y1)
+    }
+    if radius == 0.0 {
+        for contour in g.contours {
+            for point in contour.points {
+                let x = matrix[0] * point.x + matrix[2] * point.y + matrix[4]
+                let y = matrix[3] * point.y + matrix[5]
+                if !(x.abs() <= 16_777_216.0 && y.abs() <= 16_777_216.0) {
+                    fail latech.core.font_outline.Error { message: "affine glyph pixel coordinate limit exceeded" }
+                }
+                extend(mut draw.ink, x, y)
+            }
+        }
+    }
+    count
+}
+
+priv fn draw_layout(value: latech.core.math.Expression, map: latech.core.source.SourceMap, at: latech.core.source.Origin, options: RasterMathOptions,
+    font: latech.core.font.Font, work: u64) -> Canvas fails { latech.core.source.CompileError } {
+    let pieces = value.pieces()
+    let rules = value.rules()
+    if rules.len() > MAX_RULES { fail canvas_error(map, at, "positioned rule limit exceeded") }
+    if pieces.len() > MAX_GLYPHS { fail canvas_error(map, at, "positioned glyph limit exceeded") }
+    let px = options.pixels_per_em
+    let units = font.units_per_em().to_f32()
+    let h = value.height()
+    let bounds: [f32; 4] = [0.0, 0.0, value.width().max(0.01) * px, (h + value.depth()).max(0.01) * px]
+    let budget = latech.core.glyph_raster.RasterBudget.new(work)
+    let glyphs: Map<u16, latech.core.font_outline.GlyphOutline> = []
+    let draws: Vec<Draw> = []
+    let points: u64 = 0
+    let edges: u64 = 0
+    let i: u64 = 0
+    while i < pieces.len() {
+        let first = pieces[i]
+        let draw = Draw { origin: first.origin, color: paint(first.color, options.color) }
+        loop {
+            let item = pieces[i]
+            let id = item.glyph_id
+            if !glyphs.contains(id) {
+                let outline = font.outline(id) catch { e => fail map.error(item.origin, "math glyph outline: ${e.message}") }
+                let count = outline.point_count()
+                points += count
+                if points > MAX_POINTS { fail canvas_error(map, at, "unique glyph point limit exceeded") }
+                if !budget.spend(count) { fail canvas_error(map, at, latech.core.glyph_raster.WORK_LIMIT) }
+                glyphs.insert(id, outline)
+            }
+            let .Some(g) = glyphs.get_view(id) else { fail map.error(item.origin, "missing mathematical glyph") }
+            let scale = item.size / units * px
+            let xx = scale * item.x_scale
+            let xy = if item.italic { xx * 0.2 } else { 0.0 }
+            let transform: [f32; 6] = [xx, 0.0, xy, -scale * item.y_scale, item.x * px, (h - item.y) * px]
+            if item.bold {
+                edges += prepare(mut draw, g, transform, units * 0.0125, mut budget) catch {
+                    e => fail map.error(item.origin, "math glyph raster: ${e.message}")
+                }
+            }
+            edges += prepare(mut draw, g, transform, 0.0, mut budget) catch {
+                e => fail map.error(item.origin, "math glyph raster: ${e.message}")
+            }
+            if edges > MAX_EDGES { fail canvas_error(map, at, "prepared edge limit exceeded") }
+            i += 1
+            if !first.assembled || i == pieces.len() || !pieces[i].assembled || pieces[i].range != first.range { break }
+        }
+        if !draw.edges.is_empty() {
+            extend(mut bounds, draw.ink[0], draw.ink[1])
+            extend(mut bounds, draw.ink[2], draw.ink[3])
+            draws.push(draw)
+        }
+    }
+    let rectangles: Vec<[f32; 4]> = []
+    for r in rules {
+        if !r.x.is_finite() || !r.y.is_finite() || !r.width.is_finite() || !r.height.is_finite() || r.width < 0.0 || r.height < 0.0 {
+            fail canvas_error(map, at, "invalid rule geometry")
+        }
+        let b: [f32; 4] = [r.x * px, (h - r.y - r.height) * px, (r.x + r.width) * px, (h - r.y) * px]
+        extend(mut bounds, b[0], b[1])
+        extend(mut bounds, b[2], b[3])
+        rectangles.push(b)
+    }
+    let image = canvas(bounds, px * 0.04, map, at, mut budget)?
+    for draw in move draws {
+        let origin = draw.origin
+        draw_glyph(mut image, move draw, options.subpixel_rows.to_u64(), mut budget) catch {
+            e => fail map.error(origin, "math glyph raster: ${e.message}")
+        }
+    }
+    for j in 0..rules.len() {
+        rectangle(mut image, rectangles[j], paint(rules[j].color, options.color), mut budget) catch {
+            e => fail canvas_error(map, at, e.message)
+        }
+    }
+    image
+}
+
+priv fn input_error(source: str, message: str) -> latech.core.source.CompileError {
+    latech.core.source.CompileError { span: latech.core.source.Span { start: 0, end: source.len() }, message: message.clone() }
+}
+
+pub fn render_math_raster(source: str, options: RasterMathOptions) -> RasterMathOutput fails { latech.core.source.CompileError } {
+    let font = latech.core.font.Font.bundled() catch { e => fail input_error(source, "bundled math font: ${e.message}") }
+    render_math_raster_with_font(source, options, font)?
+}
+
+pub fn render_math_raster_with_font(source: str, options: RasterMathOptions, font: latech.core.font.Font) -> RasterMathOutput fails { latech.core.source.CompileError } {
+    if source.len() > MAX_SOURCE { fail input_error(source, "mathematical source limit of 8 MiB exceeded") }
+    if !(options.pixels_per_em >= 0.25 && options.pixels_per_em <= 4096.0) {
+        fail input_error(source, "math raster pixels per em must be finite and between 0.25 and 4096")
+    }
+    if options.subpixel_rows < 1 || options.subpixel_rows > 16 {
+        fail input_error(source, "math raster subpixel rows must be between 1 and 16")
+    }
+    let result = latech.core.math_render.lay_out_source(source, font, options.display_mode, "raster")?
+    let at = result.0.first_origin() ?? latech.core.source.Origin { span: latech.core.source.Span { start: 0, end: source.len() } }
+    let image = draw_layout(result.0, result.1, at, options, font, MAX_WORK)?
+    RasterMathOutput {
+        width: image.width.to_u32(), height: image.height.to_u32()
+        baseline: result.0.height() * options.pixels_per_em - image.top, origin_x: -image.left
+        rgba: image.rgba, mathml: result.0.mathml(options.display_mode, latech.core.math.escape_xml(source))
+        logical_width: result.0.width(), logical_height: result.0.height(), logical_depth: result.0.depth()
+        source_map: result.1
+    }
+}
