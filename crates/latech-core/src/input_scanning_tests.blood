@@ -1,0 +1,100 @@
+namespace latech.core.source
+
+priv fn included(mode: latech.core.tex.TexInputMode, prefix: str, suffix: str, main: str)
+    -> (Vec<latech.core.tex.TexToken>, SourceMap) fails { CompileError, latech.core.project.InputError } {
+    let bytes: Vec<u8> = []
+    let first: [u8] = prefix
+    let last: [u8] = suffix
+    for b in first { bytes.push(b) }
+    if mode == .ClassicBytes { bytes.push(255) } else { bytes.push(195); bytes.push(169) }
+    for b in last { bytes.push(b) }
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_bytes("part.tex", bytes)?
+    let engine = latech.core.tex.TexEngine.with_provider(main, "root.tex", move files)
+    engine.set_input_mode(mode)?
+    let tokens: Vec<latech.core.tex.TexToken> = []
+    while engine.next()? is .Some(token) { tokens.push(token) }
+    (tokens, engine.into_source_map())
+}
+
+test "included bytes and Unicode have distinct physical and display ranges" {
+    for mode in [latech.core.tex.TexInputMode.Unicode, latech.core.tex.TexInputMode.ClassicBytes] {
+        let (tokens, map) = included(mode, "B", "^^43  \r\n", r"A\input part.tex Z")?
+        assert tokens.len() == 7
+        let span = tokens[2].origin.span
+        let raw = map.source_bytes(span) ?? fail NotFound {}
+        let (file, display) = map.locate_display(span) ?? fail NotFound {}
+        assert file.path == "part.tex" && display.start == 1
+        if mode == .Unicode {
+            assert tokens[2].kind == .Character(233, .Letter) && raw.eq([195, 169]) && display.end == 3
+        } else {
+            assert tokens[2].kind == .Character(255, .Other) && raw.eq([255]) && display.end == 5
+        }
+        assert map.source_slice(tokens[3].origin.span) == .Some("^^43")
+        assert map.source_slice(tokens[4].origin.span) == .Some("\r\n")
+        assert map.source_slice(tokens[5].origin.span) == .Some("Z")
+    }
+}
+
+test "decoded control word errors retain editor UTF16 ranges after astral characters" {
+    let source = r"😀\def\café{Q}\caf^^e9^^7f"
+    let engine = latech.core.tex.TexEngine.new(source)
+    let _ = engine.next()?
+    let token = engine.next()? ?? fail NotFound {}
+    let .Err(error) = try engine.next() else { assert false; return }
+    let map = engine.source_map()
+    let trace = map.expansions.get((token.origin.expansion ?? fail NotFound {}).to_u64()) ?? fail NotFound {}
+    assert map.source_slice(token.origin.span) == .Some("Q")
+    assert map.source_slice(trace.call.span) == .Some(r"\caf^^e9")
+    assert map.source_slice(trace.definition.span) == .Some(r"\café")
+    assert error.message == "invalid TeX character"
+    assert map.source_slice(error.span) == .Some("^^7f") && error.notes.is_empty()
+    let lines = LineIndex.new(source)
+    assert lines.position(error.span.start) == .Some(Position { line: 0, character: 22 })
+    assert lines.position(error.span.end) == .Some(Position { line: 0, character: 26 })
+}
+
+test "classic control symbols can end between bytes of a valid scalar" {
+    let engine = latech.core.tex.TexEngine.new("\\éZ")
+    engine.set_input_mode(.ClassicBytes)?
+    let first = engine.next()? ?? fail NotFound {}
+    let second = engine.next()? ?? fail NotFound {}
+    assert first.kind is .Control(id) && engine.name(id) == "Ã"
+    assert first.origin.span == Span { start: 0, end: 2 }
+    assert second.kind == .Character(169, .Other) && second.origin.span == Span { start: 2, end: 3 }
+    let display = engine.source_map().locate_display(second.origin.span) ?? fail NotFound {}
+    assert display.1 == Span { start: 1, end: 3 }
+}
+
+test "token budget errors cover the entire decoded control word" {
+    let engine = latech.core.tex.TexEngine.new(r"A\Long^^4eame")
+    let _ = engine.next()?
+    engine.set_execution_token_budget(1)?
+    let .Err(error) = try engine.next() else { assert false; return }
+    assert engine.execution_token_count() == 2 && error.span == Span { start: 1, end: 13 }
+    assert error.message == "TeX token budget exceeded"
+}
+
+test "repeated macro arguments keep included file bytes and nested expansion traces" {
+    for mode in [latech.core.tex.TexInputMode.Unicode, latech.core.tex.TexInputMode.ClassicBytes] {
+        let source = r"\def\pass#1{#1}\def\twice#1{#1\pass{#1}}\input part.tex W"
+        let (tokens, map) = included(mode, r"\twice{", "^^41}\\twice{}Z  \r\n", source)?
+        assert tokens.len() == 8
+        for i in [0u64, 2] {
+            let raw = map.source_bytes(tokens[i].origin.span) ?? fail NotFound {}
+            if mode == .ClassicBytes { assert raw.eq([255]) } else { assert raw.eq([195, 169]) }
+            assert tokens[i + 1].kind == .Character('A', .Letter)
+            assert map.source_slice(tokens[i + 1].origin.span) == .Some("^^41")
+            assert tokens[i].origin.expansion == tokens[i + 1].origin.expansion
+        }
+        let outer = map.expansions.get((tokens[0].origin.expansion ?? fail NotFound {}).to_u64()) ?? fail NotFound {}
+        let inner = map.expansions.get((tokens[2].origin.expansion ?? fail NotFound {}).to_u64()) ?? fail NotFound {}
+        assert map.source_slice(outer.call.span) == .Some(r"\twice")
+        assert map.source_slice(inner.call.span) == .Some(r"\pass")
+        assert inner.call.expansion == tokens[0].origin.expansion
+        for i in 0..4 {
+            assert map.source_slice(tokens[4 + i].origin.span) == .Some(["Z", "\r\n", "W", ""][i].clone())
+            assert tokens[4 + i].origin.expansion.is_none()
+        }
+    }
+}

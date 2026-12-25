@@ -1,0 +1,25 @@
+namespace latech.core.content
+
+priv fn initialization_text(source: str) -> str fails { latech.core.source.CompileError } {
+    let engine = latech.core.tex.TexEngine.new_initialization(source)
+    let result = ""
+    while engine.next()? is .Some(token) {
+        match token.kind {
+            .Character(c, .Letter | .Other) => result.push_scalar(c)
+            .Space => result.push(" ")
+            .Control(id) => { assert engine.name(id) == "par" }
+            _ => { assert false }
+        }
+    }
+    result.trim()
+}
+
+test "ignorespaces expands space macros and stops at the first nonspace" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \def\Gap{ }\def\Prefix{\Gap\Gap X}\ignorespaces\Prefix\Gap Y\end"
+    assert initialization_text(source)? == "X Y"
+}
+
+test "ignorespaces keeps the temporary relax meaning of noexpand" {
+    let source = r"\catcode123=1 \catcode125=2 \def\Bad{BAD}\ignorespaces\noexpand\Bad Y\end"
+    assert initialization_text(source)? == "Y"
+}
