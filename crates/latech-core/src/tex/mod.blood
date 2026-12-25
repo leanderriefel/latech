@@ -50,6 +50,11 @@ pub struct TexEngine<P> {
     priv mode: TexInputMode = .Unicode
     priv limits: TexCodeLimits = .Native
     priv interaction: TexInteractionMode = .ErrorStop
+    priv recovery_enabled: bool = false
+    priv errors_since_paragraph: u64 = 0
+    priv max_print_line: u64 = 79
+    priv cancelled: Option<fn() -> bool> = .None
+    priv next_cancel_check: u64 = 0
     priv initialization: bool = false
     priv native_bootstrap: bool = true
     priv capture_enabled: bool = false
@@ -254,6 +259,17 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
                 let code = math_character(mut e, at)?
                 bind(mut e.state, key, .Token(.MathCharacter(code)), force)
             }
+            .Primitive(.Runtime(.Interactionmode)) => {
+                optional_equals(mut e)?
+                let mode = integer(mut e, at)?
+                e.interaction = match mode {
+                    0 => .Batch
+                    1 => .Nonstop
+                    2 => .Scroll
+                    3 => .ErrorStop
+                    _ => fail e.source_map.error(at, "invalid interaction mode")
+                }
+            }
             .Primitive(.Runtime(.Setrandomseed)) => {
                 optional_equals(mut e)?
                 let seed = integer(mut e, at)?
@@ -304,7 +320,10 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 t.kind = .Control(intern(mut e, if open { "begingroup" } else { "endgroup" }))
             }
             .Primitive(.Relax) => continue
-            .Primitive(.Par) => t.kind = .Control(intern(mut e, "par"))
+            .Primitive(.Par) => {
+                e.errors_since_paragraph = 0
+                t.kind = .Control(intern(mut e, "par"))
+            }
             .Primitive(.Aftergroup) => {
                 let saved = raw_required(mut e, at)?
                 let len = e.group_depth()
@@ -330,7 +349,11 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
             .Primitive(.Extra(.Message | .Errmessage)) => {
                 let list = group_tokens(mut e, at, true)?
                 let text = token_text(e, list, true)
-                if meaning(e, t.kind) == .Primitive(.Extra(.Errmessage)) { fail e.source_map.error(at, text) }
+                if meaning(e, t.kind) == .Primitive(.Extra(.Errmessage)) {
+                    if !recovery_active(e) { fail e.source_map.error(at, "TeX error: $text") }
+                    report_error(mut e, at, text)?
+                    continue
+                }
                 transcript(mut e, at, "message", text)?
                 continue
             }
@@ -386,6 +409,10 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
             }
             .Token(kind) => t.kind = kind
             .Character(ch) => t.kind = .Character(ch, .Other)
+            .Undefined if e.recovery_enabled && e.interaction != .ErrorStop && !e.native_bootstrap => {
+                report_error(mut e, at, "Undefined control sequence")?
+                continue
+            }
             .Undefined if e.native_bootstrap => {
                 if t.kind is .Control(id) && e.name(id).starts_with("if") {
                     let name = e.name(id)
@@ -407,4 +434,30 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
 pub fn TexEngine.take_source_map<P>(mut e: TexEngine<P>) -> latech.core.source.SourceMap {
     e.finished = true
     std.mem.replace(mut e.source_map, latech.core.source.SourceMap.new())
+}
+
+pub fn TexEngine.invoke_frontend_macro<P>(mut e: TexEngine<P>, name: str, origin: latech.core.source.Origin) -> bool fails { latech.core.source.CompileError } {
+    let .Some(id) = e.names.lookup(name) else { return false }
+    if !(meaning(e, .Control(id)) is .Macro(_)) { return false }
+    replay_tokens(mut e, [TexToken { kind: .Control(id), origin }], origin, false, false)?
+    true
+}
+
+pub fn TexEngine.queue_frontend_token<P>(mut e: TexEngine<P>, name: str, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let id = intern(mut e, name)
+    replay_tokens(mut e, [TexToken { kind: .Control(id), origin }], origin, false, false)?
+}
+
+pub fn TexEngine.finish_document<P>(mut e: TexEngine<P>) fails { latech.core.source.CompileError } {
+    for frame in mut e.input { frame.eof_hook = true }
+    while read_raw(mut e)? is .Some(t) {
+        if t.kind == .Space { continue }
+        if t.origin.expansion.is_none() && e.is_paragraph_end_primitive(t.kind) {
+            let span = t.origin.span
+            if span.start == span.end { continue }
+            if e.source_map.source_slice(span) is .Some(tail) && (tail.starts_with("\n") || tail.starts_with("\r")) { continue }
+        }
+        fail e.source_map.error(t.origin, "unexpected content after \\end{document}")
+    }
+    finish(mut e)?
 }

@@ -1,0 +1,56 @@
+namespace latech.core.tex
+
+test "host recovery opt-in and interaction switches preserve diagnostic order and origins" {
+    let e = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \message{before}\toks0 A}\message{\the\toks0}\undefined\interactionmode=0 \errmessage{after}\end")
+    e.enable_error_recovery(.Nonstop)?
+    e.run_format_initialization()?
+    assert e.interaction_mode() == .Batch
+    assert e.source_map.recovered_errors.len() == 3
+    assert e.source_map.recovered_errors[0].after_notices == 1
+    assert e.source_map.recovered_errors[0].diagnostic.message.contains("Missing { inserted")
+    assert e.source_map.warnings[1].message == "TeX message: A"
+    assert e.source_map.recovered_errors[1].after_notices == 2
+    assert e.source_map.recovered_errors[1].diagnostic.message.contains("Undefined control sequence")
+    assert e.source_map.recovered_errors[2].diagnostic.message.starts_with("TeX diagnostic (log): ! after.")
+    assert (try e.enable_error_recovery(.Nonstop)).is_err()
+    let strict = TexEngine.new(r"\errorstopmode\errmessage{Stop}")
+    strict.enable_error_recovery(.Scroll)?
+    assert (try strict.next()) is .Err(err) && err.message == "TeX error: Stop"
+}
+
+test "interaction limits cap errors per paragraph and bound the diagnostic line width" {
+    let source = ""
+    for _ in 0..99 { source.push(r"\bad ") }
+    source.push(r"\par ")
+    for _ in 0..100 { source.push(r"\bad ") }
+    let job = TexEngine.new_initialization(source)
+    assert (try job.set_max_print_line(59)).is_err()
+    assert (try job.set_max_print_line(1_000_001)).is_err()
+    job.set_max_print_line(60)?
+    job.enable_error_recovery(.Scroll)?
+    assert (try job.run_format_initialization()) is .Err(err) && err.message.contains("100 errors")
+    assert job.source_map.recovered_errors.len() == 199
+}
+
+test "frontend calls resolve current bindings and enforce a raw document tail" {
+    let job = TexEngine.new("\\def\\hook{Z}\\let\\stop\\par A\n\n")
+    let at = (job.next()? ?? fail NotFound {}).origin
+    assert !job.invoke_frontend_macro("stop", at)?
+    assert job.invoke_frontend_macro("hook", at)?
+    assert (job.next()? ?? fail NotFound {}).kind == .Character('Z', .Letter)
+    job.queue_frontend_token("stop", at)?
+    let t = job.next()? ?? fail NotFound {}
+    assert job.is_paragraph_end_primitive(t.kind)
+    job.finish_document()?
+    let invalid = TexEngine.new(r"\def\unexpected{X}")
+    assert (try invalid.finish_document()) is .Err(err) && err.message.contains("unexpected content")
+}
+
+priv fn stop_now() -> bool { true }
+
+test "registering cancellation checks the next token even after scanning started" {
+    let job = TexEngine.new("AB")
+    assert job.next()?.is_some()
+    job.set_cancellation_check(stop_now)
+    assert (try job.next()) is .Err(err) && err.message == "TeX execution cancelled" && err.span.start == 1
+}

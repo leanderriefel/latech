@@ -25,3 +25,29 @@ priv fn jobname<P>(e: TexEngine<P>) -> str {
     let end = base.rfind(".") ?? base.len()
     base[..end]
 }
+
+pub fn TexEngine.set_max_print_line<P>(mut e: TexEngine<P>, width: u64) fails { latech.core.source.CompileError } {
+    if width < 60 || width > 1_000_000 {
+        fail e.source_map.error(e.source_map.main_origin(), "max_print_line must be between 60 and 1000000")
+    }
+    e.max_print_line = width
+}
+
+pub fn TexEngine.enable_error_recovery<P>(mut e: TexEngine<P>, mode: TexInteractionMode) fails { latech.core.source.CompileError } {
+    if e.tokens != 0 || e.finished {
+        fail e.source_map.error(e.source_map.main_origin(), "error recovery must be configured before executing source")
+    }
+    e.interaction = mode
+    e.recovery_enabled = true
+}
+
+pub fn TexEngine.interaction_mode<P>(e: TexEngine<P>) -> TexInteractionMode { e.interaction }
+
+pub fn TexEngine.set_cancellation_check<P>(mut e: TexEngine<P>, cancelled: fn() -> bool) {
+    e.cancelled = .Some(cancelled)
+    e.next_cancel_check = e.tokens
+}
+
+pub fn TexEngine.is_paragraph_end_primitive<P>(e: TexEngine<P>, kind: TexTokenKind) -> bool {
+    meaning(e, kind) == .Primitive(.Par)
+}

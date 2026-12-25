@@ -65,7 +65,7 @@ test "input is lazy and maps diagnostics back through an included macro" {
     files.insert("sub/part.tex", r"\def\bad{\errmessage{broken}}")?
     let engine = TexEngine.with_provider(r"\input part.tex \bad", "sub/main.tex", move files)
     let result = try drain(mut engine)
-    assert result is .Err(e) && e.message == "broken" && e.notes.len() >= 3
+    assert result is .Err(e) && e.message == "TeX error: broken" && e.notes.len() >= 3
     assert engine.source_map.sources.len() == 2
     assert engine.source_map.sources[1].path == "sub/part.tex"
 }

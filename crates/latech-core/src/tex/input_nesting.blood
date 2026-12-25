@@ -108,8 +108,8 @@ priv fn scan_name<P>(e: TexEngine<P>, mut frame: InputFrame, bytes: [u8]) -> str
 
 priv fn scan_file<P>(mut e: TexEngine<P>, mut frame: InputFrame) -> Option<TexToken> fails { latech.core.source.CompileError } {
     let span = e.source_map.sources[frame.index].span
-    let bytes = e.source_map.source_bytes(span) ?? fail e.source_map.error(e.source_map.main_origin(), "missing input snapshot")
     loop {
+        let bytes = e.source_map.source_bytes(span) ?? fail e.source_map.error(e.source_map.main_origin(), "missing input snapshot")
         if !frame.prepared && !prepare_line(mut frame, bytes, number(e.state, .EndLineChar, 13)) {
             return .None
         }
@@ -124,7 +124,11 @@ priv fn scan_file<P>(mut e: TexEngine<P>, mut frame: InputFrame) -> Option<TexTo
         let cat = category(e, item.ch)
         match cat {
             .Ignored => continue
-            .Invalid => fail e.source_map.error(origin, "invalid TeX character")
+            .Invalid => {
+                if !recovery_active(e) { fail e.source_map.error(origin, "invalid TeX character") }
+                report_error(mut e, origin, "Text line contains an invalid character")?
+                continue
+            }
             .Comment | .EndOfLine => {
                 frame.cursor = frame.next
                 frame.prepared = false

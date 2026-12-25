@@ -142,7 +142,11 @@ priv fn integer<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: l
         let ch: u32 = match t.kind {
             .Character(c, _) | .Active(c) => c
             .Space => ' '
-            .Control(id) if e.name(id).char_count() == 1 => std.text.scalar_at(e.name(id), 0)
+            .Control(id) => {
+                let name = e.name(id)
+                if name.char_count() != 1 { fail e.source_map.error(t.origin, "improper alphabetic constant") }
+                std.text.scalar_at(name, 0)
+            }
             _ => fail e.source_map.error(t.origin, "improper alphabetic constant")
         }
         optional_space(mut e)?
@@ -179,9 +183,12 @@ priv fn assign_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, k
         let list = if t.kind is .Character(_, .BeginGroup) {
             collect_list(mut e, at, false)?
         } else {
-            let other = scan_slot(mut e, t)? ?? fail e.source_map.error(t.origin, "Missing { inserted")
-            if !(other is .Toks(_) | .EveryJob | .EveryEof | .Output) { fail e.source_map.error(t.origin, "Missing { inserted") }
-            token_list(e.state, other)
+            if scan_slot(mut e, t)? is .Some(other) && (other is .Toks(_) | .EveryJob | .EveryEof | .Output) {
+                token_list(e.state, other)
+            } else {
+                insert_left_brace(mut e, t)?
+                collect_list(mut e, at, false)?
+            }
         }
         set_list(mut e.state, key, move list, global)
         return

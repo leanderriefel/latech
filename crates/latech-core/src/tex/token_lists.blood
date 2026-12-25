@@ -39,6 +39,10 @@ priv fn unread<P>(mut e: TexEngine<P>, token: TexToken) {
 priv fn charge<P>(mut e: TexEngine<P>, token: TexToken) fails { latech.core.source.CompileError } {
     e.tokens += 1
     if e.tokens > e.budget { fail e.source_map.error(token.origin, "TeX token budget exceeded") }
+    if e.tokens > e.next_cancel_check {
+        if e.cancelled is .Some(check) && check() { fail e.source_map.error(token.origin, "TeX execution cancelled") }
+        e.next_cancel_check = e.tokens + 1023
+    }
 }
 
 priv fn raw_required<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> TexToken fails { latech.core.source.CompileError } {
@@ -106,7 +110,7 @@ priv fn collect_list<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, 
 
 priv fn group_tokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, expand: bool) -> Vec<TexToken> fails { latech.core.source.CompileError } {
     let t = required(mut e, at)?
-    if !(t.kind is .Character(_, .BeginGroup)) { fail e.source_map.error(t.origin, "Missing { inserted") }
+    if !(t.kind is .Character(_, .BeginGroup)) { insert_left_brace(mut e, t)? }
     collect_list(mut e, at, expand)?
 }
 

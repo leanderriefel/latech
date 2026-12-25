@@ -13,3 +13,38 @@ priv fn transcript<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, comman
 pub fn TexEngine.diagnostic_count<P>(e: TexEngine<P>) -> u64 {
     e.source_map.warnings.len() + e.source_map.log_messages.len() + e.source_map.recovered_errors.len()
 }
+
+priv fn recovery_active<P>(e: TexEngine<P>) -> bool {
+    e.recovery_enabled && e.interaction != .ErrorStop
+}
+
+priv fn report_error<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, message: str) fails { latech.core.source.CompileError } {
+    let label = if e.interaction == .Batch { "TeX diagnostic (log)" } else { "TeX diagnostic" }
+    let body = "$label: "
+    let column: u64 = 0
+    for ch in "! $message.".chars() {
+        if column >= e.max_print_line {
+            body.push("\n")
+            column = 0
+        }
+        body.push_scalar(ch)
+        column = if ch == '\n' { 0 } else { column + 1 }
+    }
+    body.push("\n")
+    e.notice_bytes += body.len()
+    if e.notice_bytes > 16 * 1024 * 1024 { fail e.source_map.error(at, "TeX diagnostic byte budget exceeded") }
+    let diagnostic = e.source_map.error(at, body)
+    let after_notices = e.source_map.warnings.len() + e.source_map.log_messages.len()
+    e.source_map.recovered_errors.push(latech.core.source.RecoveredTexError { diagnostic, after_notices })
+    e.errors_since_paragraph += 1
+    if e.errors_since_paragraph >= 100 {
+        e.finished = true
+        fail e.source_map.error(at, "(That makes 100 errors; please try again.)")
+    }
+}
+
+priv fn insert_left_brace<P>(mut e: TexEngine<P>, t: TexToken) fails { latech.core.source.CompileError } {
+    if !recovery_active(e) { fail e.source_map.error(t.origin, "Missing { inserted") }
+    report_error(mut e, t.origin, "Missing { inserted")?
+    unread(mut e, t)
+}
