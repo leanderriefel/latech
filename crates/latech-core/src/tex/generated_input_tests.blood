@@ -36,3 +36,15 @@ test "generated and managed source identities survive a dump without live output
     let job = saved.start_job(r"\value\end", "job.tex")?
     assert drain(mut job)? == "new"
 }
+
+test "provider identity checks protect text and binary font inputs before staging a write" {
+    let source = r"\font\face=face.ttf at 12pt \immediate\openout0=face.ttf "
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("face.ttf", latech.core.bundled_font.bytes()?)?
+    let job = TexEngine.initialization_with_provider(source, "job.tex", move files)
+    assert (try drain(mut job)) is .Err(err) && err.message.contains("would overwrite a compiler input")
+    assert job.source_map.generated_files.is_empty()
+    let main = TexEngine.new_initialization(r"\immediate\openout0=main.tex ")
+    assert (try drain(mut main)) is .Err(err) && err.message.contains("would overwrite a compiler input")
+    assert main.source_map.generated_files.is_empty()
+}

@@ -40,7 +40,8 @@ priv fn open_out<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, inde
     }
     for i in 0..e.source_map.sources.len() {
         if e.source_map.generated_sources.contains(i) || e.source_map.stream_sources.contains(i) { continue }
-        if !e.provider.same_output_identity(path, e.source_map.sources[i].path) { continue }
+        let source_path = e.source_map.sources[i].path.clone()
+        if !e.provider.same_output_identity(path, source_path) { continue }
         let managed = if i <= e.source_map.main_source || e.native_bootstrap { false } else {
             e.provider.managed_output(path) catch {
                 latech.core.project.InputError { message } => fail e.source_map.error(origin, message)
@@ -49,14 +50,16 @@ priv fn open_out<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, inde
         if !managed { fail e.source_map.error(origin, "output \"$path\" would overwrite a compiler input") }
         if !e.source_map.managed_sources.contains(i) { e.source_map.managed_sources.push(i) }
     }
-    for file in e.source_map.binary_sources {
-        if e.provider.same_output_identity(path, file.path) {
+    for i in 0..e.source_map.binary_sources.len() {
+        let source_path = e.source_map.binary_sources[i].path.clone()
+        if e.provider.same_output_identity(path, source_path) {
             fail e.source_map.error(origin, "output \"$path\" would overwrite a compiler input")
         }
     }
     let _ = e.streams.open.remove(index)
     for i in 0..e.source_map.generated_files.len() {
-        if !e.provider.same_output_identity(path, e.source_map.generated_files[i].path) { continue }
+        let output_path = e.source_map.generated_files[i].path.clone()
+        if !e.provider.same_output_identity(path, output_path) { continue }
         for current in e.streams.open.values_view() {
             if current != i { continue }
             fail e.source_map.error(origin, "multiple output streams cannot simultaneously write the same file")

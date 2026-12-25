@@ -7,7 +7,8 @@ priv fn staged_index<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, 
     for candidate in latech.core.project.tex_input_candidates(name) {
         let .Ok(path) = try e.provider.output_path(root, candidate) else { continue }
         for i in 0..e.source_map.generated_files.len() {
-            if e.provider.same_output_identity(path, e.source_map.generated_files[i].path) { return .Some(i) }
+            let output_path = e.source_map.generated_files[i].path.clone()
+            if e.provider.same_output_identity(path, output_path) { return .Some(i) }
         }
     }
     .None
