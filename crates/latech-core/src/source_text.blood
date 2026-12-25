@@ -8,6 +8,7 @@ pub struct SourceError {
 }
 
 /// Valid input only needs display. Otherwise rank counts escaped bytes before each 64-byte word.
+@derive(Eq)
 pub struct SourceText {
     priv display: str
     priv raw: Vec<u8> = []

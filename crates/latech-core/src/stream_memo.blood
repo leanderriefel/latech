@@ -1,0 +1,98 @@
+namespace latech.core.stream_memo
+
+priv const MIN_BYTES: u64 = 512
+priv const FACTOR: u64 = 0x9e3779b97f4a7c15
+
+@derive(Copy, Eq, Hash)
+priv struct Key {
+    level: u8
+    length: u64
+    hash: u64
+}
+
+priv struct Entry {
+    raw: Vec<u8>
+    compressed: Vec<u8>
+}
+
+/// One memo per compilation host. Each generation holds at most half the byte limit.
+pub struct Memo {
+    priv limit: u64 = 0
+    priv recent: Map<Key, Entry> = []
+    priv recent_bytes: u64 = 0
+    priv older: Map<Key, Entry> = []
+}
+
+pub fn Memo.new() -> Memo { Memo {} }
+
+pub fn Memo.retain_compressed_streams(mut memo: Memo, limit: u64) {
+    if memo.limit != limit { memo = Memo { limit } }
+}
+
+priv fn Memo.insert(mut memo: Memo, key: Key, move entry: Entry) {
+    let bytes = entry.raw.len() + entry.compressed.len()
+    if bytes > memo.limit / 2 { return }
+    if memo.recent_bytes + bytes > memo.limit / 2 {
+        memo.older = std.mem.take(mut memo.recent)
+        memo.recent_bytes = 0
+    }
+    if memo.recent.get_view(key) is .Some(old) {
+        memo.recent_bytes -= old.raw.len() + old.compressed.len()
+    }
+    memo.recent_bytes += bytes
+    memo.recent.insert(key, move entry)
+}
+
+@overflow(wrap)
+priv fn hash(raw: [u8]) -> u64 {
+    let value = FACTOR
+    let at: u64 = 0
+    while at + 8 <= raw.len() {
+        value = ((value ^ raw.load_u64_le(at)) * FACTOR).rotate_left(29)
+        at += 8
+    }
+    for i in at..raw.len() {
+        value = ((value ^ raw[i].to_u64()) * FACTOR).rotate_left(29)
+    }
+    value
+}
+
+pub fn Memo.compress(mut memo: Memo, raw: [u8], level: u8, encode: () -> Vec<u8> fails E) -> Vec<u8> fails E {
+    if raw.len() < MIN_BYTES || raw.len() > memo.limit / 2 { return encode()? }
+    let key = Key { level, length: raw.len(), hash: hash(raw) }
+    if !memo.recent.contains(key) {
+        if memo.older.remove(key) is .Some(entry) { memo.insert(key, move entry) }
+    }
+    if memo.recent.get_view(key) is .Some(hit) && hit.raw.view_of().eq(raw) {
+        return hit.compressed.clone()
+    }
+    let compressed = encode()?
+    if raw.len() + compressed.len() <= memo.limit / 2 {
+        memo.insert(key, Entry { raw: raw.to_vec(), compressed: compressed.clone() })
+    }
+    compressed
+}
+
+test "memo keeps two generations and verifies bytes after key lookup" {
+    let memo = Memo.new()
+    let count: u64 = 0
+    let values: Vec<(u8, u8, u64)> = [
+        (1, 9, 1), (1, 9, 0), (1, 1, 1), (2, 9, 1), (1, 9, 0), (3, 9, 1), (1, 9, 0), (1, 1, 1)
+    ]
+    memo.retain_compressed_streams(8200)
+    for row in values {
+        let data = Vec.filled(1000, row.0)
+        let before = count
+        let result = memo.compress(data, row.1) {
+            count += 1
+            Vec.filled(1001, row.1)
+        }
+        assert result.len() == 1001 && result[0] == row.1
+        assert count - before == row.2
+    }
+    memo.recent.for_each_mut { _, entry => entry.raw[0] ^= 1 }
+    let raw: Vec<u8> = Vec.filled(1000, 1)
+    assert memo.compress(raw, 1, { => [7] })[0] == 7
+    memo.retain_compressed_streams(0)
+    assert memo.compress(raw, 1, { => [8] })[0] == 8
+}

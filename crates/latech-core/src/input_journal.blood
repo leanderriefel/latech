@@ -1,0 +1,243 @@
+namespace latech.core.input_journal
+
+pub const MAX_REQUESTS: u64 = 16_384
+pub const MAX_BYTES: u64 = 32 * 1024 * 1024
+
+priv enum Probe {
+    Clock(Option<latech.core.project.JobClock>)
+    OutputPath(str)
+    ManagedOutput(bool)
+    ManagedOutputPath(Option<str>)
+    SameOutputIdentity(bool)
+    Load(latech.core.project.InputSource)
+    TryLoad(Option<latech.core.project.InputSource>)
+    Source(Option<latech.core.project.InputSnapshot>)
+    ReadStream(Option<latech.core.project.InputSnapshot>)
+    LoadBinary(latech.core.project.BinaryInputSource)
+    TryLoadBinary(Option<latech.core.project.BinaryInputSource>)
+    FileBytes(Option<latech.core.project.BinaryInputSource>)
+    FileSize(Option<latech.core.project.BinaryFileInfo>)
+}
+
+priv struct Request {
+    parent: str
+    name: str
+    probe: Probe
+}
+
+pub struct PrefixInputs { priv requests: Vec<Request> }
+pub struct RemainingInputs { priv requests: Vec<Request> }
+
+pub struct InputJournal {
+    priv requests: Vec<Request> = []
+    priv split: u64 = 0
+    priv bytes: u64 = 0
+    priv active: bool = true
+}
+
+pub struct Recording<P> {
+    pub provider: P
+    pub journal: InputJournal
+}
+
+pub fn InputJournal.new() -> InputJournal { InputJournal {} }
+
+pub fn InputJournal.record<P: latech.core.project.InputProvider>(move provider: P) -> Recording<P> {
+    Recording { provider, journal: InputJournal.new() }
+}
+
+pub fn InputJournal.is_active(journal: InputJournal) -> bool { journal.active }
+
+pub fn InputJournal.checkpoint(mut journal: InputJournal) -> Option<PrefixInputs> {
+    if !journal.active { return .None }
+    journal.split += journal.requests.len()
+    .Some(PrefixInputs { requests: std.mem.take(mut journal.requests) })
+}
+
+pub fn InputJournal.finish(mut journal: InputJournal) -> Option<PrefixInputs> {
+    if !journal.active { return .None }
+    journal.active = false
+    .Some(PrefixInputs { requests: std.mem.take(mut journal.requests) })
+}
+
+pub fn InputJournal.remaining(mut journal: InputJournal) -> Option<RemainingInputs> {
+    if !journal.active { return .None }
+    journal.active = false
+    .Some(RemainingInputs { requests: std.mem.take(mut journal.requests) })
+}
+
+priv fn discard(mut journal: InputJournal) {
+    journal.active = false
+    journal.requests = []
+}
+
+priv fn observe(mut journal: InputJournal, parent: str, name: str, move probe: Probe) {
+    if !journal.active { return }
+    let bytes: u64 = match probe {
+        .Clock(_) | .SameOutputIdentity(_) | .ManagedOutput(_) => 0
+        .OutputPath(path) | .ManagedOutputPath(.Some(path)) => path.len()
+        .Load(s) | .TryLoad(.Some(s)) => s.path.len() + s.text.len()
+        .Source(.Some(s)) | .ReadStream(.Some(s)) => s.path.len() + s.text.storage_bytes()
+        .LoadBinary(s) | .TryLoadBinary(.Some(s)) | .FileBytes(.Some(s)) => s.path.len() + s.data.len()
+        .FileSize(.Some(s)) => s.path.len()
+        _ => 0
+    }
+    journal.bytes += parent.len() + name.len() + bytes
+    if journal.bytes > MAX_BYTES || journal.split + journal.requests.len() >= MAX_REQUESTS {
+        discard(mut journal)
+        return
+    }
+    journal.requests.push(Request { parent: parent.clone(), name: name.clone(), probe })
+}
+
+priv fn matches<P: latech.core.project.InputProvider>(request: Request, mut files: P) -> bool fails { latech.core.project.InputError } {
+    match request.probe {
+        .Clock(old) => files.job_clock() == old
+        .OutputPath(old) => files.output_path(request.parent, request.name)? == old
+        .ManagedOutput(old) => files.managed_output(request.name)? == old
+        .ManagedOutputPath(old) => files.managed_output_path(request.parent, request.name)? == old
+        .SameOutputIdentity(old) => files.same_output_identity(request.parent, request.name) == old
+        .Load(old) => files.load(request.parent, request.name)? == old
+        .TryLoad(old) => files.try_load(request.parent, request.name)? == old
+        .Source(old) => files.try_load_source(request.parent, request.name)? == old
+        .ReadStream(old) => files.try_load_read_stream(request.parent, request.name)? == old
+        .LoadBinary(old) => files.load_binary(request.parent, request.name)? == old
+        .TryLoadBinary(old) => files.try_load_binary(request.parent, request.name)? == old
+        .FileBytes(old) => files.try_load_file_bytes(request.parent, request.name)? == old
+        .FileSize(old) => files.file_size(request.parent, request.name)? == old
+    }
+}
+
+priv fn replay<P: latech.core.project.InputProvider>(requests: [Request], mut files: P, check_clock: bool) -> bool {
+    for request in requests {
+        if !check_clock && request.probe is .Clock(_) { continue }
+        if !(matches(request, mut files) ?? false) { return false }
+    }
+    true
+}
+
+pub fn PrefixInputs.replay<P: latech.core.project.InputProvider>(prefix: PrefixInputs, mut files: P) -> bool {
+    replay(prefix.requests, mut files, true)
+}
+
+pub fn PrefixInputs.replay_files<P: latech.core.project.InputProvider>(prefix: PrefixInputs, mut files: P) -> bool {
+    replay(prefix.requests, mut files, false)
+}
+
+pub fn RemainingInputs.replay<P: latech.core.project.InputProvider>(rest: RemainingInputs, mut files: P) -> bool {
+    replay(rest.requests, mut files, true)
+}
+
+priv fn basename(name: str) -> view str {
+    let slash = name.rfind("/") ?? return name
+    name[slash + 1..]
+}
+
+pub fn RemainingInputs.may_match(rest: RemainingInputs, outputs: [latech.core.source.GeneratedFile]) -> bool {
+    for request in rest.requests {
+        for file in outputs {
+            match request.probe {
+                .TryLoad(.Some(old)) => if old.path == file.path && old.text != file.text { return false }
+                .Source(.Some(old)) | .ReadStream(.Some(old)) => {
+                    if old.path == file.path && !old.text.as_bytes().eq(file.text) { return false }
+                }
+                .TryLoad(.None) | .Source(.None) | .ReadStream(.None) => {
+                    if basename(file.path) == basename(request.name) { return false }
+                }
+                _ => ()
+            }
+        }
+    }
+    true
+}
+
+impl<P: latech.core.project.InputProvider> latech.core.project.InputProvider for Recording<P> {
+    fn job_clock(mut files: Self) -> Option<latech.core.project.JobClock> {
+        let clock = files.provider.job_clock()
+        observe(mut files.journal, "", "", .Clock(clock))
+        clock
+    }
+
+    fn same_output_identity(mut files: Self, left: str, right: str) -> bool {
+        let same = files.provider.same_output_identity(left, right)
+        observe(mut files.journal, left, right, .SameOutputIdentity(same))
+        same
+    }
+
+    fn managed_output(mut files: Self, path: str) -> bool fails { latech.core.project.InputError } {
+        errdefer discard(mut files.journal)
+        let answer = files.provider.managed_output(path)?
+        observe(mut files.journal, "", path, .ManagedOutput(answer))
+        answer
+    }
+
+    fn output_path(mut files: Self, parent: str, name: str) -> str fails { latech.core.project.InputError } {
+        errdefer discard(mut files.journal)
+        let answer = files.provider.output_path(parent, name)?
+        if files.journal.active { observe(mut files.journal, parent, name, .OutputPath(answer.clone())) }
+        answer
+    }
+
+    fn managed_output_path(mut files: Self, parent: str, name: str) -> Option<str> fails { latech.core.project.InputError } {
+        errdefer discard(mut files.journal)
+        let answer = files.provider.managed_output_path(parent, name)?
+        if files.journal.active { observe(mut files.journal, parent, name, .ManagedOutputPath(answer.clone())) }
+        answer
+    }
+
+    fn load(mut files: Self, parent: str, name: str) -> latech.core.project.InputSource fails { latech.core.project.InputError } {
+        errdefer discard(mut files.journal)
+        let answer = files.provider.load(parent, name)?
+        if files.journal.active { observe(mut files.journal, parent, name, .Load(answer.clone())) }
+        answer
+    }
+
+    fn try_load(mut files: Self, parent: str, name: str) -> Option<latech.core.project.InputSource> fails { latech.core.project.InputError } {
+        errdefer discard(mut files.journal)
+        let answer = files.provider.try_load(parent, name)?
+        if files.journal.active { observe(mut files.journal, parent, name, .TryLoad(answer.clone())) }
+        answer
+    }
+
+    fn try_load_source(mut files: Self, parent: str, name: str) -> Option<latech.core.project.InputSnapshot> fails { latech.core.project.InputError } {
+        errdefer discard(mut files.journal)
+        let answer = files.provider.try_load_source(parent, name)?
+        if files.journal.active { observe(mut files.journal, parent, name, .Source(answer.clone())) }
+        answer
+    }
+
+    fn try_load_read_stream(mut files: Self, parent: str, name: str) -> Option<latech.core.project.InputSnapshot> fails { latech.core.project.InputError } {
+        errdefer discard(mut files.journal)
+        let answer = files.provider.try_load_read_stream(parent, name)?
+        if files.journal.active { observe(mut files.journal, parent, name, .ReadStream(answer.clone())) }
+        answer
+    }
+
+    fn load_binary(mut files: Self, parent: str, name: str) -> latech.core.project.BinaryInputSource fails { latech.core.project.InputError } {
+        errdefer discard(mut files.journal)
+        let answer = files.provider.load_binary(parent, name)?
+        if files.journal.active { observe(mut files.journal, parent, name, .LoadBinary(answer.clone())) }
+        answer
+    }
+
+    fn try_load_binary(mut files: Self, parent: str, name: str) -> Option<latech.core.project.BinaryInputSource> fails { latech.core.project.InputError } {
+        errdefer discard(mut files.journal)
+        let answer = files.provider.try_load_binary(parent, name)?
+        if files.journal.active { observe(mut files.journal, parent, name, .TryLoadBinary(answer.clone())) }
+        answer
+    }
+
+    fn try_load_file_bytes(mut files: Self, parent: str, name: str) -> Option<latech.core.project.BinaryInputSource> fails { latech.core.project.InputError } {
+        errdefer discard(mut files.journal)
+        let answer = files.provider.try_load_file_bytes(parent, name)?
+        if files.journal.active { observe(mut files.journal, parent, name, .FileBytes(answer.clone())) }
+        answer
+    }
+
+    fn file_size(mut files: Self, parent: str, name: str) -> Option<latech.core.project.BinaryFileInfo> fails { latech.core.project.InputError } {
+        errdefer discard(mut files.journal)
+        let answer = files.provider.file_size(parent, name)?
+        if files.journal.active { observe(mut files.journal, parent, name, .FileSize(answer.clone())) }
+        answer
+    }
+}

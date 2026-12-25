@@ -1,0 +1,67 @@
+namespace latech.core.project
+
+test "text candidates prefer appended tex except for known lower-case extensions" {
+    let files = MemoryFiles.new()
+    files.insert("foo.ltd.tex", "INPUT-LTD")?
+    files.insert("foo.ltd", "INPUT-EXACT")?
+    files.insert("plain.tex", "INPUT-PLAIN")?
+    files.insert("plain", "INPUT-PLAIN-EXACT")?
+    files.insert("z.sty.tex", "SHOULD-NOT-LOAD")?
+    assert files.load("main", "foo.ltd")?.text == "INPUT-LTD"
+    assert files.load("main", "plain")?.text == "INPUT-PLAIN"
+    assert files.try_load("main", "z.sty")?.is_none()
+    assert files.try_load_read_stream("main", "foo.ltd")? is .Some(stream) && stream.path == "foo.ltd.tex"
+    assert files.try_load_read_stream("main", "z.sty")?.is_none()
+    for ext in ["tex", "fd", "cls", "sty", "ldf", "clo", "def", "bbl", "aux"] {
+        assert tex_input_candidates("dir/file.$ext").len() == 1
+    }
+    assert tex_input_candidates("dir.sty\\file").len() == 2
+    assert tex_input_candidates("UPPER.STY").len() == 2
+    assert tex_input_candidates("")[0] == ".tex"
+}
+
+test "file size and byte queries use one exact candidate with binary data taking priority" {
+    let files = MemoryFiles.new()
+    files.insert("dir/size.ltd.tex", "AB")?
+    files.insert("dir/size.ltd", "LONGER")?
+    let candidates = tex_input_candidates("size.ltd")
+    assert files.file_size("dir/job", candidates[0])? is .Some(info) && info.byte_len == 2
+    assert files.load_binary("dir/job", candidates[1])?.data.view_of().eq("LONGER")
+    files.insert_binary("dir/size.ltd", b"\xff\0a")?
+    assert files.file_size("dir/job", "size.ltd")? is .Some(binary) && binary.byte_len == 3
+    assert files.try_load_file_bytes("dir/job", "size.ltd")? is .Some(raw) && raw.data[0] == 255
+    assert files.load("dir/job", "size.ltd")?.text == "AB"
+}
+
+test "raw input is visible to classic snapshots and rejected by UTF-8 consumers" {
+    let files = MemoryFiles.new()
+    files.insert_bytes("dir/raw.tex", b"\xffy")?
+    assert files.try_load_source("dir/job.tex", "raw")? is .Some(source) && source.text.as_bytes()[0] == 255
+    assert (try files.load("dir/job.tex", "raw")) is .Err(e) && e.message == "input file \"dir/raw.tex\" is not valid UTF-8; classic byte input is required"
+    assert (try files.load("dir/job.tex", "absent")) is .Err(missing) && missing.message == "input file \"absent\" was not found relative to \"dir/job.tex\""
+}
+
+test "virtual paths are rooted and only declared artifacts are replaceable" {
+    let files = MemoryFiles.new()
+    assert MemoryFiles.normalize_path("a/./b/../c\\d")? == "a/c/d"
+    assert (try MemoryFiles.normalize_path("a/../../c")).is_err()
+    assert (try MemoryFiles.normalize_path("a/..")).is_err()
+    assert (try MemoryFiles.normalize_path("\0")).is_err()
+    assert files.output_path("dir/file", "/here")? == "here"
+    assert files.output_path("dir/file", "..\\here")? == "here"
+    assert files.managed_output_path("dir/file", "file.aux")?.is_none()
+    files.manage_output("dir/file.aux")?
+    assert files.managed_output_path("dir/file", "file.aux")? == .Some("dir/file.aux")
+    assert !files.managed_output("file.aux")?
+}
+
+test "civil clock rejects invalid dates and formats PDF UTC offsets" {
+    assert (try JobClock.new(1900, 2, 29, 0)).is_err()
+    assert (try JobClock.new(2000, 2, 29, 1440)).is_err()
+    let clock = JobClock.new(2000, 2, 29, 1439)?
+    assert clock.pdf_date() == "D:200002292359"
+    assert clock.with_seconds_and_offset(1, -330)?.pdf_date() == "D:20000229235901-05'30'"
+    assert clock.with_seconds_and_offset(59, 0)?.pdf_date() == "D:20000229235959Z"
+    assert (try clock.with_seconds_and_offset(60, 0)).is_err()
+    assert (try clock.with_seconds_and_offset(59, 1440)).is_err()
+}

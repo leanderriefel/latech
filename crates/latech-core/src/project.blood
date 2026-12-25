@@ -1,0 +1,257 @@
+namespace latech.core.project
+
+@derive(Eq, Show)
+pub struct InputError { pub message: str }
+
+pub fn tex_input_candidates(name: str) -> Vec<str> {
+    let result: Vec<str> = []
+    let dot = name.rfind(".") ?? name.len()
+    let known = dot < name.len() && name[dot + 1..] is "tex" | "fd" | "cls" | "sty" | "ldf" | "clo" | "def" | "bbl" | "aux"
+    if !known { result.push("$name.tex") }
+    if !name.is_empty() { result.push(name.clone()) }
+    result
+}
+
+@derive(Copy, Eq, Show)
+pub struct JobClock {
+    priv year: i64
+    priv month: i64
+    priv day: i64
+    priv time: i64
+    priv detail: Option<(u8, i16)> = .None
+}
+
+pub fn JobClock.new(year: i64, month: i64, day: i64, time: i64) -> JobClock fails { InputError } {
+    if year < 1 || year > 9999 || month < 1 || month > 12 || time < 0 || time >= 1440 {
+        fail InputError { message: "clock requires year1..9999,month1..12,time0..1439" }
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let limit: i64 = match month {
+        2 => if leap { 29 } else { 28 }
+        4 | 6 | 9 | 11 => 30
+        _ => 31
+    }
+    if day < 1 || day > limit { fail InputError { message: "clock day is invalid for its month" } }
+    JobClock { year, month, day, time }
+}
+
+pub fn JobClock.with_seconds_and_offset(clock: JobClock, second: i64, utc_offset_minutes: i64) -> JobClock fails { InputError } {
+    if second < 0 || second > 59 || utc_offset_minutes < -1439 || utc_offset_minutes > 1439 {
+        fail InputError { message: "clock requires second 0..59 and UTC offset in -1439..1439 minutes" }
+    }
+    JobClock { detail: .Some((second.to_u8(), utc_offset_minutes.to_i16())), ..clock }
+}
+
+pub fn JobClock.year(clock: JobClock) -> i64 { clock.year }
+pub fn JobClock.month(clock: JobClock) -> i64 { clock.month }
+pub fn JobClock.day(clock: JobClock) -> i64 { clock.day }
+pub fn JobClock.time(clock: JobClock) -> i64 { clock.time }
+
+priv fn pad(mut date: str, n: i64, width: u64) {
+    for _ in std.text.decimal_len(n.to_u64())..width { date.push("0") }
+    date.push_i64(n)
+}
+
+pub fn JobClock.pdf_date(clock: JobClock) -> str {
+    let date = "D:"
+    pad(mut date, clock.year, 4)
+    pad(mut date, clock.month, 2)
+    pad(mut date, clock.day, 2)
+    pad(mut date, clock.time / 60, 2)
+    pad(mut date, clock.time % 60, 2)
+    if clock.detail is .Some(detail) {
+        pad(mut date, detail.0.to_i64(), 2)
+        let offset = detail.1.to_i64()
+        if offset == 0 {
+            date.push("Z")
+        } else {
+            date.push(if offset < 0 { "-" } else { "+" })
+            let minutes = if offset < 0 { -offset } else { offset }
+            pad(mut date, minutes / 60, 2)
+            date.push("'")
+            pad(mut date, minutes % 60, 2)
+            date.push("'")
+        }
+    }
+    date
+}
+
+@derive(Eq)
+pub struct InputSource { pub path: str, pub text: str }
+@derive(Eq)
+pub struct InputSnapshot { pub path: str, pub text: latech.core.source.SourceText }
+@derive(Eq)
+pub struct BinaryInputSource { pub path: str, pub data: Vec<u8> }
+@derive(Eq)
+pub struct BinaryFileInfo { pub path: str, pub byte_len: u64 }
+
+pub struct ProjectError {
+    pub error: latech.core.source.CompileError
+    pub source_map: Box<latech.core.source.SourceMap>
+}
+
+pub trait InputProvider {
+    fn job_clock(mut files: Self) -> Option<JobClock> from {}
+    fn output_path(mut files: Self, root: str, requested: str) -> str from {} fails { InputError }
+    fn managed_output(mut files: Self, path: str) -> bool from {} fails { InputError }
+    fn managed_output_path(mut files: Self, root: str, requested: str) -> Option<str> from {} fails { InputError }
+    fn same_output_identity(mut files: Self, left: str, right: str) -> bool from {}
+    fn load(mut files: Self, parent: str, requested: str) -> InputSource from {} fails { InputError }
+    fn try_load(mut files: Self, parent: str, requested: str) -> Option<InputSource> from {} fails { InputError }
+    fn try_load_source(mut files: Self, parent: str, requested: str) -> Option<InputSnapshot> from {} fails { InputError }
+    fn try_load_read_stream(mut files: Self, parent: str, requested: str) -> Option<InputSnapshot> from {} fails { InputError }
+    fn load_binary(mut files: Self, parent: str, requested: str) -> BinaryInputSource from {} fails { InputError }
+    fn try_load_binary(mut files: Self, parent: str, requested: str) -> Option<BinaryInputSource> from {} fails { InputError }
+    fn try_load_file_bytes(mut files: Self, parent: str, requested: str) -> Option<BinaryInputSource> from {} fails { InputError }
+    fn file_size(mut files: Self, parent: str, requested: str) -> Option<BinaryFileInfo> from {} fails { InputError }
+}
+
+pub struct MemoryFiles {
+    priv clock: Option<JobClock> = .None
+    priv files: Map<str, latech.core.source.SourceText> = []
+    priv binary_files: Map<str, Vec<u8>> = []
+    priv managed_outputs: Set<str> = []
+}
+
+pub fn MemoryFiles.new() -> MemoryFiles { MemoryFiles {} }
+
+pub fn MemoryFiles.normalize_path(path: str) -> str fails { InputError } {
+    if path.is_empty() || path.contains("\0") {
+        fail InputError { message: "input path must be nonempty and contain no NUL" }
+    }
+    let normalized = path.replace("\\", "/")
+    let parts: Vec<str> = []
+    for part in normalized.split_views("/") {
+        if part == "" || part == "." { continue }
+        if part == ".." {
+            if parts.is_empty() { fail InputError { message: "input path escapes the virtual project root" } }
+            parts.truncate(parts.len() - 1)
+        } else {
+            parts.push(part.to_owned())
+        }
+    }
+    if parts.is_empty() { fail InputError { message: "input path has no filename" } }
+    std.text.join(parts, "/")
+}
+
+priv fn resolve(parent: str, requested: str) -> str fails { InputError } {
+    let name = requested.replace("\\", "/")
+    let slash = parent.rfind("/") ?? 0
+    if name.starts_with("/") || slash == 0 {
+        let start: u64 = 0
+        while start < name.len() && name.byte(start) == '/' { start += 1 }
+        return MemoryFiles.normalize_path(name[start..])?
+    }
+    let directory: view str = parent[..slash]
+    MemoryFiles.normalize_path("$directory/$name")?
+}
+
+pub fn MemoryFiles.set_job_clock(mut files: MemoryFiles, clock: JobClock) { files.clock = .Some(clock) }
+
+pub fn MemoryFiles.manage_output(mut files: MemoryFiles, path: str) fails { InputError } {
+    let _ = files.managed_outputs.insert(MemoryFiles.normalize_path(path)?)
+}
+
+pub fn MemoryFiles.insert(mut files: MemoryFiles, path: str, text: str) fails { InputError } {
+    files.files.insert(MemoryFiles.normalize_path(path)?, latech.core.source.SourceText.utf8(text))
+}
+
+pub fn MemoryFiles.insert_bytes(mut files: MemoryFiles, path: str, bytes: [u8]) fails { InputError } {
+    let key = MemoryFiles.normalize_path(path)?
+    let text = latech.core.source.SourceText.from_bytes(bytes) catch {
+        latech.core.source.SourceError { message } => fail InputError { message }
+    }
+    files.files.insert(key, text)
+}
+
+pub fn MemoryFiles.insert_binary(mut files: MemoryFiles, path: str, data: [u8]) fails { InputError } {
+    files.binary_files.insert(MemoryFiles.normalize_path(path)?, data.to_vec())
+}
+
+priv fn missing(kind: str, parent: str, requested: str) -> InputError {
+    let file = std.json.encode(requested)
+    let root = std.json.encode(parent)
+    InputError { message: "$kind $file was not found relative to $root" }
+}
+
+impl InputProvider for MemoryFiles {
+    fn job_clock(mut files: Self) -> Option<JobClock> { files.clock }
+
+    fn output_path(mut files: Self, root: str, requested: str) -> str fails { InputError } {
+        resolve(root, requested)?
+    }
+
+    fn managed_output(mut files: Self, path: str) -> bool fails { InputError } {
+        files.managed_outputs.contains(MemoryFiles.normalize_path(path)?)
+    }
+
+    fn managed_output_path(mut files: Self, root: str, requested: str) -> Option<str> fails { InputError } {
+        if files.managed_outputs.is_empty() { return .None }
+        let path = resolve(root, requested)?
+        if files.managed_outputs.contains(path) { .Some(path) } else { .None }
+    }
+
+    fn same_output_identity(mut files: Self, left: str, right: str) -> bool { left == right }
+
+    fn load(mut files: Self, parent: str, requested: str) -> InputSource fails { InputError } {
+        files.try_load(parent, requested)? ?? fail missing("input file", parent, requested)
+    }
+
+    fn try_load(mut files: Self, parent: str, requested: str) -> Option<InputSource> fails { InputError } {
+        let path = resolve(parent, requested)?
+        for candidate in move tex_input_candidates(path) {
+            if files.files.get_view(candidate) is .Some(text) {
+                if !text.is_utf8() {
+                    let quoted = std.json.encode(candidate)
+                    fail InputError { message: "input file $quoted is not valid UTF-8; classic byte input is required" }
+                }
+                return .Some(InputSource { path: candidate, text: text.display_text().to_owned() })
+            }
+        }
+        .None
+    }
+
+    fn try_load_source(mut files: Self, parent: str, requested: str) -> Option<InputSnapshot> fails { InputError } {
+        let path = resolve(parent, requested)?
+        for candidate in move tex_input_candidates(path) {
+            if files.files.get_view(candidate) is .Some(text) {
+                return .Some(InputSnapshot { path: candidate, text: text.to_owned() })
+            }
+        }
+        .None
+    }
+
+    fn try_load_read_stream(mut files: Self, parent: str, requested: str) -> Option<InputSnapshot> fails { InputError } {
+        files.try_load_source(parent, requested)?
+    }
+
+    fn load_binary(mut files: Self, parent: str, requested: str) -> BinaryInputSource fails { InputError } {
+        files.try_load_binary(parent, requested)? ?? fail missing("binary input", parent, requested)
+    }
+
+    fn try_load_binary(mut files: Self, parent: str, requested: str) -> Option<BinaryInputSource> fails { InputError } {
+        let path = resolve(parent, requested)?
+        if files.binary_files.get_view(path) is .Some(data) {
+            return .Some(BinaryInputSource { path, data: data.to_owned() })
+        }
+        if files.files.get_view(path) is .Some(text) {
+            return .Some(BinaryInputSource { path, data: text.as_bytes().to_vec() })
+        }
+        .None
+    }
+
+    fn try_load_file_bytes(mut files: Self, parent: str, requested: str) -> Option<BinaryInputSource> fails { InputError } {
+        files.try_load_binary(parent, requested)?
+    }
+
+    fn file_size(mut files: Self, parent: str, requested: str) -> Option<BinaryFileInfo> fails { InputError } {
+        let path = resolve(parent, requested)?
+        if files.binary_files.get_view(path) is .Some(data) {
+            return .Some(BinaryFileInfo { path, byte_len: data.len() })
+        }
+        if files.files.get_view(path) is .Some(text) {
+            return .Some(BinaryFileInfo { path, byte_len: text.len() })
+        }
+        .None
+    }
+}

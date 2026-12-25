@@ -1,0 +1,55 @@
+namespace latech.core.input_journal
+
+test "replay observes missing files and stops at first different answer" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("a.tex", "1")?
+    files.insert("b.tex", "2")?
+    let recording = InputJournal.record(files.clone())
+    for name in ["a", "b", "a", "c"] { let _ = recording.try_load("main", name)? }
+    let .Some(prefix) = recording.journal.finish() else {
+        assert false
+        return
+    }
+    assert prefix.replay(mut files)
+    files.insert("b.tex", "changed")?
+    let changed = InputJournal.record(move files)
+    assert !prefix.replay(mut changed)
+    assert changed.journal.requests.len() == 2
+    changed.provider.insert("b.tex", "2")?
+    changed.provider.insert("c.tex", "new")?
+    assert !prefix.replay(mut changed)
+}
+
+test "a checkpoint shares the budget and remains replayable after overflow" {
+    let files = latech.core.project.MemoryFiles.new()
+    let recording = InputJournal.record(files.clone())
+    assert recording.same_output_identity("a", "a")
+    let prefix = recording.journal.checkpoint()
+    for _ in 0..MAX_REQUESTS - 1 { assert !recording.same_output_identity("a", "b") }
+    assert recording.journal.is_active()
+    assert !recording.same_output_identity("a", "b")
+    assert recording.journal.remaining().is_none()
+    assert prefix is .Some(saved) && saved.replay(mut files)
+}
+
+test "the provider still returns the error that disabled recording" {
+    let recording = InputJournal.record(latech.core.project.MemoryFiles.new())
+    assert (try recording.load("main", "missing")).is_err()
+    assert !recording.journal.is_active() && recording.journal.finish().is_none()
+}
+
+test "replay_files omits the clock and remaining inputs detect stale generated files" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_bytes("dir/a.aux", b"\xff")?
+    let recording = InputJournal.record(files.clone())
+    assert recording.job_clock().is_none()
+    let _ = recording.try_load_source("dir/main", "a.aux")?
+    let prefix = recording.journal.checkpoint()
+    let _ = recording.try_load_read_stream("dir/main", "b.aux")?
+    let remaining = recording.journal.remaining()
+    files.set_job_clock(latech.core.project.JobClock.new(2024, 1, 1, 0)?)
+    assert prefix is .Some(pre) && !pre.replay(mut files) && pre.replay_files(mut files)
+    let origin = latech.core.source.Origin { span: latech.core.source.Span { start: 0, end: 0 } }
+    let output = latech.core.source.GeneratedFile { path: "out/b.aux", text: "new", origin }
+    assert remaining is .Some(rest) && rest.replay(mut files) && !rest.may_match([output])
+}

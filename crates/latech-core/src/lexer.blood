@@ -1,0 +1,86 @@
+namespace latech.core.lexer
+
+@derive(Copy, Eq, Show)
+pub enum TokenKind {
+    Text, Whitespace, Comment, Command, OpenBrace, CloseBrace, MathShift,
+    Alignment, Parameter, Superscript, Subscript, Active
+}
+
+@derive(Copy, Eq, Show)
+pub struct Token {
+    pub kind: TokenKind
+    pub span: latech.core.source.Span
+}
+
+/// Raw editor scanner. TeX execution uses its own mutable category codes.
+@derive(Copy)
+pub struct Lexer {
+    priv source: view str
+    priv offset: u64 = 0
+}
+
+pub fn Lexer.new(source: str) -> Lexer { Lexer { source } }
+
+pub fn comment_end(bytes: [u8], at: u64) -> u64 {
+    if at >= bytes.len() { return bytes.len() }
+    bytes.find_byte2(at, bytes.len(), '\r', '\n')
+}
+
+priv fn classify(byte: u8) -> TokenKind {
+    match byte {
+        '\\' => .Command
+        '%' => .Comment
+        '{' => .OpenBrace
+        '}' => .CloseBrace
+        '$' => .MathShift
+        '&' => .Alignment
+        '#' => .Parameter
+        '^' => .Superscript
+        '_' => .Subscript
+        '~' => .Active
+        ' ' | '\t' | '\n' | '\r' | 12 => .Whitespace
+        _ => .Text
+    }
+}
+
+pub fn token_at(source: str, start: u64) -> Option<Token> {
+    if start >= source.len() || !source.is_char_boundary(start) { return .None }
+    let kind = classify(source.byte(start))
+    let end = start + 1
+    match kind {
+        .Command => {
+            while end < source.len() && std.text.is_ascii_alpha(source.byte(end)) { end += 1 }
+            if end == start + 1 && end < source.len() { end += std.text.decode_char(source, end).len }
+        }
+        .Comment => end = comment_end(source, end)
+        .Text | .Whitespace => {
+            while end < source.len() && classify(source.byte(end)) == kind { end += 1 }
+        }
+        _ => ()
+    }
+    .Some(Token { kind, span: latech.core.source.Span { start, end } })
+}
+
+impl std.Iter<Token> for Lexer {
+    fn next(mut lexer: Self) -> Option<Token> {
+        let token = token_at(lexer.source, lexer.offset)?
+        lexer.offset = token.span.end
+        .Some(token)
+    }
+}
+
+test "raw scanner preserves byte offsets, Unicode control symbols and lone escapes" {
+    let source = "a[β] \\foo@bar\\😀\\%%comment\r\n{}$$&#^_~\\"
+    let expected: Vec<str> = ["a[β]", " ", r"\foo", "@bar", r"\😀", r"\%", "%comment", "\r\n", "{", "}", "$", "&", "#", "^", "_", "~", "\\"]
+    let kinds: Vec<TokenKind> = [.Text, .Whitespace, .Command, .Text, .Command, .Command, .Comment, .Whitespace, .OpenBrace, .CloseBrace, .MathShift, .Alignment, .Parameter, .Superscript, .Subscript, .Active, .Command]
+    let offset: u64 = 0
+    let i: u64 = 0
+    for token in Lexer.new(source) {
+        assert token.span.start == offset && token.kind == kinds[i]
+        assert source[offset..token.span.end] == expected[i]
+        offset = token.span.end
+        i += 1
+    }
+    assert offset == source.len() && i == expected.len()
+    assert token_at("😀", 1).is_none()
+}
