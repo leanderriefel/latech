@@ -5962,6 +5962,10 @@ impl SyntaxTree {
             &mut self.names,
             TokenizeMode::Fast,
         );
+        self.build_from_tokens(source, retain, lexed)
+    }
+
+    fn build_from_tokens(&mut self, source: &str, retain: bool, lexed: Lexed) -> Option<Structure> {
         let fast = (!lexed.has_custom_verbatim)
             .then(|| {
                 let mates = DelimiterMates::new(&self.tokens, source, &lexed.marks);

@@ -90,7 +90,7 @@ impl Class {
         self.0 & any.0 != 0
     }
 
-    fn of(text: &str) -> Self {
+    pub(super) fn of(text: &str) -> Self {
         if !text.starts_with('\\') {
             return Self::default();
         }

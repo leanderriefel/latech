@@ -65,7 +65,7 @@ fn is_bracket(source: &str, token: Token) -> bool {
 
 impl Lexed {
     /// List the token at `index`.
-    fn note(&mut self, source: &str, names: &mut Names, index: usize, token: Token) {
+    pub(super) fn note(&mut self, source: &str, names: &mut Names, index: usize, token: Token) {
         match token.kind {
             TokenKind::Command => self.commands.push(CommandToken {
                 token: index as u32,
@@ -87,6 +87,12 @@ impl Lexed {
     /// Tokenize a range that starts and ends at token boundaries, without
     /// recognizing verbatim text or operands. Text is split at brackets.
     fn append(&mut self, source: &str, names: &mut Names, tokens: &mut Vec<Token>, span: Span) {
+        Self::plain_tokens(source, span, |token| {
+            self.push(source, names, tokens, token)
+        });
+    }
+
+    pub(super) fn plain_tokens(source: &str, span: Span, mut push: impl FnMut(Token)) {
         for token in Lexer::new(&source[span.start..span.end]) {
             let mut token = Token {
                 kind: token.kind,
@@ -106,7 +112,7 @@ impl Lexed {
                                 start: piece.start,
                                 end: piece.end,
                             };
-                            self.push(source, names, tokens, token);
+                            push(token);
                         }
                     }
                     token.span = Span {
@@ -118,7 +124,7 @@ impl Lexed {
                     continue;
                 }
             }
-            self.push(source, names, tokens, token);
+            push(token);
         }
     }
 
