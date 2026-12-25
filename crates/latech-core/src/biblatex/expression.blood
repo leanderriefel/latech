@@ -111,7 +111,17 @@ priv fn adapt_pattern(pattern: str) -> str fails { ExpressionError } {
             let end = begin
             while end < pattern.len() && std.text.is_ascii_digit(pattern.byte(end)) { end += 1 }
             if end > begin && end < pattern.len() && (pattern.byte(end) == '}' || pattern.byte(end) == ',') {
-                if (std.num.parse_u64(pattern[begin..end]) ?? 1001) > 1000 { fail unsupported("regular expression repeat exceeds the limit") }
+                let min = std.num.parse_u64(pattern[begin..end]) ?? 1001
+                let max = min
+                if pattern.byte(end) == ',' {
+                    end += 1
+                    let start = end
+                    while end < pattern.len() && std.text.is_ascii_digit(pattern.byte(end)) { end += 1 }
+                    if end > start { max = std.num.parse_u64(pattern[start..end]) ?? 1001 }
+                }
+                if end < pattern.len() && pattern.byte(end) == '}' && (min > 1000 || max > 1000 || max < min) {
+                    fail unsupported("repetition interval is out of range")
+                }
             }
         }
         let end = i + pattern.decode_char(i).len
@@ -292,10 +302,12 @@ pub fn Regex.replace_all(re: Regex, subject: str, replacement: str) -> str fails
         if found.start == found.end {
             if at == subject.len() { break }
             let end = at + subject.decode_char(at).len
+            if end-at > MAX_BCF_BYTES-out.len() { fail unsupported("regular expression replacement exceeds the size limit") }
             out.push(subject[at..end])
             at = end
         }
     }
+    if subject.len()-at > MAX_BCF_BYTES-out.len() { fail unsupported("regular expression replacement exceeds the size limit") }
     out.push(subject[at..])
     out
 }

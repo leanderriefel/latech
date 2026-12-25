@@ -126,11 +126,11 @@ priv fn section_for(ctrl: BcfControl, number: u64, path: str) -> Section {
         section.count += 1
         let folded = cite.key.ascii_lower_str()
         if section.keys.contains(folded) { continue }
-        section.max_order = std.num.max(section.max_order, cite.order)
         if cite.key == "*" {
             section.wildcard = .Some(cite.order)
             section.star_nocite = section.star_nocite || cite.nocite
         } else {
+            section.max_order = std.num.max(section.max_order, cite.order)
             section.keys.insert(folded, cite.clone())
             section.citations.push(latech.core.bibtex.Reference {
                 name: std.bytes.of_str(cite.key)
@@ -138,6 +138,7 @@ priv fn section_for(ctrl: BcfControl, number: u64, path: str) -> Section {
             })
         }
     }
+    section.max_order = std.num.max(section.max_order, section.wildcard ?? 0)
     section
 }
 
@@ -285,6 +286,13 @@ priv fn generated_index(states: [Pending], key: str) -> Option<u64> {
     .None
 }
 
+priv fn insert_generated(mut states: Vec<Pending>, move state: Pending) {
+    if generated_index(states, state.key) is .Some(existing) {
+        state.nocite = state.nocite || states[existing].nocite
+        states[existing] = state
+    } else { states.push(state) }
+}
+
 priv fn add_entry(ctrl: BcfControl, section: Section, entry: latech.core.bibtex.Entry, index: u64, dependency: bool, mut rows: Vec<Pending>, mut known: Set<str>, mut generated: u64, mut uniq: Unique, mut r: Reporter) {
     let key = std.text.from_utf8_lossy(entry.key)
     let folded = key.ascii_lower_str()
@@ -332,7 +340,7 @@ priv fn apply_maps(ctrl: BcfControl, section: Section, mut states: Vec<Pending>,
         if map.excluded.contains(states[0].kind) { continue }
         if !map.sources.is_empty() {
             let applies = for name in map.sources {
-                if path == name || path.ends_with("/$name") { break true }
+                if path == name || (!name.contains("/") && path.ends_with("/$name")) { break true }
             } else { false }
             if !applies { continue }
         }
@@ -351,31 +359,34 @@ priv fn apply_maps(ctrl: BcfControl, section: Section, mut states: Vec<Pending>,
                 if step.flag("entry_null") { return false }
                 let overwrite = if step.has("overwrite") { step.flag("overwrite") } else { map.overwrite }
                 let stop = step.flag("final")
-                if step.has("entry_new") || step.has("entry_clone") {
-                    let clone = step.has("entry_clone")
-                    let raw = step.get(if clone { "entry_clone" } else { "entry_new" })
-                    let newkey = expand_field_captures(uniq.expand(raw, item), captures)
-                    if truth(newkey) {
-                        let state = states[0].clone()
-                        state.key = newkey.clone()
-                        state.nocite = step.flag("entry_nocite")
-                        if !clone {
-                            state.kind = uniq.expand(step.get("entry_newtype"), item).ascii_lower_str()
-                            if !truth(state.kind) {
-                                r.issue(span, "BCF source map entry creation is missing entrynewtype; step skipped", true)
-                                continue
-                            }
-                            state.fields = Map.new()
-                            state.entrykey = newkey.clone()
+                if step.has("entry_new") {
+                    let raw = uniq.expand(step.get("entry_new"), item)
+                    if truth(raw) {
+                        let key = expand_field_captures(raw, captures)
+                        let kind = uniq.expand(step.get("entry_newtype"), item).ascii_lower_str()
+                        if !truth(kind) {
+                            r.issue(span, "BCF source map entry creation is missing entrynewtype; step skipped", true)
+                            continue
                         }
-                        if generated_index(states, newkey) is .Some(existing) {
-                            state.nocite = state.nocite || states[existing].nocite
-                            states[existing] = state
-                        } else { states.push(state) }
+                        let state = Pending {
+                            entrykey: key.clone(), key, kind, nocite: step.flag("entry_nocite")
+                            location: states[0].location.clone(), index: states[0].index, scan: 0
+                        }
+                        insert_generated(mut states, state)
                     }
                 }
-                let target = expand_field_captures(uniq.expand(step.get("entrytarget"), item), captures)
-                let i: u64 = if truth(target) {
+                if step.has("entry_clone") {
+                    let raw = uniq.expand(step.get("entry_clone"), item)
+                    if truth(raw) {
+                        let state = states[0].clone()
+                        state.key = expand_field_captures(raw, captures)
+                        state.nocite = step.flag("entry_nocite")
+                        insert_generated(mut states, state)
+                    }
+                }
+                let raw_target = uniq.expand(step.get("entrytarget"), item)
+                let i: u64 = if truth(raw_target) {
+                    let target = expand_field_captures(raw_target, captures)
                     let .Some(index) = generated_index(states, target) else {
                         r.issue(span, "BCF source map entry \"$entry\" targets missing entry \"$target\"; step skipped", true)
                         continue
@@ -413,7 +424,7 @@ priv fn apply_maps(ctrl: BcfControl, section: Section, mut states: Vec<Pending>,
                         let insensitive = step.has("matchesi")
                         let wanted = split_fixed_list(step.get(if insensitive { "matchesi" } else { "matches" }))
                         let replacements = split_fixed_list(step.get("replace"))
-                        if wanted.len() != replacements.len() { continue }
+                        if !wanted.is_empty() && wanted.len() != replacements.len() { continue }
                         for j in 0..wanted.len() {
                             if fixed_equal(last_value, wanted[j], insensitive) { states[i].fields.insert(source.clone(), replacements[j].clone()) }
                         }
@@ -662,8 +673,7 @@ priv fn sort_value(e: EntryData, item: SortItem, ctrl: BcfControl) -> SortValue 
         let number: Option<i64> = try std.num.parse_i64(raw.trim())
         if number is .Some(n) { return .Integer(n) }
     }
-    let text = normalize(raw)
-    if text.is_empty() { .Absent } else { .Text(text) }
+    .Text(normalize(raw))
 }
 
 priv fn matches_filter(e: EntryData, filter: Filter) -> bool {
@@ -823,6 +833,7 @@ priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData) {
         } else if spec.datatype == "range" && key == "pages" {
             let formatted = value.trim().replace("--", "\\bibrangedash ")
             while formatted.contains("\\bibrangedash  ") { formatted = formatted.replace("\\bibrangedash  ", "\\bibrangedash ") }
+            if formatted.is_empty() { continue }
             let parts = formatted.split("\\bibrangedash ")
             if parts.len() == 2 {
                 let start: Option<i64> = try std.num.parse_i64(parts[0].trim())
@@ -873,7 +884,9 @@ priv fn references(ctrl: BcfControl, section: u64, mut row: Pending, mut r: Repo
     for field in fields {
         let raw = row.fields.get(field) ?? ""
         if field == "xdata" {
-            for source in split_fixed_list(raw) { refs.push(XdataRef { source: source.clone() }) }
+            for source in split_fixed_list(raw) {
+                if !source.is_empty() { refs.push(XdataRef { source: source.clone() }) }
+            }
             continue
         }
         let .Some(spec) = ctrl.fields.get_view(field) else { continue }
@@ -951,7 +964,8 @@ priv fn resolve_dependencies(main: latech.core.bibtex.InputFile, ctrl: BcfContro
     while refs.len() < rows.len() {
         let needed: Vec<latech.core.bibtex.Reference> = []
         for i in refs.len()..rows.len() {
-            index.insert(rows[i].key.ascii_lower_str(), i)
+            let folded = rows[i].key.ascii_lower_str()
+            if !index.contains(folded) { index.insert(folded, i) }
             let links = references(ctrl, section.number, mut rows[i], mut r)
             for x in links {
                 if known.insert(x.source.ascii_lower_str()) {
@@ -982,13 +996,14 @@ priv fn resolve_dependencies(main: latech.core.bibtex.InputFile, ctrl: BcfContro
             let kept: Vec<str> = []
             let warned: Set<str> = Set.new()
             for key in split_fixed_list(raw) {
+                if key.is_empty() { continue }
                 let folded = key.ascii_lower_str()
                 if !missing.contains(folded) { kept.push(key.clone()) }
                 else if warned.insert(folded) {
                     r.add(rows[i].location.clone(), "I didn't find a database entry for xdata entry '$key' in entry '${rows[i].key}' - ignoring (section ${section.number})", .Warning)
                 }
             }
-            if !warned.is_empty() { rows[i].fields.insert("xdata", std.text.join(kept, ",")) }
+            if !warned.is_empty() { rows[i].fields.insert("xdata", std.text.join(kept, ", ")) }
         }
     }
 
@@ -996,7 +1011,7 @@ priv fn resolve_dependencies(main: latech.core.bibtex.InputFile, ctrl: BcfContro
     let size: u64 = 0
     let stack: Vec<u64> = []
     for root in 0..rows.len() {
-        if state[root] == 2 { continue }
+        if state[root] == 2 || rows[root].kind == "xdata" { continue }
         stack.push(root)
         while !stack.is_empty() {
             let i = stack[stack.len()-1]

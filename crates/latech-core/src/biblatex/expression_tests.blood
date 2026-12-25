@@ -32,3 +32,12 @@ test "named replacements and rejected expressions" {
     let rejected: Vec<str> = [r"(?|a)", r"(?{1})", r"(??{1})", r"(?<=a*)", r"(?<=a{300})", r"\G", r"\g{99}", "[z-a]", "(", r"(?<name>a)(?<name>b)"]
     for pattern in rejected { assert (try Regex.compile(pattern, false)).is_err() }
 }
+
+test "the source-map repetition limit covers both interval bounds" {
+    let invalid: Vec<str> = ["x{1001}", "x{1001,}", "x{4,3}", "x{1,1001}"]
+    for pattern in invalid {
+        let error = try Regex.compile(pattern, false)
+        assert error is .Err(reason) && reason.message == "repetition interval is out of range"
+    }
+    assert Regex.compile("x{1,4}", false)?.replace_all("xxx", "y")? == "y"
+}
