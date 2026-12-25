@@ -1,0 +1,14 @@
+namespace latech.core.type1
+
+@derive(Eq)
+pub enum Type1Encoding { Standard, Custom(Vec<str>), Unknown(str) }
+
+pub fn Type1Encoding.glyph_name(e: Type1Encoding, code: u8) -> Option<str> {
+    if e is .Standard { return .Some(latech.core.type1_program.standard_name(code) ?? ".notdef") }
+    e.custom_glyph_name(code)
+}
+
+pub fn Type1Encoding.custom_glyph_name(e: Type1Encoding, code: u8) -> Option<str> {
+    let .Custom(names) = e else { return .None }
+    names.get_cloned(code.to_u64())
+}

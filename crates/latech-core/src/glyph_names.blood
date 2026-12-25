@@ -1,0 +1,117 @@
+namespace latech.core.glyph_names
+
+priv fn scalar(d: [u8]) -> Option<std.text.Char> {
+    let n: u32 = 0
+    for b in d {
+        n <<= 4
+        if b >= '0' && b <= '9' { n += (b - '0').to_u32() }
+        else if b >= 'A' && b <= 'F' { n += (b - 'A').to_u32() + 10 }
+        else { return .None }
+    }
+    std.text.Char.check(n)
+}
+
+priv fn lookup(table: str, name: str) -> Option<str> {
+    let lo: u64 = 0
+    let hi = table.len()
+    while lo < hi {
+        let at = (lo + hi) / 2
+        while at > lo && table.byte(at - 1) != '\n' { at -= 1 }
+        let tab = table.find_from("\t", at) ?? hi
+        let end = table.find_from("\n", tab) ?? hi
+        let key: view str = table[at..tab]
+        if key < name { lo = end + 1 }
+        else if key > name { hi = at }
+        else {
+            let text: str = ""
+            let codes = table[tab + 1..end].clone()
+            for hex in codes.split(" ") { text.push_char(scalar(hex)?) }
+            return .Some(text)
+        }
+    }
+    .None
+}
+
+priv fn component(name: str, zapf: bool) -> Option<str> {
+    if zapf && lookup(ZAPF, name) is .Some(s) { return .Some(s) }
+    if lookup(AGL, name) is .Some(s) { return .Some(s) }
+    let text: str = ""
+    if name.starts_with("uni") && name.len() > 3 && (name.len() - 3) % 4 == 0 {
+        let d: [u8] = name
+        let i: u64 = 3
+        while i < d.len() {
+            text.push_char(scalar(d[i..i + 4])?)
+            i += 4
+        }
+    } else if name.starts_with("u") && name.len() >= 5 && name.len() <= 7 {
+        text.push_char(scalar(name[1..])?)
+    } else { return .None }
+    .Some(text)
+}
+
+priv fn map_name(name: str, zapf: bool, strict: bool) -> Option<str> {
+    if name.is_empty() || name.len() > 1024 { return .None }
+    let base = name[..name.find(".") ?? name.len()].clone()
+    let text: str = ""
+    let parts = base.split("_")
+    if parts.len() > 256 { return .None }
+    for part in parts {
+        if component(part, zapf) is .Some(s) { text.push(s) }
+        else if strict { return .None }
+        if text.len() > 4096 { return .None }
+    }
+    if text.is_empty() { .None } else { .Some(text) }
+}
+pub fn glyph_name_to_unicode(name: str) -> Option<str> { map_name(name, false, false) }
+pub fn glyph_name_to_unicode_strict(name: str) -> Option<str> { map_name(name, false, true) }
+pub fn glyph_name_to_unicode_zapf(name: str) -> Option<str> { map_name(name, true, false) }
+pub fn glyph_name_to_unicode_zapf_strict(name: str) -> Option<str> { map_name(name, true, true) }
+
+pub struct Error { pub message: str }
+priv fn space(b: u8) -> bool { b is 0 | 9 | 10 | 12 | 13 | 32 }
+priv fn skip(d: [u8], mut at: u64) {
+    while at < d.len() {
+        if space(d[at]) { at += 1 }
+        else if d[at] == '%' {
+            while at < d.len() && !(d[at] is 10 | 12 | 13) { at += 1 }
+        } else { break }
+    }
+}
+priv fn symbol(d: [u8], mut at: u64, b: u8) fails { Error } {
+    skip(d, mut at)
+    if at == d.len() || d[at] != b { fail Error { message: "unsupported PostScript encoding at byte $at" } }
+    at += 1
+}
+priv fn word(s: str, mut at: u64, literal: bool) -> str fails { Error } {
+    if literal {
+        symbol(s, mut at, '/')?
+        if at < s.len() && s.byte(at) == '/' { fail Error { message: "immediately evaluated name in PostScript encoding" } }
+    } else { skip(s, mut at) }
+    let start = at
+    while at < s.len() {
+        let b = s.byte(at)
+        if space(b) || b is '(' | ')' | '<' | '>' | '[' | ']' | '{' | '}' | '/' | '%' { break }
+        at += 1
+        if at - start > 1024 { fail Error { message: "PostScript encoding name exceeds the 1024-byte budget" } }
+    }
+    s[start..at].clone()
+}
+pub fn parse_type1_encoding(source: str) -> latech.core.type1.Type1Encoding fails { Error } {
+    if source.len() > 1048576 { fail Error { message: "PostScript encoding exceeds the 1 MiB input budget" } }
+    let at: u64 = 0
+    let _ = word(source, mut at, true)?
+    symbol(source, mut at, '[')?
+    let names = Vec.with_capacity<str>(256)
+    for i in 0..256 {
+        skip(source, mut at)
+        if at < source.len() && source.byte(at) == ']' { fail Error { message: "PostScript encoding has $i entries, exactly 256 are required" } }
+        names.push(word(source, mut at, true)?)
+    }
+    symbol(source, mut at, ']')?
+    let op = word(source, mut at, false)?
+    if op == "readonly" { op = word(source, mut at, false)? }
+    if op != "def" { fail Error { message: "expected def after literal encoding array" } }
+    skip(source, mut at)
+    if at != source.len() { fail Error { message: "executable content follows def at byte $at" } }
+    .Custom(names)
+}

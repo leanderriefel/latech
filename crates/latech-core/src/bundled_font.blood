@@ -1,0 +1,10 @@
+namespace latech.core.bundled_font
+
+@derive(Copy)
+pub struct Corrupt {}
+
+/// Decode the compiled-in Libertinus face once per owning document or font cache.
+pub fn bytes() -> Vec<u8> fails { Corrupt } {
+    let wire = std.enc.base64_decode_vec(DATA, .Standard) catch { std.Malformed { .. } => fail Corrupt {} }
+    latech.core.deflate.inflate_zlib(wire, latech.core.deflate.OutputSize.exact(603444), false) catch { e => fail Corrupt {} }
+}

@@ -1,0 +1,57 @@
+namespace latech.core.deflate
+
+@derive(Copy, Eq)
+pub enum InflateError { Invalid, Header, Checksum, Overrun, Short, Trailing, BlockLimit }
+
+@derive(Copy)
+pub struct OutputSize { priv minimum: u64, priv limit: u64 }
+
+pub fn OutputSize.exact(length: u64) -> OutputSize { OutputSize { minimum: length, limit: length } }
+pub fn OutputSize.bounded(limit: u64) -> OutputSize { OutputSize { minimum: 0, limit } }
+
+pub struct InflateScratch { priv codec: std.compress.deflate.InflateScratch }
+pub fn InflateScratch.new() -> InflateScratch { InflateScratch { codec: std.compress.deflate.InflateScratch.new() } }
+
+pub fn adler32(data: [u8]) -> u32 { std.compress.deflate.adler32(data) }
+
+priv fn decode(data: [u8], size: OutputSize, mut scratch: InflateScratch) -> (Vec<u8>, u64) fails { InflateError } {
+    if data.len() < 2 { fail .Invalid }
+    if (data[0] & 15) != 8 || data[0] >> 4 > 7 || data.load_u16_be(0) % 31 != 0 || (data[1] & 32) != 0 { fail .Header }
+    let bytes: Vec<u8> = []
+    let options = std.compress.deflate.Options { max_out: size.limit }
+    let result = std.compress.deflate.inflate_zlib_consumed_with_scratch_into(data, options, mut scratch.codec, mut bytes) catch {
+        std.compress.deflate.Error.ChecksumMismatch => fail .Checksum,
+        std.compress.deflate.Error.OutputTooLarge => fail .Overrun,
+        std.compress.deflate.Error.BlockLimit => fail .BlockLimit,
+        std.compress.deflate.Error.UnsupportedDictionary => fail .Header,
+        std.compress.deflate.Error.Malformed | std.compress.deflate.Error.Truncated => fail .Invalid
+    }
+    if result.written < size.minimum { fail .Short }
+    (bytes, result.consumed)
+}
+
+pub fn inflate_zlib_prefix(data: [u8], size: OutputSize) -> (Vec<u8>, u64) fails { InflateError } {
+    let scratch = InflateScratch.new()
+    decode(data, size, mut scratch)?
+}
+
+pub fn inflate_zlib_with_scratch(data: [u8], size: OutputSize, allow_trailing: bool, mut scratch: InflateScratch) -> Vec<u8> fails { InflateError } {
+    let (bytes, n) = decode(data, size, mut scratch)?
+    if !allow_trailing && n != data.len() { fail .Trailing }
+    bytes
+}
+
+pub fn inflate_zlib(data: [u8], size: OutputSize, allow_trailing: bool) -> Vec<u8> fails { InflateError } {
+    let scratch = InflateScratch.new()
+    inflate_zlib_with_scratch(data, size, allow_trailing, mut scratch)?
+}
+
+pub fn validate_zlib(data: [u8], size: OutputSize, allow_trailing: bool, mut scratch: InflateScratch) -> u64 fails { InflateError } {
+    inflate_zlib_with_scratch(data, size, allow_trailing, mut scratch)?.len()
+}
+
+pub fn observe_zlib(data: [u8], size: OutputSize, mut scratch: InflateScratch, observe: [u8] -> ()) -> u64 fails { InflateError } {
+    let (bytes, n) = decode(data, size, mut scratch)?
+    observe(bytes)
+    n
+}

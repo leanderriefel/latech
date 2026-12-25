@@ -1,0 +1,25 @@
+namespace latech.core.deflate
+
+test "zlib prefix length, strict trailing policy, short output, overrun and checksum" {
+    let d: Vec<u8> = b"\x78\x9c\xcbH\xcd\xc9\xc9\x07\x00\x06\x2c\x02\x15!"
+    let (plain, n) = inflate_zlib_prefix(d, OutputSize.exact(5))?
+    assert plain.view_of().eq(b"hello")
+    assert n == 13
+    assert (try inflate_zlib(d, OutputSize.bounded(5), false)) is .Err(.Trailing)
+    assert (try inflate_zlib(d, OutputSize.bounded(4), true)) is .Err(.Overrun)
+    assert (try inflate_zlib(d, OutputSize.exact(6), true)) is .Err(.Short)
+    d[12] = 0
+    assert (try inflate_zlib(d, OutputSize.exact(5), true)) is .Err(.Checksum)
+}
+
+test "all compression levels reconstruct the bundled face" {
+    let plain = latech.core.bundled_font.bytes()?
+    assert plain.len() == 603444
+    assert plain.view_of().load_u32_be(0) == 65536
+    let scratch = InflateScratch.new()
+    for i in 0..10 {
+        let wire = encode_zlib_level(plain[..8192], i.to_u8())
+        let out = inflate_zlib_with_scratch(wire, OutputSize.exact(8192), false, mut scratch)?
+        assert out.view_of().eq(plain[..8192])
+    }
+}

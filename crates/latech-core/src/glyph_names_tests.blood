@@ -1,0 +1,39 @@
+namespace latech.core.glyph_names
+
+test "all 4482 Adobe glyph names resolve in the correct context" {
+    let count: u64 = 0
+    for table in [AGL, ZAPF] {
+        for line in table.lines() {
+            if line.is_empty() { continue }
+            let pair = line.split("\t")
+            let expected: str = ""
+            for hex in pair[1].split(" ") {
+                let .Some(c) = scalar(hex) else { fail NotFound {} }
+                expected.push_char(c)
+            }
+            assert map_name(pair[0], count >= 4281, true) == .Some(expected)
+            count += 1
+        }
+    }
+    assert count == 4482
+}
+test "AGL rejects malformed scalars and preserves suffix, partial and strict semantics" {
+    assert glyph_name_to_unicode_strict("A_B.alt") == .Some("AB")
+    assert glyph_name_to_unicode_strict("A_").is_none()
+    assert glyph_name_to_unicode("uni0041D800_B") == .Some("B")
+    assert glyph_name_to_unicode_strict("uni0041D800_B").is_none()
+    assert glyph_name_to_unicode_strict("u1F600") == .Some("😀")
+    assert glyph_name_to_unicode_strict("u1f600").is_none()
+    assert glyph_name_to_unicode("a1").is_none()
+    assert glyph_name_to_unicode_zapf("a1") == .Some("✁")
+}
+test "literal encodings retain hash escapes and refuse executable tails" {
+    let s: str = "/Vector [ % comment\r\n /A#20"
+    for _ in 1..256 { s.push(" /.notdef") }
+    s.push(" ] readonly def")
+    assert parse_type1_encoding(s)?.glyph_name(0) == .Some("A#20")
+    s.push(" pop")
+    assert (try parse_type1_encoding(s)).is_err()
+    assert (try parse_type1_encoding("/Encoding [//A] def")).is_err()
+    assert latech.core.type1_program.standard_name(65) == .Some("A")
+}
