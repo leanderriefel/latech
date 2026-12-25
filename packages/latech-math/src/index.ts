@@ -278,6 +278,8 @@ export interface AnalyzeOptions {
   includeTokens?: boolean;
   /** Set to false to return no nodes and add scopeKind to each symbol. */
   includeNodes?: boolean;
+  /** Set to false to return no symbols. Lint still resolves definitions and references. */
+  includeSymbols?: boolean;
   lint?: Partial<Record<
     "L0003" | "L0010" | "L0011" | "L0012" | "L0015" | "L0016" | "L0017",
     "off" | "warning" | "error"
@@ -1797,7 +1799,7 @@ export class LatechMath {
 
   /** Upload the source without JSON and read packed rows. Returns undefined when
    * the request needs the JSON path for a native error or its exact output limit. */
-  #analyzePacked(source: string, request: Record<string, unknown>, includeNodes: boolean): Analysis | undefined {
+  #analyzePacked(source: string, request: Record<string, unknown>, includeNodes: boolean, includeSymbols: boolean): Analysis | undefined {
     const native = this.#analysisNative;
     const lint = packedLint(request.lint as Record<string, string> | undefined);
     if (!native || lint === undefined || !isWellFormed(source)) return undefined;
@@ -1813,7 +1815,7 @@ export class LatechMath {
     const { read, written } = encoder.encodeInto(source, this.bytes(pointer, capacity, maxInput));
     if (read! < source.length) throw requestLimit(maxInput);
     const includeTokens = request.includeTokens === true;
-    const flags = Number(includeTokens) | Number(!includeNodes) << 1 | lint << 2;
+    const flags = Number(includeTokens) | Number(!includeNodes) << 1 | lint << 2 | Number(!includeSymbols) << 31;
     const requestBytes = JSON.stringify({ ...request, source: "" }).length;
     const { epoch, names } = this.#analysisNames;
     const status = native.latech_execute_analysis_v3(written!, flags, requestBytes, epoch, names.length);
@@ -1829,16 +1831,18 @@ export class LatechMath {
 
   analyze(source: string, options?: AnalyzeOptions): Analysis {
     if (typeof source !== "string") throw new TypeError("source must be a string");
-    const checked = objectOptions(options, ["includeTokens", "includeNodes", "lint"]);
+    const checked = objectOptions(options, ["includeTokens", "includeNodes", "includeSymbols", "lint"]);
     const request = {
       operation: "analyze", source, includeTokens: optionalBoolean(checked, "includeTokens"),
       lint: stringRecord(checked.lint, "lint"),
     };
     const includeNodes = optionalBoolean(checked, "includeNodes") ?? true;
+    const includeSymbols = optionalBoolean(checked, "includeSymbols") ?? true;
     return this.run(() => {
-      const packed = this.#analyzePacked(source, request, includeNodes);
+      const packed = this.#analyzePacked(source, request, includeNodes, includeSymbols);
       if (packed) return packed;
       const { result } = this.executeRequest<Analysis>(request);
+      if (!includeSymbols) result.symbols = [];
       if (includeNodes) return result;
       const symbols = result.symbols.map(({ kind, level, name, range, scope, span, target }) =>
         ({ kind, level, name, range, scope, scopeKind: result.nodes[scope]!.kind, span, target }));
