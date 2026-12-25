@@ -43,3 +43,69 @@ test "GPOS mark anchors retain original UTF-8 ranges and design-unit coordinates
     assert stacked.glyphs[2].x_offset == -123
     assert stacked.glyphs[2].y_offset == 116
 }
+
+priv fn words(values: [u16]) -> Vec<u8> {
+    let d: Vec<u8> = []
+    for value in values { d.push_u16_be(value) }
+    d
+}
+priv fn layout(feature: str, kind: u16, flags: u16, sub: [u16]) -> Vec<u8> {
+    let d = words([1,0,10,30,44, 1,0x4446,0x4c54,8, 4,0, 0,65535,1,0, 1])
+    d.push_bytes(feature)
+    d.push_bytes(words([8,0,1,0, 1,4, kind,flags,1,8]))
+    d.push_bytes(words(sub))
+    d
+}
+priv fn segment(id: u16, at: u64, advance: i64) -> ShapedGlyph {
+    ShapedGlyph { id,byte_start:at,byte_len:1,mark:false,order:0,advance }
+}
+test "GSUB contextual format 3 calls multiple substitution and preserves source ranges" {
+    let f = latech.core.font.Font.bundled()?
+    let d = layout("ccmp",5,0,[3,2,1,14,20,1,1, 1,1,3, 1,1,5])
+    // The feature references lookup zero, which applies lookup one at slot one.
+    d.put_u16_be(44,2)
+    d.put_u16_be(46,6)
+    d.insert(48,0)?
+    d.insert(49,40)?
+    d.push_bytes(words([2,0,1,8, 1,14,1,8, 2,6,7, 1,1,5]))
+    let gs: Vec<ShapedGlyph> = [segment(3,0,400),segment(5,1,600)]
+    substitutions(f,d,0,mut gs)?
+    assert gs.len() == 3 && gs[0].id == 3 && gs[1].id == 6 && gs[2].id == 7
+    assert gs[1].byte_start == 1 && gs[2].byte_start == 1 && gs[2].byte_len == 1
+}
+test "GSUB reverse chaining sees prior substitutions from the right and respects context" {
+    let f = latech.core.font.Font.bundled()?
+    let d = layout("rlig",8,0,[1,14,0,1,20,1,5, 1,1,4, 1,1,4])
+    let gs: Vec<ShapedGlyph> = [segment(4,0,400),segment(4,1,400),segment(4,2,400)]
+    substitutions(f,d,0,mut gs)?
+    assert gs[0].id == 4 && gs[1].id == 5 && gs[2].id == 4
+}
+test "GPOS cursive chains propagate offsets and preserve the linked advance" {
+    let d = layout("curs",3,0,[
+        1,18,3, 0,28, 34,40, 46,0, 1,3,2,3,4, 1,430,180, 1,90,110, 1,410,60, 1,70,20
+    ])
+    let gs: Vec<ShapedGlyph> = [segment(2,0,500),segment(3,1,510),segment(4,2,520)]
+    positions(d,0,.None,mut gs)?
+    assert gs[0].advance == 430 && gs[1].advance == 320 && gs[2].advance == 450
+    assert gs[1].x_offset == -90 && gs[2].x_offset == -70
+    assert gs[1].y_offset == 70 && gs[2].y_offset == 110
+}
+test "GDEF mark filters retain skipped marks and component-specific ligature anchors" {
+    let gdef = words([1,2,14,0,0,26,38, 1,1,3,1,3,2, 1,1,3,0,2,0, 1,1,0,8, 1,1,2])
+    let d = words([4,8,1,8, 1,18,1,8, 1,4, 3,2,3, 1,1,1])
+    let op = Lookup { at:0,kind:4,flags:8 }
+    let guard = filter(.Some(gdef.view_of()),d,op)
+    assert !ignores(guard,1) && ignores(guard,2) && !ignores(guard,3)
+    let gs: Vec<ShapedGlyph> = [segment(1,0,400),segment(2,1,0),segment(3,3,400)]
+    let work: u64 = 128
+    let .Some(s) = replacement(d,8,4,gs,guard,0,mut work) else { fail NotFound {} }
+    assert s.slots == [0,2] && s.outputs == [3]
+    let set = words([4,16,1,10,0])
+    let filtered = filter(.Some(gdef.view_of()),set,Lookup { at:0,kind:4,flags:16 })
+    assert !ignores(filtered,2)
+    let by_class = filter(.Some(gdef.view_of()),d,Lookup { at:0,kind:4,flags:256 })
+    assert ignores(by_class,2)
+    let table = words([1,12,18,1,24,36, 1,1,2, 1,1,3, 1,0,6,1,5,10, 1,4, 2,6,12,1,100,200,1,300,220])
+    assert attachment(table,0,3,2,.Some(1)) == .Some((95,190))
+    assert attachment(table,0,3,2,.Some(0)) == .Some((295,210))
+}

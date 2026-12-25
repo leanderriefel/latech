@@ -4,7 +4,7 @@ namespace latech.core.shaping
 pub struct ShapedGlyph {
     pub x_offset: i64 = 0, pub y_offset: i64 = 0, pub advance: i64
     pub byte_start: u64, pub byte_len: u64, pub glyph_id: Option<u16> = .None
-    priv id: u16, priv mark: bool, priv order: u8
+    priv id: u16, priv mark: bool, priv order: u8, priv component: u64 = 0, priv parts: u64 = 1
 }
 pub struct ShapedText { pub glyphs: Vec<ShapedGlyph>, pub width: i64, pub adjusted: bool }
 pub struct Error { pub message: str }
@@ -77,12 +77,16 @@ priv fn order(c: u32) -> u8 {
     230
 }
 priv fn script(c: u32) -> u32 {
-    if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= 192 && c <= 0x24f) || (c >= 0x1e00 && c <= 0x1eff) { return 0x6c61746e }
+    let .Some(ch) = std.text.Char.check(c) else { return 0 }
+    if !std.text.is_alphabetic(ch) { return 0 }
+    if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= 192 && c <= 0x24f) || (c >= 0x1e00 && c <= 0x1eff)
+        || (c >= 0x2c60 && c <= 0x2c7f) || (c >= 0xa720 && c <= 0xa7ff) { return 0x6c61746e }
     if (c >= 0x370 && c <= 0x3ff) || (c >= 0x1f00 && c <= 0x1fff) { return 0x6772656b }
-    if c >= 0x400 && c <= 0x52f { return 0x6379726c }
-    if c >= 0x590 && c <= 0x5ff { return 0x68656272 }
-    if c >= 0x600 && c <= 0x6ff { return 0x61726162 }
-    if c >= 0x900 && c <= 0x97f { return 0x64657661 }
+    if (c >= 0x400 && c <= 0x52f) || (c >= 0x1c80 && c <= 0x1c8f) || (c >= 0x2de0 && c <= 0x2dff) || (c >= 0xa640 && c <= 0xa69f) { return 0x6379726c }
+    if (c >= 0x590 && c <= 0x5ff) || (c >= 0xfb1d && c <= 0xfb4f) { return 0x68656272 }
+    if (c >= 0x600 && c <= 0x6ff) || (c >= 0x750 && c <= 0x77f) || (c >= 0x8a0 && c <= 0x8ff)
+        || (c >= 0xfb50 && c <= 0xfdff) || (c >= 0xfe70 && c <= 0xfeff) { return 0x61726162 }
+    if (c >= 0x900 && c <= 0x97f) || (c >= 0xa8e0 && c <= 0xa8ff) { return 0x64657661 }
     0
 }
 
@@ -195,7 +199,7 @@ priv fn anchor(d: [u8], p: u64) -> Option<(i64, i64)> {
     if !(word(d, p)? is 1 | 2 | 3) { return .None }
     .Some((word(d, p + 2)?.to_i16().to_i64(), word(d, p + 4)?.to_i16().to_i64()))
 }
-priv fn attachment(d: [u8], t: u64, base: u16, mark: u16) -> Option<(i64, i64)> {
+priv fn attachment(d: [u8], t: u64, base: u16, mark: u16, component: Option<u64>) -> Option<(i64, i64)> {
     if word(d, t)? != 1 { return .None }
     let m = coverage(d, child(d, t, 2)?, mark)?
     let b = coverage(d, child(d, t, 4)?, base)?
@@ -206,82 +210,47 @@ priv fn attachment(d: [u8], t: u64, base: u16, mark: u16) -> Option<(i64, i64)> 
     let class = word(d, marks + 2 + 4 * m)?
     if class >= n { return .None }
     let (mx, my) = anchor(d, child(d, marks, 4 + m * 4)?)?
+    if component is .Some(k) {
+        bases = child(d,bases,2+2*b)?
+        let count = word(d,bases)?
+        if count == 0 { return .None }
+        b = if k == 0 { count - 1 } else { std.num.min(k,count)-1 }
+    }
     let (bx, by) = anchor(d, child(d, bases, 2 + 2 * (b * n + class))?)?
     .Some((bx - mx, by - my))
 }
-priv fn substitute(d: [u8], t: u64, kind: u64, glyphs: [ShapedGlyph], i: u64) -> Option<(u16, u64)> {
-    let id = glyphs[i].id
-    let index = coverage(d, child(d, t, 2)?, id)?
-    let format = word(d, t)?
-    if kind == 1 && format == 1 { return .Some((id.wrapping_add(word(d, t + 4)?.to_u16()), 1)) }
-    if index >= word(d, t + 4)? { return .None }
-    if kind == 1 && format == 2 { return .Some((word(d, t + 6 + index * 2)?.to_u16(), 1)) }
-    if format != 1 { return .None }
-    let set = child(d, t, 6 + index * 2)?
-    if kind == 3 && word(d, set)? > 0 { return .Some((word(d, set + 2)?.to_u16(), 1)) }
-    if kind != 4 { return .None }
-    for j in 0..word(d, set)? {
-        let rule = child(d, set, 2 + 2 * j)?
-        let n = word(d, rule + 2)?
-        if n < 2 || n > 32 || i + n > glyphs.len() { continue }
-        let valid = for k in 1..n {
-            if glyphs[i + k].id.to_u64() != word(d, rule + 2 + k * 2)? { break false }
-        } else { true }
-        if valid { return .Some((word(d, rule)?.to_u16(), n)) }
-    }
-    .None
+priv fn cursive(d: [u8], t: u64, previous: u16, current: u16) -> Option<(i64,i64,i64)> {
+    if word(d,t)? != 1 { return .None }
+    let cov = child(d,t,2)?
+    let a = coverage(d,cov,previous)?
+    let b = coverage(d,cov,current)?
+    if std.num.max(a,b) >= word(d,t+4)? { return .None }
+    let (x,y) = anchor(d,child(d,t,8+a*4)?)?
+    let (u,v) = anchor(d,child(d,t,6+b*4)?)?
+    .Some((x,u,y-v))
 }
-priv fn substitutions(f: latech.core.font.Font, d: [u8], tag: u32, mut gs: Vec<ShapedGlyph>) fails { Error } {
-    let .Some(ops) = lookups(d, tag, true) else { return }
-    let work: u64 = 8000000
-    for op in ops {
-        let n = word(d, op.at + 4) ?? 0
-        let i: u64 = 0
-        while i < gs.len() {
-            if n > work { fail Error { message: "GSUB work limit exceeded" } }
-            work -= n
-            for j in 0..n {
-                let .Some((kind, t)) = subtable(d, op, j, 7) else { continue }
-                if !(kind is 1 | 3 | 4) { continue }
-                let .Some((id, len)) = substitute(d, t, kind, gs, i) else { continue }
-                let .Some(g) = f.glyph_by_id(id) else { continue }
-                let last = gs[i + len - 1]
-                gs[i].glyph_id = .Some(id)
-                gs[i].id = id
-                gs[i].advance = g.advance.to_i64()
-                if len > 1 {
-                    let begin = std.num.min(gs[i].byte_start, last.byte_start)
-                    let end = std.num.max(gs[i].byte_start + gs[i].byte_len, last.byte_start + last.byte_len)
-                    gs[i].byte_start = begin
-                    gs[i].byte_len = end - begin
-                }
-                for _ in 1..len { let _ = gs.remove(i + 1) catch { NotFound {} => fail Error { message: "invalid ligature" } } }
-                break
-            }
-            i += 1
-        }
-    }
-}
-priv fn positions(d: [u8], tag: u32, mut gs: Vec<ShapedGlyph>) fails { Error } {
+priv fn positions(d: [u8], tag: u32, gdef: Option<[u8]>, mut gs: Vec<ShapedGlyph>) fails { Error } {
     let .Some(ops) = lookups(d, tag, false) else { return }
     let work: u64 = 8000000
-    let stages: [u64; 3] = [2, 4, 6]
+    let stages: [u64; 5] = [2, 3, 4, 5, 6]
     for stage in stages {
         for op in ops {
             if op.kind != stage && op.kind != 9 { continue }
             let n = word(d, op.at + 4) ?? 0
+            let guard = filter(gdef,d,op)
+            let rtl = (op.flags & 1) != 0
+            let links: Vec<(u64,u64,i64)> = []
             let base: u64 = 0
             let pen: i64 = 0
             for i in 1..gs.len() {
-                if n > work { fail Error { message: "GPOS work limit exceeded" } }
-                work -= n
-                if stage == 6 || !gs[i - 1].mark || (stage == 2 && (op.flags & 8) == 0) {
+                charge(mut work,n+1)?
+                if ((stage is 4 | 5) && !gs[i-1].mark) || (!(stage is 4 | 5) && !ignores(guard,gs[i-1].id)) {
                     base = i - 1
                     pen = 0
                 }
                 pen += gs[i - 1].advance
-                if stage == 2 && (op.flags & 8) != 0 && gs[i].mark { continue }
-                if stage != 2 && (!gs[i].mark || gs[base].mark != (stage == 6)) { continue }
+                if ignores(guard,gs[i].id) || (!(stage is 4 | 5) && ignores(guard,gs[base].id)) { continue }
+                if stage > 3 && (!gs[i].mark || gs[base].mark != (stage == 6)) { continue }
                 for j in 0..n {
                     let .Some((kind, t)) = subtable(d, op, j, 9) else { continue }
                     if kind != stage { continue }
@@ -291,13 +260,25 @@ priv fn positions(d: [u8], tag: u32, mut gs: Vec<ShapedGlyph>) fails { Error } {
                         gs[base].advance += dx
                         gs[i].x_offset += y
                         gs[i].advance += dy
+                    } else if stage == 3 {
+                        let .Some((x,u,dy)) = cursive(d,t,gs[base].id,gs[i].id) else { continue }
+                        gs[base].advance = x + gs[base].x_offset
+                        gs[i].advance -= u + gs[i].x_offset
+                        gs[i].x_offset = -u
+                        links.push((base,i,dy))
                     } else {
-                        let .Some((x, y)) = attachment(d, t, gs[base].id, gs[i].id) else { continue }
+                        let component: Option<u64> = if stage == 5 { .Some(gs[i].component) } else { .None }
+                        let .Some((x, y)) = attachment(d, t, gs[base].id, gs[i].id,component) else { continue }
                         gs[i].x_offset = gs[base].x_offset + x - pen
                         gs[i].y_offset = gs[base].y_offset + y
                     }
                     break
                 }
+            }
+            for i in 0..links.len() {
+                let (a,b,dy) = links[if rtl { links.len()-i-1 } else { i }]
+                if rtl { gs[a].y_offset = gs[b].y_offset - dy }
+                else { gs[b].y_offset = gs[a].y_offset + dy }
             }
         }
     }
@@ -305,6 +286,9 @@ priv fn positions(d: [u8], tag: u32, mut gs: Vec<ShapedGlyph>) fails { Error } {
 
 pub fn shape_text(f: latech.core.font.Font, text: str) -> ShapedText fails { Error } {
     let result = ShapedText { glyphs: [], width: 0, adjusted: false }
+    let order_work: u64 = 8000000
+    let gdef = f.table_bytes("GDEF")
+    let classes = if gdef is .Some(g) { child(g,0,4) ?? 0 } else { 0 }
     let start: u64 = 0
     while start < text.len() {
         let space = text.byte(start) == ' '
@@ -317,11 +301,12 @@ pub fn shape_text(f: latech.core.font.Font, text: str) -> ShapedText fails { Err
             let .Some(g) = f.glyph(c.c) else { fail Error { message: "missing glyph at byte $at" } }
             if tag == 0 { tag = script(c.c) }
             let rank = order(c.c)
-            let mark = is_combining_mark(c.c)
+            let mark = if classes != 0 && gdef is .Some(table) { glyph_class(table,classes,g.id) == .Some(3) } else { is_combining_mark(c.c) }
             let item = ShapedGlyph { id: g.id, advance: g.advance.to_i64(), byte_start: at, byte_len: c.len, mark, order: rank }
             let i = gs.len()
             gs.push(item)
             while rank != 0 && i > 0 && gs[i - 1].order > rank {
+                charge(mut order_work,1)?
                 gs[i] = gs[i - 1]
                 i -= 1
             }
@@ -329,7 +314,7 @@ pub fn shape_text(f: latech.core.font.Font, text: str) -> ShapedText fails { Err
             at += c.len
         }
         if !space && f.table_bytes("GSUB") is .Some(d) { substitutions(f, d, tag, mut gs)? }
-        if gs.len() > 1 && f.table_bytes("GPOS") is .Some(d) { positions(d, tag, mut gs)? }
+        if gs.len() > 1 && f.table_bytes("GPOS") is .Some(d) { positions(d, tag, gdef, mut gs)? }
         for g in gs {
             result.width += g.advance
             if g.glyph_id.is_some() || g.x_offset != 0 || g.y_offset != 0 || (f.glyph_by_id(g.id) is .Some(orig) && g.advance != orig.advance.to_i64()) { result.adjusted = true }
@@ -354,8 +339,9 @@ pub fn can_attach_mark(f: latech.core.font.Font, base: u32, mark: u32) -> bool {
     let .Some(d) = f.table_bytes("GPOS") else { return false }
     let .Some(ops) = lookups(d, script(base), false) else { return false }
     for op in ops {
+        if ignores(filter(f.table_bytes("GDEF"),d,op),b.id) { continue }
         for j in 0..(word(d, op.at + 4) ?? 0) {
-            if subtable(d, op, j, 9) is .Some((4, t)) && attachment(d, t, a.id, b.id).is_some() { return true }
+            if subtable(d, op, j, 9) is .Some((4, t)) && attachment(d, t, a.id, b.id, .None).is_some() { return true }
         }
     }
     false
@@ -383,4 +369,290 @@ pub fn has_mark_positioning(d: [u8]) -> bool {
         }
     }
     false
+}
+
+@derive(Copy)
+priv struct Filter {
+    data: [u8], flags: u64 = 0, classes: u64 = 0, attach: u64 = 0, marks: u64 = 0
+}
+priv fn filter(gdef: Option<[u8]>, d: [u8], op: Lookup) -> Filter from { gdef } {
+    let .Some(g) = gdef else { return Filter { data: [] } }
+    let f = Filter { data: g, flags: op.flags, classes: child(g,0,4) ?? 0, attach: child(g,0,10) ?? 0 }
+    if (op.flags & 16) != 0 && word(g,0) == .Some(1) && (word(g,2) ?? 0) >= 2 {
+        let n = word(d,op.at+4) ?? 0
+        if word(d,op.at+6+2*n) is .Some(index) && child(g,0,12) is .Some(sets)
+            && word(g,sets) == .Some(1) && index < (word(g,sets+2) ?? 0)
+            && latech.core.font.u32_at(g,sets+4+4*index) is .Some(off) && off != 0 {
+            f.marks = sets + off.to_u64()
+        }
+    }
+    f
+}
+priv fn Filter.class(f: Filter, id: u16) -> u64 {
+    if f.classes == 0 { return 0 }
+    glyph_class(f.data,f.classes,id) ?? 0
+}
+priv fn ignores(f: Filter, id: u16) -> bool {
+    if f.flags < 2 { return false }
+    match f.class(id) {
+        1 => (f.flags & 2) != 0,
+        2 => (f.flags & 4) != 0,
+        3 => {
+            if (f.flags & 8) != 0 { return true }
+            if (f.flags & 16) != 0 { return f.marks == 0 || coverage(f.data,f.marks,id).is_none() }
+            let target = f.flags >> 8
+            target != 0 && (f.attach == 0 || glyph_class(f.data,f.attach,id) != .Some(target))
+        },
+        _ => false
+    }
+}
+priv fn visible(gs: [ShapedGlyph], f: Filter, current: u64, back: bool, mut work: u64) -> Option<u64> {
+    let i = current
+    while work != 0 {
+        work -= 1
+        if back {
+            if i == 0 { return .None }
+            i -= 1
+        } else {
+            i += 1
+            if i >= gs.len() { return .None }
+        }
+        if !ignores(f,gs[i].id) { return .Some(i) }
+    }
+    .None
+}
+priv fn lookup_at(d: [u8], index: u64) -> Option<Lookup> {
+    let list = child(d,0,8)?
+    if index >= word(d,list)? { return .None }
+    let at = child(d,list,2+2*index)?
+    .Some(Lookup { at,kind: word(d,at)?,flags: word(d,at+2)? })
+}
+
+priv struct Context { slots: Vec<u64>, records: u64, count: u64 }
+@derive(Copy)
+priv struct Matcher { format: u64, table: u64, classes: [u64;3] = [0;3] }
+priv fn Matcher.accepts(m: Matcher, d: [u8], p: u64, axis: u64, id: u16) -> Option<bool> {
+    let key = word(d,p)?
+    if m.format == 1 { return .Some(id.to_u64() == key) }
+    if m.format == 2 { return .Some(glyph_class(d,m.classes[axis],id)? == key) }
+    .Some(key != 0 && coverage(d,m.table+key,id).is_some())
+}
+priv fn surroundings(d: [u8], mut p: u64, matcher: Matcher, gs: [ShapedGlyph], f: Filter, i: u64, backwards: bool, mut work: u64) -> Option<bool> {
+    let n = word(d,p)?
+    p += 2
+    if n > 64 { return .None }
+    let cursor = i
+    for _ in 0..n {
+        cursor = visible(gs,f,cursor,backwards,mut work)?
+        if !matcher.accepts(d,p,if backwards { 0 } else { 2 },gs[cursor].id)? { return .Some(false) }
+        p += 2
+    }
+    .Some(true)
+}
+priv fn context_rule(d: [u8], start: u64, m: Matcher, chain: bool, gs: [ShapedGlyph], f: Filter, i: u64, mut work: u64) -> Option<Context> {
+    let p = start
+    if chain && !surroundings(d,mut p,m,gs,f,i,true,mut work)? { return .None }
+    let n = word(d,p)?
+    p += 2
+    if n == 0 || n > 64 { return .None }
+    let count: u64 = 0
+    if !chain {
+        count = word(d,p)?
+        p += 2
+    }
+    if m.format == 3 {
+        if !m.accepts(d,p,1,gs[i].id)? { return .None }
+        p += 2
+    }
+    let slots: Vec<u64> = [i]
+    let cursor = i
+    for _ in 1..n {
+        cursor = visible(gs,f,cursor,false,mut work)?
+        if !m.accepts(d,p,1,gs[cursor].id)? { return .None }
+        p += 2
+        slots.push(cursor)
+    }
+    if chain {
+        if !surroundings(d,mut p,m,gs,f,cursor,false,mut work)? { return .None }
+        count = word(d,p)?
+        p += 2
+    }
+    if count > 64 || p + 4*count > d.len() { return .None }
+    .Some(Context { slots,records: p,count })
+}
+priv fn context(d: [u8], t: u64, chain: bool, gs: [ShapedGlyph], f: Filter, i: u64, mut work: u64) -> Option<Context> {
+    let format = word(d,t)?
+    let m = Matcher { format, table:t }
+    if format == 3 { return context_rule(d,t+2,m,chain,gs,f,i,mut work) }
+    let id = gs[i].id
+    let idx = coverage(d,child(d,t,2)?,id)?
+    let p = t + 4
+    if format == 2 {
+        if chain {
+            m.classes = [child(d,t,4)?,child(d,t,6)?,child(d,t,8)?]
+            p += 6
+        } else {
+            m.classes[1] = child(d,t,4)?
+            p += 2
+        }
+        idx = glyph_class(d,m.classes[1],id)?
+    } else if format != 1 { return .None }
+    if idx >= word(d,p)? { return .None }
+    let set = child(d,t,p-t+2+2*idx)?
+    let n = word(d,set)?
+    if n > work { work = 0
+        return .None }
+    work -= n
+    for j in 0..n {
+        let rule = child(d,set,2+2*j)?
+        if context_rule(d,rule,m,chain,gs,f,i,mut work) is .Some(result) { return .Some(result) }
+    }
+    .None
+}
+priv fn reverse(d: [u8], t: u64, gs: [ShapedGlyph], f: Filter, i: u64, mut work: u64) -> Option<u16> {
+    if word(d,t)? != 1 { return .None }
+    let idx = coverage(d,child(d,t,2)?,gs[i].id)?
+    let m = Matcher { format:3, table:t }
+    let p = t + 4
+    if !surroundings(d,mut p,m,gs,f,i,true,mut work)? || !surroundings(d,mut p,m,gs,f,i,false,mut work)? { return .None }
+    if idx >= word(d,p)? { return .None }
+    .Some(word(d,p+2+idx*2)?.to_u16())
+}
+
+priv struct Substitution { outputs: Vec<u16>, slots: Vec<u64> }
+priv fn replacement(d: [u8], t: u64, kind: u64, gs: [ShapedGlyph], f: Filter, i: u64, mut work: u64) -> Option<Substitution> {
+    let source = gs[i].id
+    let idx = coverage(d,child(d,t,2)?,source)?
+    let format = word(d,t)?
+    if kind == 8 { return .Some(Substitution { outputs:[reverse(d,t,gs,f,i,mut work)?], slots:[i] }) }
+    if kind == 1 && format == 1 {
+        return .Some(Substitution { outputs:[source.wrapping_add(word(d,t+4)?.to_u16())],slots:[i] })
+    }
+    if idx >= word(d,t+4)? { return .None }
+    if kind == 1 && format == 2 { return .Some(Substitution { outputs:[word(d,t+6+2*idx)?.to_u16()],slots:[i] }) }
+    if format != 1 { return .None }
+    let set = child(d,t,6+2*idx)?
+    let n = word(d,set)?
+    if n == 0 { return .None }
+    if kind == 3 { return .Some(Substitution { outputs:[word(d,set+2)?.to_u16()],slots:[i] }) }
+    if n > work { work = 0
+        return .None }
+    work -= n
+    if kind == 2 && n <= 64 {
+        let ids: Vec<u16> = []
+        for j in 0..n { ids.push(word(d,set+2+2*j)?.to_u16()) }
+        return .Some(Substitution { outputs:ids,slots:[i] })
+    }
+    if kind != 4 { return .None }
+    for j in 0..n {
+        let rule = child(d,set,2+2*j)?
+        let len = word(d,rule+2)?
+        if len < 2 || len > 64 || i+len > gs.len() { continue }
+        let slots: Vec<u64> = [i]
+        let cursor = i
+        for k in 1..len {
+            let .Some(pos) = visible(gs,f,cursor,false,mut work) else { break }
+            if gs[pos].id.to_u64() != word(d,rule+2+2*k)? { break }
+            slots.push(pos)
+            cursor = pos
+        }
+        if slots.len() == len { return .Some(Substitution { outputs:[word(d,rule)?.to_u16()], slots }) }
+    }
+    .None
+}
+@derive(Copy)
+priv struct Edit { before: u64, after: u64 }
+priv fn charge(mut work: u64, n: u64) fails { Error } {
+    if n > work { fail Error { message: "OpenType shaping work limit exceeded" } }
+    work -= n
+}
+priv fn apply(f: latech.core.font.Font, d: [u8], op: Lookup, mut gs: Vec<ShapedGlyph>, i: u64, depth: u64, mut work: u64) -> Option<Edit> fails { Error } {
+    if i >= gs.len() || depth >= 8 { return .None }
+    let filter = filter(f.table_bytes("GDEF"),d,op)
+    if ignores(filter,gs[i].id) { return .None }
+    let n = word(d,op.at+4) ?? 0
+    charge(mut work,1+n)?
+    for j in 0..n {
+        let .Some((kind,t)) = subtable(d,op,j,7) else { continue }
+        if kind is 5 | 6 {
+            let .Some(ctx) = context(d,t,kind == 6,gs,filter,i,mut work) else { continue }
+            let end = ctx.slots[ctx.slots.len()-1] + 1
+            let before = end-i
+            for k in 0..ctx.count {
+                let p = ctx.records+4*k
+                let index = d.load_u16_be(p).to_u64()
+                if index >= ctx.slots.len() { continue }
+                let .Some(nested) = lookup_at(d,d.load_u16_be(p+2).to_u64()) else { continue }
+                let current = ctx.slots[index]
+                let .Some(edit) = apply(f,d,nested,mut gs,current,depth+1,mut work)? else { continue }
+                for slot in mut ctx.slots {
+                    if slot >= current+edit.before { slot = slot-edit.before+edit.after }
+                    else if slot > current { slot = current }
+                }
+                if end >= current+edit.before { end = end-edit.before+edit.after }
+                else if end > current { end = current+edit.after }
+            }
+            return .Some(Edit { before,after:std.num.max(1,end-i) })
+        }
+        if !(kind is 1 | 2 | 3 | 4 | 8) { continue }
+        let .Some(s) = replacement(d,t,kind,gs,filter,i,mut work) else { continue }
+        if (for id in s.outputs { if id >= f.glyph_count() { break true } } else { false }) { continue }
+        let source = gs[i]
+        let last = s.slots[s.slots.len()-1]
+        let before = last-i+1
+        let remove = s.slots.len()-1
+        let insert = s.outputs.len()-1
+        charge(mut work,(insert+remove)*(gs.len()-i))?
+        if gs.len()+insert > 1048576 { fail Error { message:"GSUB glyph count limit exceeded" } }
+        let from_byte = source.byte_start
+        let end_byte = from_byte + source.byte_len
+        let parts: u64 = 0
+        for k in 0..s.slots.len() {
+            let slot = s.slots[k]
+            from_byte = std.num.min(from_byte,gs[slot].byte_start)
+            end_byte = std.num.max(end_byte,gs[slot].byte_start+gs[slot].byte_len)
+            parts += gs[slot].parts
+            if k+1 < s.slots.len() {
+                for mark in slot+1..s.slots[k+1] { gs[mark].component = parts }
+            }
+        }
+        for k in 0..remove {
+            let _ = gs.remove_copy(s.slots[remove-k]) catch { NotFound {} => fail Error { message:"invalid ligature index" } }
+        }
+        for k in 0..s.outputs.len() {
+            let id = s.outputs[k]
+            let .Some(glyph) = f.glyph_by_id(id) else { fail Error { message:"invalid GSUB output" } }
+            let item = source
+            item.id = id
+            item.glyph_id = .Some(id)
+            item.byte_start = from_byte
+            item.byte_len = end_byte-from_byte
+            item.advance = glyph.advance.to_i64()
+            if filter.classes != 0 { item.mark = filter.class(id) == 3 }
+            if remove > 0 { item.parts = parts }
+            if k == 0 { gs[i] = item }
+            else { gs.insert_copy(i+k,item) catch { NotFound {} => fail Error { message:"invalid multiple substitution" } } }
+        }
+        return .Some(Edit { before,after:before-remove+insert })
+    }
+    .None
+}
+priv fn substitutions(f: latech.core.font.Font, d: [u8], tag: u32, mut gs: Vec<ShapedGlyph>) fails { Error } {
+    let .Some(ops) = lookups(d,tag,true) else { return }
+    let work: u64 = 8000000
+    for op in ops {
+        let reverse = op.kind == 8 || (op.kind == 7 && subtable(d,op,0,7) is .Some((8,_)))
+        let i: u64 = if reverse { gs.len() } else { 0 }
+        if reverse {
+            while i > 0 {
+                i -= 1
+                let _ = apply(f,d,op,mut gs,i,0,mut work)?
+            }
+        } else {
+            while i < gs.len() {
+                let edit = apply(f,d,op,mut gs,i,0,mut work)?
+                i += if edit is .Some(change) { change.after } else { 1 }
+            }
+        }
+    }
 }
