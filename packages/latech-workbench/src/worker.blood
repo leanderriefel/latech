@@ -43,11 +43,19 @@ priv fn job(call: latech.math.Fields) -> std.json.Value fails { latech.math.Erro
     info.put("path", .Str(path.clone()))
     info.put("analysis", .Bool(method == "analyze"))
     info.put("method", .Str(method.clone()))
+    let retained = call.get("retainedId").as_u64() ?? 0
+    if kind == "load-source-format" && retained != 0 {
+        fail latech.math.Error { code: "formatLimit", message: "Only one source format can be retained" }
+    }
     if kind == "compile-source-with-format" || kind == "release-source-format" {
         let handle = call.get("formatId").as_u64() ?? 0
         if handle == 0 || handle > 9007199254740991 {
             fail latech.math.Error { code: "formatHandle", message: "A retained source format needs a positive integer handle" }
         }
+        if handle != retained {
+            fail latech.math.Error { code: "formatHandle", message: "Unknown or released source format handle" }
+        }
+        info.put("retained", .Bool(true))
     }
     if method == "analyze" || kind == "compile" || kind == "math" {
         if kind == "references" && !call.has("files") { fail invalid("Reference checks require files") }
@@ -97,9 +105,23 @@ priv fn budget(call: latech.math.Fields) -> std.json.Value fails { latech.math.E
         if kind == "load" { fail limited("Retained format or its backing buffer exceeds the upload limit") }
         fail limited("Source-format job inputs or backing buffers exceed the 64 MiB limit")
     }
-    if call.has("formatPath") { relative_path(call.text("formatPath", "")?)? }
-    if call.has("path") { relative_path(call.text("path", "")?)? }
-    if call.has("outputPath") { relative_path(call.text("outputPath", "")?)? }
+    let paths: u64 = 0
+    for key in ["path", "formatPath", "outputPath"] {
+        if !call.has(key) { continue }
+        let path = call.text(key, "")?
+        relative_path(path)?
+        paths += path.len()
+    }
+    if paths > PROJECT_LIMIT { fail limited("Virtual project paths exceed the 1 MiB input limit") }
+    if kind == "capture" { capture_fields(call.object("options")?)? }
+    if kind == "compile" {
+        latech.math.pass_options(call.object("options")?)?
+        let supplied = call.flag("hasFormat", false)?
+        if call.has("retained") && supplied { fail invalid("A retained-format job must omit format bytes") }
+        if !call.has("retained") && (!supplied || !call.has("formatPath")) {
+            fail invalid("Source-format compilation requires a format with a path and bytes")
+        }
+    }
     .Null
 }
 

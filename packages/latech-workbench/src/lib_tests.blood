@@ -213,3 +213,30 @@ test "build details separate generated outputs, inherited inputs and visible sou
     assert done.get("message")? == .Str("Compiled x.tex in 2 passes.")
     assert run(r#"{"action":"compiled","path":"x.tex","changed":true}"#)?.get("needsRerun")? == .Bool(true)
 }
+
+test "tree groups nested paths before leaves and pins the root within its own directory" {
+    let model = run(r#"{"action":"tree","root":"a/main.tex","paths":["a/b/c.tex","a/main.tex","a/x.tex","b.aux"]}"#)?
+    assert model.get("folders")?.encode() == r#"[["","a/","a"],["a/","a/b/","b"]]"#
+    assert model.get("files")?.encode() == r#"[["a/b/","a/b/c.tex","c.tex"],["a/","a/x.tex","x.tex"],["","b.aux","b.aux"]]"#
+    assert model.get("root")?.encode() == r#"["a/","a/main.tex","main.tex"]"#
+    assert model.get("count")? == .Str("4 files")
+}
+
+test "wrong IndexedDB figure keys cannot silently replace saved project inputs" {
+    let json = r#"{"action":"restore","folder":true,"entries":["main.tex"],"figures":["pic.png"],"available":["old.png"],"figureCount":1}"#
+    let result = run(json)?
+    assert result.get("missingFigures")?.as_u64() == .Some(1)
+    assert result.get("figures")?.encode() == r#"["pic.png"]"#
+    assert result.get("root")? == .Str("main.tex")
+    assert run(json.replace("old.png", "pic.png"))?.get("missingFigures")?.as_u64() == .Some(0)
+}
+
+test "worker rejects stale handles, duplicate snapshots and conflicting upload modes" {
+    assert dispatch(r#"{"action":"job","id":1,"type":"compile-source-with-format","formatId":2,"retainedId":1}"#).contains("formatHandle")
+    assert dispatch(r#"{"action":"job","id":1,"type":"load-source-format","retainedId":1}"#).contains("formatLimit")
+    let release = run(r#"{"action":"job","id":2,"type":"release-source-format","formatId":1,"retainedId":1}"#)?
+    assert release.get("retained")? == .Bool(true)
+    assert dispatch(r#"{"action":"budget","type":"compile","retained":1,"size":1,"backing":1,"hasFormat":true}"#).contains("must omit")
+    assert dispatch(r#"{"action":"budget","type":"compile","size":1,"backing":1,"hasFormat":true}"#).contains("requires a format")
+    assert dispatch(r#"{"action":"budget","type":"capture","size":1,"backing":1,"options":{"unknown":true}}"#).contains("Unsupported option")
+}

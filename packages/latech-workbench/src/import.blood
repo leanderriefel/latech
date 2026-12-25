@@ -124,7 +124,21 @@ priv fn folder(call: latech.math.Fields) -> std.json.Value fails { latech.math.E
 
 priv fn restore(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
     let index = Index {}
-    for path in call.names("figures", FILE_LIMIT)? { index.add(path)? }
+    // A saved source can be recovered even when the browser evicted or damaged its figure store.
+    let available: Set<str> = []
+    for path in call.names("available", FILE_LIMIT)? { let _ = available.insert(path.clone()) }
+    let count = call.get("figureCount").as_u64() ?? 0
+    let missing = false
+    let figures: Vec<str> = []
+    if call.get("figures") is .List(items) {
+        for i in 0..items.len() {
+            let path = canonical(items.get(i).as_str() ?? "") ?? ""
+            if path.is_empty() || (try index.add(path)).is_err() { continue }
+            if !available.contains(path) { missing = true }
+            figures.push(move path)
+        }
+    }
+    missing = missing || available.len() != count || figures.len() != count
     let files = std.buf.new<std.json.Value>()
     let valid: Set<str> = []
     let first = ""
@@ -156,6 +170,8 @@ priv fn restore(call: latech.math.Fields) -> std.json.Value fails { latech.math.
     if !seen.contains(active) { tabs.push(active.clone()) }
     let result = latech.math.Fields {}
     result.put("files", .List(move files))
+    result.put("figures", latech.math.strings(figures))
+    result.put("missingFigures", latech.math.number(if missing { std.num.max(1, count) } else { 0 }))
     result.put("root", .Str(move root))
     result.put("active", .Str(move active))
     result.put("tabs", latech.math.strings(tabs))
@@ -218,4 +234,36 @@ priv fn root(files: latech.math.Fields) -> str fails { latech.math.Error } {
     }
     if best.is_empty() { fail invalid("Choose a folder containing a .tex or .ltx file.") }
     best
+}
+
+// The host supplies paths in browser collation order. Emit parent directories before
+// their children and avoid recursive rendering or deeply nested JSON.
+priv fn tree(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let root = call.text("root", "")?
+    let folders: Set<str> = []
+    let dirs = std.buf.new<std.json.Value>()
+    let files = std.buf.new<std.json.Value>()
+    let first = std.json.Value.Null
+    let paths = call.names("paths", 65536)?
+    for path in paths {
+        let start: u64 = 0
+        let parent = ""
+        for i in 0..path.len() {
+            if path.byte(i) != '/' { continue }
+            let prefix = path[0..i + 1].clone()
+            if folders.insert(prefix.clone()) {
+                dirs.push(latech.math.strings([parent.clone(), prefix.clone(), path[start..i].clone()]))
+            }
+            start = i + 1
+            parent = move prefix
+        }
+        let row = latech.math.strings([parent.clone(), path.clone(), path[start..path.len()].clone()])
+        if path == root { first = move row } else { files.push(move row) }
+    }
+    let out = latech.math.Fields {}
+    out.put("root", move first)
+    out.put("folders", .List(move dirs))
+    out.put("files", .List(move files))
+    out.put("count", .Str(if paths.len() == 1 { "1 file" } else { "${paths.len()} files" }))
+    latech.math.Fields.value(move out)
 }

@@ -16,8 +16,8 @@ let engine, analyzer, retained, sequence = 0;
 
 async function load(analysis) {
   if (analysis) {
-    try { return await (analyzer ??= createLatechAnalyzer()); }
-    catch { analyzer = undefined; }
+    const dedicated = await (analyzer ??= createLatechAnalyzer().catch(() => undefined));
+    if (dedicated) return dedicated;
   }
   return engine ??= createLatechMath();
 }
@@ -28,11 +28,14 @@ function validate(message) {
   if (type === "compile-source") checkSourcePayload(request);
   if (type === "load-source-format") checkSourceFormat(format);
   if (type === "compile-source-with-format") checkSourcePayload(request,retained?.snapshot.byteLength ?? 0);
-  return workbench("job",{id,type,path:request?.path ?? format?.path ?? path,source,files,includeNodes,displayMode,formatId});
+  return workbench("job", {
+    id, type, path:request?.path ?? format?.path ?? path, source, files, includeNodes, displayMode,
+    formatId, retainedId:retained?.id,
+  });
 }
 
 async function run(api, job, message) {
-  const {type,source,files,displayMode,request,format,formatId} = message;
+  const {type,source,files,displayMode,request,format} = message;
   const {method,path,includeNodes} = job;
   if (type === "probe") {
     const {supportsSourcePdf,supportsSourceFormatHandles,supportsSourceFormatCapture} = api;
@@ -40,19 +43,15 @@ async function run(api, job, message) {
   }
   if (type === "make-source-format") return api.makeSourceFormat(request);
   if (type === "load-source-format") {
-    if (retained) throw new RequestError("formatLimit","Only one source format can be retained");
     const bytes = format.file ? new Uint8Array(await format.file.arrayBuffer()) : format.bytes;
     const snapshot = api.loadSourceFormat({path,bytes});
     retained = {id:++sequence,snapshot};
     return {formatId:sequence,path:snapshot.path,byteLength:snapshot.byteLength};
   }
-  if (type === "compile-source-with-format" || type === "release-source-format") {
-    if (retained?.id !== formatId) throw new RequestError("formatHandle","Unknown or released source format handle");
-    if (type === "release-source-format") {
-      retained.snapshot.dispose();
-      retained = undefined;
-      return null;
-    }
+  if (type === "release-source-format") {
+    retained.snapshot.dispose();
+    retained = undefined;
+    return null;
   }
   if (type === "references") {
     const summaries = Object.create(null);
@@ -78,7 +77,7 @@ async function run(api, job, message) {
     }
     return result;
   }
-  const compiler = type === "compile-source-with-format" ? retained.snapshot : api;
+  const compiler = job.retained ? retained.snapshot : api;
   const result = method === "compileSourcePdf" ? compiler[method](request)
     : api[method](source,type === "math" ? {displayMode} : {path,files});
   if (method === "compileSourcePdf") {

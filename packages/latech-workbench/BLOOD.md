@@ -91,7 +91,7 @@ remains, including controller code that still needs porting.
 | latech-workbench/ui/editor.js | Textarea, viewport, line index, selection, scrolling and visible DOM rows |
 | latech-workbench/ui/icons.js | SVG templates and DOM creation |
 | latech-workbench/ui/panels.js | Diagnostic, source and PDF panels, metadata and embedded viewer |
-| latech-workbench/ui/project.js | File reads, tree construction, localStorage and IndexedDB |
+| latech-workbench/ui/project.js | File reads, locale collation, localStorage and IndexedDB |
 | latech-workbench/ui/source-bundle.js | File and Blob reads, byte maps, captured formats and IndexedDB copies |
 
 The two `.d.ts` files declare the math and worker APIs for consumers. They
@@ -104,10 +104,12 @@ blood check packages/latech-math/ packages/latech-workbench/
 blood test packages/latech-math/ packages/latech-workbench/ --engine native
 blood test packages/latech-math/ packages/latech-workbench/ --release
 blood lint packages/latech-math/ packages/latech-workbench/
+node packages/latech-math/test/parity.mjs --bridge-only
 LATECH_PARITY_LARGE=1 node packages/latech-math/test/parity.mjs
 ```
 
-The last command exercises the browser API under Node. It requires the
+The bridge-only checks exercise the Blood adapter, buffer lifetimes and
+JSON responses without an engine. The last command exercises the browser API under Node. It requires the
 full, analysis-only and math-only engine artifacts alongside one another.
 An optional first argument selects a separate full module for ABI comparisons.
 Passing against a reference module verifies the adapter only.

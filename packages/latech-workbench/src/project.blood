@@ -4,6 +4,7 @@ priv fn ui(action: str, call: latech.math.Fields) -> std.json.Value fails { late
     match action {
         "canonical" => .Str(canonical(call.text("path", "")?)?)
         "folder" => folder(call)?
+        "tree" => tree(call)?
         "paths" => paths(call)?
         "restore" => restore(call)?
         "root" => .Str(root(call.object("files")?)?)

@@ -5,7 +5,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const wasmPath = resolve(process.argv[2] ?? resolve(packageRoot, "latech_wasm.wasm"));
+const bridgeOnly = process.argv[2] === "--bridge-only";
+const wasmPath = resolve((bridgeOnly ? undefined : process.argv[2]) ?? resolve(packageRoot, "latech_wasm.wasm"));
 const bridgePath = resolve(process.argv[3] ?? resolve(packageRoot, "dist/index.js"));
 const {
   createLatechAnalyzer, createLatechMath, createLatechRenderer, init, makeSourceFormat, loadSourceFormat,
@@ -71,7 +72,8 @@ function biberSource(bcf) {
 }
 const results = [];
 
-async function check(name, action) {
+async function check(name, action, bridge = false) {
+  if (bridgeOnly && !bridge) return;
   try {
     results.push({ name, status: "PASS", observations: await action() });
   } catch (error) {
@@ -95,6 +97,79 @@ async function expectParseError(action, code, message) {
   if (message !== undefined) assert.equal(error.message, message);
   return error;
 }
+
+// Exercise the real Blood adapter and its heap even without a typesetting module.
+await check("blood-adapter-slices", async () => {
+  const {instantiate, slices} = await import(new URL("../dist/wasm.js", import.meta.url));
+  const e = (await instantiate(new URL("../dist/adapter.wasm", import.meta.url))).exports;
+  e.__wasm_call_ctors?.();
+  const live = new Map();
+  let allocations = 0, calls = 0;
+  const host = {
+    memory:e.memory,
+    blood_alloc(size, alignment) {
+      assert.equal(alignment, 16);
+      const pointer = e.blood_alloc(size, alignment) >>> 0;
+      assert.ok(pointer && !live.has(pointer));
+      live.set(pointer, size);
+      allocations++;
+      return pointer;
+    },
+    blood_free(pointer, size) {
+      assert.equal(live.get(pointer), size);
+      live.delete(pointer);
+      e.blood_free(pointer, size);
+    },
+  };
+  const rendered = slices(host, (...args) => {
+    calls++;
+    const length = e.latech_adapter(...args);
+    e.memory.grow(1); // Simulate an allocator invalidating the host's views.
+    return length;
+  }, {method:"markup", source:"α" + "&".repeat(9000), error:{message:"<bad>"}});
+  assert.equal(rendered.ok, true);
+  assert.ok(rendered.result.includes("α" + "&amp;".repeat(9000)));
+  assert.equal(calls, 2);
+  assert.throws(() => slices(host, () => 0, {}), /output length/);
+  assert.throws(() => slices(host, () => 0xffffffff, {}), /output length/);
+  assert.throws(() => slices(host, (p,n,out,capacity) => capacity + 1, {}), /Unstable/);
+  assert.throws(() => slices(host, () => { throw new Error("dispatch failed"); }, {}), /dispatch failed/);
+  assert.equal(live.size, 0);
+  return {calls, allocations, outstanding:live.size};
+}, true);
+
+await check("blood-dispatch-envelopes", async () => {
+  const {instantiate} = await import(new URL("../dist/wasm.js", import.meta.url));
+  const e = (await instantiate(new URL("../dist/adapter.wasm", import.meta.url))).exports;
+  const requests = [];
+  let envelope;
+  const exports = {
+    ...e,
+    latech_dispatch(p, n, out, capacity) {
+      const request = new TextDecoder().decode(new Uint8Array(e.memory.buffer, p, n));
+      requests.push(JSON.parse(request));
+      const data = new TextEncoder().encode(JSON.stringify(envelope));
+      if (data.length <= capacity) new Uint8Array(e.memory.buffer, out, capacity).set(data);
+      return data.length;
+    },
+  };
+  const api = new LatechMath({exports});
+  api.circular = api;
+  try {
+    envelope = {ok:true, result:{}, binary:[0, 127, 255]};
+    assert.deepEqual(api.compilePdf("α").pdf, Uint8Array.of(0, 127, 255));
+    assert.equal(requests[0].operation, "compilePdf");
+    assert.equal(requests[0].source, "α");
+    envelope = {ok:true, result:{rgba:[256]}};
+    assert.throws(() => api.rasterizeGlyph("a"), /Invalid binary data/);
+    envelope = {ok:false, error:{code:"compile", message:"<bad>"}};
+    await expectParseError(() => api.renderMath("x"), "compile", "<bad>");
+    assert.match(api.renderToString("x", {throwOnError:false}), /&lt;bad&gt;/);
+    assert.throws(() => new LatechMath({exports:{...exports, __wasm_call_ctors:undefined, latech_abi_version:() => 2}}), /Unsupported/);
+  } finally { api.dispose(); }
+  assert.throws(() => api.analyze("x"), /disposed/);
+  return {requests:requests.length};
+}, true);
 
 await check("wasm-loading-modes", async () => {
   const bytes = new Uint8Array(await readFile(wasmPath));

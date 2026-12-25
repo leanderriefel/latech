@@ -124,25 +124,21 @@ export async function openProject(id = stored("active")) {
   const example = folder ? null : examples.find(example => example.id === id) ?? examples[0];
   id = example?.id ?? id;
   const saved = stored(id);
-  let figures = new Map();
-  let missingFigures = 0;
-  if (folder && saved?.figureCount) {
-    const storedFigures = await browserStore("figures", "readonly", store => store.get(id)).catch(() => undefined);
-    if (storedFigures instanceof Map && storedFigures.size === saved.figureCount) {
-      figures = storedFigures;
-    } else {
-      missingFigures = saved.figureCount;
-      for (const path of saved.figurePaths ?? []) figures.set(canonicalPath(path), null);
-    }
-  }
+  const storedFigures = folder && saved?.figureCount ?
+    await browserStore("figures", "readonly", store => store.get(id)).catch(() => undefined) : null;
+  const available = storedFigures instanceof Map ? [...storedFigures]
+    .filter(([path, value]) => typeof path === "string" && value instanceof Uint8Array)
+    .map(([path]) => path) : [];
   // Pass only the path and position of valid records. Source text stays in browser storage.
   const entries = Array.isArray(saved?.files) ? saved.files : [];
-  const {files:recovered, root, active, tabs, profile} = workbench("restore", {
-    folder, figures:[...figures.keys()], exampleRoot:example?.root,
+  const {files:recovered, root, active, tabs, profile, figures:paths, missingFigures} = workbench("restore", {
+    folder, available, exampleRoot:example?.root,
+    figures:folder ? saved?.figurePaths ?? available : [], figureCount:folder ? saved?.figureCount : 0,
     entries:entries.map(entry => Array.isArray(entry) && typeof entry[0] === "string" &&
       typeof entry[1] === "string" ? entry[0] : null),
     root:saved?.root, active:saved?.active, tabs:saved?.tabs, profile:saved?.profile,
   });
+  const figures = new Map(paths.map(path => [path, missingFigures ? null : storedFigures.get(path)]));
   const files = new Map(recovered.length ? recovered.map(({path,index}) => [path,entries[index][1]]) :
     Object.entries(example.files));
   return {
@@ -172,17 +168,7 @@ export function saveProject(project, creatingFolder = false) {
   }
 }
 
-export function fileTree(files) {
-  const tree = {folders: new Map(), files: []};
-  for (const path of files.keys()) {
-    const parts = path.split("/");
-    const name = parts.pop();
-    let node = tree;
-    for (const part of parts) {
-      if (!node.folders.has(part)) node.folders.set(part, {folders: new Map(), files: []});
-      node = node.folders.get(part);
-    }
-    node.files.push({name, path});
-  }
-  return tree;
+export function fileTree(project) {
+  const paths = [...project.files.keys(), ...project.figures.keys()].sort((a,b) => a.localeCompare(b));
+  return workbench("tree", {root:project.root, paths});
 }

@@ -305,7 +305,7 @@ function renderTabs() {
   }
 }
 
-function treeFile({path, name}) {
+function treeFile(path, name) {
   const item = document.createElement("li");
   const select = document.createElement("button");
   select.type = "button";
@@ -332,15 +332,14 @@ function treeFile({path, name}) {
   return item;
 }
 
-function treeList(tree, parent = "") {
-  const list = document.createElement("ul");
-  list.className = "tree-list";
-  const root = tree.files.find(entry => entry.path === project.root);
-  if (root) list.append(treeFile(root));
-  const folders = Array.from(tree.folders).sort(([first], [second]) => first.localeCompare(second));
-  for (const [name, folder] of folders) {
-    const path = parent + name + "/";
-    const nested = treeList(folder, path);
+function renderTree() {
+  const {root, folders, files, count} = fileTree(project);
+  byId("file-count").textContent = count;
+  treeButtons.clear();
+  const lists = new Map([["", textNode("ul", "", "tree-list")]]);
+  for (const [parent, path, name] of folders) {
+    const nested = textNode("ul", "", "tree-list");
+    lists.set(path, nested);
     const item = document.createElement("li");
     const toggle = document.createElement("button");
     toggle.type = "button";
@@ -357,18 +356,11 @@ function treeList(tree, parent = "") {
       toggle.setAttribute("aria-expanded", !nested.hidden);
     });
     item.append(toggle, nested);
-    list.append(item);
+    lists.get(parent).append(item);
   }
-  const files = tree.files.filter(entry => entry !== root).sort((first, second) => first.name.localeCompare(second.name));
-  for (const file of files) list.append(treeFile(file));
-  return list;
-}
-
-function renderTree() {
-  const entries = new Map([...project.files, ...project.figures]);
-  byId("file-count").textContent = entries.size + (entries.size === 1 ? " file" : " files");
-  treeButtons.clear();
-  byId("file-tree").replaceChildren(treeList(fileTree(entries)));
+  if (root) lists.get(root[0]).prepend(treeFile(root[1], root[2]));
+  for (const [parent, path, name] of files) lists.get(parent).append(treeFile(path, name));
+  byId("file-tree").replaceChildren(lists.get(""));
   treeButtons.get(project.active)?.setAttribute("aria-current", "true");
 }
 

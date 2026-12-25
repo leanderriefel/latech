@@ -21,11 +21,6 @@ export const rootHint = data => withInput(core, new Uint8Array(data), core.latec
 const limits = workbench("limits");
 export const MAX_PROJECT_BYTES = limits.project;
 export const REFERENCE_BATCH = limits.batch;
-export const MAX_SOURCE_BYTES = limits.source;
-export const MAX_RETAINED_FORMAT_BYTES = limits.format;
-export const checkSourcePasses = ({rerun,maxPasses,bibtex,biber}) => workbench("passes",{options:{rerun,maxPasses,bibtex,biber}});
-export const checkCaptureFields = options => workbench("capture",{options:Object.fromEntries(Object.keys(options).map(k => [k,true]))});
-
 function record(value, label) {
   if (!value || typeof value !== "object" || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) {
     throw new RequestError("request",label + " must be an object");
@@ -67,20 +62,22 @@ function checkInputs(request, retained, capture) {
   record(request, "Source job");
   const {source, files = {}, binaryFiles = {}, format, path, outputPath} = request;
   const {total,add} = sizes();
-  if (capture) checkCaptureFields(request);
-  else {
-    checkSourcePasses(request);
-    if (retained === undefined) {
-      checkSourceFormat(format);
-      add(format.bytes);
-    } else if (Object.hasOwn(request,"format")) throw new RequestError("request","A retained-format job must omit format bytes");
+  if (!capture && retained === undefined) {
+    record(format, "format");
+    add(format.bytes);
   }
   add(source,true);
   const sources = Object.values(record(files,"files"));
   const binaries = Object.values(record(binaryFiles,"binaryFiles"));
   for (const data of sources) add(data,true);
   for (const data of binaries) add(data);
-  workbench("budget",{...total,retained,count:sources.length+binaries.length,path,outputPath,formatPath:format?.path});
+  const {rerun,maxPasses,bibtex,biber} = request;
+  const options = capture ? Object.fromEntries(Object.keys(request).map(key => [key,true])) :
+    {rerun,maxPasses,bibtex,biber};
+  workbench("budget", {
+    ...total, retained, count:sources.length+binaries.length, path, outputPath, formatPath:format?.path,
+    type:capture ? "capture" : "compile", options, hasFormat:Object.hasOwn(request,"format"),
+  });
 }
 export const checkSourcePayload = (request,retained) => checkInputs(request,retained,false);
 export const checkSourceCapture = request => checkInputs(request,undefined,true);
