@@ -77,7 +77,7 @@ priv fn verify_installed(item: Payload, stage: Stage) -> bool needs { std.sys.Fs
 
 priv fn rollback(item: Payload, stage: Stage, mut issues: Vec<str>) needs { std.sys.Fs } {
     let dest: view Destination = item.destination
-    let path: view str = dest.path
+    let path: str = dest.path.clone()
     match stage.change {
         .Staged => discard_scratch(dest, stage.path, stage.stamp, mut issues)
         .Saved(backup) => {
