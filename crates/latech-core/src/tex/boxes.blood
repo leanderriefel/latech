@@ -272,14 +272,13 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
             if (op == .Hskip && vertical) || (op == .Vskip && !vertical) {
                 fail e.source_map.error(origin, "glue used in the wrong list mode")
             }
-            let width = dimension(mut e, origin)?
-            let kind: NodeKind = .Kern
-            if op != .Kern {
-                let stretch = if keyword(mut e, "plus")? { flex_amount(mut e, origin)? } else { Flex {} }
-                let shrink = if keyword(mut e, "minus")? { flex_amount(mut e, origin)? } else { Flex {} }
-                kind = .Glue(stretch, shrink)
+            if op == .Kern {
+                let width = dimension(mut e, origin)?
+                append_node(mut e, Node { kind: .Kern, width, origin })?
+            } else {
+                let glue = scan_glue(mut e, origin)?
+                append_node(mut e, Node { kind: .Glue(glue.stretch, glue.shrink), width: glue.width, origin })?
             }
-            append_node(mut e, Node { kind, width, origin })?
         }
         .Penalty => {
             let p = integer(mut e, origin)?

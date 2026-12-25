@@ -25,7 +25,10 @@ priv fn slot_code(key: Slot) -> u64 {
 }
 
 priv fn read_slot(mut r: FormatReader) -> Slot fails { FormatError } {
-    let code = read_word(mut r)?
+    decode_slot(read_word(mut r)?)?
+}
+
+priv fn decode_slot(code: u64) -> Slot fails { FormatError } {
     let n = (code & 0xffffff).to_u32()
     match code >> 24 {
         0 => .CatCode(checked_scalar(n.to_u64())?)
@@ -102,10 +105,23 @@ priv fn encode_bindings(mut w: FormatWriter, fmt: TexFormat) fails { FormatError
     }
     let numbers = registers.numbers.keys_view().to_vec()
     numbers.sort_by { a, b => slot_code(a).cmp(slot_code(b)) }
-    put_word(mut w, numbers.len())?
+    let glues = registers.glues.keys_view().to_vec()
+    glues.sort_by { a, b => slot_code(a).cmp(slot_code(b)) }
+    put_word(mut w, numbers.len() + glues.len())?
     for key in numbers {
         put_word(mut w, slot_code(key))?
         put_signed(mut w, registers.numbers.lookup(key) ?? fail bad_format("missing stored number"))?
+    }
+    // Scalar skips retain their v1 encoding. The high bit marks two additional flex components.
+    for key in glues {
+        let glue = registers.glues.lookup(key) ?? fail bad_format("missing glue value")
+        let flex = glue.stretch.value != 0 || glue.stretch.order != 0 || glue.shrink.value != 0 || glue.shrink.order != 0
+        put_word(mut w, if flex { slot_code(key) | 0x80000000 } else { slot_code(key) })?
+        put_signed(mut w, glue.width)?
+        if flex {
+            put_flex(mut w, glue.stretch)?
+            put_flex(mut w, glue.shrink)?
+        }
     }
     let lists = registers.lists.keys_view().to_vec()
     lists.sort_by { a, b => slot_code(a).cmp(slot_code(b)) }
@@ -156,8 +172,24 @@ priv fn decode_bindings(mut r: FormatReader, map: latech.core.source.SourceMap, 
     }
     let numbers = read_count(mut r, 2_000_000, 128)?
     for _ in 0..numbers {
-        let key = read_slot(mut r)?
+        let encoded = read_word(mut r)?
+        let key = decode_slot(encoded & 0x7fffffff)?
         let n = read_signed(mut r)?
+        if key == .Dimen(40_002) { key = .Skip(TOP_SKIP) }
+        if key is .Skip(_) {
+            if n < -MAX_DIMENSION || n > MAX_DIMENSION || state.base.glues.contains(key) {
+                fail bad_format("invalid or duplicate glue register")
+            }
+            let glue = Glue { width: n }
+            if encoded >= 0x80000000 {
+                glue.stretch = read_flex(mut r)?
+                glue.shrink = read_flex(mut r)?
+                if glue.stretch.value == RUNNING || glue.shrink.value == RUNNING { fail bad_format("invalid glue component") }
+            }
+            state.base.glues.insert(key, glue)
+            continue
+        }
+        if encoded >= 0x80000000 { fail bad_format("unexpected glue components") }
         let valid = match key {
             .Toks(_) | .EveryJob | .EveryEof | .Output => false
             .CatCode(_) => n >= 0 && n <= 15
@@ -166,7 +198,7 @@ priv fn decode_bindings(mut r: FormatReader, map: latech.core.source.SourceMap, 
             .LcCode(_) | .UcCode(_) => n >= 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff)
             .BoxIndex(_) => n >= 0 && n <= state.packed.len().to_i64()
             .Font => n >= 0 && n <= r.fonts.to_i64()
-            .Dimen(_) | .Skip(_) => n >= -MAX_DIMENSION && n <= MAX_DIMENSION
+            .Dimen(_) => n >= -MAX_DIMENSION && n <= MAX_DIMENSION
             _ => n >= -MAX_TEX_INTEGER - 1 && n <= MAX_TEX_INTEGER
         }
         if !valid || state.base.numbers.contains(key) { fail bad_format("invalid or duplicate numeric register") }

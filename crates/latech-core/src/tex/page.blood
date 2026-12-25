@@ -3,7 +3,7 @@ namespace latech.core.tex
 pub const DEFAULT_PDF_ORIGIN_SP: i64 = 4_736_287
 priv const HSIZE: u32 = 40_000
 priv const VSIZE: u32 = 40_001
-priv const TOP_SKIP: u32 = 40_002
+priv const TOP_SKIP: u32 = 43_007
 priv const MAX_DEPTH: u32 = 40_003
 priv const H_OFFSET: u32 = 40_004
 priv const V_OFFSET: u32 = 40_005
@@ -84,8 +84,9 @@ priv fn append_node<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, m
             for item in move remaining { append_node(mut e, move item)? }
         }
         if !e.page.started {
-            let skip = std.num.max(0, slot_value(e, .Dimen(TOP_SKIP)) - node.height)
-            e.page.pending.nodes.push(Node { kind: .Glue(Flex {}, Flex {}), width: skip, origin: at })
+            let top = glue_value(e.state, .Skip(TOP_SKIP))
+            let skip = std.num.max(0, top.width - node.height)
+            e.page.pending.nodes.push(Node { kind: .Glue(top.stretch, top.shrink), width: skip, origin: at })
             e.page.total = skip
             e.page.started = true
         }

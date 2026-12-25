@@ -137,7 +137,7 @@ pub fn TexEngine.named_measurement_width<P>(e: TexEngine<P>, name: str) -> Optio
         .Primitive(.Page(.Hsize)) => .Dimen(HSIZE)
         .Primitive(.Page(.Vsize)) => .Dimen(VSIZE)
         .Primitive(.Page(.Maxdepth)) => .Dimen(MAX_DEPTH)
-        .Primitive(.Page(.Topskip)) => .Dimen(TOP_SKIP)
+        .Primitive(.Page(.Topskip)) => .Skip(TOP_SKIP)
         .Primitive(.Page(.Hoffset)) => .Dimen(H_OFFSET)
         .Primitive(.Page(.Voffset)) => .Dimen(V_OFFSET)
         .Primitive(.Dimension(.Boxmaxdepth)) => .Dimen(BOX_MAX_DEPTH)
@@ -151,4 +151,94 @@ pub fn TexEngine.globalize_frontend_font<P>(mut e: TexEngine<P>) -> bool {
     let id = e.selected_font_identity()
     set_number(mut e.state, .Font, id.to_i64(), true)
     true
+}
+
+@derive(Copy)
+priv struct Glue {
+    width: i64 = 0
+    stretch: Flex = Flex {}
+    shrink: Flex = Flex {}
+}
+
+priv fn glue_value(state: State, key: Slot) -> Glue {
+    for i in 0..state.groups.len() {
+        let n = state.groups.len() - 1 - i
+        if state.groups[n].saved.glues.lookup(key) is .Some(value) { return value }
+    }
+    state.base.glues.lookup(key) ?? Glue {}
+}
+
+priv fn set_glue_register(mut state: State, key: Slot, value: Glue, global: bool) {
+    if global || state.groups.is_empty() {
+        for g in mut state.groups { let _ = g.saved.glues.remove(key) }
+        state.base.glues.insert(key, value)
+    } else {
+        let n = state.groups.len() - 1
+        state.groups[n].saved.glues.insert(key, value)
+    }
+}
+
+priv fn scan_glue<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Glue fails { latech.core.source.CompileError } {
+    let (sign, token) = signed_start(mut e, at)?
+    let key: Option<Slot> = match meaning(e, token.kind) {
+        .Register(.Skip(n)) | .Primitive(.Parameter(.Skip(n))) => .Some(.Skip(n))
+        .Primitive(.Dimension(.Skip)) => .Some(.Skip(register_index(mut e, token.origin)?))
+        .Primitive(.Page(.Topskip)) => .Some(.Skip(TOP_SKIP))
+        _ => .None
+    }
+    if key is .Some(slot) {
+        let value = glue_value(e.state, slot)
+        value.width *= sign
+        value.stretch.value *= sign
+        value.shrink.value *= sign
+        return value
+    }
+    unread(mut e, token)
+    let width = sign * dimension(mut e, at)?
+    let stretch = if keyword(mut e, "plus")? { flex_amount(mut e, at)? } else { Flex {} }
+    let shrink = if keyword(mut e, "minus")? { flex_amount(mut e, at)? } else { Flex {} }
+    Glue { width, stretch, shrink }
+}
+
+priv fn print_glue(glue: Glue) -> str {
+    let text = print_scaled(glue.width)
+    text.push("pt")
+    for (name, f) in [(" plus ", glue.stretch), (" minus ", glue.shrink)] {
+        if f.value == 0 { continue }
+        text.push(name)
+        text.push(print_scaled(f.value))
+        text.push(match f.order { 0 => "pt", 1 => "fil", 2 => "fill", _ => "filll" })
+    }
+    text
+}
+
+priv fn add_flex(left: Flex, right: Flex) -> Flex {
+    if left.order == right.order { return Flex { value: left.value + right.value, order: left.order } }
+    if left.order < right.order && right.value != 0 { return right }
+    left
+}
+
+priv fn glue_arithmetic<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, key: Slot, op: Primitive, at: latech.core.source.Origin, global: bool) fails { latech.core.source.CompileError } {
+    let _ = keyword(mut e, "by")?
+    let value = glue_value(e.state, key)
+    if op == .Advance {
+        let addend = scan_glue(mut e, at)?
+        value.width += addend.width
+        value.stretch = add_flex(value.stretch, addend.stretch)
+        value.shrink = add_flex(value.shrink, addend.shrink)
+    } else {
+        let operand = integer(mut e, at)?
+        let numerator: i64 = if op == .Multiply { operand } else { 1 }
+        let denominator: i64 = if op == .Divide { operand } else { 1 }
+        if denominator == 0 { fail e.source_map.error(at, "division by zero in measurement arithmetic") }
+        value.width = value.width * numerator / denominator
+        value.stretch.value = value.stretch.value * numerator / denominator
+        value.shrink.value = value.shrink.value * numerator / denominator
+    }
+    for n in [value.width, value.stretch.value, value.shrink.value] {
+        if n < -MAX_DIMENSION || n > MAX_DIMENSION { fail e.source_map.error(at, "measurement arithmetic overflow") }
+    }
+    if value.stretch.value == 0 { value.stretch.order = 0 }
+    if value.shrink.value == 0 { value.shrink.order = 0 }
+    set_glue_register(mut e.state, key, value, global)
 }

@@ -1,0 +1,32 @@
+namespace latech.core.tex
+
+test "glue scopes and signed copies keep the complete value until coerced to a dimension" {
+    let source = r"\skipdef\space=5 \space=3.5pt plus1fill minus2pt \begingroup\skip5=-\space \message{\the\space}\global\skip6=\space \endgroup\dimen0=\space \message{\the\space|\the\skip6|\the\dimen0}"
+    let e = TexEngine.new(source)
+    let _ = drain(mut e)?
+    assert e.source_map.warnings[0].message == "TeX message: -3.5pt plus -1.0fill minus -2.0pt"
+    assert e.source_map.warnings[1].message == "TeX message: 3.5pt plus 1.0fill minus 2.0pt|-3.5pt plus -1.0fill minus -2.0pt|3.5pt"
+}
+
+test "glue arithmetic combines equal orders and prefers higher nonzero flex" {
+    let e = TexEngine.new(r"\skip1=1pt plus 2pt minus 3fil \advance\skip1 by 3pt plus 1fill minus -1fil \multiply\skip1 by 3 \divide\skip1 by 2 \message{\the\skip1}")
+    let _ = drain(mut e)?
+    assert e.source_map.warnings[0].message == "TeX message: 6.0pt plus 1.5fill minus 3.0fil"
+    for source in [r"\skip3=1pt plus 9000pt \multiply\skip3 by 2 ", r"\divide\skip1 by0 ", r"\skip2=1pt minus1fillll "] {
+        let job = TexEngine.new(source)
+        assert (try drain(mut job)).is_err()
+    }
+}
+
+test "format snapshots preserve hideskip and a restored hbox sets glue from the register" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \skipdef\hideskip=10 \hideskip=-1000pt plus 1fill \topskip=3pt plus 2fil \dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    assert fmt.to_bytes()? == bytes
+    let job = fmt.start_job(r"\message{\the\hideskip|\the\topskip}\shipout\hbox to20pt{\hskip\hideskip\vrule width4pt height2pt depth0pt}\end", "job.tex")?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: -1000.0pt plus 1.0fill|3.0pt plus 2.0fil"
+    assert job.shipped_pages()[0].items[0] is .Rule { x_sp, .. } && x_sp == 16 * UNITY
+}

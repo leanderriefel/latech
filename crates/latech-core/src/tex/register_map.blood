@@ -26,6 +26,7 @@ priv struct Registers {
     bindings: Map<Key, Meaning> = []
     numbers: Map<Slot, i64> = []
     lists: Map<Slot, Vec<TexToken>> = []
+    glues: Map<Slot, Glue> = []
 }
 
 priv struct Group {
