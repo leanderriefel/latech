@@ -1,4 +1,10 @@
 Package {
     name: "latech-lsp"
     version: "0.1.0"
+    deps: [
+        Dep { name: "latech-core" },
+        Dep { name: "latech-json" },
+        Dep { name: "latech-lsp-wire" },
+    ]
+    caps: [.Stdio, .Net, .Scheduler, .Fs]
 }

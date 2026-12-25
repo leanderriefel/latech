@@ -1,0 +1,181 @@
+namespace latech.lsp
+
+/// Equality and hashing use the client's exact spelling, including percent escapes.
+@derive(Eq, Hash)
+pub struct Uri { priv raw: str }
+
+@derive(Eq, Show)
+pub struct UriError {
+    pub message: str
+    pub offset: u64
+}
+
+pub fn Uri.parse(raw: str) -> Uri fails { UriError } {
+    let _ = parts(raw)?
+    Uri { raw: raw.clone() }
+}
+
+pub fn Uri.as_str(uri: Uri) -> view str { uri.raw }
+
+@derive(Copy)
+priv struct Parts {
+    priv scheme: view str
+    priv authority: view str
+    priv path: view str
+    priv suffix: bool
+}
+
+priv fn parts(raw: str) -> Parts fails { UriError } {
+    if raw.len() > 0x7fffffff { fail UriError { message: "URI is too long", offset: 0 } }
+    let fragment = raw.find("#") ?? raw.len()
+    let end = raw[..fragment].find("?") ?? fragment
+    let hierarchy = raw[..end]
+    let colon = hierarchy.find(":") ?? end
+    let base: u64 = 0
+    if colon < (hierarchy.find("/") ?? end) {
+        for i in 0..colon {
+            let b = raw.byte(i)
+            if !std.text.is_ascii_alnum(b) && !(b is '+' | '-' | '.') {
+                fail UriError { message: "invalid URI scheme", offset: 0 }
+            }
+        }
+        if colon == 0 || !std.text.is_ascii_alpha(raw.byte(0)) {
+            fail UriError { message: "invalid URI scheme", offset: 0 }
+        }
+        base = colon + 1
+    }
+    let start = base
+    let path = base
+    if hierarchy[base..].starts_with("//") {
+        start += 2
+        path = hierarchy.find_from("/", start) ?? end
+        validate_authority(hierarchy[start..path], start)?
+    }
+    component(raw[path..end], path, "/:@")?
+    if end < fragment { component(raw[end+1..fragment], end + 1, "/?:@")? }
+    if fragment < raw.len() { component(raw[fragment+1..], fragment + 1, "/?:@")? }
+    Parts { scheme: raw[..if base == 0 { 0 } else { colon }], authority: raw[start..path],
+        path: raw[path..end], suffix: end < raw.len() }
+}
+
+priv fn unreserved(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b is '-' | '.' | '_' | '~'
+}
+
+priv fn component(text: str, offset: u64, extra: str) fails { UriError } {
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '%' {
+            if i + 2 >= text.len() || !std.text.is_ascii_hexdigit(text.byte(i+1))
+                || !std.text.is_ascii_hexdigit(text.byte(i+2)) {
+                fail UriError { message: "invalid URI percent escape", offset: offset + i }
+            }
+            i += 3
+        } else if unreserved(b) || b is '!' | '$' | '&' | '\'' | '(' | ')' | '*' | '+' | ',' | ';' | '='
+            || std.bytes.find_byte(extra, 0, extra.len(), b) < extra.len() {
+            i += 1
+        } else {
+            fail UriError { message: "invalid URI character", offset: offset + i }
+        }
+    }
+}
+
+priv fn validate_authority(raw: str, offset: u64) fails { UriError } {
+    let start: u64 = 0
+    if (try raw.find("@")) is .Ok(at) {
+        component(raw[..at], offset, ":")?
+        start = at + 1
+    }
+    let end = raw.find_from(":", start) ?? raw.len()
+    if raw[start..].starts_with("[") {
+        let invalid = UriError { message: "invalid URI IP literal", offset: offset + start }
+        let close = raw.find_from("]", start) ?? fail invalid
+        let ip = std.sys.IpAddr.parse(raw[start+1..close]) ?? fail invalid
+        if ip.family() != .V6 { fail invalid }
+        end = close + 1
+        if end < raw.len() && raw.byte(end) != ':' {
+            fail UriError { message: "invalid URI authority", offset: offset + end }
+        }
+    } else {
+        component(raw[start..end], offset + start, "")?
+    }
+    if end < raw.len() {
+        for i in end+1..raw.len() {
+            if !std.text.is_ascii_digit(raw.byte(i)) {
+                fail UriError { message: "invalid URI authority", offset: offset + i }
+            }
+        }
+    }
+}
+
+@derive(Eq, Show)
+pub struct PathError { pub message: str }
+
+pub fn file_uri_path(raw: str) -> str fails { PathError } {
+    let uri = parts(raw) catch {
+        UriError { message, offset } => fail PathError { message: "invalid file URI: $message at byte $offset" },
+    }
+    if !std.text.eq_ignore_ascii_case(uri.scheme, "file") {
+        fail PathError { message: "expected a file URI" }
+    }
+    if !uri.authority.is_empty() && !std.text.eq_ignore_ascii_case(uri.authority, "localhost") {
+        fail PathError { message: "remote file URI authorities are unsupported" }
+    }
+    if uri.suffix { fail PathError { message: "file URI cannot have a query or fragment" } }
+    let decoded = ""
+    std.enc.push_percent_decode(mut decoded, uri.path) catch {
+        std.Malformed { .. } => fail PathError { message: "file URI path is not UTF-8" },
+    }
+    if decoded.contains("\0") { fail PathError { message: "file URI contains NUL" } }
+    if std.os.windows() && decoded.len() >= 3 && decoded.starts_with("/") && decoded.byte(2) == ':'
+        && std.text.is_ascii_alpha(decoded.byte(1)) {
+        decoded = decoded[1..].clone()
+    }
+    if !std.path.is_abs(decoded) { fail PathError { message: "file URI does not name an absolute path" } }
+    decoded
+}
+
+pub fn output_path(raw: str) -> str fails { PathError } {
+    if raw.len() >= 5 && raw.is_char_boundary(5) && std.text.eq_ignore_ascii_case(raw[..5], "file:") {
+        return file_uri_path(raw)?
+    }
+    if !std.path.is_abs(raw) { fail PathError { message: "output must be an absolute path or file URI" } }
+    raw.clone()
+}
+
+pub fn same_path(input: str, output: str) -> bool needs { std.sys.Fs } {
+    if input == output { return true }
+    let a = try std.path.resolve(input)
+    let b = try std.path.resolve(output)
+    if a is .Ok(x) && b is .Ok(y) { return path_equal(x, y) }
+    let name = std.path.file_name(input) ?? return false
+    let other = std.path.file_name(output) ?? return false
+    if !path_equal(name, other) { return false }
+    let x = std.path.resolve(std.path.parent(input) ?? return false) ?? return false
+    let y = std.path.resolve(std.path.parent(output) ?? return false) ?? return false
+    path_equal(x, y)
+}
+
+priv fn path_equal(a: str, b: str) -> bool {
+    if std.os.windows() { std.text.eq_ignore_ascii_case(a, b) } else { a == b }
+}
+
+pub fn output_uri(path: str) -> str {
+    let text = if std.os.windows() { path.replace("\\", "/") } else { path.clone() }
+    if std.os.windows() && text.starts_with("//?/UNC/") { text = "//${text[8..]}" }
+    else if std.os.windows() && text.starts_with("//?/") { text = text[4..].clone() }
+    let out = std.bytes.Bytes.with_capacity(text.len() + 8)
+    out.push_str(if text.starts_with("//") { "file:" } else if text.starts_with("/") { "file://" } else { "file:///" })
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if unreserved(b) || b is '/' | ':' {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(std.enc.hex_digit_upper(b.to_u64() >> 4))
+            out.push_byte(std.enc.hex_digit_upper(b.to_u64() & 15))
+        }
+    }
+    out.into_str() ?? ""
+}

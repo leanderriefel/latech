@@ -1,0 +1,26 @@
+namespace latech.lsp
+
+test "URI references retain spelling and reject bad authority, scheme, escape and path bytes" {
+    for s in ["", "relative/path", "x:y", "untitled:Doc", "file:///a%2fb", "https://u:p@[::1]:80/p?x?a#b", "//host:/"] {
+        assert Uri.parse(s)?.as_str() == s
+    }
+    for s in ["1x:bad", "a b", "a%", "a%2", "#a#b", "é", "x://a@b@c", "x://bad:port",
+              "x://[localhost]", "x://[1.2.3.4]", "x://[::1]x", "x://[::1"] {
+        assert (try Uri.parse(s)).is_err()
+    }
+    assert (try Uri.parse("file:///bad%xx")) is .Err(e) && e.offset == 11
+}
+
+test "local file URI strict decoding and exact percent encoding" {
+    assert output_uri("/a b/λ#%:😀") == "file:///a%20b/%CE%BB%23%25:%F0%9F%98%80"
+    assert output_uri("//host/share") == "file://host/share"
+    if !std.os.windows() {
+        assert file_uri_path("FiLe://LOCALHOST/a%20b/%ce%bb%2B+")? == "/a b/λ++"
+        assert output_path("FILE:/tmp/a%20b.pdf")? == "/tmp/a b.pdf"
+        assert output_path("/tmp/a b.pdf")? == "/tmp/a b.pdf"
+    }
+    for raw in ["x:bad", "file:relative", "file://host/a", "file:///a?", "file:///a#b", "file:///a%00", "file:///%FF"] {
+        assert (try file_uri_path(raw)).is_err()
+    }
+    assert (try output_path("relative.pdf")).is_err()
+}
