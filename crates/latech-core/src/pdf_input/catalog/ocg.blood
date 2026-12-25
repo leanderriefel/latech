@@ -198,3 +198,278 @@ pub fn parse_oc_property_list(d: latech.core.pdf_input.syntax.Dictionary, allow:
     if d.is_name("Type", "OCMD") { return .Membership(parse_ocmd_dictionary(d, allow, field)?) }
     fail error("$field requires /Type /OCG or /Type /OCMD")
 }
+
+@derive(Copy, Eq)
+pub enum PdfOcBaseState { On, Off }
+@derive(Copy, Eq)
+pub enum PdfOcListMode { AllPages, VisiblePages }
+@derive(Copy, Eq)
+pub enum PdfOcUsageEvent { View, Print, Export }
+
+pub fn PdfOcBaseState.name(s: PdfOcBaseState) -> str { if s == .On { "ON" } else { "OFF" } }
+pub fn PdfOcListMode.name(m: PdfOcListMode) -> str { if m == .AllPages { "AllPages" } else { "VisiblePages" } }
+pub fn PdfOcUsageEvent.name(e: PdfOcUsageEvent) -> str {
+    match e { .View => "View", .Print => "Print", .Export => "Export" }
+}
+
+pub enum PdfOcIntent { Name(Vec<u8>), Array(Vec<Vec<u8>>) }
+pub enum PdfOcReferenceList { Direct(Vec<u32>), Object(u32) }
+pub enum PdfOcOrderEntry { Group(u32), Array(Vec<PdfOcOrderEntry>) }
+pub enum PdfOcOrderList { Direct(Vec<PdfOcOrderEntry>), Object(u32) }
+pub enum PdfOcRadioGroups { Direct(Vec<Vec<u32>>), Object(u32) }
+pub enum PdfOcUsageList { Direct(Vec<PdfOcUsageApplication>), Object(u32) }
+pub enum PdfOcConfigurationSource { Direct(Box<PdfOcConfiguration>), Object(u32) }
+pub enum PdfOcPropertiesSource { Direct(Box<PdfOcProperties>), Object(u32) }
+
+pub struct PdfOcUsageApplication {
+    pub event: PdfOcUsageEvent
+    pub groups: PdfOcReferenceList
+    pub categories: Option<Vec<Vec<u8>>>
+}
+
+pub struct PdfOcConfiguration {
+    pub name: Option<Vec<u8>> = .None
+    pub intent: Option<PdfOcIntent> = .None
+    pub base_state: Option<PdfOcBaseState> = .None
+    pub on: Option<PdfOcReferenceList> = .None
+    pub off: Option<PdfOcReferenceList> = .None
+    pub order: Option<PdfOcOrderList> = .None
+    pub rb_groups: Option<PdfOcRadioGroups> = .None
+    pub locked: Option<PdfOcReferenceList> = .None
+    pub list_mode: Option<PdfOcListMode> = .None
+    pub usage: Option<PdfOcUsageList> = .None
+}
+
+pub struct PdfOcProperties {
+    pub groups: PdfOcReferenceList
+    pub default_config: PdfOcConfigurationSource
+    pub configs: Option<Vec<PdfOcConfigurationSource>>
+}
+
+pub fn parse_ocg_array(items: [latech.core.pdf_input.syntax.Value], field: str, unique: bool) -> Vec<u32> fails { latech.core.pdf_input.Error } {
+    if items.len() > 4096 { fail error("$field exceeds 4096 OCG references") }
+    let refs: Vec<u32> = []
+    let seen: Set<u32> = []
+    for v in items {
+        let id = latech.core.pdf_input.catalog.source_reference(v, "$field entry")?
+        if unique && !seen.insert(id) { fail error("$field repeats OCG reference $id 0 R") }
+        refs.push(id)
+    }
+    refs
+}
+
+priv fn reference_list(v: latech.core.pdf_input.syntax.Value, field: str, unique: bool) -> PdfOcReferenceList fails { latech.core.pdf_input.Error } {
+    match v {
+        .Array(items) => .Direct(parse_ocg_array(items, field, unique)?)
+        .Ref(_) => .Object(latech.core.pdf_input.catalog.source_reference(v, "$field reference")?)
+        _ => fail error("$field requires an array or indirect reference")
+    }
+}
+
+pub fn parse_rb_groups(items: [latech.core.pdf_input.syntax.Value], field: str) -> Vec<Vec<u32>> fails { latech.core.pdf_input.Error } {
+    if items.len() > 4096 { fail error("$field exceeds 4096 groups") }
+    let groups: Vec<Vec<u32>> = []
+    for item in items {
+        let .Array(values) = item else { fail error("$field entries require arrays") }
+        if values.is_empty() { fail error("$field group requires at least one OCG reference") }
+        groups.push(parse_ocg_array(values, "$field group", true)?)
+    }
+    groups
+}
+
+priv fn order_entries(items: [latech.core.pdf_input.syntax.Value], field: str, depth: u64, mut total: u64) -> Vec<PdfOcOrderEntry> fails { latech.core.pdf_input.Error } {
+    if depth > 8 { fail error("$field nesting exceeds 8 levels") }
+    let entries: Vec<PdfOcOrderEntry> = []
+    for v in items {
+        total += 1
+        if total > 4096 { fail error("$field exceeds 4096 order entries") }
+        if v is .Array(nested) { entries.push(.Array(order_entries(nested, field, depth + 1, mut total)?)) }
+        else { entries.push(.Group(latech.core.pdf_input.catalog.source_reference(v, "$field entry")?)) }
+    }
+    entries
+}
+
+pub fn parse_order(items: [latech.core.pdf_input.syntax.Value], field: str) -> Vec<PdfOcOrderEntry> fails { latech.core.pdf_input.Error } {
+    let count: u64 = 0
+    order_entries(items, field, 0, mut count)?
+}
+
+priv fn name_list(items: [latech.core.pdf_input.syntax.Value], field: str, categories: bool) -> Vec<Vec<u8>> fails { latech.core.pdf_input.Error } {
+    if items.is_empty() { fail error("$field requires at least one name") }
+    let names: Vec<Vec<u8>> = []
+    for item in items {
+        let .Name(n) = item else { fail error("$field entries require names") }
+        if n.is_empty() { fail error("$field entries require nonempty names") }
+        if categories && !category(std.text.from_utf8_lossy(n)) {
+            fail error("$field entry /${std.text.from_utf8_lossy(n)} is not a standard usage category")
+        }
+        names.push(n.clone())
+    }
+    names
+}
+
+priv fn choice_name(v: latech.core.pdf_input.syntax.Value, allowed: [str], field: str, options: str) -> str fails { latech.core.pdf_input.Error } {
+    let .Name(n) = v else { fail error("$field requires $options") }
+    let name = std.text.from_utf8_lossy(n)
+    for choice in allowed { if choice == name { return name } }
+    fail error("$field requires $options, not /$name")
+}
+
+priv fn application(d: latech.core.pdf_input.syntax.Dictionary, field: str) -> PdfOcUsageApplication fails { latech.core.pdf_input.Error } {
+    let event: Option<PdfOcUsageEvent> = .None
+    let groups: Option<PdfOcReferenceList> = .None
+    let categories: Option<Vec<Vec<u8>>> = .None
+    for e in d.entries {
+        let k = std.text.from_utf8_lossy(e.key)
+        match k {
+            "Event" => {
+                let name = choice_name(e.value, ["View", "Print", "Export"], "$field /Event", "/View, /Print or /Export")?
+                event = .Some(match name { "View" => .View, "Print" => .Print, _ => .Export })
+            }
+            "OCGs" => groups = .Some(reference_list(e.value, "$field /OCGs", true)?)
+            "Category" => {
+                let .Array(items) = e.value else { fail error("$field /Category requires an array of names") }
+                categories = .Some(name_list(items, "$field /Category", true)?)
+            }
+            _ => fail error("unsupported or invalid $field entry /$k")
+        }
+    }
+    PdfOcUsageApplication {
+        event: event ?? fail error("$field requires /Event"),
+        groups: groups ?? fail error("$field requires /OCGs"), categories
+    }
+}
+
+pub fn parse_usage_applications(items: [latech.core.pdf_input.syntax.Value], field: str) -> Vec<PdfOcUsageApplication> fails { latech.core.pdf_input.Error } {
+    if items.len() > 64 { fail error("$field exceeds 64 usage applications") }
+    let apps: Vec<PdfOcUsageApplication> = []
+    for item in items {
+        let .Dict(d) = item else { fail error("$field entries require dictionaries") }
+        apps.push(application(d, "$field entry")?)
+    }
+    apps
+}
+
+pub fn parse_configuration(d: latech.core.pdf_input.syntax.Dictionary, field: str) -> PdfOcConfiguration fails { latech.core.pdf_input.Error } {
+    let c = PdfOcConfiguration {}
+    for e in d.entries {
+        let k = std.text.from_utf8_lossy(e.key)
+        let path = "$field /$k"
+        match k {
+            "Name" => {
+                let .String(name) = e.value else { fail error("$path requires a string") }
+                c.name = .Some(name.clone())
+            }
+            "Intent" => {
+                c.intent = .Some(match e.value {
+                    .Name(n) if !n.is_empty() => .Name(n.clone())
+                    .Array(a) => .Array(name_list(a, path, false)?)
+                    _ => fail error("$path requires a name or array of names")
+                })
+            }
+            "BaseState" => {
+                let name = choice_name(e.value, ["ON", "OFF"], path, "/ON or /OFF")?
+                c.base_state = .Some(if name == "ON" { .On } else { .Off })
+            }
+            "ListMode" => {
+                let name = choice_name(e.value, ["AllPages", "VisiblePages"], path, "/AllPages or /VisiblePages")?
+                c.list_mode = .Some(if name == "AllPages" { .AllPages } else { .VisiblePages })
+            }
+            "ON" => c.on = .Some(reference_list(e.value, path, false)?)
+            "OFF" => c.off = .Some(reference_list(e.value, path, false)?)
+            "Locked" => c.locked = .Some(reference_list(e.value, path, false)?)
+            "Order" | "RBGroups" | "AS" => {
+                if e.value is .Ref(_) {
+                    let id = latech.core.pdf_input.catalog.source_reference(e.value, "$path reference")?
+                    match k {
+                        "Order" => c.order = .Some(.Object(id))
+                        "RBGroups" => c.rb_groups = .Some(.Object(id))
+                        _ => c.usage = .Some(.Object(id))
+                    }
+                } else if e.value is .Array(items) {
+                    match k {
+                        "Order" => c.order = .Some(.Direct(parse_order(items, path)?))
+                        "RBGroups" => c.rb_groups = .Some(.Direct(parse_rb_groups(items, path)?))
+                        _ => c.usage = .Some(.Direct(parse_usage_applications(items, path)?))
+                    }
+                } else { fail error("$path requires an array or indirect reference") }
+            }
+            _ => fail error("unsupported or invalid $field entry /$k")
+        }
+    }
+    c
+}
+
+priv fn check_members(ids: [u32], members: Set<u32>, field: str) fails { latech.core.pdf_input.Error } {
+    for id in ids {
+        if !members.contains(id) { fail error("$field references OCG $id 0 R not listed in /OCGs") }
+    }
+}
+
+priv fn check_order(items: [PdfOcOrderEntry], members: Set<u32>, field: str) fails { latech.core.pdf_input.Error } {
+    for item in items {
+        match item {
+            .Group(id) => check_members([id], members, field)?
+            .Array(a) => check_order(a, members, field)?
+        }
+    }
+}
+
+priv fn check_membership(source: PdfOcConfigurationSource, members: Set<u32>, field: str) fails { latech.core.pdf_input.Error } {
+    let .Direct(boxed) = source else { return }
+    let c = boxed.view()
+    if c.on is .Some(.Direct(ids)) { check_members(ids, members, "$field /ON")? }
+    if c.off is .Some(.Direct(ids)) { check_members(ids, members, "$field /OFF")? }
+    if c.locked is .Some(.Direct(ids)) { check_members(ids, members, "$field /Locked")? }
+    if c.order is .Some(.Direct(items)) { check_order(items, members, "$field /Order")? }
+    if c.rb_groups is .Some(.Direct(groups)) {
+        for group in groups { check_members(group, members, "$field /RBGroups group")? }
+    }
+    if c.usage is .Some(.Direct(apps)) {
+        for app in apps { if app.groups is .Direct(ids) { check_members(ids, members, "$field /AS /OCGs")? } }
+    }
+}
+
+priv fn configuration_source(v: latech.core.pdf_input.syntax.Value, field: str) -> PdfOcConfigurationSource fails { latech.core.pdf_input.Error } {
+    match v {
+        .Dict(d) => .Direct(Box.new(parse_configuration(d, field)?))
+        .Ref(_) => .Object(latech.core.pdf_input.catalog.source_reference(v, "$field reference")?)
+        _ => {
+            if field == "PDF /OCProperties /D" { fail error("$field requires a dictionary or indirect reference") }
+            fail error("PDF /OCProperties /Configs entries require dictionaries or indirect references")
+        }
+    }
+}
+
+pub fn parse_oc_properties(d: latech.core.pdf_input.syntax.Dictionary) -> PdfOcProperties fails { latech.core.pdf_input.Error } {
+    let groups: Option<PdfOcReferenceList> = .None
+    let default_config: Option<PdfOcConfigurationSource> = .None
+    let configs: Option<Vec<PdfOcConfigurationSource>> = .None
+    for e in d.entries {
+        let k = std.text.from_utf8_lossy(e.key)
+        match k {
+            "OCGs" => groups = .Some(reference_list(e.value, "PDF /OCProperties /OCGs", true)?)
+            "D" => default_config = .Some(configuration_source(e.value, "PDF /OCProperties /D")?)
+            "Configs" => {
+                let .Array(items) = e.value else { fail error("PDF /OCProperties /Configs requires an array") }
+                if items.is_empty() { fail error("PDF /OCProperties /Configs requires at least one configuration dictionary") }
+                if items.len() > 64 { fail error("PDF /OCProperties /Configs exceeds 64 configurations") }
+                let values: Vec<PdfOcConfigurationSource> = []
+                for item in items { values.push(configuration_source(item, "PDF /OCProperties /Configs entry")?) }
+                configs = .Some(values)
+            }
+            _ => fail error("unsupported or invalid PDF /OCProperties entry /$k")
+        }
+    }
+    let registry = groups ?? fail error("PDF /OCProperties requires /OCGs")
+    let default_source = default_config ?? fail error("PDF /OCProperties requires /D")
+    if registry is .Direct(ids) {
+        let members: Set<u32> = []
+        for id in ids { let _ = members.insert(id) }
+        check_membership(default_source, members, "PDF /OCProperties /D")?
+        if configs is .Some(items) {
+            for i in 0..items.len() { check_membership(items[i], members, "PDF /OCProperties /Configs[$i]")? }
+        }
+    }
+    PdfOcProperties { groups: registry, default_config: default_source, configs }
+}

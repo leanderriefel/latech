@@ -358,3 +358,38 @@ pub fn validate_inline_oc_dictionary_version(bytes: [u8]) -> Option<latech.core.
 pub fn validate_inline_oc_dictionary(bytes: [u8]) fails { latech.core.pdf_input.Error } {
     let _ = validate_inline_oc_dictionary_version(bytes)?
 }
+
+pub fn PdfObject.oc_properties(obj: PdfObject) -> latech.core.pdf_input.catalog.ocg.PdfOcProperties fails { latech.core.pdf_input.Error } {
+    latech.core.pdf_input.catalog.ocg.parse_oc_properties(obj.dictionary("PDF OCProperties object")?)?
+}
+
+pub fn PdfObject.oc_configuration(obj: PdfObject) -> latech.core.pdf_input.catalog.ocg.PdfOcConfiguration fails { latech.core.pdf_input.Error } {
+    let field = "PDF OC configuration object"
+    latech.core.pdf_input.catalog.ocg.parse_configuration(obj.dictionary(field)?, field)?
+}
+
+priv fn oc_array(obj: PdfObject, field: str) -> [latech.core.pdf_input.syntax.Value] fails { latech.core.pdf_input.Error } {
+    if !obj.stream && obj.value is .Array(items) { return items.view_of() }
+    fail error("$field requires an array")
+}
+
+pub fn PdfObject.oc_registry_array(obj: PdfObject) -> Vec<u32> fails { latech.core.pdf_input.Error } {
+    latech.core.pdf_input.catalog.ocg.parse_ocg_array(oc_array(obj, "PDF OC array object")?, "PDF OC array object", true)?
+}
+
+pub fn PdfObject.oc_reference_array(obj: PdfObject) -> Vec<u32> fails { latech.core.pdf_input.Error } {
+    latech.core.pdf_input.catalog.ocg.parse_ocg_array(oc_array(obj, "PDF OC array object")?, "PDF OC array object", false)?
+}
+
+pub fn PdfObject.oc_order_array(obj: PdfObject) -> Vec<latech.core.pdf_input.catalog.ocg.PdfOcOrderEntry> fails { latech.core.pdf_input.Error } {
+    latech.core.pdf_input.catalog.ocg.parse_order(oc_array(obj, "PDF OC order object")?, "PDF OC order object")?
+}
+
+pub fn PdfObject.oc_rb_groups(obj: PdfObject) -> Vec<Vec<u32>> fails { latech.core.pdf_input.Error } {
+    latech.core.pdf_input.catalog.ocg.parse_rb_groups(oc_array(obj, "PDF OC RBGroups object")?, "PDF OC RBGroups object")?
+}
+
+pub fn PdfObject.oc_usage_applications(obj: PdfObject) -> Vec<latech.core.pdf_input.catalog.ocg.PdfOcUsageApplication> fails { latech.core.pdf_input.Error } {
+    let field = "PDF OC usage application object"
+    latech.core.pdf_input.catalog.ocg.parse_usage_applications(oc_array(obj, field)?, field)?
+}

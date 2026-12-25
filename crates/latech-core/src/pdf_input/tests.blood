@@ -704,3 +704,48 @@ test "source raster interpolation distinguishes explicit false from absent" {
     assert original.raster_interpolation().is_none()
     assert nearest.raster_interpolation() is .Some(false)
 }
+
+test "optional content preserves direct and indirect configurations and checks nested membership" {
+    let source = latech.core.pdf_input.objects.PdfObject.parse("<</OCGs [12 0 R 13 0 R] /D << /Name (main) /BaseState /OFF /ListMode /AllPages /Order [12 0 R [13 0 R]] /Intent [/View /Design] /RBGroups [[12 0 R 13 0 R]] /ON [12 0 R] /Locked 35 0 R /AS [<< /Event /View /OCGs [13 0 R] /Category [/View /Zoom] >>] >> /Configs [30 0 R << /OFF [12 0 R] >>] >>")?
+    let props = source.oc_properties()?
+    assert props.groups is .Direct(ids) && ids.len() == 2 && ids[1] == 13
+    assert props.configs is .Some(items) && items.len() == 2 && items[0] is .Object(30)
+    let .Direct(boxed) = props.default_config else { fail Error { message: "expected a direct default configuration" } }
+    let cfg = boxed.view()
+    assert cfg.base_state is .Some(.Off) && cfg.list_mode is .Some(.AllPages)
+    assert cfg.locked is .Some(.Object(35)) && cfg.order is .Some(.Direct(order)) && order[1] is .Array(_)
+    assert cfg.usage is .Some(.Direct(apps)) && apps[0].event.name() == "View"
+    let indirect = latech.core.pdf_input.objects.PdfObject.parse("<</OCGs 9 0 R /D 10 0 R>>")?.oc_properties()?
+    assert indirect.groups is .Object(9) && indirect.default_config is .Object(10)
+    let refs = latech.core.pdf_input.objects.PdfObject.parse("[1 0 R 1 0 R]")?
+    assert refs.oc_reference_array()?.len() == 2
+    assert (try refs.oc_registry_array()) is .Err(e) && e.message.contains("repeats OCG reference 1 0 R")
+    let cases: Vec<(str, str)> = [
+        ("<</OCGs [1 0 R] /D <</Order [[2 0 R]]>>>>", "/Order references OCG 2"),
+        ("<</OCGs [1 0 R] /D <<>> /Configs [5 0 R <</Locked [3 0 R]>>]>>", "/Configs[1] /Locked references OCG 3"),
+        ("<</OCGs [] /D <</RBGroups [[1 0 R]]>>>>", "/RBGroups group references OCG 1"),
+        ("<</OCGs [] /D <</AS [<</Event /Print /OCGs [2 0 R]>>]>>>>", "/AS /OCGs references OCG 2"),
+        ("<</OCGs [] /D <</AS [<</Event /Print /OCGs [] /Category [/X]>>]>>>>", "is not a standard usage category"),
+        ("<</OCGs [] /D <</Order [[[[[[[[[[]]]]]]]]]]>>>>", "nesting exceeds 8"),
+        ("<</OCGs [] /D <</RBGroups [[]]>>>>", "at least one OCG reference")
+    ]
+    for pair in cases {
+        assert (try latech.core.pdf_input.objects.PdfObject.parse(pair.0)?.oc_properties()) is .Err(e) && e.message.contains(pair.1)
+    }
+}
+
+test "optional content counts limits across nested arrays" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("[[")
+    for _i in 0..2048 { b.push_str("1 0 R ") }
+    b.push_str("] [")
+    for _i in 0..2047 { b.push_str("2 0 R ") }
+    b.push_str("]]")
+    let order = latech.core.pdf_input.objects.PdfObject.parse(b.view_of())?
+    assert (try order.oc_order_array()) is .Err(e) && e.message.contains("4096 order entries")
+    let a = std.bytes.Bytes.new()
+    a.push_str("[")
+    for _i in 0..65 { a.push_str("<< /Event /Print /OCGs [] >>") }
+    a.push_str("]")
+    assert (try latech.core.pdf_input.objects.PdfObject.parse(a.view_of())?.oc_usage_applications()) is .Err(e) && e.message.contains("64 usage applications")
+}
