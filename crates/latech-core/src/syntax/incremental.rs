@@ -30,6 +30,16 @@ impl SyntaxSnapshot {
         }
     }
 
+    /// Whether lexing can restart at any token boundary without knowing
+    /// preceding commands. Verbatim text and literal operands can change the
+    /// tokenization of an otherwise identical suffix.
+    pub fn has_independent_tokens(&self) -> bool {
+        self.structure.as_ref().is_some_and(|structure| {
+            let lexed = &structure.lexed;
+            lexed.regions.is_empty() && lexed.operands.declarations.is_empty()
+        })
+    }
+
     /// Obtain the literal citation and bibliography spans for this revision.
     pub fn citations(&self) -> &CitationSyntax {
         self.citations

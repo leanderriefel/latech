@@ -1665,6 +1665,11 @@ impl SyntaxRegions {
 }
 
 struct Revision {
+    id: u64,
+    /// The revision this document was edited from, when the edit kept the
+    /// shared syntax snapshot alive.
+    previous_id: Option<u64>,
+    edit_window: Option<Window>,
     current: Mutex<bool>,
     text: Arc<str>,
     version: i32,
@@ -1755,10 +1760,6 @@ struct EditedDocument {
 }
 
 struct Document {
-    id: u64,
-    /// The revision this document was edited from, when the edit kept the
-    /// shared syntax snapshot alive.
-    previous_id: Option<u64>,
     /// Token-boundary-preserving span map from the previous revision, kept
     /// only while the edit also preserves the document-level analysis flags.
     edit_preserved: Option<PreservedSyntax>,
@@ -1809,6 +1810,7 @@ impl Document {
     ) -> Self {
         let text: Arc<str> = text.into();
         let bibliography_overlay = bibliography.then(|| Rc::from(text.as_ref()));
+        let edit_window = edited.as_ref().map(|edit| edit.window);
         let source = if bibliography {
             Arc::from("")
         } else {
@@ -1876,10 +1878,11 @@ impl Document {
             )
         };
         Self {
-            id: NEXT_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed),
-            previous_id,
             edit_preserved,
             revision: Some(Arc::new(Revision {
+                id: NEXT_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed),
+                previous_id,
+                edit_window,
                 current: Mutex::new(true),
                 text,
                 version,
@@ -1931,6 +1934,27 @@ impl Document {
 }
 
 impl Revision {
+    /// Reuse the edit window only for the exact revision the client edited.
+    /// Full text replacements and older snapshots need a byte comparison.
+    fn unchanged_edges(
+        &self,
+        id: u64,
+        old: &str,
+        cancelled: &impl Fn() -> bool,
+    ) -> Option<(usize, usize)> {
+        if self.previous_id == Some(id)
+            && let Some(window) = self.edit_window
+            && window.prefix + window.suffix > 0
+        {
+            let suffix = window.suffix.min(window.old_len - window.prefix);
+            return Some((window.prefix, suffix));
+        }
+        let (old, new) = (old.as_bytes(), self.text.as_bytes());
+        let prefix = common_prefix_checked(old, new, cancelled)?;
+        let suffix = common_suffix_checked(&old[prefix..], &new[prefix..], cancelled)?;
+        Some((prefix, suffix))
+    }
+
     /// Strict UTF-16 position conversion, including CRLF, lone CR and surrogate pairs.
     fn offset(&self, position: Position) -> Option<usize> {
         let line = usize::try_from(position.line).ok()?;
@@ -2158,6 +2182,53 @@ impl Iterator for LineBreaks<'_> {
 fn ascii_line(text: &str, starts: &[usize], line: usize) -> bool {
     let end = starts.get(line + 1).copied().unwrap_or(text.len());
     text.as_bytes()[starts[line]..end].is_ascii()
+}
+
+fn common_prefix_checked<T: Eq>(a: &[T], b: &[T], cancelled: &impl Fn() -> bool) -> Option<usize> {
+    let mut matched = 0;
+    let mut blocks = 0;
+    while a.len() - matched >= 64 && b.len() - matched >= 64 {
+        if blocks % 64 == 0 && cancelled() {
+            return None;
+        }
+        blocks += 1;
+        if a[matched..matched + 64] == b[matched..matched + 64] {
+            matched += 64;
+        } else {
+            break;
+        }
+    }
+    let tail = a[matched..]
+        .iter()
+        .zip(&b[matched..])
+        .take_while(|(a, b)| a == b)
+        .count();
+    Some(matched + tail)
+}
+
+fn common_suffix_checked<T: Eq>(a: &[T], b: &[T], cancelled: &impl Fn() -> bool) -> Option<usize> {
+    let mut matched = 0;
+    let mut blocks = 0;
+    while a.len() - matched >= 64 && b.len() - matched >= 64 {
+        if blocks % 64 == 0 && cancelled() {
+            return None;
+        }
+        blocks += 1;
+        let a_start = a.len() - matched - 64;
+        let b_start = b.len() - matched - 64;
+        if a[a_start..a.len() - matched] == b[b_start..b.len() - matched] {
+            matched += 64;
+        } else {
+            break;
+        }
+    }
+    let tail = a[..a.len() - matched]
+        .iter()
+        .rev()
+        .zip(b[..b.len() - matched].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    Some(matched + tail)
 }
 
 /// The leading and trailing bytes that every edit in a batch left in place.
