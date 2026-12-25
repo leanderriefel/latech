@@ -27,6 +27,7 @@ priv struct Metric { advance: u16, bearing: i16, opposite: i32 = 0 }
 priv struct Cmap { start: u64, count: u64, wide: bool }
 
 pub struct Font {
+    priv variation: latech.core.variation.Variation, priv overrides: Map<u64,u16> = []
     priv cff: Option<latech.core.cff.Cff>
     priv raw: Vec<u8>, priv directory: Map<u32, Span>
     priv name: str, priv units: u16, priv bounds: [i16; 4], priv mapping: Cmap
@@ -344,7 +345,9 @@ pub fn Font.from_bytes(move raw: Vec<u8>) -> Font fails { Error } {
         if (c.end - c.start) % 2 != 0 { fail Error { message: "invalid cvt table length" } }
         for i in 0..(c.end - c.start) / 2 { cvt.push(d.load_u16_be(c.start + 2 * i).to_i16()) }
     }
-    Font { raw, directory: entries, name, units, bounds, mapping, locations: locs, horizontal, vertical, hhea, vhea, os2, post, gasp, cvt, cff }
+    let f = Font { variation: latech.core.variation.Variation.empty(), raw, directory: entries, name, units, bounds, mapping, locations: locs, horizontal, vertical, hhea, vhea, os2, post, gasp, cvt, cff }
+    f.variation = latech.core.variation.Variation.parse(f) catch { e => fail Error { message: e.message } }
+    f
 }
 
 pub fn Font.data(f: Font) -> [u8] { f.raw.view_of() }
@@ -392,23 +395,23 @@ pub fn Font.caret_slope_rise(f: Font) -> i16 { f.hhea.caret_slope_rise }
 pub fn Font.caret_slope_run(f: Font) -> i16 { f.hhea.caret_slope_run }
 pub fn Font.caret_offset(f: Font) -> i16 { f.hhea.caret_offset }
 pub fn Font.italic_angle(f: Font) -> f32 { f.data().load_u32_be(f.post + 4).to_i32().to_f32() / 65536.0 }
-pub fn Font.underline_position(f: Font) -> i16 { f.data().load_u16_be(f.post + 8).to_i16() }
-pub fn Font.underline_thickness(f: Font) -> i16 { f.data().load_u16_be(f.post + 10).to_i16() }
-pub fn Font.clipping_ascent(f: Font) -> u16 { f.data().load_u16_be(f.os2 + 74) }
-pub fn Font.clipping_descent(f: Font) -> u16 { f.data().load_u16_be(f.os2 + 76) }
-pub fn Font.cap_height(f: Font) -> i16 { if f.data().load_u16_be(f.os2) >= 2 { f.data().load_u16_be(f.os2 + 88).to_i16() } else { f.ascender() } }
+pub fn Font.underline_position(f: Font) -> i16 { metric_word(f, f.post + 8).to_i16() }
+pub fn Font.underline_thickness(f: Font) -> i16 { metric_word(f, f.post + 10).to_i16() }
+pub fn Font.clipping_ascent(f: Font) -> u16 { metric_word(f, f.os2 + 74) }
+pub fn Font.clipping_descent(f: Font) -> u16 { metric_word(f, f.os2 + 76) }
+pub fn Font.cap_height(f: Font) -> i16 { if metric_word(f, f.os2) >= 2 { metric_word(f, f.os2 + 88).to_i16() } else { f.ascender() } }
 pub fn Font.x_height(f: Font) -> Option<i16> {
-    if f.data().load_u16_be(f.os2) < 2 { return .None }
-    let h = f.data().load_u16_be(f.os2 + 86).to_i16()
+    if metric_word(f, f.os2) < 2 { return .None }
+    let h = metric_word(f, f.os2 + 86).to_i16()
     if h > 0 { .Some(h) } else { .None }
 }
-pub fn Font.subscript_x_size(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 10).to_i16() }
-pub fn Font.subscript_y_size(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 12).to_i16() }
-pub fn Font.subscript_x_offset(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 14).to_i16() }
-pub fn Font.subscript_y_offset(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 16).to_i16() }
-pub fn Font.superscript_x_size(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 18).to_i16() }
-pub fn Font.superscript_y_size(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 20).to_i16() }
-pub fn Font.superscript_x_offset(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 22).to_i16() }
-pub fn Font.superscript_y_offset(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 24).to_i16() }
-pub fn Font.strikeout_size(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 26).to_i16() }
-pub fn Font.strikeout_position(f: Font) -> i16 { f.data().load_u16_be(f.os2 + 28).to_i16() }
+pub fn Font.subscript_x_size(f: Font) -> i16 { metric_word(f, f.os2 + 10).to_i16() }
+pub fn Font.subscript_y_size(f: Font) -> i16 { metric_word(f, f.os2 + 12).to_i16() }
+pub fn Font.subscript_x_offset(f: Font) -> i16 { metric_word(f, f.os2 + 14).to_i16() }
+pub fn Font.subscript_y_offset(f: Font) -> i16 { metric_word(f, f.os2 + 16).to_i16() }
+pub fn Font.superscript_x_size(f: Font) -> i16 { metric_word(f, f.os2 + 18).to_i16() }
+pub fn Font.superscript_y_size(f: Font) -> i16 { metric_word(f, f.os2 + 20).to_i16() }
+pub fn Font.superscript_x_offset(f: Font) -> i16 { metric_word(f, f.os2 + 22).to_i16() }
+pub fn Font.superscript_y_offset(f: Font) -> i16 { metric_word(f, f.os2 + 24).to_i16() }
+pub fn Font.strikeout_size(f: Font) -> i16 { metric_word(f, f.os2 + 26).to_i16() }
+pub fn Font.strikeout_position(f: Font) -> i16 { metric_word(f, f.os2 + 28).to_i16() }

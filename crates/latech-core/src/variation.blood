@@ -1,0 +1,645 @@
+namespace latech.core.variation
+
+pub struct VariationAxis {
+    pub tag: str, pub name: str, pub min: f32, pub default_value: f32, pub max: f32, pub hidden: bool
+}
+pub struct VariationInstance { pub name: str, pub postscript_name: Option<str>, pub coordinates: Vec<f32> }
+pub struct Error { pub message: str }
+pub struct Variation {
+    pub axes: Vec<VariationAxis> = [], pub instances: Vec<VariationInstance> = []
+    pub coordinates: Vec<f32> = [], pub normalized: Vec<f32> = []
+    pub deltas: Vec<Vec<[f32; 2]>> = []
+    priv styles: Map<str, Vec<f32>> = []
+}
+
+pub fn Variation.empty() -> Variation { Variation {} }
+priv fn check(ok: bool, message: str) fails { Error } {
+    if !ok { fail Error { message: message.clone() } }
+}
+priv fn u16be(d: [u8], p: u64) -> u64 fails { Error } {
+    if p + 2 > d.len() { fail Error { message: "truncated variation table" } }
+    d.load_u16_be(p).to_u64()
+}
+priv fn u32be(d: [u8], p: u64) -> u64 fails { Error } {
+    if p + 4 > d.len() { fail Error { message: "truncated variation offset" } }
+    d.load_u32_be(p).to_u64()
+}
+priv fn fixed(d: [u8], p: u64) -> f32 fails { Error } { u32be(d, p)?.to_i32().to_f32() / 65536.0 }
+priv fn coord(d: [u8], p: u64) -> f32 fails { Error } {
+    let c = u16be(d, p)?.to_i16().to_f32() / 16384.0
+    check(c.abs() <= 1.0, "variation coordinate outside normalized range")?
+    c
+}
+priv fn name(names: [u8], id: u16) -> str fails { Error } {
+    let .Some(s) = latech.core.font.name_record(names, id) else { fail Error { message: "missing variation name $id" } }
+    s
+}
+priv fn tag(d: [u8], p: u64) -> str fails { Error } {
+    check(p + 4 <= d.len(), "truncated variation tag")?
+    for b in d[p..p+4] { check(b >= 32 && b <= 126, "non-ASCII variation tag")? }
+    std.text.from_utf8_lossy(d[p..p+4])
+}
+priv fn parse_fvar(d: [u8], names: [u8]) -> Variation fails { Error } {
+    check(d.len() >= 16 && d.load_u32_be(0) == 65536 && d.load_u16_be(6) == 2, "invalid fvar header")?
+    let start = u16be(d, 4)?
+    let axes = u16be(d, 8)?
+    let instances = u16be(d, 12)?
+    let stride = u16be(d, 14)?
+    let base = start + 20 * axes
+    check(start >= 16 && axes >= 1 && axes <= 64 && instances <= 1024 && u16be(d, 10)? == 20, "invalid fvar axis records")?
+    check((stride == 4 + axes * 4 || stride == 6 + axes * 4) && base + stride * instances <= d.len(), "invalid fvar instance length")?
+    let seen: Set<str> = []
+    let result = Variation {}
+    for i in 0..axes {
+        let p = start + i * 20
+        let key = tag(d, p)?
+        check(!seen.contains(key), "duplicate fvar axis")?
+        let _ = seen.insert(key.clone())
+        let lo = fixed(d, p + 4)?
+        let initial = fixed(d, p + 8)?
+        let hi = fixed(d, p + 12)?
+        let flags = u16be(d, p + 16)?
+        check(lo <= initial && initial <= hi && flags < 2, "invalid fvar axis flags or range")?
+        result.axes.push(VariationAxis {
+            tag: key, name: name(names, d.load_u16_be(p+18))?, min: lo, max: hi, default_value: initial, hidden: flags == 1
+        })
+        result.coordinates.push(initial)
+        result.normalized.push(0.0)
+    }
+    for i in 0..instances {
+        let p = base + stride * i
+        check(u16be(d, p + 2)? == 0, "reserved fvar instance flag")?
+        let coordinates: Vec<f32> = []
+        for j in 0..axes {
+            let x = fixed(d, p + 4 + j * 4)?
+            check(x >= result.axes[j].min && x <= result.axes[j].max, "named coordinate outside axis")?
+            coordinates.push(x)
+        }
+        let postscript_name: Option<str> = .None
+        if stride == 6 + axes * 4 {
+            let id = d.load_u16_be(p + stride - 2)
+            if id != 65535 { postscript_name = .Some(name(names, id)?) }
+        }
+        result.instances.push(VariationInstance { name: name(names, d.load_u16_be(p))?, postscript_name, coordinates })
+    }
+    result
+}
+pub fn Variation.resolve(v: Variation, location: [(str,f32)]) -> Vec<f32> fails { Error } {
+    check(!v.axes.is_empty(), "font is not a variable font")?
+    let out: Vec<f32> = []
+    for axis in v.axes { out.push(axis.default_value) }
+    let seen: Set<str> = []
+    for (key, x) in location {
+        check(!seen.contains(key) && x.is_finite(), "duplicate or nonfinite variation coordinate")?
+        let _ = seen.insert(key.clone())
+        let j = for i in 0..v.axes.len() {
+            if v.axes[i].tag == key { break i }
+        } else { fail Error { message: "font has no axis $key" } }
+        out[j] = x.clamp(v.axes[j].min, v.axes[j].max)
+    }
+    out
+}
+pub fn Variation.named(v: Variation, key: str) -> Vec<f32> fails { Error } {
+    for inst in v.instances { if inst.name == key { return inst.coordinates.clone() } }
+    for inst in v.instances { if inst.postscript_name is .Some(s) && s == key { return inst.coordinates.clone() } }
+    if key == "default" { return v.resolve([])? }
+    if v.styles.lookup(key) is .Some(coords) { return coords }
+    fail Error { message: "font has no named variation instance $key" }
+}
+
+priv fn normalize(v: Variation, coords: [f32], avar: Option<[u8]>) -> Vec<f32> fails { Error } {
+    let result: Vec<f32> = []
+    let at: u64 = 8
+    let version: u64 = 0
+    if avar is .Some(d) {
+        version = u16be(d, 0)?
+        check((version is 1 | 2) && u32be(d, 2)? == 0 && u16be(d, 6)? == v.axes.len(), "invalid avar header")?
+    }
+    check(coords.len() == v.axes.len(), "variation axis count mismatch")?
+    for i in 0..v.axes.len() {
+        let axis = v.axes[i]
+        let delta = (coords[i].to_f64() * 65536.0).round() / 65536.0 - axis.default_value.to_f64()
+        let x: f64 = 0.0
+        if delta < 0.0 && axis.default_value > axis.min { x = delta / (axis.default_value - axis.min).to_f64() }
+        if delta > 0.0 && axis.max > axis.default_value { x = delta / (axis.max - axis.default_value).to_f64() }
+        x = x.clamp(-1.0, 1.0)
+        if avar is .Some(d) {
+            let n = u16be(d, at)?
+            at += 2
+            check(n >= 3 && at + 4 * n <= d.len(), "truncated avar segment map")?
+            let prev: f64 = -2.0
+            let last: f64 = -2.0
+            let mapped = x
+            let origin = false
+            for j in 0..n {
+                let from_x = coord(d, at)?.to_f64()
+                let to_x = coord(d, at + 2)?.to_f64()
+                at += 4
+                check(from_x > prev && (j != 0 || (from_x == -1.0 && to_x == -1.0)), "invalid avar start or segment order")?
+                if from_x == 0.0 && to_x == 0.0 { origin = true }
+                if prev < x && x <= from_x { mapped = last + (x-prev) * (to_x-last) / (from_x-prev) }
+                prev = from_x
+                last = to_x
+            }
+            check(origin && prev == 1.0 && last == 1.0, "missing avar anchor")?
+            x = mapped
+        }
+        let raw = (x * 65536.0).round().to_i64()
+        result.push(((raw + 2) >> 2).to_f32() / 16384.0)
+    }
+    if version == 2 && avar is .Some(d) {
+        let mapping = u32be(d, at)?
+        let store = u32be(d, at + 4)?
+        if store > 0 {
+            let values = deltas(d, store, mapping, result, result.len())?
+            for i in 0..result.len() {
+                result[i] = (result[i] + (values[i]+0.5).floor() / 16384.0).clamp(-1.0,1.0)
+            }
+        } else { check(mapping == 0, "avar index map without variation store")? }
+    }
+    result
+}
+
+priv fn scalar(x: f32, lo: f32, peak: f32, hi: f32) -> f32 {
+    if peak == 0.0 || lo > peak || peak > hi || (lo < 0.0 && hi > 0.0) { return 1.0 }
+    if x < lo || x > hi { return 0.0 }
+    if x == peak { return 1.0 }
+    if x < peak { (x - lo)/(peak - lo) } else { (hi - x)/(hi - peak) }
+}
+
+// A DeltaSetIndexMap can pack outer and inner indices into one to four bytes.
+// The final entry is reused for glyphs beyond the explicit map.
+priv fn mapped(d: [u8], at: u64, index: u64) -> (u64, u64) fails { Error } {
+    if at == 0 { return (0, index) }
+    let fmt = u16be(d, at)?
+    let wide = (fmt >> 8) == 1
+    let size = ((fmt >> 4) & 3) + 1
+    let bits = (fmt & 15) + 1
+    let n = if wide { u32be(d, at+2)? } else { u16be(d, at+2)? }
+    let base = at + (if wide { 6 } else { 4 })
+    check(fmt < 512 && (fmt & 192) == 0 && n > 0 && bits <= 8 * size && base + n * size <= d.len(), "invalid delta set map")?
+    let p = base + std.num.min(index, n - 1) * size
+    let entry: u64 = 0
+    for i in 0..size { entry = (entry << 8) | d[p+i].to_u64() }
+    (entry >> bits, entry & ((1u64 << bits) - 1))
+}
+priv struct Store { start: u64, count: u64, scales: Vec<f32>, work: u64 = 8000000 }
+priv fn prepare(d: [u8], start: u64, coords: [f32]) -> Store fails { Error } {
+    check(start != 0 && u16be(d,start)? == 1, "invalid item variation store")?
+    let at = start + u32be(d,start+2)?
+    let count = u16be(d,start+6)?
+    check(count > 0 && count <= 4096 && start+8+4*count <= d.len(), "invalid item variation data count")?
+    let axes = u16be(d,at)?
+    let n = u16be(d,at+2)?
+    check(axes == coords.len() && n > 0 && n < 32768 && at+4+6*n*axes <= d.len(), "invalid variation regions")?
+    let scales: Vec<f32> = []
+    for i in 0..n {
+        let factor: f32 = 1.0
+        for j in 0..axes {
+            let p = at + 4 + 6 * (i * axes + j)
+            factor *= scalar(coords[j], coord(d,p)?, coord(d,p+2)?, coord(d,p+4)?)
+        }
+        scales.push(factor)
+    }
+    Store { start, count, scales }
+}
+priv fn item(mut store: Store, d: [u8], outer: u64, inner: u64) -> f32 fails { Error } {
+    if outer == 65535 && inner == 65535 { return 0.0 }
+    check(outer < store.count, "variation data index out of bounds")?
+    let start = store.start + u32be(d, store.start + 8 + outer * 4)?
+    let rows = u16be(d,start)?
+    let flags = u16be(d,start+2)?
+    let long = (flags & 32768) != 0
+    let words = flags & 32767
+    let n = u16be(d,start+4)?
+    let stride = (words + n) * (if long { 2 } else { 1 })
+    let base = start + 6 + n * 2
+    check(inner < rows && words <= n && base + rows * stride <= d.len() && n <= store.work, "invalid variation item row")?
+    store.work -= n
+    let at = base + inner * stride
+    let total: f32 = 0.0
+    for j in 0..n {
+        let idx = u16be(d,start + 6 + 2 * j)?
+        check(idx < store.scales.len(), "variation region index out of bounds")?
+        let size: u64 = if long && j < words { 4 } else if long || j < words { 2 } else { 1 }
+        let x = match size {
+            4 => d.load_u32_be(at).to_i32().to_f32(),
+            2 => d.load_u16_be(at).to_i16().to_f32(),
+            _ => d[at].to_i8().to_f32()
+        }
+        total += x * store.scales[idx]
+        at += size
+    }
+    total
+}
+priv fn deltas(d: [u8], start: u64, map: u64, coords: [f32], n: u64) -> Vec<f32> fails { Error } {
+    let store = prepare(d, start, coords)?
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let (outer,inner) = mapped(d, map, i)?
+        out.push(item(mut store, d, outer, inner)?)
+    }
+    out
+}
+pub fn metric_deltas(d: [u8], coords: [f32], n: u64, vertical: bool) -> Vec<Vec<f32>> fails { Error } {
+    check(d.len() >= 20 && u32be(d,0)? == 65536, "unsupported metric variation header")?
+    if vertical { check(u32be(d,20)? == 0, "vertical origin variation unsupported")? }
+    let store = u32be(d,4)?
+    let out: Vec<Vec<f32>> = []
+    for i in 0..3 {
+        let off = u32be(d,8+4*i)?
+        if i > 0 && off == 0 { out.push([]) }
+        else { out.push(deltas(d, store, off, coords, n)?) }
+    }
+    out
+}
+pub fn global_deltas(d: [u8], coords: [f32]) -> Map<str, f32> fails { Error } {
+    check(u32be(d,0)? == 65536 && u16be(d,4)? == 0, "invalid MVAR header")?
+    let size = u16be(d,6)?
+    let n = u16be(d,8)?
+    let store_offset = u16be(d,10)?
+    check(size >= 8 && 12 + size * n <= d.len(), "invalid MVAR records")?
+    let out: Map<str,f32> = []
+    if n == 0 { return out }
+    let store = prepare(d, store_offset, coords)?
+    for i in 0..n {
+        let p = 12 + size * i
+        let key = tag(d,p)?
+        check(!out.contains(key), "duplicate MVAR tag")?
+        out.insert(key, item(mut store, d, u16be(d,p+4)?, u16be(d,p+6)?)?)
+    }
+    out
+}
+
+priv fn byte(d: [u8], mut at: u64) -> u64 fails { Error } {
+    check(at < d.len(), "truncated packed variation run")?
+    at += 1
+    d[at - 1].to_u64()
+}
+priv fn word(d: [u8], mut at: u64) -> u64 fails { Error } {
+    let v = u16be(d,at)?
+    at += 2
+    v
+}
+priv fn point_ids(d: [u8], mut at: u64, total: u64) -> Vec<u64> fails { Error } {
+    let count = byte(d,mut at)?
+    if count == 0 { return [] }
+    if count >= 128 { count = (count - 128) * 256 + byte(d,mut at)? }
+    check(count <= total && count > 0, "invalid packed point count")?
+    let ids = Vec.with_capacity<u64>(count)
+    let id: u64 = 0
+    while ids.len() < count {
+        let control = byte(d,mut at)?
+        let run = 1 + (control & 127)
+        check(run <= count - ids.len(), "excess packed variation points")?
+        for _ in 0..run {
+            let delta = if control >= 128 { word(d,mut at)? } else { byte(d,mut at)? }
+            id += delta
+            check(id < total, "invalid variation point index")?
+            ids.push(id)
+        }
+    }
+    ids
+}
+priv fn unpack(d: [u8], mut at: u64, count: u64) -> Vec<f32> fails { Error } {
+    let out = Vec.with_capacity<f32>(count)
+    while out.len() < count {
+        let control = byte(d,mut at)?
+        let run = 1 + (control & 63)
+        check(run <= count - out.len(), "excess packed deltas")?
+        for _ in 0..run {
+            if control >= 128 { out.push(0.0) }
+            else if control >= 64 { out.push(word(d,mut at)?.to_i16().to_f32()) }
+            else { out.push(byte(d,mut at)?.to_i8().to_f32()) }
+        }
+    }
+    out
+}
+priv fn infer(a: f32, b: f32, x: f32, da: f32, db: f32) -> f32 {
+    if a == b { return if da == db { da } else { 0.0 } }
+    let fraction = ((x - a) / (b - a)).clamp(0.0, 1.0)
+    da * (1.0 - fraction) + db * fraction
+}
+// Interpolate between explicit points in cyclic contour order. Composite
+// components and phantom points have no contours and never participate.
+priv fn interpolate(base: [[f32;2]], ends: [u64], touched: [bool], mut values: Vec<[f32;2]>) {
+    let start: u64 = 0
+    for end in ends {
+        let seed = for i in start..end { if touched[i] { break i } } else { end }
+        if seed != end {
+            let a = seed
+            let n = end - start
+            for step in 1..=n {
+                let b = start + (seed - start + step) % n
+                if !touched[b] { continue }
+                let i = a
+                loop {
+                    i = if i + 1 == end { start } else { i + 1 }
+                    if i == b { break }
+                    for axis in 0..2 {
+                        let delta = infer(base[a][axis], base[b][axis], base[i][axis], values[a][axis], values[b][axis])
+                        values[i][axis] = delta
+                    }
+                }
+                a = b
+            }
+        }
+        start = end
+    }
+}
+priv fn tuples(d: [u8], shared: [u8], coords: [f32], base: [[f32;2]], ends: [u64], cvt: bool, mut work: u64) -> Vec<[f32;2]> fails { Error } {
+    let mut_at: u64 = if cvt { 4 } else { 0 }
+    let flags = word(d,mut mut_at)?
+    let count = flags & 4095
+    let at = word(d,mut mut_at)?
+    let header_end = at
+    let total = base.len()
+    check(count > 0 && (flags & 28672) == 0 && at <= d.len(), "invalid variation tuple header")?
+    check(count * (total + coords.len()) <= work, "variation tuple work limit exceeded")?
+    work -= count * (total + coords.len())
+    let shares_points = flags >= 32768
+    let common: Vec<u64> = if shares_points { point_ids(d,mut at,total)? } else { [] }
+    let out = Vec.filled<[f32;2]>(total,[0.0;2])
+    for _ in 0..count {
+        let size = word(d,mut mut_at)?
+        let index = word(d,mut mut_at)?
+        let embedded = (index & 32768) != 0
+        let intermediate = (index & 16384) != 0
+        let private_ids = (index & 8192) != 0
+        let stride = 2 * coords.len()
+        let peak_pos = if embedded { mut_at } else { (index & 4095) * stride }
+        if embedded { mut_at += stride }
+        let bounds = mut_at
+        if intermediate { mut_at += 2 * stride }
+        check(mut_at <= header_end && at + size <= d.len() && (index & 4096) == 0, "invalid variation tuple offset")?
+        let factor: f32 = 1.0
+        for i in 0..coords.len() {
+            let peak = if embedded { coord(d,peak_pos+2*i)? } else { coord(shared,peak_pos+2*i)? }
+            let low = if intermediate { coord(d,bounds+2*i)? } else { std.num.min(peak,0.0) }
+            let high = if intermediate { coord(d,bounds+stride+2*i)? } else { std.num.max(peak,0.0) }
+            factor *= scalar(coords[i],low,peak,high)
+        }
+        let data = d[at..at + size]
+        at += size
+        if factor == 0.0 && !cvt { continue }
+        let offset: u64 = 0
+        check(private_ids || shares_points, "variation tuple lacks point numbers")?
+        let explicit: Vec<u64> = if private_ids { point_ids(data,mut offset,total)? } else { [] }
+        let ids = if private_ids { explicit.view_of() } else { common.view_of() }
+        let n = if ids.is_empty() { total } else { ids.len() }
+        let x = unpack(data,mut offset,n)?
+        let y = if cvt { Vec.filled<f32>(n,0.0) } else { unpack(data,mut offset,n)? }
+        check(offset == data.len(), "variation tuple size mismatch")?
+        let values = Vec.filled<[f32;2]>(total,[0.0;2])
+        let touched = Vec.filled<bool>(total,false)
+        for i in 0..n {
+            let id = if ids.is_empty() { i } else { ids[i] }
+            values[id][0] += x[i]
+            values[id][1] += y[i]
+            touched[id] = true
+        }
+        if n < total { interpolate(base,ends,touched,mut values) }
+        for i in 0..total {
+            out[i][0] += factor * values[i][0]
+            out[i][1] += factor * values[i][1]
+        }
+    }
+    out
+}
+
+priv fn gvar(d: [u8], f: latech.core.font.Font, coords: [f32], active: bool) -> Vec<Vec<[f32;2]>> fails { Error } {
+    check(u32be(d,0)? == 65536 && u16be(d,4)? == coords.len(), "invalid gvar version or axis count")?
+    let start = u32be(d,8)?
+    let end = start + 2 * coords.len() * u16be(d,6)?
+    let count = u16be(d,12)?
+    let flags = u16be(d,14)?
+    let base = u32be(d,16)?
+    check(end <= d.len() && count == f.glyph_count().to_u64() && flags < 2, "invalid gvar shared tuples or glyph count")?
+    let all: Vec<Vec<[f32;2]>> = []
+    let work: u64 = 8000000
+    let pos = base
+    for i in 0..=count {
+        let next = base + (if flags == 1 { u32be(d,20+i*4)? } else { u16be(d,20+i*2)? * 2 })
+        check(next >= pos && next <= d.len(), "gvar offsets outside table")?
+        if i > 0 && active {
+            if pos == next { all.push([]) }
+            else {
+                let .Some(raw) = f.glyph_data((i-1).to_u16()) else { fail Error { message: "missing glyf data for gvar" } }
+                let (points,ends) = latech.core.font_outline.variation_points(raw) catch { e => fail Error { message: e.message } }
+                all.push(tuples(d[pos..next],d[start..end],coords,points,ends,false,mut work)?)
+            }
+        }
+        pos = next
+    }
+    all
+}
+pub fn cvt_deltas(d: [u8], coords: [f32], count: u64) -> Vec<[f32;2]> fails { Error } {
+    check(u32be(d,0)? == 65536 && count <= 8000000, "invalid cvar header")?
+    let work: u64 = 8000000
+    tuples(d,[],coords,Vec.filled<[f32;2]>(count,[0.0;2]),[],true,mut work)?
+}
+
+priv fn stat(mut v: Variation, d: [u8], names: [u8]) fails { Error } {
+    let ver = u16be(d,2)?
+    let size = u16be(d,4)?
+    let n = u16be(d,6)?
+    let start = u32be(d,8)?
+    let count = u16be(d,12)?
+    let values = u32be(d,14)?
+    check(u16be(d,0)? == 1 && ver <= 2 && size >= 8 && n <= 256 && count <= 4096, "invalid STAT header")?
+    check(start + n*size <= d.len() && values + 2*count <= d.len(), "truncated STAT records")?
+    if ver != 0 {
+        let fallback = name(names,u16be(d,18)?.to_u16())?
+        v.styles.insert(fallback, v.coordinates.clone())
+    }
+    let indices: Vec<Option<u64>> = []
+    let tags: Set<str> = []
+    for i in 0..n {
+        let p = start + i*size
+        let key = tag(d,p)?
+        check(!tags.contains(key), "duplicate STAT design axis")?
+        let _ = name(names,u16be(d,p+4)?.to_u16())?
+        let idx: Option<u64> = for j in 0..v.axes.len() {
+            if v.axes[j].tag == key { break .Some(j) }
+        } else { .None }
+        indices.push(idx)
+        let _ = tags.insert(key)
+    }
+    let combined: Set<str> = []
+    for i in 0..count {
+        let p = values + u16be(d,values+2*i)?
+        let format = u16be(d,p)?
+        let index = u16be(d,p+2)?
+        let flags = u16be(d,p+4)?
+        let key = name(names,u16be(d,p+6)?.to_u16())?
+        check(format >= 1 && format <= 4 && flags < 4 && (format != 4 || ver >= 2), "invalid STAT value format")?
+        let axes: u64 = if format == 4 { index } else { 1 }
+        check(axes > 0 && axes <= n, "invalid STAT axis count")?
+        let selected = if axes > 1 { v.coordinates.clone() } else { v.styles.lookup(key) ?? v.coordinates.clone() }
+        let seen: Set<u64> = []
+        for j in 0..axes {
+            let at = p + 8 + 6*j
+            let axis = if format == 4 { u16be(d,at)? } else { index }
+            check(axis < n && !seen.contains(axis), "invalid STAT axis index")?
+            let _ = seen.insert(axis)
+            let x = fixed(d, if format == 4 { at + 2 } else { at })?
+            if format == 2 { check(fixed(d,at+4)? <= x && x <= fixed(d,at+8)?, "invalid STAT range")? }
+            if format == 3 { let _ = fixed(d,at+4)? }
+            if indices[axis] is .Some(k) { selected[k] = x }
+        }
+        if (flags & 1) != 0 || (axes == 1 && combined.contains(key)) { continue }
+        if axes > 1 { let _ = combined.insert(key.clone()) }
+        v.styles.insert(key,selected)
+    }
+}
+pub struct Instance {
+    pub normalized: Vec<f32>, pub points: Vec<Vec<[f32;2]>>, pub horizontal: Vec<Vec<f32>>, pub vertical: Vec<Vec<f32>>
+    pub metrics: Map<str,f32>, pub cvt: Vec<[f32;2]>
+}
+pub fn Variation.instantiate(v: Variation, f: latech.core.font.Font, coords: [f32]) -> Instance fails { Error } {
+    let norm = normalize(v,coords,f.table_bytes("avar"))?
+    let active = for x in norm { if x != 0.0 { break true } } else { false }
+    let n = f.glyph_count().to_u64()
+    let points = if f.table_bytes("gvar") is .Some(d) { gvar(d,f,norm,active)? } else { [] }
+    let horizontal = if f.table_bytes("HVAR") is .Some(d) { metric_deltas(d,norm,n,false)? } else { [] }
+    let vertical = if f.table_bytes("VVAR") is .Some(d) {
+        check(f.vertical_metrics().is_some(), "VVAR requires vertical metrics")?
+        metric_deltas(d,norm,n,true)?
+    } else { [] }
+    let metrics = if f.table_bytes("MVAR") is .Some(d) { global_deltas(d,norm)? } else { [] }
+    let cvt = if f.table_bytes("cvar") is .Some(d) {
+        let .Some(base) = f.cvt_values() else { fail Error { message: "cvar requires a cvt table" } }
+        cvt_deltas(d,norm,base.len())?
+    } else { [] }
+    Instance { normalized: norm,points,horizontal,vertical,metrics,cvt }
+}
+pub fn Variation.parse(f: latech.core.font.Font) -> Variation fails { Error } {
+    let .Some(d) = f.table_bytes("fvar") else {
+        check(f.table_bytes("cvar").is_none(),"cvar requires fvar")?
+        return Variation {}
+    }
+    check(f.outline_format() == .TrueType, "variable CFF unsupported")?
+    let .Some(names) = f.table_bytes("name") else { fail Error { message: "missing variation names" } }
+    let v = parse_fvar(d,names)?
+    if f.table_bytes("STAT") is .Some(s) { stat(mut v,s,names)? }
+    let _ = v.instantiate(f,v.coordinates)?
+    v
+}
+
+namespace latech.core.font
+
+pub fn Font.is_variable(f: Font) -> bool { !f.variation.axes.is_empty() }
+pub fn Font.variation_axes(f: Font) -> [latech.core.variation.VariationAxis] { f.variation.axes.view_of() }
+pub fn Font.named_instances(f: Font) -> [latech.core.variation.VariationInstance] { f.variation.instances.view_of() }
+pub fn Font.variation_coordinates(f: Font) -> [f32] { f.variation.coordinates.view_of() }
+pub fn Font.normalized_variation(f: Font) -> [f32] { f.variation.normalized.view_of() }
+pub fn Font.glyph_deltas(f: Font, id: u16) -> Option<[[f32;2]]> from { f } {
+    let i = id.to_u64()
+    if i >= f.variation.deltas.len() || f.variation.deltas[i].is_empty() { return .None }
+    .Some(f.variation.deltas[i].view_of())
+}
+pub fn Font.with_named_instance(f: Font, name: str) -> Font fails { Error } {
+    let coords = f.variation.named(name) catch { e => fail Error { message: e.message } }
+    instance(f,move coords)?
+}
+pub fn Font.with_variation(f: Font, location: [(str,f32)]) -> Font fails { Error } {
+    let coords = f.variation.resolve(location) catch { e => fail Error { message: e.message } }
+    instance(f,move coords)?
+}
+
+priv fn adjusted(n: i32, delta: f32, unsigned: bool) -> i32 fails { Error } {
+    let value = (n.to_f64()+delta.to_f64()+0.5).floor()
+    let min: f64 = if unsigned { 0.0 } else { -32768.0 }
+    if !(value >= min && value <= min + 65535.0) { fail Error { message: "varied metric out of range" } }
+    value.to_i32()
+}
+priv fn vary_metrics(mut metrics: Vec<Metric>, changes: [Vec<f32>], points: [Vec<[f32;2]>], vertical: bool) fails { Error } {
+    for i in 0..metrics.len() {
+        let advance: f32 = 0.0
+        if !changes.is_empty() {
+            advance = changes[0][i]
+            if !changes[1].is_empty() { metrics[i].bearing = adjusted(metrics[i].bearing.to_i32(),changes[1][i],false)?.to_i16() }
+            if !changes[2].is_empty() { metrics[i].opposite = adjusted(metrics[i].opposite,changes[2][i],false)? }
+        } else if i < points.len() && !points[i].is_empty() {
+            let n = points[i].len()
+            advance = if vertical { points[i][n-2][1]-points[i][n-1][1] } else { points[i][n-3][0]-points[i][n-4][0] }
+        }
+        metrics[i].advance = adjusted(metrics[i].advance.to_i32(),advance,true)?.to_u16()
+    }
+}
+priv fn vary_head(mut h: VerticalMetrics, key: str, delta: f32) fails { Error } {
+    match key {
+        "hasc" | "vasc" => h.ascender = adjusted(h.ascender.to_i32(),delta,false)?.to_i16(),
+        "hdsc" | "vdsc" => h.descender = adjusted(h.descender.to_i32(),delta,false)?.to_i16(),
+        "hlgp" | "vlgp" => h.line_gap = adjusted(h.line_gap.to_i32(),delta,false)?.to_i16(),
+        "hcrs" | "vcrs" => h.caret_slope_rise = adjusted(h.caret_slope_rise.to_i32(),delta,false)?.to_i16(),
+        "hcrn" | "vcrn" => h.caret_slope_run = adjusted(h.caret_slope_run.to_i32(),delta,false)?.to_i16(),
+        "hcof" | "vcof" => h.caret_offset = adjusted(h.caret_offset.to_i32(),delta,false)?.to_i16(),
+        _ => ()
+    }
+}
+priv fn metric_word(f: Font, offset: u64) -> u16 { f.overrides.lookup(offset) ?? f.data().load_u16_be(offset) }
+priv fn global_metric(mut f: Font, key: str, delta: f32) fails { Error } {
+    if key is "hasc" | "hdsc" | "hlgp" | "hcrs" | "hcrn" | "hcof" {
+        vary_head(mut f.hhea, key, delta)?
+        return
+    }
+    if key is "vasc" | "vdsc" | "vlgp" | "vcrs" | "vcrn" | "vcof" {
+        let .Some(h) = f.vhea else { fail Error { message: "MVAR requires vhea" } }
+        let copy = h
+        vary_head(mut copy, key, delta)?
+        f.vhea = .Some(copy)
+        return
+    }
+    if key.starts_with("gsp") && key.len() == 4 {
+        let index = std.num.parse_u64(key[3..4]) ?? 10
+        if index > 9 { return }
+        if index + 1 >= f.gasp.len() { fail Error { message: "MVAR gasp index out of bounds" } }
+        f.gasp[index].max_ppem = adjusted(f.gasp[index].max_ppem.to_i32(),delta,true)?.to_u16()
+        return
+    }
+    let at = match key {
+        "undo" => f.post+8, "unds" => f.post+10,
+        "hcla" => f.os2+74, "hcld" => f.os2+76,
+        "sbxs" => f.os2+10, "sbys" => f.os2+12, "sbxo" => f.os2+14, "sbyo" => f.os2+16,
+        "spxs" => f.os2+18, "spys" => f.os2+20, "spxo" => f.os2+22, "spyo" => f.os2+24,
+        "strs" => f.os2+26, "stro" => f.os2+28,
+        "xhgt" => f.os2+86, "cpht" => f.os2+88,
+        _ => return
+    }
+    if (key is "xhgt" | "cpht") && f.data().load_u16_be(f.os2) < 2 { return }
+    let unsigned = key is "hcla" | "hcld"
+    let raw = f.data().load_u16_be(at)
+    let base = if unsigned { raw.to_i32() } else { raw.to_i16().to_i32() }
+    f.overrides.insert(at,adjusted(base,delta,unsigned)?.to_u16())
+}
+priv fn instance(base: Font, move coords: Vec<f32>) -> Font fails { Error } {
+    let f = Font.parse(base.data())?
+    let changes = f.variation.instantiate(f,coords) catch { e => fail Error { message: e.message } }
+    f.variation.coordinates = coords
+    if !(for x in changes.normalized { if x != 0.0 { break true } } else { false }) { return f }
+    vary_metrics(mut f.horizontal,changes.horizontal,changes.points,false)?
+    vary_metrics(mut f.vertical,changes.vertical,changes.points,true)?
+    if changes.horizontal.is_empty() || (!f.vertical.is_empty() && changes.vertical.is_empty()) {
+        let n = f.horizontal.len()
+        let parents: Vec<Option<u16>> = []
+        for i in 0..n {
+            let .Some(d) = f.glyph_data(i.to_u16()) else { fail Error { message: "missing glyf data" } }
+            parents.push(inherited(d,n)?)
+        }
+        for i in 0..n {
+            let j = i
+            while parents[j] is .Some(k) { j = k.to_u64() }
+            if changes.horizontal.is_empty() { f.horizontal[i].advance = f.horizontal[j].advance }
+            if !f.vertical.is_empty() && changes.vertical.is_empty() { f.vertical[i].advance = f.vertical[j].advance }
+        }
+    }
+    for key in changes.metrics.keys_view() { global_metric(mut f,key,changes.metrics.lookup(key) ?? 0.0)? }
+    for i in 1..f.gasp.len() {
+        if f.gasp[i].max_ppem <= f.gasp[i-1].max_ppem { fail Error { message: "unordered MVAR gasp ranges" } }
+    }
+    for i in 0..changes.cvt.len() { f.cvt[i] = adjusted(f.cvt[i].to_i32(),changes.cvt[i][0],false)?.to_i16() }
+    f.variation.deltas = changes.points
+    f.variation.normalized = changes.normalized
+    f
+}

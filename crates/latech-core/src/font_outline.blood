@@ -107,8 +107,9 @@ priv fn point(g: GlyphOutline, index: u64) -> GlyphPoint fails { Error } {
     if i >= g.phantom.len() { fail Error { message: "TrueType attachment point outside glyph" } }
     g.phantom[i]
 }
-priv fn composite(f: latech.core.font.Font, d: [u8], mut state: Decoder, mut g: GlyphOutline) fails { Error } {
+priv fn composite(f: latech.core.font.Font, d: [u8], deltas: Option<[[f32;2]]>, mut state: Decoder, mut g: GlyphOutline) fails { Error } {
     let at: u64 = 10
+    let index: u64 = 0
     loop {
         state.components += 1
         if state.components > 4096 { fail Error { message: "TrueType component limit exceeded" } }
@@ -133,6 +134,11 @@ priv fn composite(f: latech.core.font.Font, d: [u8], mut state: Decoder, mut g: 
             offset.x = from.x - to.x
             offset.y = from.y - to.y
         } else if (flags & 0x1800) == 0x0800 { offset = transform(offset, m) }
+        if deltas is .Some(changes) {
+            offset.x += changes[index][0]
+            offset.y += changes[index][1]
+        }
+        index += 1
         if (flags & 512) != 0 { g.phantom = child.phantom.clone() }
         if g.contours.len() + child.contours.len() > 16384 { fail Error { message: "TrueType contour limit exceeded" } }
         for c in mut child.contours {
@@ -163,10 +169,32 @@ priv fn decode(f: latech.core.font.Font, id: u16, mut state: Decoder) -> GlyphOu
         phantom.push(GlyphPoint { x: 0.0, y: y + top.to_f32() - h.to_f32() })
     }
     let g = GlyphOutline { contours: [], bounds: [0.0; 4], advance_width: advance, phantom, cubics: [] }
+    let deltas = f.glyph_deltas(id)
+    if deltas is .Some(changes) {
+        let last = changes.len() - 4
+        g.phantom[0].x += changes[last][0]
+        g.phantom[1].x += changes[last+1][0]
+        if g.phantom.len() == 4 {
+            g.phantom[2].y += changes[last+2][1]
+            g.phantom[3].y += changes[last+3][1]
+        }
+    }
     if !d.is_empty() {
         let n = d.load_u16_be(0).to_i16()
-        if n < 0 { composite(f, d, mut state, mut g)? }
-        else { g.contours = simple(d, n.to_u64(), mut state)? }
+        if n < 0 { composite(f, d, deltas, mut state, mut g)? }
+        else {
+            g.contours = simple(d, n.to_u64(), mut state)?
+            if deltas is .Some(changes) {
+                let i: u64 = 0
+                for c in mut g.contours {
+                    for p in mut c.points {
+                        p.x += changes[i][0]
+                        p.y += changes[i][1]
+                        i += 1
+                    }
+                }
+            }
+        }
     }
     state.stack.truncate(state.stack.len() - 1)
     g
@@ -323,4 +351,35 @@ pub fn Font.outline(f: Font, glyph_id: u16) -> latech.core.font_outline.GlyphOut
         return c.outline(glyph_id, g.advance, f.units_per_em())?
     }
     latech.core.font_outline.outline(f, glyph_id)?
+}
+
+namespace latech.core.font_outline
+
+pub fn variation_points(d: [u8]) -> (Vec<[f32;2]>,Vec<u64>) fails { Error } {
+    let points: Vec<[f32;2]> = []
+    let ends: Vec<u64> = []
+    if !d.is_empty() {
+        if d.len() < 10 { fail Error { message: "truncated variable glyph" } }
+        let n = d.load_u16_be(0).to_i16()
+        if n >= 0 {
+            let state = Decoder { stack: [], components: 0, points: 0 }
+            let contours = simple(d,n.to_u64(),mut state)?
+            for c in contours {
+                for p in c.points { points.push([p.x,p.y]) }
+                ends.push(points.len())
+            }
+        } else {
+            let at: u64 = 10
+            loop {
+                let flags = word(d,mut at)?
+                at += if (flags & 1) == 0 { 4 } else { 6 }
+                at += match flags & 200 { 8 => 2, 64 => 4, 128 => 8, _ => 0 }
+                if at > d.len() || points.len() >= 4096 { fail Error { message: "invalid composite variation points" } }
+                points.push([0.0;2])
+                if (flags & 32) == 0 { break }
+            }
+        }
+    }
+    for _ in 0..4 { points.push([0.0;2]) }
+    (points,ends)
 }
