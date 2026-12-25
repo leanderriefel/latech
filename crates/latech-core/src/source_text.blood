@@ -1,0 +1,112 @@
+namespace latech.core.source
+
+pub const MAX_SOURCE_TEXT_BYTES: u64 = 16 * 1024 * 1024
+
+@derive(Eq, Show)
+pub struct SourceError {
+    pub message: str
+}
+
+/// Valid input only needs display. Otherwise rank counts escaped bytes before each 64-byte word.
+pub struct SourceText {
+    priv display: str
+    priv raw: Vec<u8> = []
+    priv invalid: Vec<u64> = []
+    priv rank: Vec<u32> = []
+}
+
+pub fn SourceText.utf8(text: str) -> SourceText {
+    SourceText { display: text.clone() }
+}
+
+pub fn SourceText.from_bytes(bytes: [u8]) -> SourceText fails { SourceError } {
+    if bytes.len() > MAX_SOURCE_TEXT_BYTES {
+        fail SourceError { message: "source input exceeds 16 MiB" }
+    }
+    if (try bytes.to_str()).ok() is .Some(display) {
+        return SourceText { display }
+    }
+    let words = (bytes.len() + 63) / 64
+    let invalid: Vec<u64> = Vec.filled(words, 0)
+    let cursor: u64 = 0
+    while cursor < bytes.len() {
+        let step = bytes.utf8_step(cursor) ?? 0
+        if step == 0 {
+            invalid[cursor / 64] |= 1 << (cursor % 64)
+            cursor += 1
+        } else {
+            cursor += step
+        }
+    }
+    let rank: Vec<u32> = Vec.with_capacity(words + 1)
+    rank.push(0)
+    let total: u32 = 0
+    for word in invalid {
+        total += word.popcount().to_u32()
+        rank.push(total)
+    }
+    let display = std.bytes.Bytes.with_capacity(bytes.len() + 3 * total.to_u64())
+    let hex = "0123456789abcdef"
+    let start: u64 = 0
+    for i in 0..bytes.len() {
+        if invalid[i / 64] & (1 << (i % 64)) != 0 {
+            display.push_bytes(bytes[start..i])
+            display.push_str("^^")
+            display.push_byte(hex.byte((bytes[i] >> 4).to_u64()))
+            display.push_byte(hex.byte((bytes[i] & 15).to_u64()))
+            start = i + 1
+        }
+    }
+    display.push_bytes(bytes[start..])
+    let text = display.to_str() catch {
+        std.Malformed { .. } => fail SourceError { message: "invalid UTF-8 in source display" }
+    }
+    SourceText { display: text, raw: bytes.to_vec(), invalid, rank }
+}
+
+pub fn SourceText.is_utf8(text: SourceText) -> bool { text.raw.is_empty() }
+
+pub fn SourceText.as_utf8(text: SourceText) -> Option<view str> {
+    if text.is_utf8() { .Some(text.display) } else { .None }
+}
+
+pub fn SourceText.display_text(text: SourceText) -> view str { text.display }
+
+pub fn SourceText.as_bytes(text: SourceText) -> [u8] {
+    if text.is_utf8() { text.display } else { text.raw.view_of() }
+}
+
+pub fn SourceText.len(text: SourceText) -> u64 { text.as_bytes().len() }
+pub fn SourceText.is_empty(text: SourceText) -> bool { text.len() == 0 }
+
+pub fn SourceText.storage_bound(bytes: u64) -> Option<u64> {
+    if bytes > std.u64.MAX / 10 { return .None }
+    (try (bytes * 10).checked_add((bytes + 63) / 64 * 12 + 128)).ok()
+}
+
+pub fn SourceText.storage_bytes(text: SourceText) -> u64 {
+    text.display.len() + text.raw.len() + text.invalid.len() * 8 + text.rank.len() * 4
+}
+
+priv fn SourceText.display_offset(text: SourceText, at: u64) -> u64 {
+    if text.is_utf8() { return at }
+    let word = at / 64
+    let mask: u64 = (1 << (at % 64)) - 1
+    let partial = (text.invalid.get_cloned(word) ?? 0) & mask
+    at + 3 * (text.rank[word].to_u64() + partial.popcount())
+}
+
+priv fn enclosing_span(display: str, span: Span) -> Option<Span> {
+    if span.start > span.end || span.end > display.len() { return .None }
+    let end = span.end
+    while !display.is_char_boundary(end) { end += 1 }
+    .Some(Span { start: display.floor_char_boundary(span.start), end })
+}
+
+pub fn SourceText.display_span(text: SourceText, span: Span) -> Option<Span> {
+    if span.start > span.end || span.end > text.len() { return .None }
+    enclosing_span(text.display, Span {
+        start: text.display_offset(span.start)
+        end: text.display_offset(span.end)
+    })
+}

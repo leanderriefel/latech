@@ -1,0 +1,137 @@
+namespace latech.core.source
+
+pub const SCANTOKENS_SOURCE_PREFIX: str = "latech:scantokens/"
+
+/// Half-open physical byte offsets. A classic token can start inside a UTF-8 scalar.
+@derive(Copy, Eq, Hash, Show)
+pub struct Span {
+    pub start: u64
+    pub end: u64
+}
+
+pub fn Span.slice(span: Span, text: str) -> Option<view str> {
+    if span.start > span.end || span.end > text.len() ||
+        !text.is_char_boundary(span.start) || !text.is_char_boundary(span.end) {
+        return .None
+    }
+    .Some(text[span.start..span.end])
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct Origin {
+    pub span: Span
+    pub expansion: Option<u32> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub struct ExpansionTrace {
+    pub call: Origin
+    pub definition: Origin
+    pub name: u32
+}
+
+@derive(Eq, Show)
+pub struct TraceNote {
+    pub span: Span
+    pub message: str
+}
+
+@derive(Eq, Show)
+pub struct CompileError {
+    pub span: Span
+    pub message: str
+    pub notes: Vec<TraceNote> = []
+}
+
+@derive(Copy, Eq)
+pub struct SourceRun {
+    pub output: Span
+    pub origin: Origin
+    pub linear: bool
+}
+
+pub fn SourceRun.origin_at(run: SourceRun, offset: u64) -> Option<Origin> {
+    if offset < run.output.start || offset >= run.output.end { return .None }
+    let origin = run.origin
+    if run.linear {
+        origin.span.start = origin.span.start.checked_add(offset - run.output.start) ?? return .None
+        origin.span.end = origin.span.start.checked_add(1) ?? return .None
+    }
+    .Some(origin)
+}
+
+@derive(Copy, Eq, Show)
+pub struct Position {
+    pub line: u32
+    pub character: u32
+}
+
+/// UTF-16 counts at 256-byte checkpoints rounded down to UTF-8 boundaries.
+pub struct LineIndex {
+    priv source: view str
+    priv starts: Vec<u64>
+    priv utf16: Vec<u64>
+}
+
+priv const STRIDE: u64 = 256
+
+priv fn utf16_len(text: str) -> u64 {
+    let count: u64 = 0
+    for cp in text.chars() {
+        count += if cp >= 0x10000 { 2 } else { 1 }
+    }
+    count
+}
+
+pub fn LineIndex.new(source: str) -> LineIndex {
+    let starts: Vec<u64> = [0]
+    for i in 0..source.len() {
+        let c = source.byte(i)
+        if c == '\n' || (c == '\r' && (i + 1 == source.len() || source.byte(i + 1) != '\n')) {
+            starts.push(i + 1)
+        }
+    }
+    let utf16: Vec<u64> = []
+    if !source.is_ascii() {
+        utf16 = Vec.with_capacity(source.len() / STRIDE + 1)
+        let units: u64 = 0
+        let start: u64 = 0
+        for block in 0..=source.len() / STRIDE {
+            let end = source.floor_char_boundary(block * STRIDE)
+            units += utf16_len(source[start..end])
+            utf16.push(units)
+            start = end
+        }
+    }
+    LineIndex { source, starts, utf16 }
+}
+
+pub fn LineIndex.storage_bytes(index: LineIndex) -> u64 {
+    (index.starts.cap() + index.utf16.cap()) * 8
+}
+
+priv fn LineIndex.utf16_offset(index: LineIndex, offset: u64) -> u64 {
+    let block = offset / STRIDE
+    let start = index.source.floor_char_boundary(block * STRIDE)
+    index.utf16[block] + utf16_len(index.source[start..offset])
+}
+
+pub fn LineIndex.position(index: LineIndex, offset: u64) -> Option<Position> {
+    if offset > index.source.len() || !index.source.is_char_boundary(offset) { return .None }
+    let line: u64 = 0
+    let high = index.starts.len()
+    while line + 1 < high {
+        let mid = line + (high - line) / 2
+        if index.starts[mid] <= offset { line = mid } else { high = mid }
+    }
+    let start = index.starts[line]
+    let character = if index.utf16.is_empty() {
+        offset - start
+    } else if offset - start <= STRIDE {
+        utf16_len(index.source[start..offset])
+    } else {
+        index.utf16_offset(offset) - index.utf16_offset(start)
+    }
+    if line > std.u32.MAX || character > std.u32.MAX { return .None }
+    .Some(Position { line: line.to_u32(), character: character.to_u32() })
+}

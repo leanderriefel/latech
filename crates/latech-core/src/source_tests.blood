@@ -1,0 +1,62 @@
+namespace latech.core.source
+
+test "line index rejects partial UTF-8 and counts UTF-16 across CR, LF and CRLF" {
+    let source = "a😀β\r\nz\rw\n"
+    let lines = LineIndex.new(source)
+    assert lines.position(0) == .Some(Position { line: 0, character: 0 })
+    assert lines.position(2).is_none()
+    assert lines.position(5) == .Some(Position { line: 0, character: 3 })
+    assert lines.position(7) == .Some(Position { line: 0, character: 4 })
+    assert lines.position(8) == .Some(Position { line: 0, character: 5 })
+    assert lines.position(9) == .Some(Position { line: 1, character: 0 })
+    assert lines.position(11) == .Some(Position { line: 2, character: 0 })
+    assert lines.position(13) == .Some(Position { line: 3, character: 0 })
+    assert lines.position(14).is_none()
+}
+
+test "sparse UTF-16 checkpoints straddling a scalar preserve every position" {
+    let source = "α\n"
+    for _ in 0..252 { source.push("a") }
+    for _ in 0..1024 { source.push("😀") }
+    let lines = LineIndex.new(source)
+    for i in 0..=1024 {
+        let pos = Position { line: 1, character: 252 + 2 * i.to_u32() }
+        assert lines.position(255 + i * 4) == .Some(pos)
+    }
+    assert lines.storage_bytes() < 512
+}
+
+test "raw bytes retain invalid runs and escape only malformed bytes" {
+    let input: Vec<u8> = b"\xffx\xc3\xa9\xe2\x82\x00\xf0\x9f"
+    let text = SourceText.from_bytes(input)?
+    assert !text.is_utf8() && text.as_utf8().is_none()
+    assert text.as_bytes().eq(input)
+    assert text.display_text() == "^^ffxé^^e2^^82\0^^f0^^9f"
+    assert text.display_span(Span { start: 3, end: 4 }) == .Some(Span { start: 5, end: 7 })
+    assert text.display_span(Span { start: 0, end: 1 }) == .Some(Span { start: 0, end: 4 })
+    assert text.display_span(Span { start: 2, end: 1 }).is_none()
+    assert text.display_span(Span { start: 0, end: 10 }).is_none()
+}
+
+test "physical span ending exactly at rank word boundary" {
+    let input: Vec<u8> = Vec.filled(128, 255)
+    let text = SourceText.from_bytes(input)?
+    assert text.display_span(Span { start: 64, end: 128 }) == .Some(Span { start: 256, end: 512 })
+    assert text.storage_bytes() == 512 + 128 + 16 + 12
+    assert SourceText.storage_bound(std.u64.MAX).is_none()
+}
+
+test "physical input rejects more than 16 MiB before decoding" {
+    let input: Vec<u8> = Vec.filled(MAX_SOURCE_TEXT_BYTES + 1, 0)
+    let result = try SourceText.from_bytes(input)
+    assert result is .Err(e) && e.message == "source input exceeds 16 MiB"
+}
+
+test "physical source runs exclude their end and can be nonlinear" {
+    let origin = Origin { span: Span { start: 15, end: 19 }, expansion: .Some(5) }
+    let run = SourceRun { output: Span { start: 2, end: 6 }, origin, linear: true }
+    assert run.origin_at(1).is_none() && run.origin_at(6).is_none()
+    assert run.origin_at(4) == .Some(Origin { span: Span { start: 17, end: 18 }, expansion: .Some(5) })
+    run.linear = false
+    assert run.origin_at(4) == .Some(origin)
+}
