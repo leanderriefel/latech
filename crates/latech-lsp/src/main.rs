@@ -1767,7 +1767,7 @@ struct Document {
     regions: SyntaxRegions,
     has_documentclass: bool,
     compiler_candidate: bool,
-    bibliography_overlay: Option<Rc<str>>,
+    bibliography_overlay: Option<OnceCell<Rc<str>>>,
     workspace_declarations: OnceCell<Arc<workspace::Declarations>>,
 }
 
@@ -1809,7 +1809,7 @@ impl Document {
         edited: Option<EditedDocument>,
     ) -> Self {
         let text: Arc<str> = text.into();
-        let bibliography_overlay = bibliography.then(|| Rc::from(text.as_ref()));
+        let bibliography_overlay = bibliography.then(OnceCell::new);
         let edit_window = edited.as_ref().map(|edit| edit.window);
         let source = if bibliography {
             Arc::from("")
@@ -1904,9 +1904,10 @@ impl Document {
     }
 
     fn overlay_text(&self) -> Rc<str> {
+        let copy = || Rc::from(self.text.as_ref());
         self.bibliography_overlay
-            .clone()
-            .unwrap_or_else(|| Rc::from(self.text.as_ref()))
+            .as_ref()
+            .map_or_else(copy, |overlay| Rc::clone(overlay.get_or_init(copy)))
     }
 
     fn symbol_at(&self, offset: usize) -> Option<usize> {

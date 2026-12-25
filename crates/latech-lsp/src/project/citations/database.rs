@@ -29,7 +29,7 @@ pub(super) struct Databases {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Origin {
-    Editor,
+    Editor(u64),
     Disk(Option<DiskStamp>),
 }
 
@@ -77,7 +77,9 @@ impl Contents {
 pub(super) struct Database {
     origin: Origin,
     /// Unique to these contents for the lifetime of the server.
-    pub(super) revision: u64,
+    revision: u64,
+    /// A field edit can move definitions without changing key resolution.
+    pub(super) keys_revision: u64,
     contents: Contents,
     pub(super) uri: String,
     pub(super) entries: Vec<Entry>,
@@ -85,8 +87,8 @@ pub(super) struct Database {
     exact: KeyIndex,
     pub(super) diagnostics: Vec<bibtex::Diagnostic>,
     pub(super) complete: bool,
-    pub(super) classic_duplicates: Vec<(Span, Span)>,
-    pub(super) exact_duplicates: Vec<(Span, Span)>,
+    pub(super) classic_duplicates: Vec<(usize, usize)>,
+    pub(super) exact_duplicates: Vec<(usize, usize)>,
 }
 
 // The source index breaks ties in file order for duplicate diagnostics and
@@ -117,14 +119,12 @@ impl KeyIndex {
             .map(|&(_, index)| index)
     }
 
-    fn duplicates(&self, entries: &[Entry]) -> Vec<(Span, Span)> {
+    fn duplicates(&self) -> Vec<(usize, usize)> {
         self.0
             .chunk_by(|a, b| a.0 == b.0)
             .flat_map(|group| {
-                let first = entries[group[0].1].span;
-                group[1..]
-                    .iter()
-                    .map(move |&(_, index)| (first, entries[index].span))
+                let first = group[0].1;
+                group[1..].iter().map(move |&(_, index)| (first, index))
             })
             .take(MAX_DIAGNOSTICS)
             .collect()
@@ -132,57 +132,146 @@ impl KeyIndex {
 }
 
 pub(super) struct Entry {
+    record: usize,
     pub(super) span: Span,
     title: Option<Span>,
     author: Option<Span>,
     issued: Option<Span>,
 }
 
+impl Entry {
+    fn shift(&mut self, amount: usize) {
+        self.record = self.record.wrapping_add(amount);
+        let shift = |span: &mut Span| {
+            span.start = span.start.wrapping_add(amount);
+            span.end = span.end.wrapping_add(amount);
+        };
+        shift(&mut self.span);
+        for span in [&mut self.title, &mut self.author, &mut self.issued]
+            .into_iter()
+            .flatten()
+        {
+            shift(span);
+        }
+    }
+}
+
+fn index(path: &Path, bytes: &[u8]) -> (Vec<Entry>, Vec<bibtex::Diagnostic>, bool) {
+    let (indexed, fields) =
+        EntryIndex::with_literal_fields(path, bytes, [b"title", b"author", b"year", b"date"]);
+    let mut entries = Vec::with_capacity(indexed.entries.len());
+    let mut complete = indexed.complete;
+    for (entry, [title, author, year, date]) in indexed.entries.into_iter().zip(fields) {
+        let span = entry.key_span;
+        let Ok(key) = std::str::from_utf8(&bytes[span.start..span.end]) else {
+            continue;
+        };
+        if key.len() > MAX_KEY_BYTES {
+            complete = false;
+            continue;
+        }
+        let record = bytes[..entry.kind_span.start]
+            .iter()
+            .rposition(|&b| b == b'@')
+            .expect("record marker");
+        entries.push(Entry {
+            record,
+            span,
+            title,
+            author,
+            issued: year.or(date),
+        });
+    }
+    (entries, indexed.diagnostics, complete)
+}
+
 impl Database {
     fn new(uri: String, path: &Path, contents: Contents, origin: Origin, revision: u64) -> Self {
         let bytes = contents.bytes();
-        let (indexed, fields) =
-            EntryIndex::with_literal_fields(path, bytes, [b"title", b"author", b"year", b"date"]);
-        let count = indexed.entries.len();
-        let mut folded = Vec::with_capacity(count);
-        let mut exact = Vec::with_capacity(count);
-        let mut entries = Vec::with_capacity(count);
-        let mut complete = indexed.complete;
-        for (entry, [title, author, year, date]) in indexed.entries.into_iter().zip(fields) {
-            let span = entry.key_span;
-            let Ok(key) = std::str::from_utf8(&bytes[span.start..span.end]) else {
-                continue;
-            };
-            if key.len() > MAX_KEY_BYTES {
-                complete = false;
-                continue;
-            }
-            folded.push((key.to_ascii_lowercase(), entries.len()));
-            exact.push((key.to_owned(), entries.len()));
-            entries.push(Entry {
-                span,
-                title,
-                author,
-                issued: year.or(date),
-            });
+        let (entries, diagnostics, complete) = index(path, bytes);
+        let mut folded = Vec::with_capacity(entries.len());
+        let mut exact = Vec::with_capacity(entries.len());
+        for (i, entry) in entries.iter().enumerate() {
+            let span = entry.span;
+            let key = std::str::from_utf8(&bytes[span.start..span.end]).expect("indexed UTF-8 key");
+            folded.push((key.to_ascii_lowercase(), i));
+            exact.push((key.to_owned(), i));
         }
         let folded = KeyIndex::new(folded);
         let exact = KeyIndex::new(exact);
-        let classic_duplicates = folded.duplicates(&entries);
-        let exact_duplicates = exact.duplicates(&entries);
+        let classic_duplicates = folded.duplicates();
+        let exact_duplicates = exact.duplicates();
         Self {
             origin,
             revision,
+            keys_revision: revision,
             contents,
             uri,
             entries,
             folded,
             exact,
-            diagnostics: indexed.diagnostics,
+            diagnostics,
             complete,
             classic_duplicates,
             exact_duplicates,
         }
+    }
+
+    /// Reindex complete records around an editor change. A successful scan
+    /// starts at a known record marker and can stop before another one only
+    /// if whitespace separates it from any preceding @comment identifier.
+    /// Errors, changed keys and large replacements rebuild the whole index.
+    fn edit(&mut self, path: &Path, document: &Document) -> bool {
+        if !self.complete {
+            return false;
+        }
+        let (Origin::Editor(id), Contents::Text(old, _)) = (self.origin, &self.contents) else {
+            return false;
+        };
+        let (prefix, suffix) = document
+            .unchanged_edges(id, old, &|| false)
+            .expect("uncancelled scan");
+        let old = old.as_bytes();
+        let new = document.text.as_bytes();
+        let head = self
+            .entries
+            .partition_point(|entry| entry.span.end <= prefix)
+            .checked_sub(1);
+        let start = head.map_or(0, |i| self.entries[i].record);
+        let first = head.unwrap_or(0);
+        let tail = self
+            .entries
+            .partition_point(|entry| entry.record <= old.len() - suffix);
+        let end = self
+            .entries
+            .get(tail)
+            .map_or(old.len(), |entry| entry.record);
+        let new_end = new.len() - (old.len() - end);
+        if new_end - start > 64 * 1024
+            || (new_end != new.len() && !matches!(new[new_end - 1], b' ' | b'\t' | b'\r' | b'\n'))
+        {
+            return false;
+        }
+        let (mut entries, _, complete) = index(path, &new[start..new_end]);
+        if !complete || entries.len() != tail - first {
+            return false;
+        }
+        for (entry, before) in entries.iter_mut().zip(&self.entries[first..tail]) {
+            entry.shift(start);
+            if new[entry.span.start..entry.span.end] != old[before.span.start..before.span.end] {
+                return false;
+            }
+        }
+        let shift = new.len().wrapping_sub(old.len());
+        if shift != 0 {
+            for entry in &mut self.entries[tail..] {
+                entry.shift(shift);
+            }
+        }
+        self.entries.splice(first..tail, entries);
+        self.origin = Origin::Editor(document.id);
+        self.contents = Contents::Text(Arc::clone(&document.text), document.line_starts.clone());
+        true
     }
 
     pub(super) fn keys(&self, classic: bool) -> &KeyIndex {
@@ -292,12 +381,12 @@ impl Databases {
 
     pub(super) fn invalidate_disk(&mut self) {
         self.current
-            .retain(|_, database| database.origin == Origin::Editor);
+            .retain(|_, database| matches!(database.origin, Origin::Editor(_)));
     }
 
     pub(super) fn invalidate_paths(&mut self, paths: &HashSet<String>) {
         self.current.retain(|identity, database| {
-            database.origin == Origin::Editor || !paths.contains(identity)
+            matches!(database.origin, Origin::Editor(_)) || !paths.contains(identity)
         });
     }
 
@@ -330,7 +419,7 @@ impl Databases {
             let Some(database) = self
                 .current
                 .get(uri)
-                .filter(|database| database.origin == Origin::Editor)
+                .filter(|database| matches!(database.origin, Origin::Editor(_)))
             else {
                 continue;
             };
@@ -396,20 +485,31 @@ impl Databases {
             if document.text.len() > max_bytes {
                 return Err("bibliography snapshot exceeds the editor byte limit".into());
             }
-            previous
-                .filter(|snapshot| {
-                    snapshot.origin == Origin::Editor
-                        && matches!(&snapshot.contents, Contents::Text(text, _) if Arc::ptr_eq(text, &document.text))
-                })
-                .unwrap_or_else(|| {
-                    Database::new(
-                        uri.to_owned(),
-                        path,
-                        Contents::Text(Arc::clone(&document.text), document.line_starts.clone()),
-                        Origin::Editor,
-                        next_revision(),
-                    )
-                })
+            let previous = previous.filter(|snapshot| matches!(snapshot.origin, Origin::Editor(_)));
+            match previous {
+                Some(snapshot) if matches!(&snapshot.contents, Contents::Text(text, _) if Arc::ptr_eq(text, &document.text)) => {
+                    snapshot
+                }
+                previous => {
+                    let revision = next_revision();
+                    let edited = previous.and_then(|mut snapshot| {
+                        snapshot.revision = revision;
+                        snapshot.edit(path, document).then_some(snapshot)
+                    });
+                    edited.unwrap_or_else(|| {
+                        Database::new(
+                            uri.to_owned(),
+                            path,
+                            Contents::Text(
+                                Arc::clone(&document.text),
+                                document.line_starts.clone(),
+                            ),
+                            Origin::Editor(document.id),
+                            revision,
+                        )
+                    })
+                }
+            }
         } else {
             let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
             if !metadata.is_file() || metadata.len() > max_bytes as u64 {

@@ -523,7 +523,7 @@ impl Bibliographies {
         let keys = database.keys(classic);
         let reports_missing = catalog.complete && catalog.applies();
         let checked = CheckedDatabase {
-            revision: database.revision,
+            revision: database.keys_revision,
             classic,
             reports_missing,
         };
@@ -638,8 +638,8 @@ impl Bibliographies {
             .take(MAX_DIAGNOSTICS.saturating_sub(issues.len()))
         {
             let (Some(first), Some(range), Ok(uri)) = (
-                database.range(first),
-                database.range(repeated),
+                database.range(database.entries[first].span),
+                database.range(database.entries[repeated].span),
                 database.uri.parse(),
             ) else {
                 continue;
