@@ -33,7 +33,7 @@ remain open.
 ## Verified benchmarks
 
 <!-- benchmarks:start -->
-**Updated 2026-12-25** at revision `c9b7e65`. **40** featured rows from the [full 145-row catalog](docs/BENCHMARKS.md).
+**Updated 2026-12-25** at revision `c9b7e65`. **47** featured rows from the [full 182-row catalog](docs/BENCHMARKS.md).
 
 Ratios above 1.00x mean the result is faster than the baseline; values below 1.00x are kept to record slower results. Records: [benchmarks/verified.json](benchmarks/verified.json).
 
@@ -79,6 +79,13 @@ Ratios above 1.00x mean the result is faster than the baseline; values below 1.0
 | Math rendering — CLI | 64-paragraph article, PDF | 10.543 ms → 8.530 ms | 1.24x | 18/21 | [Math report](docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
 | Math rendering — WASM | WASM changing strings | 152.765 µs → 34.786 µs | 4.39x | 9/9 | [WASM math report](docs/PERFORMANCE.md#webassembly-rendering) |
 | Math rendering — WASM | WASM exact string repeats | 127.714 µs → 0.548 µs | 233.06x | 9/9 | [WASM math report](docs/PERFORMANCE.md#webassembly-rendering) |
+| Frontends — native startup | Native preamble restore with changing clock | 67.00 ms → 33.78 ms | 1.97x | 7/7 | [Frontend report](docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Node retained jobs | One page, new second | 116.82 ms → 22.60 ms | 4.94x | 9/9 | [Frontend report](docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Node retained jobs | 34 pages, end, new second | 362.42 ms → 34.80 ms | 10.20x | 9/9 | [Frontend report](docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Node retained jobs | 34 pages, end edit with reruns | 641.93 ms → 46.19 ms | 13.90x | 9/9 | [Frontend report](docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Chromium retained jobs | Chromium 34 pages, end, new second | 375.90 ms → 35.70 ms | 10.37x | 7/7 | [Frontend report](docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Workbench | Workbench diagnostics during PDF build | 284.90 ms → 20.20 ms | 14.10x | 5/5 | [Frontend report](docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Workbench | Workbench 1,025-file tab switch | 27.40 ms → 5.80 ms | 4.83x | 5/5 | [Frontend report](docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
 
 Refresh with `python3 scripts/benchmark_table.py --update`; verify with `python3 scripts/benchmark_table.py --check`.
 <!-- benchmarks:end -->

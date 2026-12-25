@@ -16,7 +16,7 @@ full reports and methodology for the other families are in
 after a verified benchmark batch; `--check` fails when either page is stale.
 
 <!-- benchmarks-all:start -->
-**Updated 2026-12-25** at revision `c9b7e65`. All **145** verified records.
+**Updated 2026-12-25** at revision `c9b7e65`. All **182** verified records.
 
 Ratios above 1.00x mean the result is faster than the baseline; values below 1.00x are kept to record slower results. Records: [benchmarks/verified.json](../benchmarks/verified.json).
 
@@ -167,6 +167,43 @@ Ratios above 1.00x mean the result is faster than the baseline; values below 1.0
 | Math rendering — WASM | WASM SVG, MathML and source maps | 148.128 µs → 50.928 µs | 2.91x | 9/9 | [WASM math report](PERFORMANCE.md#webassembly-rendering) |
 | Math rendering — WASM | WASM RGBA and source maps at 16 px/em | 520.148 µs → 125.570 µs | 4.14x | 9/9 | [WASM math report](PERFORMANCE.md#webassembly-rendering) |
 | Math rendering — WASM | WASM supplied CJK font and source map | 1836.523 µs → 57.698 µs | 31.83x | 9/9 | [WASM math report](PERFORMANCE.md#webassembly-rendering) |
+| Frontends — native startup | Native preamble restore with changing clock | 67.00 ms → 33.78 ms | 1.97x | 7/7 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Node retained jobs | One page, fixed clock | 16.75 ms → 16.23 ms | 0.98x | 3/9 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Node retained jobs | One page, new second | 116.82 ms → 22.60 ms | 4.94x | 9/9 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Node retained jobs | One page, new minute | 102.47 ms → 26.31 ms | 3.84x | 8/9 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Node retained jobs | One page, reruns | 147.94 ms → 39.93 ms | 3.71x | 9/9 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Node retained jobs | One page, DVI | 99.06 ms → 17.04 ms | 5.92x | 9/9 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Node retained jobs | 34 pages, near start, new second | 343.25 ms → 244.98 ms | 1.41x | 9/9 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Node retained jobs | 34 pages, middle, new second | 345.24 ms → 143.36 ms | 2.41x | 9/9 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Node retained jobs | 34 pages, end, new second | 362.42 ms → 34.80 ms | 10.20x | 9/9 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Node retained jobs | 34 pages, end edit with reruns | 641.93 ms → 46.19 ms | 13.90x | 9/9 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Node retained jobs | One page, clock read | 108.47 ms → 64.01 ms | 1.71x | 9/9 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Node retained jobs | Preamble edit, new second | 105.34 ms → 107.59 ms | 0.96x | 3/9 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Chromium retained jobs | Chromium one page, fixed clock | 19.30 ms → 16.90 ms | 1.04x | 5/7 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Chromium retained jobs | Chromium one page, new second | 107.80 ms → 23.40 ms | 4.57x | 7/7 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Chromium retained jobs | Chromium one page, new minute | 106.10 ms → 27.80 ms | 4.47x | 6/7 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Chromium retained jobs | Chromium 34 pages, end, new second | 375.90 ms → 35.70 ms | 10.37x | 7/7 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — diagnostics only | paper (1.37 kB) | 0.0904 ms → 0.0794 ms | 1.13x | 9/13 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — diagnostics only | amsldoc (107 kB) | 0.4348 ms → 0.2502 ms | 1.74x | 13/13 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — diagnostics only | usrguide (69 kB) | 0.4207 ms → 0.3191 ms | 1.35x | 13/13 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — diagnostics only | thermal (5.95 kB) | 0.0355 ms → 0.0166 ms | 2.20x | 13/13 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — diagnostics only | prose (455 kB) | 1.2834 ms → 0.9623 ms | 1.36x | 11/13 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — diagnostics only | labels (316 kB) | 1.9448 ms → 0.6926 ms | 2.83x | 12/13 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — cold startup | Node fresh import + first analysis, small | 55.25 ms → 54.91 ms | 1.03x | 6/9 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — cold startup | Node fresh import + first analysis, full | 78.92 ms → 86.04 ms | 0.90x | 1/9 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — cold startup | Chromium loopback small | 39.20 ms → 35.00 ms | 1.23x | 7/9 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — cold startup | Chromium loopback full | 71.10 ms → 68.60 ms | 1.02x | 5/9 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — cold startup | Node fresh full, 25-pair repeat | 77.40 ms → 78.21 ms | 1.02x | 15/25 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — cold startup | Chromium paced 20 Mbit/s small | 151.80 ms → 148.30 ms | 1.01x | 5/9 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — cold startup | Chromium paced 20 Mbit/s full | 1281.90 ms → 1277.60 ms | 1.00x | 6/9 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Workbench | Workbench 400 includes, reference scan | 195.20 ms → 71.80 ms | 2.64x | 5/5 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Workbench | Workbench references, 400 files | 586.10 ms → 185.40 ms | 3.09x | 5/5 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Workbench | Workbench keystroke to paint, 94 KiB | 20.20 ms → 4.10 ms | 5.02x | 5/5 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Workbench | Workbench diagnostics during PDF build | 284.90 ms → 20.20 ms | 14.10x | 5/5 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Workbench | Workbench open 434 KiB | 109.30 ms → 103.70 ms | 1.04x | 3/5 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Workbench | Workbench folder reads | 313.50 ms → 105.80 ms | 2.96x | 5/5 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Workbench | Workbench 1,025-file tab switch | 27.40 ms → 5.80 ms | 4.83x | 5/5 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+| Frontends — Workbench | Workbench full-page build state | 285.00 ms → 235.20 ms | 1.20x | 5/5 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
 
 Refresh with `python3 scripts/benchmark_table.py --update`; verify with `python3 scripts/benchmark_table.py --check`.
 <!-- benchmarks-all:end -->
