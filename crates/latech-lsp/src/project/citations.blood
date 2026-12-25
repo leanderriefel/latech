@@ -1,0 +1,7 @@
+namespace latech.lsp
+
+pub fn is_bibliography(uri: str, language: str) -> bool {
+    if language == "bibtex" || language == "bib" { return true }
+    let path = file_uri_path(uri) ?? return false
+    std.text.eq_ignore_ascii_case(std.path.extension(path) ?? return false, "bib")
+}

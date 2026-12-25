@@ -1,0 +1,61 @@
+namespace latech.lsp
+
+priv fn pos(line: u32, character: u32) -> latech.core.source.Position {
+    latech.core.source.Position { line, character }
+}
+
+priv fn open_item(uri: str, text: str) -> TextDocumentItem fails { UriError } {
+    TextDocumentItem { uri: Uri.parse(uri)?, version: 1, text: text.clone(), language_id: "latex" }
+}
+
+test "UTF-16 offsets reject split scalars, CRLF interiors and out-of-line positions" {
+    let d = Document.new("a😀é\r\nb\rc\n", 1)
+    assert d.offset(pos(0, 2)).is_none()
+    assert d.offset(pos(0, 3)) == .Some(5)
+    assert d.offset(pos(0, 4)) == .Some(7)
+    assert d.offset(pos(0, 5)).is_none()
+    assert d.offset(pos(1, 0)) == .Some(9)
+    assert d.offset(pos(2, 0)) == .Some(11)
+    assert d.offset(pos(3, 0)) == .Some(13)
+    assert d.offset(pos(4, 0)).is_none()
+    let index = latech.core.source.LineIndex.new(d.text)
+    for i in 0..=d.text.len() { assert d.position(i) == index.position(i) }
+}
+
+test "versioned changes use the current text and reject the entire invalid batch" {
+    let docs = Documents {}
+    let first = docs.open(open_item("x", "a😀b")?)?
+    let invalid = decode_change(json_input(r#"[["x",2],[[[[0,0],[0,1]],1,"X"],[[[0,2],[0,3]],1,"Y"]]]"#))?
+    assert (try docs.change(invalid)) == .Err(.InvalidRange)
+    assert docs.get("x") is .Some(before) && before.text == "a😀b" && before.version == 1
+    let edit = decode_change(json_input(r#"[["x",2],[[[[0,1],[0,3]],2,"\r\n"],[[[1,0],[1,1]],1,"Ω"]]]"#))?
+    assert docs.change(edit)? == .Some(first+1)
+    assert docs.get("x") is .Some(after) && after.text == "a\r\nΩ" && after.identity == first
+    assert docs.change(edit)?.is_none()
+    docs.close("x")
+    assert docs.change(edit)?.is_none()
+    assert docs.open(open_item("x", "same version")?)? != first
+}
+
+test "joined line terminators, full replacements, and intermediate byte and UTF-16 limits" {
+    let d = Document.new("a\rb", 1)
+    let edit = decode_change(json_input(r#"[["x",2],[[[[1,0],[1,0]],0,"\n"],[[[1,0],[1,1]],1,"X"]]]"#))?
+    assert changed_text(d, edit.content_changes, 4)? == "a\r\nX"
+    let replace = decode_change(json_input(r#"[["x",3],[[null,null,"a😀b"],[[[0,1],[0,3]],2,"c"]]]"#))?
+    assert changed_text(d, replace.content_changes, 6)? == "acb"
+    let descending = decode_change(json_input(r#"[["x",4],[[[[1,1],[1,1]],0,"x"],[[[0,0],[0,1]],1,""]]]"#))?
+    assert (try changed_text(d, descending.content_changes, 3)) == .Err(.Limit)
+    assert changed_text(d, descending.content_changes, 4)? == "\rbx"
+    let bad = decode_change(json_input(r#"[["x",5],[[[[0,1],[1,1]],1,"x"]]]"#))?
+    assert (try changed_text(d, bad.content_changes, 4)) == .Err(.InvalidRange)
+}
+
+test "open limit counts distinct buffers and closes release their slot" {
+    let docs = Documents {}
+    for i in 0..MAX_OPEN_DOCUMENTS { let _ = docs.open(open_item("untitled:$i", "")?)? }
+    let _ = docs.open(open_item("untitled:0", "new")?)?
+    assert (try docs.open(open_item("one-more", "")?)) == .Err(.Limit)
+    docs.close("untitled:0")
+    let _ = docs.open(open_item("file:///refs.BIB", "unmatched {")?)?
+    assert docs.get("file:///refs.BIB") is .Some(doc) && doc.bibliography && doc.syntax.diagnostics.is_empty()
+}

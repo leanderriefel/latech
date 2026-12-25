@@ -1,0 +1,221 @@
+namespace latech.lsp
+
+pub const MAX_DOCUMENT_BYTES: u64 = 32 * 1024 * 1024
+pub const MAX_OPEN_BYTES: u64 = 64 * 1024 * 1024
+pub const MAX_OPEN_DOCUMENTS: u64 = 128
+
+pub struct Document {
+    pub text: str
+    pub version: i32
+    pub syntax: latech.core.syntax.SyntaxTree
+    pub bibliography: bool
+    pub identity: u64
+    pub generation: u64
+    priv starts: Vec<u64>
+    priv ascii: bool
+}
+
+pub struct Documents {
+    priv open: Map<str, Document> = []
+    priv bytes: u64 = 0
+    priv next: u64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum EditError { Limit, InvalidRange }
+
+priv fn line_starts(text: str) -> Vec<u64> {
+    let starts: Vec<u64> = [0]
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '\n' || (c == '\r' && (i + 1 == text.len() || text.byte(i+1) != '\n')) {
+            starts.push(i+1)
+        }
+    }
+    starts
+}
+
+priv fn utf16_len(text: str) -> u64 {
+    let length: u64 = 0
+    for cp in text.chars() { length += if cp >= 0x10000 { 2 } else { 1 } }
+    length
+}
+
+priv fn offset_at(text: str, starts: [u64], pos: latech.core.source.Position) -> Option<u64> {
+    let line = pos.line.to_u64()
+    if line >= starts.len() { return .None }
+    let at = starts[line]
+    let units = pos.character.to_u64()
+    if units > text.len() - at { return .None }
+    while units > 0 {
+        if at >= text.len() || text.byte(at) is '\n' | '\r' { return .None }
+        let width = std.text.decode_char(text, at).len
+        if width == 4 && units == 1 { return .None }
+        units -= if width == 4 { 2 } else { 1 }
+        at += width
+    }
+    .Some(at)
+}
+
+priv fn Document.line(doc: Document, offset: u64) -> u64 {
+    let low: u64 = 0
+    let high = doc.starts.len()
+    while low + 1 < high {
+        let mid = low + (high - low) / 2
+        if doc.starts[mid] <= offset { low = mid } else { high = mid }
+    }
+    low
+}
+
+pub fn Document.position(doc: Document, at: u64) -> Option<latech.core.source.Position> {
+    if at > doc.text.len() || !doc.text.is_char_boundary(at) { return .None }
+    let line = doc.line(at)
+    let start = doc.starts[line]
+    let units = if doc.ascii { at - start } else { utf16_len(doc.text[start..at]) }
+    .Some(latech.core.source.Position { line: line.to_u32(), character: units.to_u32() })
+}
+
+pub fn Document.range(doc: Document, span: latech.core.source.Span) -> Option<Range> {
+    .Some(Range { start: doc.position(span.start)?, end: doc.position(span.end)? })
+}
+
+pub fn Document.offset(doc: Document, position: latech.core.source.Position) -> Option<u64> {
+    offset_at(doc.text, doc.starts, position)
+}
+
+pub fn Document.symbol_at(doc: Document, at: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let len = std.u64.MAX
+    for i in 0..doc.syntax.symbols.len() {
+        let s = doc.syntax.symbols[i]
+        if s.span.start <= at && at < s.span.end {
+            let width = s.span.end - s.span.start
+            if width < len || (width == len && best is .Some(k) && doc.syntax.symbols[k].kind == .Section && s.kind != .Section) {
+                best = .Some(i)
+                len = width
+            }
+        }
+    }
+    best
+}
+
+pub fn Document.new(move text: str, version: i32) -> Document {
+    build_document(move text, version, false, 0)
+}
+
+priv fn build_document(move text: str, version: i32, bibliography: bool, identity: u64) -> Document {
+    let starts = line_starts(text)
+    let ascii = text.is_ascii()
+    let syntax = if bibliography { latech.core.syntax.parse("") } else { latech.core.syntax.parse(text) }
+    Document { text, version, starts, ascii, syntax, bibliography, identity, generation: identity }
+}
+
+priv fn earlier(a: latech.core.source.Position, b: latech.core.source.Position) -> bool {
+    a.line < b.line || (a.line == b.line && a.character < b.character)
+}
+
+priv fn edit_span(text: str, starts: [u64], r: Range, expected: Option<u32>) -> latech.core.source.Span fails { EditError } {
+    let start = offset_at(text, starts, r.start) ?? fail .InvalidRange
+    let end = offset_at(text, starts, r.end) ?? fail .InvalidRange
+    if start > end || (expected is .Some(n) && utf16_len(text[start..end]) != n) { fail .InvalidRange }
+    latech.core.source.Span { start, end }
+}
+
+priv fn changed_text(doc: Document, edits: [TextDocumentContentChangeEvent], max_bytes: u64) -> str fails { EditError } {
+    let descending = edits.len() > 1
+    let parallel = descending
+    for i in 1..edits.len() {
+        let a = edits[i-1]
+        if a.range is .Some(left) && edits[i].range is .Some(right) {
+            descending = descending && earlier(right.end, left.start)
+            parallel = parallel && left.start.line == left.end.line && left.end.line < right.start.line
+                && !a.text.is_empty() && !a.text.contains("\r") && !a.text.contains("\n")
+        } else {
+            descending = false
+            parallel = false
+            break
+        }
+    }
+    // Disjoint descending ranges and single-line indentation share the old index.
+    // Equal endpoints stay on the ordered path because a new LF can join a CR.
+    if descending || parallel {
+        let len = doc.text.len()
+        let spans: Vec<latech.core.source.Span> = []
+        for edit in edits {
+            let span = edit_span(doc.text, doc.starts, edit.range ?? fail .InvalidRange, edit.range_length)?
+            len = len - (span.end - span.start) + edit.text.len()
+            if len > max_bytes { fail .Limit }
+            spans.push(span)
+        }
+        let candidate = ""
+        let cursor: u64 = 0
+        for n in 0..spans.len() {
+            let i = if descending { spans.len() - 1 - n } else { n }
+            candidate.push(doc.text[cursor..spans[i].start])
+            candidate.push(edits[i].text)
+            cursor = spans[i].end
+        }
+        candidate.push(doc.text[cursor..])
+        return candidate
+    }
+    let candidate = doc.text.clone()
+    let starts = doc.starts.clone()
+    for i in 0..edits.len() {
+        let edit = edits[i]
+        if edit.range is .Some(r) {
+            let span = edit_span(candidate, starts, r, edit.range_length)?
+            if candidate.len() - (span.end - span.start) + edit.text.len() > max_bytes { fail .Limit }
+            let next = candidate[..span.start].clone()
+            next.push(edit.text)
+            next.push(candidate[span.end..])
+            candidate = next
+        } else {
+            if edit.text.len() > max_bytes { fail .Limit }
+            candidate = edit.text.clone()
+        }
+        if i + 1 < edits.len() { starts = line_starts(candidate) }
+    }
+    candidate
+}
+
+pub fn Documents.get(docs: Documents, uri: str) -> Option<view Document> from { docs } {
+    docs.open.get_view(uri)
+}
+
+pub fn Documents.uris(docs: Documents) -> [str] { docs.open.keys_view() }
+
+pub fn Documents.open(mut docs: Documents, move item: TextDocumentItem) -> u64 fails { EditError } {
+    let uri = item.uri.as_str()
+    let previous = if docs.get(uri) is .Some(old) { old.text.len() } else { 0 }
+    let total = docs.bytes - previous + item.text.len()
+    if item.text.len() > MAX_DOCUMENT_BYTES || total > MAX_OPEN_BYTES
+        || (!docs.open.contains(uri) && docs.open.len() >= MAX_OPEN_DOCUMENTS) { fail .Limit }
+    let bibliography = is_bibliography(uri, item.language_id)
+    docs.next += 1
+    docs.open.insert(uri.to_owned(), build_document(move item.text, item.version, bibliography, docs.next))
+    docs.bytes = total
+    docs.next
+}
+
+pub fn Documents.change(mut docs: Documents, change: DidChangeTextDocumentParams) -> Option<u64> fails { EditError } {
+    let uri = change.uri.as_str()
+    let .Some(old) = docs.get(uri) else { return .None }
+    if change.version <= old.version { return .None }
+    let other = docs.bytes - old.text.len()
+    let candidate = changed_text(old, change.content_changes, std.num.min(MAX_DOCUMENT_BYTES, MAX_OPEN_BYTES - other))?
+    let .Some(doc) = docs.open.remove(uri) else { return .None }
+    docs.next += 1
+    docs.bytes = other + candidate.len()
+    doc.generation = docs.next
+    doc.version = change.version
+    doc.starts = line_starts(candidate)
+    doc.ascii = candidate.is_ascii()
+    if !doc.bibliography { doc.syntax.reparse(candidate) }
+    doc.text = candidate
+    docs.open.insert(uri.to_owned(), move doc)
+    .Some(docs.next)
+}
+
+pub fn Documents.close(mut docs: Documents, uri: str) {
+    if docs.open.remove(uri) is .Some(doc) { docs.bytes -= doc.text.len() }
+}
