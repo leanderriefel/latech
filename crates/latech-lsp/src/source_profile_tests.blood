@@ -123,7 +123,9 @@ test "Blood snapshots load a stable identity, report source diagnostics and reje
         let text = r"\shipout\vbox{\hrule width12pt height2pt}\end"
         let job = test_compile_job(profile.root_uri, text)?
         job.snapshot.profile = .Some(profile.clone())
-        let result = diagnose_source(job, context)
+        let compiler = new_compiler()
+        defer release_compiler(move compiler)
+        let result = diagnose_source(job, context, compiler)
         assert result.identity.as_str() is .Some(id) && id.len() == 64
         assert result.succeeded && result.pages == 1
         std.sys.write_text("/ws/base.fmt", "LTFMT")?
@@ -197,4 +199,54 @@ test "PDF commands publish article and saved source jobs with source inventories
         }
         assert std.sys.Fs.read(path)? == saved
     }
+}
+
+test "only current successful source executions override static macro definitions" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/ws")?
+        let init = latech.core.tex.TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \dump")
+        init.enable_format_capture()?
+        init.run_format_initialization()?
+        let ctx = SourceContext { format: init.capture_format()?, path: "/ws/base.fmt", bytes: 0, revision: 1 }
+        let compiler = new_compiler()
+        defer release_compiler(move compiler)
+        let uri = "file:///ws/main.tex"
+        let cases = [r"\def\a{}\def\go{\a}\def\a{}\go\end",
+                     r"\def\a{}\def\go{\a}\go\def\a{}\go\end",
+                     r"\def\a{}\def\go{\a}\def\a{}\go\bad\end"]
+        for i in 0..cases.len() {
+            let c = latech.lsp.wire.Connection.new(transport_options())?
+            defer latech.lsp.wire.Connection.release(move c)
+            let doc = Document.new(cases[i].clone(), 1)
+            let job = test_compile_job(uri, doc.text)?
+            job.generation = i + 1
+            compiler.state.with { mut queue => queue.latest.insert(uri.clone(), job.generation) }
+            let report = diagnose_source(job, ctx, compiler)
+            assert report.succeeded == (i != 2)
+            publish_report(c.outgoing, compiler, move job.raw, job.generation, .Some(1), move report)
+            let result = source_definition(compiler, doc, uri, 17)
+            if i == 0 {
+                let location = result ?? fail NotFound {}
+                assert location.get("range") is .Some(value) && Range.decode(value) is .Some(range) &&
+                    range.start == pos(0, 23) && range.end == pos(0, 25)
+            } else if i == 1 { assert result is .Some(.Null) }
+            else { assert result.is_none() }
+            invalidate_compile(compiler, uri)
+            assert source_definition(compiler, doc, uri, 17).is_none()
+        }
+    }
+}
+
+test "definition traces keep literal alias and constructed-name ranges" {
+    let alias = Document.new("\\let % copy\n  \\new=\\old", 1)
+    let name = latech.core.source.Span { start: 14, end: 18 }
+    let old = latech.core.source.Span { start: 19, end: 23 }
+    assert name.slice(alias.text) == .Some("\\new")
+    assert prefer_literal_binding(alias, name, old)
+    let constructed = Document.new(r"\def\csname generated\endcsname{}", 1)
+    let literal = latech.core.source.Span { start: 12, end: 21 }
+    let call = latech.core.source.Span { start: 4, end: 11 }
+    assert literal.slice(constructed.text) == .Some("generated")
+    assert prefer_literal_binding(constructed, literal, call)
+    assert !prefer_literal_binding(constructed, literal, old)
 }

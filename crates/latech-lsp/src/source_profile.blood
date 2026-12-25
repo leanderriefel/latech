@@ -313,3 +313,92 @@ priv fn load_context(profile: SourceProfile) -> SourceContext needs { std.sys.Fs
     let format = latech.core.tex.TexFormat.from_bytes(bytes.view_of()) catch { error => fail PathError { message: error.message } }
     SourceContext { format, path, bytes: bytes.len(), revision: profile.revision }
 }
+
+// Only physically spelled macro calls in the open root have a stable editor range.
+// A single template token may have run under more than one macro binding.
+@derive(Copy, Eq)
+priv enum CallTarget {
+    Local(u32, latech.core.source.Span)
+    Unavailable
+    Ambiguous
+}
+
+priv struct Definitions {
+    priv generation: u64
+    priv calls: Map<latech.core.source.Span, CallTarget> = []
+}
+
+priv fn physical_name(main: latech.core.source.SourceFile, span: latech.core.source.Span, name: str) -> Option<latech.core.source.Span> {
+    if span.start < main.span.start || span.end > main.span.end { return .None }
+    let local = latech.core.source.Span { start: span.start - main.span.start, end: span.end - main.span.start }
+    let spelling = local.slice(main.text)?
+    if spelling == "\\csname" || (spelling.starts_with("\\") && spelling[1..] == name) { .Some(local) } else { .None }
+}
+
+priv fn collect_definitions(map: latech.core.source.SourceMap, first: u64, compiler: Compiler, uri: str, generation: u64) -> Option<Definitions> {
+    let root = map.main_source()?
+    let result = Definitions { generation }
+    for i in first..map.expansions.len() {
+        if (i - first) % 1024 == 0 && !compile_current(compiler, uri, generation) { return .None }
+        let trace = map.expansions.get(i)?
+        if trace.call.span.start < root.span.start || trace.call.span.start >= root.span.end { continue }
+        let name = map.names.get(trace.name.to_u64())?
+        let call = physical_name(root, trace.call.span, name) ?? continue
+        let target: CallTarget = if physical_name(root, trace.definition.span, name) is .Some(span) {
+            .Local(trace.name, span)
+        } else { .Unavailable }
+        if result.calls.lookup(call) is .Some(old) {
+            if old != target { result.calls.insert(call, .Ambiguous) }
+        } else {
+            if result.calls.len() == 32768 { return .None }
+            result.calls.insert(call, target)
+        }
+    }
+    .Some(result)
+}
+
+priv fn preceding_token(doc: Document, mut end: u64) -> Option<latech.core.lexer.Token> {
+    while end > 0 {
+        end -= 1
+        let token = doc.syntax.tokens[end]
+        if !(token.kind is .Whitespace | .Comment) { return .Some(token) }
+    }
+    .None
+}
+
+priv fn prefer_literal_binding(doc: Document, raw: latech.core.source.Span, target: latech.core.source.Span) -> bool {
+    let low: u64 = 0
+    let high = doc.syntax.tokens.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        if doc.syntax.tokens[mid].span.start < raw.start { low = mid + 1 } else { high = mid }
+    }
+    let token = preceding_token(doc, mut low) ?? return false
+    if doc.text.byte(raw.start) != '\\' && token.span.slice(doc.text) == .Some("\\csname") {
+        // Keep the literal name between \csname and \endcsname selected.
+        if token.span == target { return true }
+        token = preceding_token(doc, mut low) ?? return false
+    }
+    if token.kind == .OpenBrace { token = preceding_token(doc, mut low) ?? return false }
+    if token.span.slice(doc.text) == .Some("*") { token = preceding_token(doc, mut low) ?? return false }
+    // A trace records the copied meaning, which would skip the alias declaration.
+    token.kind == .Command && token.span.slice(doc.text) == .Some("\\let")
+}
+
+priv fn source_definition(compiler: Compiler, doc: Document, uri: str, at: u64) -> Option<latech.json.Value> {
+    let index = doc.symbol_at(at)?
+    let symbol = doc.syntax.symbols[index]
+    if symbol.kind != .MacroReference { return .None }
+    let selected: Option<CallTarget> = compiler.state.with { state =>
+        if state.definitions is .Some(defs) && state.latest.lookup(uri) == .Some(defs.generation) {
+            defs.calls.lookup(symbol.span)
+        } else { .None }
+    }
+    let target = match selected? {
+        .Local(_, span) => span,
+        .Unavailable => return .None,
+        .Ambiguous => return .Some(.Null),
+    }
+    if symbol.target is .Some(id) && prefer_literal_binding(doc, doc.syntax.symbols[id].span, target) { return .None }
+    .Some(location_json(uri, doc.range(target)?))
+}

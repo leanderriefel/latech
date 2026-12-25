@@ -22,12 +22,21 @@ priv struct CompileState {
     priv references: Map<u64, u64> = []
     priv bytes: u64 = 0
     priv closed: bool = false
+    priv definitions: Option<Definitions> = .None
     priv reset_context: bool = false
 }
 
 priv struct Compiler {
     priv state: Mutex<CompileState>
     priv wake: std.sync.Channel<()>
+}
+
+priv fn new_compiler() -> Compiler {
+    Compiler { state: Mutex.new(CompileState {}), wake: std.sync.Channel.new(1) }
+}
+
+priv fn compile_current(compiler: Compiler, uri: str, generation: u64) -> bool {
+    compiler.state.with { state => state.latest.lookup(uri) == .Some(generation) }
 }
 
 priv fn release_compiler(move compiler: Compiler) {
@@ -41,6 +50,7 @@ priv fn clear_compiler(compiler: Compiler, close: bool, reset: bool = false) {
         queue.reset_context = queue.reset_context || reset
         queue.pending.clear()
         queue.latest.clear()
+        queue.definitions = .None
         queue.references.clear()
         queue.texts.clear()
         queue.bytes = 0
@@ -64,7 +74,9 @@ priv fn discard_compile(mut state: CompileState, uri: str) {
     if state.pending.remove(uri) is .Some(entry) {
         for (_, generation) in entry.inputs { let _ = release_revision(mut state, generation, false) }
     }
-    let _ = state.latest.remove(uri)
+    if state.latest.remove(uri) is .Some(generation) && state.definitions is .Some(defs) && defs.generation == generation {
+        state.definitions = .None
+    }
 }
 
 priv fn invalidate_compile(compiler: Compiler, uri: str) {
@@ -151,7 +163,9 @@ priv fn next_job(mut state: CompileState, now: u64) -> NextJob {
     let snapshot = SourceSnapshot { profile: job.profile, path: file_uri_path(key) ?? key.clone(), text, overlays }
     .Ready(CompileJob { raw: job.raw, generation: job.generation, snapshot })
 }
+
 priv struct SourceReport {
+    priv definitions: Option<Definitions> = .None
     priv diagnostics: Vec<Diagnostic> = []
     priv pages: u64 = 0
     priv omitted: u64 = 0
@@ -186,12 +200,17 @@ priv fn execution_report(root: Uri, context: SourceContext, map: latech.core.sou
     result
 }
 
-priv fn diagnose_source(job: CompileJob, context: SourceContext) -> SourceReport needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn diagnose_source(job: CompileJob, context: SourceContext, compiler: Compiler) -> SourceReport needs { std.sys.Fs, std.tasks.Tasks } {
     let files = source_files(job.snapshot) catch { e => return configuration_error(e.message) }
     let output = run_source(context, job.snapshot, mut files) catch {
         failure => return execution_report(job.raw.uri, context, failure.source_map.view(), .Some(failure.error), 0, 0),
     }
-    execution_report(job.raw.uri, context, output.map, .None, output.pages.pages().len(), output.diagnostics)
+    let report = execution_report(job.raw.uri, context, output.map, .None, output.pages.pages().len(), output.diagnostics)
+    if report.succeeded {
+        let first = context.format.source_map().expansions.len()
+        report.definitions = collect_definitions(output.map, first, compiler, job.raw.uri.as_str(), job.generation)
+    }
+    report
 }
 
 priv fn publish_current(out: latech.lsp.wire.Outbound, compiler: Compiler, uri: str, generation: u64,
@@ -228,6 +247,11 @@ priv fn publish_report(out: latech.lsp.wire.Outbound, compiler: Compiler, move r
     raw.diagnostics.append_move(move report.diagnostics)
     let published = publish_current(out, compiler, uri, generation, "textDocument/publishDiagnostics", raw.to_json())
     let .Some(revision) = profile_revision else { return }
+    let saved = compiler.state.with { mut state =>
+        if state.latest.lookup(uri) != .Some(generation) { false }
+        else { state.definitions = report.definitions.take(); true }
+    }
+    if !saved { return }
     let complete = object([
         ("uri", .String(uri.clone())), ("version", latech.json.Value.from_i64(version.to_i64())), ("generation", number(generation)),
         ("profileRevision", number(revision)), ("formatIdentity", report.identity),
@@ -251,7 +275,7 @@ priv fn run_compiler(compiler: Compiler, out: latech.lsp.wire.Outbound) needs { 
             .Idle => { if (try compiler.wake.recv()).is_err() { return } },
             .Delay(ns) => { if compiler.wake.recv_timeout(ns) is .Err(.Closed) { return } },
             .Ready(job) => {
-                let fresh = compiler.state.with { state => state.latest.lookup(job.raw.uri.as_str()) == .Some(job.generation) }
+                let fresh = compile_current(compiler, job.raw.uri.as_str(), job.generation)
                 if !fresh { continue }
                 let .Some(profile) = job.snapshot.profile else {
                     if font.is_none() {
@@ -281,10 +305,10 @@ priv fn run_compiler(compiler: Compiler, out: latech.lsp.wire.Outbound) needs { 
                     }
                     cached = .Some(move loaded)
                 }
-                let active = compiler.state.with { state => state.latest.lookup(job.raw.uri.as_str()) == .Some(job.generation) }
+                let active = compile_current(compiler, job.raw.uri.as_str(), job.generation)
                 if !active { continue }
                 if cached is .Some(context) {
-                    let report = diagnose_source(job, context)
+                    let report = diagnose_source(job, context, compiler)
                     publish_report(out, compiler, move job.raw, job.generation, .Some(profile.revision), move report)
                 }
             },

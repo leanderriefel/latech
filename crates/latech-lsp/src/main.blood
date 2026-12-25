@@ -349,7 +349,7 @@ priv fn notification(out: latech.lsp.wire.Outbound, worker: Worker, searches: Wo
     }
 }
 
-priv fn request(out: latech.lsp.wire.Outbound, worker: Worker, searches: Worker, commands: Worker, settings: SourceSettings, folders: Folders, policy: latech.core.lint.LintPolicy, docs: Documents, project: Project, req: latech.lsp.wire.Request) needs { std.sys.Fs } fails { ServerError } {
+priv fn request(out: latech.lsp.wire.Outbound, compiler: Compiler, worker: Worker, searches: Worker, commands: Worker, settings: SourceSettings, folders: Folders, policy: latech.core.lint.LintPolicy, docs: Documents, project: Project, req: latech.lsp.wire.Request) needs { std.sys.Fs } fails { ServerError } {
     if req.method == "workspace/symbol" {
         if workspace_submit(searches, folders, docs, project, req) is .Some(response) { respond(out, move response)? }
         return
@@ -375,6 +375,12 @@ priv fn request(out: latech.lsp.wire.Outbound, worker: Worker, searches: Worker,
         respond(out, latech.lsp.wire.Response.new_ok(req.id.clone(), .Null))?
         return
     }
+    if req.method == "textDocument/definition" && settings.profile is .Some(profile) && profile.root_uri == key &&
+        req.params.get("position") is .Some(value) && decode_position(value) is .Some(position) && doc.offset(position) is .Some(at) &&
+        source_definition(compiler, doc, key, at) is .Some(location) {
+        respond(out, latech.lsp.wire.Response.new_ok(req.id.clone(), move location))?
+        return
+    }
     if req.method == "textDocument/codeAction" {
         if req.params.get("range") is .Some(value) && Range.decode(value) is .Some(range) {
             respond(out, latech.lsp.wire.Response.new_ok(req.id.clone(), code_actions(doc, key, range, policy)))?
@@ -391,7 +397,7 @@ priv fn request(out: latech.lsp.wire.Outbound, worker: Worker, searches: Worker,
 }
 
 pub fn serve(connection: latech.lsp.wire.Connection) -> latech.lsp.wire.NormalExit needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock } fails { ServerError } {
-    let compiler = Compiler { state: Mutex.new(CompileState {}), wake: std.sync.Channel.new(1) }
+    let compiler = new_compiler()
     defer release_compiler(move compiler)
     let (worker, runner) = start_worker(connection.outgoing)
     let (searches, search_runner) = start_worker(connection.outgoing)
@@ -460,7 +466,7 @@ priv fn session(connection: latech.lsp.wire.Connection, worker: Worker, searches
             .Exit { .. } => fail .Lifecycle(.EarlyExit),
             .Ignore => (),
             .Dispatch => match message {
-                .Request(req) => request(out, worker, searches, commands, settings, folders, policy, docs, project, req)?,
+                .Request(req) => request(out, compiler, worker, searches, commands, settings, folders, policy, docs, project, req)?,
                 .Notification(n) => notification(out, worker, searches, commands, compiler, mut settings, mut folders, mut docs, mut project, mut policy, n)?,
                 .Response(_) => (),
             },
