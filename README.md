@@ -97,7 +97,7 @@ The Baseline (reference) and Result (measured) columns name the programs and rev
 | Frontends — Workbench | Workbench diagnostics during PDF build | Original Workbench @2d59d6ae — 284.90 ms | Workbench @bb87f6b3 — 20.20 ms | 14.10x | 5/5 | [Frontend report](docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
 | Frontends — Workbench | Workbench 1,025-file tab switch | Original Workbench @2d59d6ae — 27.40 ms | Workbench @bb87f6b3 — 5.80 ms | 4.83x | 5/5 | [Frontend report](docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
 
-Refresh with `python3 scripts/benchmark_table.py --update`; verify with `python3 scripts/benchmark_table.py --check`.
+Refresh with `blood run latech.scripts.benchmarks.main -- --update`. Verify with `blood run latech.scripts.benchmarks.main -- --check`.
 <!-- benchmarks:end -->
 
 **Build and editor latency.** [Paired release runs](docs/PERFORMANCE.md#build-and-editor-latency-on-2026-12-12)

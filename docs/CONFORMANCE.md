@@ -84,8 +84,8 @@ The host checks validate actual output, not just exit codes:
 | `python.check-allocations-help` | Python | `scripts/check-allocations.py --help` exposes observer, budget and restored-build options |
 | `python.trip-selftest` | Python | `scripts/check-trip.py --self-test` prints `check-trip self-test: PASS` |
 | `python.check-memory-help` | Python | `scripts/check-memory.py --help` exposes binary, format, RSS and commit options |
-| `python.package-release-selftest` | Python | `scripts/test_package_release.py -v` reports a positive test count and `OK` |
-| `python.package-release-help` | Python | `scripts/package-release.py --help` exposes binary, version, target and output options |
+| `blood.release-selftest` | Blood | `blood test scripts/src/release_tests.blood --engine native` verifies release archives and refuses malformed inputs |
+| `blood.release-help` | Blood | `blood run latech.scripts.release.main -- --help` exposes binary, version, target and output options |
 | `python.document-matrix-selftest` | Python | `scripts/verify_document_matrix.py -v` reports a positive test count and `OK` |
 | `python.document-matrix-help` | Python | `scripts/check-document-matrix.py --help` exposes binary, reference and strict options |
 
@@ -138,8 +138,8 @@ tests are plan and accounting checks, not native execution.
   and private commit, Linux GNU time RSS, macOS BSD time with explicit
   `--rss-mib`), explicit `--requests` and `--bytes` budgets for
   `scripts/check-allocations.py` (Linux defaults are calibrated; the observer
-  itself is platform-neutral), `scripts/package-release.py` (host-OS execution
-  verification rejects cross-OS targets), and the document matrix or upstream
+  itself is platform-neutral), `latech.scripts.release.main` (the Blood release
+  packager, whose extracted-binary verification rejects cross-OS targets), and the document matrix or upstream
   adapters with their explicit host tool paths. Record that evidence on the
   native host under its own output directory rather than copying it from a
   mocked plan.

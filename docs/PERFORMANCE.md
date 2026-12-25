@@ -109,9 +109,13 @@ python scripts/compare-engines.py --cli target/release/latech --pairs 6 \
 
 ## Profile-guided CLI builds on 2026-12-24
 
-`scripts/build-optimized.py` builds the CLI, records which code runs while it
-builds example documents, then compiles it again with those counts. The source
-and the output do not change, and an ordinary release build is not affected.
+The measurements below are from the pre-migration Rust baseline. The Blood
+entry point (`blood run latech.scripts.optimized.main -- --output dist/latech`)
+preserves the training and rebuild flow, targeting `latech.cli.main` once that
+Blood CLI target is available. Historically, the builder recorded which code
+runs while building example documents, then compiled again with those counts.
+The source and the output did not change, and an ordinary release build was not
+affected.
 
 The baseline is `03a0325`. The candidate is `33dfcfb` built by the script. Eight
 alternating pairs of clean default builds ran under the shared benchmark lock on

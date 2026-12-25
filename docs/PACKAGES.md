@@ -29,37 +29,23 @@ that are not shipped in the tarball.
 
 ## Build from a checkout
 
-The Rust toolchain is pinned by `rust-toolchain.toml` and the workspace is
-locked. Build the WASM module and TypeScript wrapper for `@latech/math` from
-the repository root with PowerShell, Rust's `wasm32-unknown-unknown` target,
-and TypeScript available (TypeScript is a package devDependency; use an
-existing local install or run `npm install` in the package when network or a
-local package cache is available):
-
-```powershell
-./scripts/build-wasm.ps1 -InstallTarget
-```
-
-`scripts/build-wasm.ps1` runs three locked release WASM builds, copies
-`latech_wasm.wasm`, the renderer `latech_math.wasm` and the analyzer `latech_analysis.wasm` into
-`packages/latech-math`, and compiles the wrapper with
-`tsc`. To compile only the TypeScript wrapper with an existing compiler:
+Run from the repository root with Blood `0.0.23` installed and the
+`wasm32-unknown-unknown` target available:
 
 ```sh
-tsc -p packages/latech-math/tsconfig.json
+blood run latech.scripts.web.main -- build all
 ```
 
-Build `@latech/fast-math` from the repository root with the same TypeScript
-installation:
-
-```sh
-tsc -p packages/latech-fast-math/tsconfig.json
-```
-
-From inside a package, `npm run build` runs its local `tsc -p tsconfig.json`.
-The built artifacts are ignored by Git. Rebuild both `dist/` directories and
-WASM modules from the exact release revision; do not reuse a stale WASM
-artifact from another commit.
+This builds the `packages/latech-math` adapter (`adapter.wasm`, `dist/index.js`,
+`dist/index.d.ts`, `dist/wasm.js`), Workbench, and the Fast Math package
+(`dist/fast-math.wasm`, `dist/index.js`, `dist/index.d.ts`). Use
+`blood run latech.scripts.web.main -- build workbench` or `build fast` for one
+side. The three legacy engine WASM artifacts (`latech_wasm.wasm`,
+`latech_math.wasm`, `latech_analysis.wasm`) are still required for full
+`@latech/math` release verification until the WASM engine port lands. The built
+artifacts are ignored by Git. Rebuild both `dist/` directories and WASM modules
+from the exact release revision; do not reuse a stale WASM artifact from
+another commit.
 
 ## Verify packed tarballs offline
 
@@ -67,13 +53,14 @@ Run the dependency-free packaging check from the repository root after
 building both packages:
 
 ```sh
-python3 scripts/check-packages.py
+blood run latech.scripts.packages.main
 ```
 
-On systems where Python is invoked as `python`, use that command instead. The
-check requires `node` and `npm` on `PATH` (or `--node`/`--npm` paths) and fails
-with build instructions when required output is missing. It never installs
-packages or accesses the network.
+The check requires `blood`, `node` and `npm` on `PATH` (or `--node`/`--npm`
+paths) and fails with build instructions when required output is missing. It
+never installs packages or accesses the network. `--only fast-math` verifies
+the Fast Math consumer independently while the full `@latech/math` engine
+artifacts are still landing.
 
 For each package, the check:
 
@@ -97,10 +84,10 @@ For each package, the check:
 Useful options:
 
 ```sh
-python3 scripts/check-packages.py --only math
-python3 scripts/check-packages.py --only fast-math
-python3 scripts/check-packages.py --artifacts target/package-check
-python3 scripts/check-packages.py --strict-release
+blood run latech.scripts.packages.main -- --only math
+blood run latech.scripts.packages.main -- --only fast-math
+blood run latech.scripts.packages.main -- --artifacts target/package-check
+blood run latech.scripts.packages.main -- --strict-release
 ```
 
 `--artifacts` must name an empty or new directory; it keeps the tarballs,
@@ -125,7 +112,7 @@ publication readiness stays explicit.
    were kept during local verification to prevent accidental publication
    before the license and release decision. After steps 1 and 3 are ready, the
    operator removes `"private": true` from both `package.json` files and reruns
-   `python3 scripts/check-packages.py --strict-release`.
+   `blood run latech.scripts.packages.main -- --strict-release`.
 
 3. **Confirm registry access and scope ownership.** No npm credentials were
    used and no publish occurred. An operator with access to the `@latech`
@@ -134,11 +121,10 @@ publication readiness stays explicit.
    set `"publishConfig": { "access": "public" }` for the first scoped publish;
    `npm publish --access public` remains a safe explicit form.
 
-4. **Prepare the release revision and artifacts.** Rebuild `dist/` and
-   both WASM modules from the exact release commit with the pinned Rust
-   toolchain and local TypeScript. Confirm version `0.1.0` is unused or bump
-   both package versions consistently. Run
-   `python3 scripts/check-packages.py --strict-release` and keep its tarballs
+4. **Prepare the release revision and artifacts.** Rebuild `dist/` and the
+   WASM modules from the exact release commit with Blood `0.0.23`. Confirm
+   version `0.1.0` is unused or bump both package versions consistently. Run
+   `blood run latech.scripts.packages.main -- --strict-release` and keep its tarballs
    or `report.json` as release evidence. There is no automatic GitHub Actions
    publishing workflow or scheduled job; this project publishes from a local
    verified checkout with the operator's credentials.

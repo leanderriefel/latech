@@ -1,9 +1,10 @@
 # Release packaging
 
-`scripts/package-release.py` packages an already-built `latech` executable into
-a deterministic, self-verifying archive. It uses only the Python 3 standard
-library. It does not build the compiler, download tools, sign archives or upload
-releases.
+`blood run latech.scripts.release.main` packages an already-built `latech`
+executable into a deterministic, self-verifying archive. It is the Blood
+port of the removed `scripts/package-release.py` and uses only the Blood
+workspace. It does not build the compiler, download tools, sign archives or
+upload releases.
 
 ## Requirements and targets
 
@@ -31,12 +32,14 @@ rejected because the packaged binary cannot be executed on the packaging host.
 
 Build the release CLI for the current platform, then run the packager.
 
+Provide an existing native `latech` executable with `--binary` once the Blood
+CLI target is available.
+
 Linux:
 
 ```sh
-cargo build -p latech-cli --release --locked
-python3 scripts/package-release.py \
-  --binary target/release/latech \
+blood run latech.scripts.release.main -- \
+  --binary /path/to/latech \
   --version 0.1.0 \
   --target x86_64-unknown-linux-gnu \
   --output dist/latech-0.1.0-x86_64-unknown-linux-gnu.tar.gz
@@ -47,9 +50,8 @@ Use the matching `aarch64-unknown-linux-gnu` target on ARM64 hosts.
 macOS:
 
 ```sh
-cargo build -p latech-cli --release --locked
-python3 scripts/package-release.py \
-  --binary target/release/latech \
+blood run latech.scripts.release.main -- \
+  --binary /path/to/latech \
   --version 0.1.0 \
   --target aarch64-apple-darwin \
   --output dist/latech-0.1.0-aarch64-apple-darwin.tar.gz
@@ -60,9 +62,8 @@ Use `x86_64-apple-darwin` on Intel Macs.
 Windows PowerShell:
 
 ```powershell
-cargo build -p latech-cli --release --locked
-python scripts\package-release.py `
-  --binary target\release\latech.exe `
+blood run latech.scripts.release.main -- `
+  --binary C:\path\to\latech.exe `
   --version 0.1.0 `
   --target x86_64-pc-windows-msvc `
   --output dist\latech-0.1.0-x86_64-pc-windows-msvc.zip
@@ -83,21 +84,22 @@ and must not be an existing directory.
 
 ## Build a faster executable
 
-`scripts/build-optimized.py` builds the CLI with profile-guided optimization. It
-builds an instrumented CLI, runs it on example documents, then builds again with
-the recorded counts. It takes about eight minutes with one Cargo job.
+The Blood port in `latech.scripts.optimized.main` preserves profile-guided
+optimization for the native compiler. It builds an instrumented CLI, runs it
+on example documents, merges the recorded counts, then builds again. It targets
+`latech.cli.main` and reports an error until that Blood CLI target is ported.
 
 ```sh
-rustup component add llvm-tools
-python3 scripts/build-optimized.py \
+blood run latech.scripts.optimized.main -- \
   --texlive-root /path/to/texlive \
   --output dist/latech
 ```
 
-Pass `dist/latech` to the packager as `--binary`. The script needs a TeX Live
-tree with the packages of its training documents, and stops if one of them does
-not build. It targets the host only. An ordinary `cargo build --release` does not
-use a profile. Measurements are in [PERFORMANCE.md](PERFORMANCE.md).
+Pass `dist/latech` to the packager as `--binary`. The command needs an LLVM
+profile-data tool matching the active Clang (or pass `--llvm-profdata`) and a
+TeX Live tree with the packages of its training documents. It targets the host
+only. An ordinary Blood build does not use a profile. Historical measurements
+are in [PERFORMANCE.md](PERFORMANCE.md).
 
 ## Archive contents
 
@@ -214,35 +216,21 @@ Get-Content SHA256SUMS | ForEach-Object {
 
 ## Self-tests
 
-`scripts/test_package_release.py` uses temporary directories and a release
-binary read-only. It tests deterministic archive bytes, manifest and checksum
-contents, platform archive layout, PE/Mach-O header validation, unsafe archive
-entries, tampered checksums and manifests, missing inputs, existing-output
-preservation, and real help, version and compile verification.
-
-Linux and macOS:
-
-```sh
-LATECH_RELEASE_BINARY=/path/to/latech python3 scripts/test_package_release.py -v
-```
-
-Windows PowerShell:
-
-```powershell
-$env:LATECH_RELEASE_BINARY = 'C:\path\to\latech.exe'
-python scripts\test_package_release.py -v
-```
-
-Without `LATECH_RELEASE_BINARY`, the tests use
-`target/release/latech` or `target/release/latech.exe` relative to the
-repository root. A missing binary is an error, not a skipped test.
+`blood test scripts/src/release_tests.blood --engine native` verifies
+deterministic archive round trips for all nine targets, canonical manifests,
+malformed version/architecture/truncated-binary rejection, independent checksum
+and manifest verification, unsafe archive entries, and preservation of existing
+outputs on missing inputs or binary aliases. Default packaging also verifies an
+extracted real executable with `--help`, `--version` and a compile job; that
+end-to-end check requires a native release binary.
 
 ## Platform verification status
 
 The Linux x86-64 archive path was packaged, extracted, checksum-verified and
 executed with the existing release binary on this Linux host. On 2026-12-25 the
 release binary at `180081c820d28eba798f169f7342c1f6a0d4682cda95104c3b37a4daab4f701d`
-passed all four `scripts/test_package_release.py` tests and produced the
+passed all four pre-migration package-release self-tests (the packager now
+lives in `latech.scripts.release.main` and has Blood tests) and produced the
 deterministic archive `latech-0.1.0-x86_64-unknown-linux-gnu.tar.gz` with SHA-256
 `c47f7ac43a419522cbdfbd8624cad78f6443abf81b9e768b63172e48a6e88d3a`; extraction,
 `sha256sum -c SHA256SUMS`, `--version` and `--help` all succeeded. Windows and

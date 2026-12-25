@@ -1,22 +1,23 @@
 # Local web demos
 
-Run these commands from the repository root with Node.js and TypeScript's
-`tsc` available. Building the Workbench also requires PowerShell, the
-repository's Rust toolchain, and its `wasm32-unknown-unknown` target. You can
-use a TypeScript compiler already installed in each package's `node_modules`.
+Run these commands from the repository root with Blood `0.0.23` installed.
+Building Workbench also uses the repository's Blood packages and the
+`wasm32-unknown-unknown` target.
 
-```powershell
-node scripts/web.mjs build
-node scripts/web.mjs serve
+```sh
+blood run latech.scripts.web.main -- build all
+blood run latech.scripts.web.main -- serve 4173
 ```
 
-- Edit a virtual project in Workbench, compile it with the shared Rust/WASM
+- Edit a virtual project in Workbench, compile it with the shared Blood/WASM
   engine, and inspect diagnostics and PDF output. Include project dependencies
   in the workspace so the browser worker can read them.
   [Open Workbench](http://127.0.0.1:4173/workbench/).
 - Enter an expression such as `\frac{a^2+b^2}{c}` in Fast Math to see its
-  MathML rendering. The synchronous TypeScript renderer supports a subset of
-  TeX math. [Open Fast Math](http://127.0.0.1:4173/fast/).
+  MathML rendering. The synchronous Blood renderer supports a subset of TeX
+  math. [Open Fast Math](http://127.0.0.1:4173/fast/).
+- Open the [Mathematics demo](http://127.0.0.1:4173/latech-math/demo/) for SVG,
+  native RGBA, source inspection and article PDF workflows.
 
 Workbench checks a file as soon as you open it. After typing, it waits 260 ms
 for another edit before checking. These checks use a separate worker, so you
@@ -33,17 +34,18 @@ preview blank. Use the PDF download in that environment. Its private session
 also rejected saved bundles in IndexedDB. A persistent profile worked.
 Safari has not been verified.
 
-`node scripts/web.mjs build workbench` builds the existing
-`packages/latech-math` WASM and TypeScript artifacts.
-`node scripts/web.mjs build fast` builds the standalone Fast Math package.
-The build uses installed tools and Cargo's local cache.
+`blood run latech.scripts.web.main -- build workbench` builds the existing
+`packages/latech-math` and Workbench Blood/WASM artifacts.
+`blood run latech.scripts.web.main -- build fast` builds the standalone Fast
+Math package.
 Package tarball contents, offline verification, and publish blockers are
 documented in [package builds and releases](PACKAGES.md).
 
 The preview serves the app files and their generated runtime modules on
-`127.0.0.1`. Its default port is 4173. Use `node scripts/web.mjs serve 4174`
-to choose a different port, or use `0` to let the OS choose one. The server
-prints both URLs and its process ID. Press Ctrl+C when finished.
+`127.0.0.1`. Its default port is 4173. Use
+`blood run latech.scripts.web.main -- serve 4174` to choose a different port,
+or use `0` to let the OS choose one. The server prints both URLs and its
+process ID. Press Ctrl+C when finished.
 
 ## Open an existing paper
 
@@ -319,13 +321,13 @@ format took 428 ms to attach in one cold run.
 Try a two-page job that uses rules and an output routine:
 
 ```powershell
-cargo build --release --locked -p latech-cli
+# Use a native latech executable built from the current Blood CLI.
 New-Item -ItemType Directory -Force target/workbench-example
-./target/release/latech make-format examples/format/init.tex -o target/workbench-example/kernel.ltf
+/path/to/latech make-format examples/format/init.tex -o target/workbench-example/kernel.ltf
 '{"version":1,"name":"Two rule pages","format":"kernel.ltf"}' |
   Set-Content -Encoding utf8 target/workbench-example/latech-source.json
-node scripts/web.mjs build workbench
-node scripts/web.mjs serve
+blood run latech.scripts.web.main -- build workbench
+blood run latech.scripts.web.main -- serve 4173
 ```
 
 In Workbench, open **File actions**, import `examples/format/pages.tex`, and

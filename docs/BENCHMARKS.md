@@ -1,7 +1,7 @@
 # Verified benchmark catalog
 
 This catalog is generated from [benchmarks/verified.json](../benchmarks/verified.json)
-by `python3 scripts/benchmark_table.py --update`. It records real measurements
+by `blood run latech.scripts.benchmarks.main -- --update`. It records real measurements
 from alternating paired runs on the host named in each linked report. A ratio
 above `1.00x` means the result column is faster than the baseline column; ratios
 below `1.00x` are kept so slower results remain visible. Wins count paired runs
@@ -205,5 +205,5 @@ The Baseline (reference) and Result (measured) columns name the programs and rev
 | Frontends — Workbench | Workbench 1,025-file tab switch | Original Workbench @2d59d6ae — 27.40 ms | Workbench @bb87f6b3 — 5.80 ms | 4.83x | 5/5 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
 | Frontends — Workbench | Workbench full-page build state | Original Workbench @2d59d6ae — 285.00 ms | Workbench @bb87f6b3 — 235.20 ms | 1.20x | 5/5 | [Frontend report](PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
 
-Refresh with `python3 scripts/benchmark_table.py --update`; verify with `python3 scripts/benchmark_table.py --check`.
+Refresh with `blood run latech.scripts.benchmarks.main -- --update`. Verify with `blood run latech.scripts.benchmarks.main -- --check`.
 <!-- benchmarks-all:end -->
