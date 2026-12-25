@@ -1,0 +1,43 @@
+namespace latech.lsp
+
+priv fn tokens(mut cache: SemanticCache, doc: Document, previous: Option<str>) -> str fails { QueryError } {
+    let reply = cache.result(doc, previous, { => false })?
+    reply.with_view { v => (v.serialize(latech.json.OutputLimit {}) ?? []).to_str() ?? "invalid" }
+}
+
+test "dense token data, UTF-16 columns and unchanged identifiers" {
+    let cache = SemanticCache.new(262144)
+    let doc = build_document("😀\\a\r\n".repeat(4000), 1, false, 1)
+    let full = tokens(mut cache, doc, .None)?
+    assert full.starts_with(r#"{"data":[0,2,2,0,0,1,2,2,0,0,"#)
+    assert full.ends_with(r#"],"resultId":"0"}"#)
+    assert tokens(mut cache, doc, .Some("unknown"))? == full
+    assert tokens(mut cache, doc, .Some("0"))? == r#"{"edits":[],"resultId":"0"}"#
+    let empty = build_document("", 2, false, 1)
+    assert tokens(mut cache, empty, .Some("0"))? == r#"{"edits":[{"deleteCount":20000,"start":0}],"resultId":"1"}"#
+}
+
+test "token word deltas preserve longest prefix, historical IDs and reopen boundaries" {
+    let cache = SemanticCache.new(1024)
+    let source = "\\a\n\\b\n\\c\n\\d\n"
+    let _ = tokens(mut cache, build_document(source.clone(), 1, false, 1), .None)?
+    let second = build_document("\\a\n\\xyz\n\\b\n\\c\n\\d\n", 2, false, 1)
+    assert tokens(mut cache, second, .Some("0"))? == r#"{"edits":[{"data":[4,0,0,1,0],"deleteCount":0,"start":7}],"resultId":"1"}"#
+    let third = build_document(source, 3, false, 1)
+    assert tokens(mut cache, third, .Some("1"))? == r#"{"edits":[{"deleteCount":5,"start":7}],"resultId":"2"}"#
+    assert tokens(mut cache, third, .Some("0"))? == r#"{"edits":[],"resultId":"2"}"#
+    let next = build_document("\\a", 3, false, 2)
+    assert tokens(mut cache, next, .Some("2"))? == r#"{"data":[0,0,2,0,0],"resultId":"3"}"#
+}
+
+test "cancelled and oversized semantic requests do not invalidate cached results" {
+    let cache = SemanticCache.new(28)
+    let doc = build_document("😀\\a\r\n\\b", 1, false, 1)
+    assert tokens(mut cache, doc, .None)? == r#"{"data":[0,2,2,0,0,1,0,2,0,0],"resultId":"0"}"#
+    let big = build_document("\\a\\b\\c\\d\\e\\f", 2, false, 1)
+    assert (try cache.result(big, .None, { => true })) is .Err(.Cancelled)
+    assert (try cache.result(big, .None, { => false })) is .Err(.TokenLimit)
+    assert tokens(mut cache, doc, .Some("0"))? == r#"{"edits":[],"resultId":"0"}"#
+    let uncached = build_document("\\a\\b\\c", 2, false, 1)
+    assert !tokens(mut cache, uncached, .None)?.contains("resultId")
+}

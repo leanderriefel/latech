@@ -1,0 +1,139 @@
+namespace latech.lsp
+
+pub const DELTA_METHOD: str = "textDocument/semanticTokens/full/delta"
+priv const MAX_CACHED_VALUES: u64 = 2 * 1024 * 1024
+priv const MAX_CACHED_RESULTS: u64 = 64
+priv const DELTA_METADATA_NODES: u64 = 18
+
+@derive(Copy, Eq, Show)
+pub enum QueryError { Cancelled, TokenLimit, InvalidParams, OutputLimit }
+
+priv struct Snapshot {
+    priv identity: u64
+    priv version: i32
+    priv id: str
+    priv data: Vec<u32>
+}
+
+pub struct SemanticCache {
+    priv snapshots: Vec<Snapshot> = []
+    priv words: u64 = 0
+    priv next: u64 = 0
+    priv max_nodes: u64
+}
+
+pub fn SemanticCache.new(max_nodes: u64) -> SemanticCache { SemanticCache { max_nodes } }
+
+pub enum SemanticReply {
+    Full(Vec<u32>, Option<str>)
+    Delta { id: str, start: u32, deleted: u32, data: Vec<u32> }
+}
+
+pub fn SemanticReply.with_view<T>(response: SemanticReply, prepare: latech.json.View -> T) -> T {
+    match response {
+        .Full(data, result) => {
+            let fields: Vec<(view str, latech.json.View)> = [("data", .U32Array(data))]
+            if result is .Some(id) { fields.push(("resultId", .String(id))) }
+            prepare(.Object(fields))
+        },
+        .Delta { id, start, deleted, data } => {
+            let fields: Vec<(view str, latech.json.View)> = []
+            if !data.is_empty() { fields.push(("data", .U32Array(data))) }
+            fields.push(("deleteCount", .U32(deleted)))
+            fields.push(("start", .U32(start)))
+            let edits: Vec<latech.json.View> = []
+            if !data.is_empty() || deleted != 0 { edits.push(.Object(fields)) }
+            let root: [(view str, latech.json.View); 2] = [("edits", .Array(edits)), ("resultId", .String(id))]
+            prepare(.Object(root))
+        },
+    }
+}
+
+priv fn encode_tokens(doc: Document, max_nodes: u64, cancelled: () -> bool) -> Vec<u32> fails { QueryError } {
+    let words: Vec<u32> = []
+    let line: u64 = 0
+    let previous: u64 = 0
+    let cursor: u64 = 0
+    for i in 0..doc.syntax.tokens.len() {
+        if i % 256 == 0 && cancelled() { fail .Cancelled }
+        let token = doc.syntax.tokens[i]
+        let kind: u32 = match token.kind {
+            .Text | .Whitespace => continue,
+            .Comment => 1,
+            .Command => 0,
+            .Parameter => 3,
+            _ => 2,
+        }
+        let span = token.span
+        while line + 1 < doc.starts.len() && span.start >= doc.starts[line+1] {
+            line += 1
+            if line % 256 == 0 && cancelled() { fail .Cancelled }
+            cursor = doc.starts[line]
+        }
+        if line + 1 < doc.starts.len() && span.end >= doc.starts[line+1] { continue }
+        let length = utf16_len(doc.text[span.start..span.end])
+        if length == 0 { continue }
+        if words.len() + 5 > max_nodes { fail .TokenLimit }
+        words.push((line - previous).to_u32())
+        words.push(utf16_len(doc.text[cursor..span.start]).to_u32())
+        words.push(length.to_u32())
+        words.push(kind)
+        words.push(0)
+        previous = line
+        cursor = span.start
+    }
+    if cancelled() { fail .Cancelled }
+    words
+}
+
+priv fn token_reply(cache: SemanticCache, doc: Document, previous: Option<str>, current: Snapshot,
+                    cancelled: () -> bool) -> SemanticReply fails { QueryError } {
+    if previous is .Some(id) {
+        for old in cache.snapshots {
+            if old.identity != doc.identity || old.id != id { continue }
+            let start: u64 = 0
+            let common = std.num.min(old.data.len(), current.data.len())
+            while start < common && old.data[start] == current.data[start] {
+                if start % 4096 == 0 && cancelled() { fail .Cancelled }
+                start += 1
+            }
+            let suffix: u64 = 0
+            while suffix < common - start && old.data[old.data.len()-1-suffix] == current.data[current.data.len()-1-suffix] {
+                if suffix % 4096 == 0 && cancelled() { fail .Cancelled }
+                suffix += 1
+            }
+            if cancelled() { fail .Cancelled }
+            return .Delta { id: current.id.clone(), start: start.to_u32(),
+                deleted: (old.data.len() - start - suffix).to_u32(),
+                data: current.data.slice(start, current.data.len() - suffix) }
+        }
+    }
+    .Full(current.data.clone(), .Some(current.id.clone()))
+}
+
+/// The identity is assigned on open. A version alone does not distinguish reopened files.
+pub fn SemanticCache.result(mut cache: SemanticCache, doc: Document, previous: Option<str>,
+                            cancelled: () -> bool) -> SemanticReply fails { QueryError } {
+    if cancelled() { fail .Cancelled }
+    for snapshot in cache.snapshots {
+        if doc.identity != 0 && snapshot.identity == doc.identity && snapshot.version == doc.version {
+            return token_reply(cache, doc, previous, snapshot, cancelled)?
+        }
+    }
+    let data = encode_tokens(doc, cache.max_nodes, cancelled)?
+    if doc.identity == 0 || data.len() > std.num.min(MAX_CACHED_VALUES, cache.max_nodes.saturating_sub(DELTA_METADATA_NODES)) {
+        return .Full(data, .None)
+    }
+    let next = cache.next
+    let snapshot = Snapshot { identity: doc.identity, version: doc.version, id: "$next", data }
+    let result = token_reply(cache, doc, previous, snapshot, cancelled)?
+    if cancelled() { fail .Cancelled }
+    while cache.snapshots.len() >= MAX_CACHED_RESULTS || cache.words + snapshot.data.len() > MAX_CACHED_VALUES {
+        let first = cache.snapshots.remove(0) ?? fail .OutputLimit
+        cache.words -= first.data.len()
+    }
+    cache.words += snapshot.data.len()
+    cache.next += 1
+    cache.snapshots.push(move snapshot)
+    result
+}
