@@ -1,0 +1,260 @@
+namespace latech.scripts.conformance
+
+priv struct SedCommand {
+    matcher: regex.Matcher
+    replacement: Option<str>
+    global: bool
+}
+priv struct SedProgram { commands: Vec<SedCommand> = [], multiline: bool = false }
+
+priv fn here_doc(text: str, name: str) -> str fails { Problem } {
+    let capturing = false
+    let found = false
+    let body = ""
+    for line in text.lines() {
+        let marker = line.trim()
+        if capturing {
+            if marker == "_EOF" { capturing = false }
+            else { body.push("$line\n") }
+        } else if marker == "cat >$name <<-\\_EOF" || marker == "cat >>$name <<-\\_EOF" {
+            found = true
+            capturing = true
+        }
+    }
+    if !found || capturing { fail Problem { message: "missing or unfinished $name here-doc" } }
+    body
+}
+
+priv fn sed_delimiter(text: str, start: u64, delimiter: u8) -> u64 fails { Problem } {
+    let at = start
+    while at < text.len() {
+        if text.byte(at) == '\\' { at += 2 }
+        else if text.byte(at) == delimiter { return at }
+        else { at += 1 }
+    }
+    fail Problem { message: "unterminated sed command" }
+}
+
+priv fn sed_pattern(pattern: str, multiline: bool) -> regex.Matcher fails { Problem } {
+    let translated = if multiline { "(?s)" } else { "" }
+    let at: u64 = 0
+    let in_class = false
+    while at < pattern.len() {
+        let c = pattern.byte(at)
+        if c == '\\' {
+            at += 1
+            if at == pattern.len() { fail Problem { message: "truncated sed escape" } }
+            let next = pattern.byte(at)
+            if next == '\\' || next == '[' || next == ']' || next == '^' || next == '$' || next == '*' ||
+                next == '.' || (in_class && next == '-') { translated.push("\\") }
+        } else if in_class {
+            if c == ']' { in_class = false }
+        } else if c == '[' { in_class = true }
+        else if c == '(' || c == ')' || c == '{' || c == '}' || c == '|' || c == '+' || c == '?' {
+            translated.push("\\")
+        }
+        translated.push(pattern[at..at + 1])
+        at += 1
+    }
+    compile_pattern(translated)?
+}
+
+priv fn parse_filter(script: str) -> SedProgram fails { Problem } {
+    if !script.is_ascii() || script.len() > 262144 { fail Problem { message: "expected a bounded ASCII TRIP filter" } }
+    let lines: Vec<str> = []
+    let buffer = ""
+    let program = SedProgram {}
+    for raw in script.lines() {
+        if buffer.is_empty() {
+            let at: u64 = 0
+            while at < raw.len() && (raw.byte(at) == '\t' || raw.byte(at) == ' ') { at += 1 }
+            if at == raw.len() || raw.byte(at) == '#' { continue }
+            buffer = raw[at..].clone()
+        } else { buffer.push("\n$raw") }
+        let end = buffer.len()
+        while end > 0 && buffer.byte(end - 1) == '\\' { end -= 1 }
+        if (buffer.len() - end) % 2 == 1 { continue }
+        if buffer == ":l" || buffer == "N" || buffer == "$$!b l" { program.multiline = true }
+        else { lines.push(buffer.clone()) }
+        buffer.clear()
+    }
+    if !buffer.is_empty() { fail Problem { message: "unterminated sed command at end of script" } }
+    if lines.len() > 1024 { fail Problem { message: "TRIP filter command limit exceeded" } }
+    for line in lines {
+        if line.starts_with("s") && line.len() >= 2 {
+            let sep = line.byte(1)
+            let end = sed_delimiter(line, 2, sep)?
+            let last = sed_delimiter(line, end + 1, sep)?
+            let flags = line[last + 1..]
+            if !flags.is_empty() && flags != "g" { fail Problem { message: "unsupported sed flags: $flags" } }
+            program.commands.push(SedCommand {
+                matcher: sed_pattern(line[2..end], program.multiline)?,
+                replacement: .Some(line[end + 1..last].clone()), global: flags == "g"
+            })
+        } else if line.starts_with("/") && line.ends_with("/d") && line.len() >= 4 {
+            let end = sed_delimiter(line, 1, '/')?
+            if end + 2 != line.len() { fail Problem { message: "unsupported sed address command" } }
+            program.commands.push(SedCommand { matcher: sed_pattern(line[1..end], false)?, replacement: .None, global: false })
+        } else { fail Problem { message: "unsupported sed command: $line" } }
+    }
+    program
+}
+
+priv fn substitute(line: str, command: SedCommand, replacement: str) -> str fails { Problem } {
+    let out = ""
+    let pos: u64 = 0
+    let copied: u64 = 0
+    while pos <= line.len() && command.matcher.captures_at(line, pos) is .Some(m) {
+        let .Some((start, end)) = m.group(0) else { break }
+        out.push(line[copied..start])
+        let i: u64 = 0
+        while i < replacement.len() {
+            let c = replacement.byte(i)
+            if c == '&' { out.push(line[start..end]) }
+            else if c == '\\' {
+                i += 1
+                if i == replacement.len() { break }
+                let escaped = replacement.byte(i)
+                if std.text.is_ascii_digit(escaped) {
+                    let k = (escaped - '0').to_u64()
+                    if k >= m.len() { fail Problem { message: "unknown sed capture $k" } }
+                    if m.group(k) is .Some((lo, hi)) { out.push(line[lo..hi]) }
+                } else { out.push(replacement[i..i+1]) }
+            } else { out.push(replacement[i..i+1]) }
+            if out.len() > LOG_LIMIT { fail Problem { message: "TRIP substitution exceeded output limit" } }
+            i += 1
+        }
+        copied = end
+        if !command.global || end == line.len() { break }
+        pos = if end > start { end } else { end + std.text.decode_char(line, end).len }
+    }
+    out.push(line[copied..])
+    out
+}
+
+priv fn apply_filter(text: str, program: SedProgram) -> str fails { Problem } {
+    if text.len() > LOG_LIMIT { fail Problem { message: "TRIP input exceeds 32 MiB" } }
+    let trailing = text.ends_with("\n")
+    let content = text.replace("\r\n", "\n").replace("\r", "\n")
+    let lines: Vec<str> = if program.multiline { [content.strip_suffix("\n") ?? content.clone()] } else { content.lines() }
+    let result = ""
+    let first = true
+    for raw in lines {
+        let line = raw.clone()
+        let deleted = for command in program.commands {
+            if command.replacement is .Some(replacement) { line = substitute(line, command, replacement)? }
+            else if !program.multiline && regex.is_match(command.matcher, line) { break true }
+        } else { false }
+        if deleted { continue }
+        if !first { result.push("\n") }
+        first = false
+        result.push(line)
+        if result.len() > LOG_LIMIT { fail Problem { message: "TRIP filter exceeded output limit" } }
+    }
+    if trailing { result.push("\n") }
+    result
+}
+
+@derive(std.Json, Copy)
+@std.Json(rename_all: "camelCase")
+priv struct Changes {
+    missing_lines: u64 = 0
+    extra_lines: u64 = 0
+    replaced_blocks: u64 = 0
+    expected_lines: u64
+    actual_lines: u64
+}
+
+priv fn line_diff(before: str, after: str, labels: (str, str)) -> (Changes, str) {
+    let a = before.lines()
+    let b = after.lines()
+    let counts = Changes { expected_lines: a.len(), actual_lines: b.len() }
+    let start: u64 = 0
+    while start < a.len() && start < b.len() && a[start] == b[start] { start += 1 }
+    if start == a.len() && start == b.len() { return (counts, "") }
+    let n = a.len() - start
+    let m = b.len() - start
+    while n > 0 && m > 0 && a[start + n - 1] == b[start + m - 1] { n -= 1; m -= 1 }
+    let (left, right) = labels
+    let diff = "--- $left\n+++ $right\n@@ -${start + 1},$n +${start + 1},$m @@\n"
+    // A very divergent log still needs a bounded diagnostic. Emit the entire unmatched span in that case.
+    let stride = m + 1
+    let bounded = (n + 1) * stride <= 4194304
+    let suffix: Vec<u32> = Vec.filled(if bounded { (n + 1) * stride } else { 0 }, 0)
+    if bounded {
+        for ri in 0..n {
+            let i = n - ri - 1
+            for rj in 0..m {
+                let j = m - rj - 1
+                let pos = i * stride + j
+                suffix[pos] = if a[start + i] == b[start + j] { suffix[pos + stride + 1] + 1 }
+                    else { std.num.max(suffix[pos + stride], suffix[pos + 1]) }
+            }
+        }
+    }
+    let i: u64 = 0
+    let j: u64 = 0
+    let removed = false
+    let added = false
+    while i < n || j < m {
+        let pos = i * stride + j
+        if bounded && i < n && j < m && a[start + i] == b[start + j] {
+            diff.push(" ${a[start + i]}\n")
+            if removed && added { counts.replaced_blocks += 1 }
+            removed = false
+            added = false
+            i += 1
+            j += 1
+        } else if i < n && (!bounded || j == m || suffix[pos + stride] >= suffix[pos + 1]) {
+            diff.push("-${a[start + i]}\n")
+            counts.missing_lines += 1
+            removed = true
+            i += 1
+        } else {
+            diff.push("+${b[start + j]}\n")
+            counts.extra_lines += 1
+            added = true
+            j += 1
+        }
+    }
+    if removed && added { counts.replaced_blocks += 1 }
+    (counts, diff)
+}
+
+priv fn trip_self_test() fails { Problem } {
+    let filter = parse_filter("\ts,^\\*\\*(\\./trip\\.tex ##,** \\&trip  trip \\\n\t(trip.tex ##,\n\ts/ (TeX Live 20[^)]*)//\n\ts/(preloaded format=.*tex)/(INITEX)/\n\ts/format=trip [^)][^)]*)/format=trip)/\n\ts/)  [0-9A-Z: ]*$$/)/\n\ts/ 16341\\.999.*fil/ 16342.0fil/\n\ts/[1-9][0-9]* strings out of [1-9].*/XX strings out of YYY/\n")?
+    let source = "This is TeX, Version 3.141592653 (TeX Live 2023) (preloaded format=tex)  22 JAN 2023 11:25\n** &trip  trip \n(trip.tex ##\n 1326 strings out of 1674\nformat=trip 1776.7.4)\n\\vbox(1.0+0.0)x2.0, glue set 16341.99998fil\n**(./trip.tex ##\n"
+    let expected = "This is TeX, Version 3.141592653 (INITEX)\n** &trip  trip \n(trip.tex ##\n XX strings out of YYY\nformat=trip)\n\\vbox(1.0+0.0)x2.0, glue set 16342.0fil\n** &trip  trip \n\t(trip.tex ##\n"
+    if apply_filter(source, filter)? != expected { fail Problem { message: "TRIP normalization self-test failed" } }
+    let etrip = parse_filter("\t/^\\*\\* \\&trip  trip/d\n\ts,^(trip\\.tex ##,**(./trip.tex ##,\n\ts/ (TeX Live 20[^)]*)//\n\ts/This is .*TeX,/This is *TeX,/\n\ts/ Version 3\\.141592653[^(]*(/ Version 3.141592653* (/\n")?
+    let esource = "** &trip  trip \n(trip.tex ##\nThis is e-TeX, Version 3.141592653-2.6 (TeX Live 2023) (INITEX)  22 JAN 2023 11:25\n"
+    let ewant = "**(./trip.tex ##\nThis is *TeX, Version 3.141592653* (INITEX)  22 JAN 2023 11:25\n"
+    if apply_filter(esource, etrip)? != ewant { fail Problem { message: "e-TRIP normalization self-test failed" } }
+    let multiline = parse_filter(":l\nN\n$$!b l\ns/ inside a group at level 1).*bottom level/ inside a group at level 1)/\n")?
+    if apply_filter("a inside a group at level 1)\nbottom level\nb\n", multiline)? != "a inside a group at level 1)\nb\n" {
+        fail Problem { message: "multiline e-TRIP filter self-test failed" }
+    }
+    let stderr = "job.tex:1:1: warning: TeX message: one\njob.tex:1:2: note: macro \"x\" defined here\njob.tex:2:1: warning: TeX diagnostic (log): \n### line\njob.tex:3:1: error: TeX diagnostic: ! Bad.\nl.3 x\n\njob.tex:4:1: warning: TeX diagnostic (terminal): terminal only\nExpanded saved source-format job (ignored)\n"
+    if transcript(stderr, .Log) != "one\n\n### line\n! Bad.\nl.3 x\n\n" ||
+        transcript(stderr, .Terminal) != "one\n! Bad.\nl.3 x\n\nterminal only\n" {
+        fail Problem { message: "TRIP channel selection self-test failed" }
+    }
+    let (counts, _) = line_diff("a\nb\nc", "a\nc\nd", ("ref", "actual"))
+    let (_, diff) = line_diff("a", "b", ("ref", "actual"))
+    if counts.missing_lines != 1 || counts.extra_lines != 1 || !diff.contains("-a") || !diff.contains("+b") {
+        fail Problem { message: "TRIP diff self-test failed" }
+    }
+}
+
+test "TRIP and e-TRIP self-test covers channels, filters and diffs" {
+    trip_self_test()?
+}
+
+test "TRIP sed accepts here-doc append blocks and refuses unsupported commands" {
+    let script = here_doc("cat >filter <<-\\_EOF\ns/\\(bar\\)/[\\1]/g\n_EOF\ncat >>filter <<-\\_EOF\n/^skip/d\n_EOF\n", "filter")?
+    assert apply_filter("bar bar\nskip\n", parse_filter(script)?)? == "[bar] [bar]\n"
+    for invalid in ["s/x/y/i", "s/foo", "q", "r file", "p", "s/a/b/\\"] {
+        assert (try parse_filter(invalid)).is_err()
+    }
+    assert (try here_doc("cat >filter <<-\\_EOF\n", "filter")).is_err()
+}

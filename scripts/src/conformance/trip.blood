@@ -1,0 +1,414 @@
+namespace latech.scripts.conformance
+
+@derive(cli.Command)
+priv struct CheckTrip {
+    @cli.Command(default: "all")
+    protocol: str
+    binary: Option<str>
+    @cli.Command(default: "target/conformance/upstream/texlive-source/texk/web2c")
+    reference_dir: str
+    @cli.Command(default: "conformance/upstream.json")
+    catalog: str
+    @cli.Command(default: "target/conformance/trip")
+    work_dir: str
+    reference_bin: Option<str>
+    @cli.Command(default: "120")
+    timeout: u64
+    @cli.Command(default: "12")
+    show_diff: u64
+    report: Option<str>
+    self_test: bool
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct TripComparison {
+    id: str
+    status: str
+    reference: str
+    reference_sha256: Option<str> = .None
+    normalization: Option<str> = .None
+    raw_diff_artifact: Option<str> = .None
+    normalized_diff_artifact: Option<str> = .None
+    raw_counts: Option<Changes> = .None
+    normalized_counts: Option<Changes> = .None
+    normalized_sha256: Option<str> = .None
+    expected_normalized_sha256: Option<str> = .None
+    expected_sha256: Option<str> = .None
+    expected_bytes: Option<u64> = .None
+    actual_sha256: Option<str> = .None
+    actual_bytes: Option<u64> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct TripStage {
+    id: str
+    status: str
+    reason: Option<str> = .None
+    process: Option<ProcessLog> = .None
+    pltotf: Option<ProcessLog> = .None
+    tftopl: Option<ProcessLog> = .None
+    dvitype: Option<ProcessLog> = .None
+    pl_round_trip_matches: Option<bool> = .None
+    tfm: Option<str> = .None
+    tfm_sha256: Option<str> = .None
+    expected_pl_sha256: Option<str> = .None
+    checks: Vec<std.json.Value> = []
+    comparisons: Vec<TripComparison> = []
+    generated_files: Map<str, FileEvidence> = []
+}
+
+@derive(std.Json)
+priv struct Protocol { id: str, stages: Vec<TripStage> = [] }
+
+@derive(std.Json)
+priv struct TripReference {
+    root: str
+    files: Map<str, FileEvidence> = []
+    pinned: Map<str, std.json.Value> = []
+}
+
+priv fn file_evidence(path: str) -> FileEvidence needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? || !(std.sys.Fs.stat(path)?.kind is .File) { return FileEvidence { bytes: .None, sha256: .None } }
+    FileEvidence { bytes: .Some(std.sys.Fs.stat(path)?.len), sha256: .Some(sha(path)?) }
+}
+
+priv fn trip_reference(args: CheckTrip) -> TripReference needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.json.Bad } {
+    let root = for suffix in [".", "texk/web2c", "web2c"] {
+        let path = std.path.resolve(std.path.join(args.reference_dir, suffix))?
+        if std.sys.Fs.exists(std.path.join(path, "triptrap/trip.tex"))? { break path }
+    } else { fail Problem { message: "reference directory has no triptrap/trip.tex: ${args.reference_dir}" } }
+    let report = TripReference { root: root.clone() }
+    let files: Vec<str> = ["triptrap/trip.tex", "triptrap/trip.pl", "triptrap/trip1.in", "triptrap/trip2.in",
+        "triptrap/tripin.log", "triptrap/trip.log", "triptrap/trip.fot", "triptrap/trip.typ", "triptrap/tripos.tex", "triptest.test"]
+    if args.protocol != "trip" {
+        for name in ["etrip.tex", "etrip.pl", "etrip1.in", "etrip2.in", "etrip3.in", "etripin.log", "etrip.log", "etrip.fot", "etrip.typ", "etrip.out"] {
+            files.push("etexdir/etrip/$name")
+        }
+        files.push("etexdir/etriptest.test")
+    }
+    for file in files {
+        let evidence = file_evidence(within(root, file)?)?
+        if evidence.bytes.is_none() { fail Problem { message: "missing local TeX Live reference file: $file" } }
+        report.files.insert(file.clone(), evidence)
+    }
+    if !args.catalog.is_empty() && std.sys.Fs.exists(args.catalog)? {
+        let data = std.sys.Fs.read_regular_bounded(args.catalog, 67108864)?
+        let doc = json_doc(data, args.catalog)?
+        let .Some(cases) = doc.root().get("cases") else { fail Problem { message: "missing cases in TRIP catalog" } }
+        let it = cases.elems()
+        while it.next(cases) is .Some(item) {
+            let id = string_value(item, "id") ?? ""
+            let protocol = match id {
+                "upstream.texlive-source.trip" => "trip",
+                "upstream.texlive-source.etrip" => "etrip",
+                _ => continue
+            }
+            for (p, h) in [("path", "sha256"), ("expectedfile", "expectedSha256")] {
+                if string_value(item, p) is .Some(path) && string_value(item, h) is .Some(hash) {
+                    let relative = if (try path.split_once("texk/web2c/")) is .Ok(parts) { parts.after.clone() } else { path.clone() }
+                    let file = within(root, relative)?
+                    if std.sys.Fs.exists(file)? && sha(file)? != hash { fail Problem { message: "reference file differs from pinned catalog: $file" } }
+                }
+            }
+            let w = std.json.Writer.new()
+            w.begin_object()
+            w.field_str("id", id)
+            w.field("revision", string_value(item, "revision"))
+            w.field("expected", string_value(item, "expectedfile"))
+            w.field("expectedSha256", string_value(item, "expectedSha256"))
+            w.end_object()
+            report.pinned.insert(protocol, std.json.Value.parse(w.finish())?)
+        }
+    }
+    report
+}
+
+priv struct TripJob {
+    name: str
+    dir: str
+    root: str
+    work: str
+    prefix: str
+    filter: SedProgram
+    timeout: f64
+    env: Vec<str>
+}
+
+priv fn run_trip_job(job: TripJob, label: str, command: Vec<str>) -> ProcessLog
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let stdout_path = std.path.join(job.dir, "$label.stdout")
+    let stderr_path = std.path.join(job.dir, "$label.stderr")
+    let started_utc = std.time.format_rfc3339(std.sys.Clock.wall())
+    let run = run_logged(command, job.dir, .Some(job.env.clone()), job.timeout, stdout_path, stderr_path, LOG_LIMIT)?
+    ProcessLog {
+        argv: command.clone(), cwd: job.dir.clone(), started_utc, stdout_path, stderr_path,
+        pid: run.pid, exit: run.exit, timed_out: run.timed_out, log_limit: run.log_limit, wall_ms: run.elapsed_ms
+    }
+}
+
+priv fn trip_tool(name: str, directory: Option<str>) -> Option<str> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if directory is .Some(dir) {
+        let path = std.path.resolve(std.path.join(dir, "$name${std.os.EXE_SUFFIX}"))?
+        if std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.kind is .File { return .Some(path) }
+    }
+    std.sys.which(name, .BinaryOnly)
+}
+
+priv fn successful(run: ProcessLog, nonzero: bool) -> bool {
+    !run.timed_out && !run.log_limit && (if nonzero { run.exit > 0 } else { run.exit == 0 })
+}
+
+
+priv fn trip_fonts(job: TripJob, tools: Option<str>) -> TripStage
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let name = job.name
+    let stage = TripStage { id: "$name.fonts", status: "MISSING_TOOL", tfm: .Some("$name.tfm") }
+    let .Some(pltotf) = trip_tool("pltotf", tools)? else { stage.reason = .Some("missing reference tool: pltotf"); return stage }
+    let .Some(tftopl) = trip_tool("tftopl", tools)? else { stage.reason = .Some("missing reference tool: tftopl"); return stage }
+    stage.status = "FAIL"
+    let expected = sha(std.path.join(job.root, "${job.prefix}/$name.pl"))?
+    stage.expected_pl_sha256 = .Some(expected.clone())
+    let first = run_trip_job(job, "$name-pltotf", [pltotf, "$name.pl", "$name.tfm"])?
+    let ok = successful(first, false)
+    stage.pltotf = .Some(first)
+    let evidence = file_evidence(std.path.join(job.dir, "$name.tfm"))?
+    if !ok || (evidence.bytes ?? 0) == 0 { return stage }
+    stage.tfm_sha256 = evidence.sha256
+    let second = run_trip_job(job, "$name-tftopl", [tftopl, "$name.tfm", "$name.roundtrip.pl"])?
+    let matches = file_evidence(std.path.join(job.dir, "$name.roundtrip.pl"))?.sha256 == .Some(expected)
+    if successful(second, false) && matches { stage.status = "PASS" }
+    stage.tftopl = .Some(second)
+    stage.pl_round_trip_matches = .Some(matches)
+    stage
+}
+
+priv fn trip_compare(job: TripJob, id: str, file: str, actual: str) -> TripComparison
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let reference = "${job.prefix}/$file"
+    let path = std.path.join(job.root, reference)
+    let expected = read_text(path, LOG_LIMIT)?.replace("\r\n", "\n")
+    let wanted = apply_filter(expected, job.filter)?
+    let observed = apply_filter(actual, job.filter)?
+    let (raw_counts, raw) = line_diff(expected, actual, ("reference/$file", "actual/$id.raw"))
+    let (normalized_counts, norm) = line_diff(wanted, observed, ("reference/$file", "actual/$id.normalized"))
+    let base = std.path.join(job.dir, id)
+    std.sys.Fs.write_atomic("$base.raw.diff", raw)?
+    std.sys.Fs.write_atomic("$base.normalized.diff", norm)?
+    std.sys.Fs.write_atomic("$base.normalized.expected", wanted)?
+    std.sys.Fs.write_atomic("$base.normalized.actual", observed)?
+    let relative = std.path.relative(job.work, base)
+    TripComparison {
+        id: id.clone(), status: if !actual.trim().is_empty() && wanted == observed { "PASS" } else { "FAIL" }, reference,
+        reference_sha256: .Some(sha(path)?), normalization: .Some("pinned upstream ${job.name}test.test sed filter"),
+        raw_diff_artifact: .Some("$relative.raw.diff"), normalized_diff_artifact: .Some("$relative.normalized.diff"),
+        raw_counts: .Some(raw_counts), normalized_counts: .Some(normalized_counts),
+        normalized_sha256: .Some(std.enc.hex_32(std.crypto.sha256(observed))),
+        expected_normalized_sha256: .Some(std.enc.hex_32(std.crypto.sha256(wanted)))
+    }
+}
+
+priv fn trip_engine_stage(job: TripJob, binary: str, action: str, tools: Option<str>) -> TripStage
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Problem, std.sys.IoError, std.json.Bad } {
+    let name = job.name
+    let id = "$name.$action"
+    let init = action == "init"
+    let dvi = action == "dvi"
+    let code = if name == "trip" { "tex82" } else { "etex" }
+    let outputs: Vec<str> = if name == "trip" { ["tripos.tex", "8terminal.tex"] } else { ["etrip.out"] }
+    let command: Vec<str> = [binary.clone()]
+    if init {
+        command.append_cloned(["make-format", "$name.tex", "--input-mode", "classic-bytes", "--code-limits", code, "--interaction=nonstopmode", "-o", "$name.ltf"])
+    } else {
+        if dvi { command.append_cloned(["source-dvi", "$name.tex", "--format", "$name.ltf", "-o", "$name.dvi", "--interaction=nonstopmode"]) }
+        else { command.append_cloned(["run-format", "--format", "$name.ltf", "$name.tex", "--interaction=nonstopmode", "--typeset"]) }
+        for output in outputs {
+            let path = std.path.join(job.dir, output)
+            if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+            command.append_cloned(["--managed-output", output.clone()])
+        }
+    }
+    let artifact = std.path.join(job.dir, if dvi { "$name.dvi" } else { "$name.ltf" })
+    if (init || dvi) && std.sys.Fs.exists(artifact)? { std.sys.Fs.remove(artifact)? }
+    let run = run_trip_job(job, id, command)?
+    let stage = TripStage { id: id.clone(), status: "FAIL" }
+    let status = if successful(run, true) { "PASS" } else { "FAIL" }
+    stage.checks.push(std.json.Value.parse("{\"check\":\"exit\",\"status\":\"$status\",\"expected\":\"nonzero\",\"actual\":${run.exit}}")?)
+    if run.timed_out || run.log_limit {
+        stage.status = if run.timed_out { "TIMEOUT" } else { "LIMIT" }
+        stage.process = .Some(run)
+        return stage
+    }
+    let stderr = std.sys.Fs.read_regular_bounded(run.stderr_path, LOG_LIMIT)?.into_str_lossy()
+    stage.process = .Some(run)
+    let log = transcript(stderr, .Log)
+    let logfile = if init { "${name}in.log" } else { "$name.log" }
+    std.sys.Fs.write_atomic(std.path.join(job.dir, "$id.log.actual.log.log"), log)?
+    stage.comparisons.push(trip_compare(job, "$id.log", logfile, log)?)
+    if !init {
+        let terminal = transcript(stderr, .Terminal)
+        std.sys.Fs.write_atomic(std.path.join(job.dir, "$id.fot.actual.terminal.log"), terminal)?
+        stage.comparisons.push(trip_compare(job, "$id.fot", "$name.fot", terminal)?)
+    }
+    if init || dvi {
+        let check = if dvi { "dvi-created" } else { "format-created" }
+        let bytes = file_evidence(artifact)?.bytes ?? 0
+        let verdict = if bytes > 0 { "PASS" } else { "FAIL" }
+        stage.checks.push(std.json.Value.parse("{\"check\":\"$check\",\"status\":\"$verdict\",\"bytes\":$bytes}")?)
+        if bytes == 0 { status = "FAIL" }
+    }
+    if dvi {
+        if trip_tool("dvitype", tools)? is .Some(tool) {
+            let result = run_trip_job(job, "$id.typ", [tool, "-output-level=2", "-dpi=72.27", "-page-start=*.*.*.*.*.*.*.*.*.*", "$name.dvi"])?
+            if successful(result, false) {
+                let text = std.sys.Fs.read_regular_bounded(result.stdout_path, LOG_LIMIT)?.into_str_lossy()
+                std.sys.Fs.write_atomic(std.path.join(job.dir, "$name.typ"), text)?
+                stage.comparisons.push(trip_compare(job, "$id.typ", "$name.typ", text)?)
+            } else { status = "FAIL"; stage.reason = .Some("dvitype failed") }
+            stage.dvitype = .Some(result)
+        } else { status = "MISSING_TOOL"; stage.reason = .Some("dvitype is not available") }
+    } else if !init {
+        for file in outputs {
+            let actual = file_evidence(std.path.join(job.dir, file))?
+            if file == outputs[0] {
+                let reference = "${job.prefix}/$file"
+                let expected = file_evidence(std.path.join(job.root, reference))?
+                stage.comparisons.push(TripComparison {
+                    id: if name == "trip" { "trip.tripos" } else { "etrip.out" }, reference,
+                    status: if actual.sha256.is_some() && actual.sha256 == expected.sha256 { "PASS" } else { "FAIL" },
+                    expected_sha256: expected.sha256, expected_bytes: expected.bytes, actual_sha256: actual.sha256.clone(), actual_bytes: actual.bytes
+                })
+            }
+            stage.generated_files.insert(file.clone(), actual)
+        }
+    }
+    for comparison in stage.comparisons { if comparison.status != "PASS" { status = "FAIL" } }
+    stage.status = status
+    stage
+}
+
+priv fn run_protocol(args: CheckTrip, name: str, root: str, binary: str) -> Protocol
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Problem, std.sys.IoError, std.json.Bad } {
+    let dir = std.path.join(args.work_dir, name)
+    std.sys.Fs.create_dir(dir)?
+    let prefix = if name == "trip" { "triptrap" } else { "etexdir/etrip" }
+    for file in ["trip.tex", "trip.pl", "trip1.in", "trip2.in"] {
+        let _ = std.sys.Fs.copy_file(std.path.join(root, "triptrap/$file"), std.path.join(dir, file))?
+    }
+    if name == "etrip" {
+        for file in ["etrip.tex", "etrip.pl", "etrip1.in", "etrip2.in", "etrip3.in"] {
+            let _ = std.sys.Fs.copy_file(std.path.join(root, "$prefix/$file"), std.path.join(dir, file))?
+        }
+    }
+    let script = read_text(std.path.join(root, if name == "trip" { "triptest.test" } else { "etexdir/etriptest.test" }), 1048576)?
+    let filter = parse_filter(here_doc(script, "filter")?)?
+    if name == "etrip" { let _ = parse_filter(here_doc(script, "filter1")?)? }
+    let patch: Map<str, str> = []
+    for key in ["LANG", "LC_ALL", "LANGUAGE"] { patch.insert(key.clone(), "C") }
+    for key in ["MKTEXPK", "MKTEXTFM", "MKTEXMF"] { patch.insert(key.clone(), "0") }
+    patch.insert("TEXMFCNF", std.path.join(root, prefix))
+    patch.insert("TEXINPUTS", ".")
+    patch.insert("TFMFONTS", ".")
+    patch.insert("TEXFONTMAPS", "triptrap")
+    patch.insert("error_line", "64")
+    patch.insert("half_error_line", "32")
+    patch.insert("max_print_line", "72")
+    let env = environment(patch, ["SOURCE_DATE_EPOCH", "FORCE_SOURCE_DATE"])
+    let job = TripJob { name: name.clone(), dir, root: root.clone(), work: args.work_dir.clone(), prefix, filter, timeout: args.timeout.to_f64(), env }
+    let report = Protocol { id: name.clone() }
+    let fonts = trip_fonts(job, args.reference_bin)?
+    let ready = fonts.status == "PASS"
+    report.stages.push(fonts)
+    if name == "etrip" {
+        report.stages.push(TripStage { id: "etrip.compatibility-trip", status: "UNSUPPORTED", reason: .Some("no pinned ctrip/xtrip compatibility-mode logs") })
+    }
+    if !ready {
+        report.stages.push(TripStage { id: "$name.init", status: "SKIP", reason: .Some("$name.tfm was not produced by the pinned PL/TFM roundtrip") })
+        return report
+    }
+    let init = trip_engine_stage(job, binary, "init", args.reference_bin)?
+    let created = init.status != "TIMEOUT" && init.status != "LIMIT" && (file_evidence(std.path.join(job.dir, "$name.ltf"))?.bytes ?? 0) > 0
+    report.stages.push(init)
+    if created {
+        report.stages.push(trip_engine_stage(job, binary, "replay", args.reference_bin)?)
+        report.stages.push(trip_engine_stage(job, binary, "dvi", args.reference_bin)?)
+    }
+    report
+}
+
+priv fn check_trip(mut args: CheckTrip) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Problem, std.sys.IoError, std.json.Bad } {
+    if args.self_test {
+        trip_self_test()?
+        std.sys.Stdio.write_out("check-trip self-test: PASS\n")?
+        return 0
+    }
+    if args.protocol != "trip" && args.protocol != "etrip" && args.protocol != "all" { fail Problem { message: "expected trip, etrip or all" } }
+    if !valid_timeout(args.timeout.to_f64()) { fail Problem { message: "invalid timeout" } }
+    let reference = trip_reference(args)?
+    let binary = std.path.resolve(args.binary ?? "target/debug/latech${std.os.EXE_SUFFIX}")?
+    let hash = sha(binary)?
+    std.sys.Stdio.write_out("binary $binary sha256=$hash\n")?
+    args.work_dir = std.path.resolve(args.work_dir)?
+    std.sys.Fs.make_dir_all(args.work_dir)?
+    // Keep old evidence and user files intact, even when reusing an existing work directory.
+    if std.sys.Fs.exists(std.path.join(args.work_dir, "trip"))? || std.sys.Fs.exists(std.path.join(args.work_dir, "etrip"))? {
+        args.work_dir = std.path.join(args.work_dir, "${std.sys.Clock.wall().ns}-${std.sys.Process.pid()}")
+        std.sys.Fs.create_dir(args.work_dir)?
+    }
+    let protocols: Vec<Protocol> = []
+    let summary: Map<str, u64> = []
+    let failed = false
+    for name in ["trip", "etrip"] {
+        if args.protocol != "all" && args.protocol != name { continue }
+        let protocol = run_protocol(args, name, reference.root, binary)?
+        for stage in protocol.stages {
+            if stage.status != "PASS" && stage.status != "UNSUPPORTED" && stage.status != "SKIP" { failed = true }
+            let n = summary.lookup(stage.status) ?? 0
+            summary.insert(stage.status.clone(), n + 1)
+            std.sys.Stdio.write_out("${stage.status} ${stage.id} ${stage.reason ?? ""}\n")?
+            for cmp in stage.comparisons {
+                let key = "comparison.${cmp.status}"
+                let count = summary.lookup(key) ?? 0
+                summary.insert(key, count + 1)
+                std.sys.Stdio.write_out("  ${cmp.status} ${cmp.id}\n")?
+                if cmp.status != "PASS" && args.show_diff > 0 && cmp.normalized_diff_artifact is .Some(file) {
+                    let diff = read_text(std.path.join(args.work_dir, file), 134217728)?
+                    let lines = diff.lines()
+                    for i in 0..std.num.min(args.show_diff, lines.len()) { std.sys.Stdio.write_out("    ${lines[i]}\n")? }
+                }
+            }
+        }
+        protocols.push(protocol)
+    }
+    if args.report is .Some(path) {
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.field_u64("version", 1)
+        w.field_object("binary") { mut b => b.field_str("path", binary); b.field_str("sha256", hash) }
+        w.field_str("workDir", args.work_dir)
+        w.field("protocols", protocols)
+        w.field("summary", summary)
+        w.field("reference", reference)
+        w.end_object()
+        if (try std.path.parent(path)) is .Ok(parent) && !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+        std.sys.Fs.write_atomic(path, std.json.format_pretty(w.finish())?)?
+    }
+    if failed { 1 } else { 0 }
+}
+
+pub fn trip_main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let args = cli.parse<CheckTrip>(std.os.args()) catch { usage => return cli.report(usage) }
+    check_trip(mut args) catch {
+        Problem { message } => { std.sys.Stdio.eprintln("check-trip: $message"); 2 },
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("check-trip: $path: $kind"); 2 },
+        std.json.Bad { .. } => { std.sys.Stdio.eprintln("check-trip: invalid JSON"); 2 }
+    }
+}
+
+namespace latech.scripts.check_trip
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { latech.scripts.conformance.trip_main() }
+}
