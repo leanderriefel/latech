@@ -16,7 +16,7 @@ full reports and methodology for the other families are in
 after a verified benchmark batch; `--check` fails when either page is stale.
 
 <!-- benchmarks-all:start -->
-**Updated 2026-12-25** at revision `c9b7e65`. All **111** verified records.
+**Updated 2026-12-25** at revision `c9b7e65`. All **145** verified records.
 
 Ratios above 1.00x mean the result is faster than the baseline; values below 1.00x are kept to record slower results. Records: [benchmarks/verified.json](../benchmarks/verified.json).
 
@@ -133,6 +133,40 @@ Ratios above 1.00x mean the result is faster than the baseline; values below 1.0
 | Layout and shaping | tables | 1168.75 ms → 1126.53 ms | 1.037x | 4/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
 | Layout and shaping | thermal-ring | 1151.75 ms → 1109.81 ms | 1.038x | 3/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
 | Layout and shaping | twocol | 1508.61 ms → 1290.52 ms | 1.169x | 5/5 | [Layout measurements](../benchmarks/layout-4f873bc2.tsv) |
+| Math rendering — native library | 154 expressions, SVG and MathML | 7094.0 µs → 1470.6 µs | 4.82x | 7/7 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — native library | 154 expressions preceded by 12 macro definitions | 15401.9 µs → 3114.0 µs | 4.95x | 7/7 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — native library | Nested fractions and radicals, depth five | 630.8 µs → 161.0 µs | 3.92x | 7/7 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — native library | 12×12 matrix | 1230.0 µs → 269.3 µs | 4.57x | 7/7 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — native library | 24 aligned rows | 1233.3 µs → 310.9 µs | 3.97x | 7/7 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — native library | Labeled arrows and accents | 580.1 µs → 142.0 µs | 4.08x | 7/7 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — native library | CJK, already parsed font | 580.6 µs → 15.7 µs | 36.94x | 7/7 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — native library | CJK, retained uploaded bytes | 1684.4 µs → 16.2 µs | 104.14x | 7/7 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — native library | 154 expressions, repeated 48 px/em raster | 71877.0 µs → 8018.1 µs | 8.96x | 7/7 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — native library | 154 expressions, changing raster sizes near 48 px/em | 70156.3 µs → 34356.6 µs | 2.04x | 7/7 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — native library | Five complex formulas, changing sizes near 32 px/em | 11147.5 µs → 7632.1 µs | 1.46x | 7/7 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — native library | Five complex formulas at 200 px/em | 70446.9 µs → 26911.1 µs | 2.62x | 7/7 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — CLI | Script boxes, PDF | 35.356 ms → 34.163 ms | 1.03x | 18/21 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — CLI | Fractions, PDF | 44.592 ms → 42.404 ms | 1.05x | 15/21 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — CLI | Fences, PDF | 46.552 ms → 43.441 ms | 1.07x | 19/21 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — CLI | Plain math, PDF | 21.248 ms → 20.807 ms | 1.02x | 14/21 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — CLI | Script boxes, DVI | 26.673 ms → 23.510 ms | 1.13x | 18/21 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — CLI | Fractions, DVI | 29.310 ms → 27.222 ms | 1.08x | 19/21 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — CLI | Fences, DVI | 29.632 ms → 26.179 ms | 1.13x | 20/21 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — CLI | Plain math, DVI | 15.166 ms → 14.622 ms | 1.04x | 16/21 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — CLI | Small example, SVG | 3.719 ms → 3.745 ms | 0.99x | 8/21 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — CLI | Small example, MathML | 4.132 ms → 4.269 ms | 0.97x | 16/21 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — CLI | Matrix, SVG | 6.774 ms → 4.536 ms | 1.49x | 21/21 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — CLI | Matrix, MathML | 5.056 ms → 3.185 ms | 1.59x | 21/21 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — CLI | Matrix, PNG | 23.044 ms → 18.188 ms | 1.27x | 21/21 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — CLI | Aligned rows, SVG | 4.859 ms → 3.270 ms | 1.49x | 21/21 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — CLI | 64-paragraph article, PDF | 10.543 ms → 8.530 ms | 1.24x | 18/21 | [Math report](PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — WASM | WASM changing strings | 152.765 µs → 34.786 µs | 4.39x | 9/9 | [WASM math report](PERFORMANCE.md#webassembly-rendering) |
+| Math rendering — WASM | WASM changing matrix | 2370.135 µs → 502.910 µs | 4.71x | 9/9 | [WASM math report](PERFORMANCE.md#webassembly-rendering) |
+| Math rendering — WASM | WASM changing strings with 12 macros | 313.874 µs → 52.172 µs | 6.02x | 9/9 | [WASM math report](PERFORMANCE.md#webassembly-rendering) |
+| Math rendering — WASM | WASM exact string repeats | 127.714 µs → 0.548 µs | 233.06x | 9/9 | [WASM math report](PERFORMANCE.md#webassembly-rendering) |
+| Math rendering — WASM | WASM SVG, MathML and source maps | 148.128 µs → 50.928 µs | 2.91x | 9/9 | [WASM math report](PERFORMANCE.md#webassembly-rendering) |
+| Math rendering — WASM | WASM RGBA and source maps at 16 px/em | 520.148 µs → 125.570 µs | 4.14x | 9/9 | [WASM math report](PERFORMANCE.md#webassembly-rendering) |
+| Math rendering — WASM | WASM supplied CJK font and source map | 1836.523 µs → 57.698 µs | 31.83x | 9/9 | [WASM math report](PERFORMANCE.md#webassembly-rendering) |
 
 Refresh with `python3 scripts/benchmark_table.py --update`; verify with `python3 scripts/benchmark_table.py --check`.
 <!-- benchmarks-all:end -->

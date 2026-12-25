@@ -33,7 +33,7 @@ remain open.
 ## Verified benchmarks
 
 <!-- benchmarks:start -->
-**Updated 2026-12-25** at revision `c9b7e65`. **34** featured rows from the [full 111-row catalog](docs/BENCHMARKS.md).
+**Updated 2026-12-25** at revision `c9b7e65`. **40** featured rows from the [full 145-row catalog](docs/BENCHMARKS.md).
 
 Ratios above 1.00x mean the result is faster than the baseline; values below 1.00x are kept to record slower results. Records: [benchmarks/verified.json](benchmarks/verified.json).
 
@@ -73,6 +73,12 @@ Ratios above 1.00x mean the result is faster than the baseline; values below 1.0
 | Layout and shaping | src-lig10000 | 330.76 ms → 15.82 ms | 20.909x | 7/7 | [Layout measurements](benchmarks/layout-4f873bc2.tsv) |
 | Layout and shaping | src-prose | 1060.00 ms → 270.16 ms | 3.924x | 7/7 | [Layout measurements](benchmarks/layout-4f873bc2.tsv) |
 | Layout and shaping | twocol | 1508.61 ms → 1290.52 ms | 1.169x | 5/5 | [Layout measurements](benchmarks/layout-4f873bc2.tsv) |
+| Math rendering — native library | 154 expressions, SVG and MathML | 7094.0 µs → 1470.6 µs | 4.82x | 7/7 | [Math report](docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — native library | 12×12 matrix | 1230.0 µs → 269.3 µs | 4.57x | 7/7 | [Math report](docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — native library | CJK, retained uploaded bytes | 1684.4 µs → 16.2 µs | 104.14x | 7/7 | [Math report](docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — CLI | 64-paragraph article, PDF | 10.543 ms → 8.530 ms | 1.24x | 18/21 | [Math report](docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
+| Math rendering — WASM | WASM changing strings | 152.765 µs → 34.786 µs | 4.39x | 9/9 | [WASM math report](docs/PERFORMANCE.md#webassembly-rendering) |
+| Math rendering — WASM | WASM exact string repeats | 127.714 µs → 0.548 µs | 233.06x | 9/9 | [WASM math report](docs/PERFORMANCE.md#webassembly-rendering) |
 
 Refresh with `python3 scripts/benchmark_table.py --update`; verify with `python3 scripts/benchmark_table.py --check`.
 <!-- benchmarks:end -->
