@@ -1,0 +1,79 @@
+namespace latech.core.pdf_input
+
+test "PDF versions retain header spelling and order" {
+    for minor in 0..8 {
+        let version = latech.core.pdf_version.PdfVersion.parse("1.$minor")?
+        assert version.as_str() == "1.$minor" && version < latech.core.pdf_version.PdfVersion.V2_0
+    }
+    assert latech.core.pdf_version.PdfVersion.parse("2.0")? is .V2_0
+    assert (try latech.core.pdf_version.PdfVersion.parse("1.8")) is .Err(e) && e.message == "unsupported PDF version 1.8; expected PDF 1.0 through 1.7 or 2.0"
+}
+
+priv fn parse_value(bytes: [u8]) -> latech.core.pdf_input.syntax.Value fails { Error } {
+    let budget = Budget {}
+    let s = latech.core.pdf_input.syntax.Syntax { bytes }
+    s.value(mut budget)?
+}
+
+test "PDF numbers references and names keep their boundaries" {
+    assert parse_value("-9223372036854775808")? is .Integer(x) && x == std.i64.MIN
+    assert parse_value("+9223372036854775807]")? is .Integer(x) && x == std.i64.MAX
+    assert parse_value("-0")? is .Integer(0)
+    assert parse_value("12 % note\n 65535 R>>")? is .Ref(r) && r.number == 12 && r.generation == 65535
+    for text in ["12 0 RG", "12 0", "12 R"] {
+        let s = latech.core.pdf_input.syntax.Syntax { bytes: text }
+        let budget = Budget {}
+        assert s.value(mut budget)? is .Integer(12) && s.offset == 2
+    }
+    assert parse_value("+.5")? is .Real(b) && b.view_of().eq("+.5")
+    assert parse_value("/A#42/C")? is .Name(n) && n.view_of().eq("AB")
+    let cases: Vec<(str, str)> = [
+        ("9223372036854775808", "PDF integer out of range at byte 19"),
+        ("-9223372036854775809", "PDF integer out of range at byte 20"),
+        ("99999999999999999999999", "PDF integer out of range at byte 23"),
+        ("0 0 R", "PDF reference object number out of range at byte 5"),
+        ("+1 0 R", "PDF reference object number out of range at byte 6"),
+        ("1 65536 R", "PDF reference generation out of range at byte 9"),
+        ("1.2.3", "expected a PDF value at byte 5"),
+        ("1-", "expected a PDF value at byte 2"),
+        ("--1", "expected a PDF value at byte 3"),
+        (".", "expected a PDF value at byte 1"),
+        ("", "expected a PDF value at byte 0"),
+        ("/A#4", "truncated PDF name escape at byte 3"),
+        ("/A#00", "invalid PDF name escape at byte 3")
+    ]
+    for pair in cases { assert (try parse_value(pair.0)) is .Err(e) && e.message == pair.1 }
+}
+
+test "PDF attributes preserve repeated entries only in ordered mode" {
+    let budget = Budget {}
+    let s = latech.core.pdf_input.syntax.Syntax { bytes: "/Z (a\\101\\\r\nb) /A <abc> /Z true" }
+    let entries = s.attribute_entries_ordered(mut budget)?
+    assert entries.len() == 3 && entries[0].key == entries[2].key
+    assert entries[0].value is .String(b) && b.view_of().eq("aAb")
+    assert entries[1].value is .String(b) && b[0] == 171 && b[1] == 192
+    assert (try parse_value("<< /A 1 /#41 2 >>")) is .Err(e) && e.message == "duplicate PDF dictionary key at byte 17"
+    assert parse_value("<</Z [1 2] /A /B>>")? is .Dict(d) && d.is_name("A", "B")
+}
+
+test "PDF charges stop at the byte exhausting each budget" {
+    let b = Budget {}
+    b.retain(MAX_JOB_STRUCTURE_BYTES - 28)?
+    let s = latech.core.pdf_input.syntax.Syntax { bytes: "/Names" }
+    assert (try s.value(mut b)) is .Err(e) && e.message == "PDF object and resource budget exceeded"
+    assert b.checkpoint()[1] == MAX_JOB_STRUCTURE_BYTES
+    b.decoded(MAX_DECODED_STREAM_BYTES)?
+    assert (try b.decoded(MAX_DECODED_STREAM_BYTES + 1)).is_err()
+    b.expand(MAX_JOB_EXPANDED_BYTES)?
+    assert (try b.expand(1)).is_err()
+    assert (try b.restore_checkpoint([0, 0, 0, 0])).is_err()
+}
+
+test "PDF image attributes and destination names decode escaped bytes" {
+    let b = Budget {}
+    let attrs = ImageAttributes.parse("/Interpolate false /Group <</Type/Group/S/Transparency/K false>>", mut b)?
+    assert attrs.interpolate is .Some(false) && attrs.transparency
+    assert (try ImageAttributes.parse("/Group <</S/Transparency/I true>>", mut b)) is .Err(.Attributes(_))
+    assert destination_name("a\\050b\\051", mut b)?.view_of().eq("a(b)")
+    assert (try destination_name("", mut b)).is_err()
+}

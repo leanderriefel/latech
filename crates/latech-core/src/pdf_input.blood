@@ -1,0 +1,135 @@
+namespace latech.core.pdf_input
+
+@derive(Eq, Show)
+pub struct Error { pub message: str }
+
+@derive(Eq, Show)
+pub enum InputError {
+    Read(str)
+    Attributes(str)
+    Page { number: u32, reason: str }
+}
+
+pub fn InputError.message(e: InputError) -> str {
+    match e {
+        .Read(reason) | .Attributes(reason) => reason.clone()
+        .Page { number, reason } => "page $number: $reason"
+    }
+}
+
+pub const MAX_JOB_STRUCTURE_BYTES: u64 = 67108864
+pub const MAX_JOB_DECODED_BYTES: u64 = 67108864
+pub const MAX_DECODED_STREAM_BYTES: u64 = 16777216
+pub const MAX_JOB_EXPANDED_BYTES: u64 = 134217728
+
+@derive(Copy)
+pub struct Budget {
+    priv object_input: u64 = 0
+    priv retained: u64 = 0
+    priv decoded_bytes: u64 = 0
+    priv expanded: u64 = 0
+    priv snapshots: u64 = 0
+}
+
+pub fn Budget.object_syntax(mut b: Budget, bytes: [u8]) -> latech.core.pdf_input.syntax.Syntax fails { Error } {
+    if bytes.len() > MAX_JOB_STRUCTURE_BYTES - b.object_input {
+        fail Error { message: "PDF object input byte budget exceeded" }
+    }
+    b.object_input += bytes.len()
+    latech.core.pdf_input.syntax.Syntax { bytes }
+}
+
+pub fn Budget.can_retain(b: Budget, bytes: u64) -> bool { bytes <= MAX_JOB_STRUCTURE_BYTES - b.retained }
+
+pub fn Budget.retain(mut b: Budget, bytes: u64) fails { Error } {
+    if !b.can_retain(bytes) { fail Error { message: "PDF object and resource budget exceeded" } }
+    b.retained += bytes
+}
+
+pub fn Budget.decode_limit(b: Budget) -> u64 {
+    std.num.min(MAX_JOB_DECODED_BYTES - b.decoded_bytes, MAX_DECODED_STREAM_BYTES)
+}
+
+pub fn Budget.decoded(mut b: Budget, bytes: u64) fails { Error } {
+    if bytes > b.decode_limit() { fail Error { message: "PDF decoded stream byte budget exceeded" } }
+    b.decoded_bytes += bytes
+}
+
+pub fn Budget.expand(mut b: Budget, bytes: u64) fails { Error } {
+    if bytes > MAX_JOB_EXPANDED_BYTES - b.expanded { fail Error { message: "PDF object output budget exceeded" } }
+    b.expanded += bytes
+}
+
+pub fn Budget.checkpoint(b: Budget) -> [u64; 4] {
+    [b.object_input, b.retained, b.decoded_bytes, b.expanded]
+}
+
+pub fn Budget.restore_checkpoint(mut b: Budget, values: [u64; 4]) fails { Error } {
+    if values[0] > MAX_JOB_STRUCTURE_BYTES || values[1] > MAX_JOB_STRUCTURE_BYTES ||
+       values[2] > MAX_JOB_DECODED_BYTES || values[3] > MAX_JOB_EXPANDED_BYTES ||
+       b.retained > values[1] || b.decoded_bytes > values[2] || b.expanded > values[3] {
+        fail Error { message: "invalid restored PDF input budget" }
+    }
+    b.object_input = values[0]
+    b.retained = values[1]
+    b.decoded_bytes = values[2]
+    b.expanded = values[3]
+}
+
+pub fn destination_name(bytes: [u8], mut budget: Budget) -> Vec<u8> fails { Error } {
+    let literal = std.bytes.Bytes.new()
+    literal.push_byte('(')
+    literal.push_bytes(bytes)
+    literal.push_byte(')')
+    let s = latech.core.pdf_input.syntax.Syntax { bytes: literal.view_of() }
+    let value = s.value(mut budget)?
+    if value is .String(name) && s.offset == literal.len() && !name.is_empty() { return name.clone() }
+    fail Error { message: "invalid or empty PDF destination name" }
+}
+
+@derive(Copy, Eq, Hash)
+pub struct ImageAttributes {
+    pub interpolate: Option<bool> = .None
+    pub transparency: bool = false
+}
+
+pub fn ImageAttributes.parse(text: str, mut budget: Budget) -> ImageAttributes fails { InputError } {
+    let entries = try {
+        let s = budget.object_syntax(text)?
+        s.attribute_entries(mut budget)?
+    } catch { e => fail .Attributes(e.message) }
+    let attrs = ImageAttributes {}
+    for entry in entries.entries {
+        if entry.key.view_of().eq("Interpolate") {
+            let .Bool(flag) = entry.value else { fail .Attributes(r"\pdfximage attr /Interpolate requires true or false") }
+            attrs.interpolate = .Some(flag)
+        } else if entry.key.view_of().eq("Group") {
+            if entry.value is .Dict(group) && valid_group(group) {
+                attrs.transparency = true
+            } else { fail .Attributes(r"unsupported \pdfximage attr /Group, expected non-isolated transparency") }
+        } else { fail .Attributes(r"expected only /Interpolate or a transparency /Group in \pdfximage attr") }
+    }
+    attrs
+}
+
+priv fn valid_group(group: latech.core.pdf_input.syntax.Dictionary) -> bool {
+    if !group.is_name("S", "Transparency") { return false }
+    for e in group.entries {
+        let key = e.key.view_of()
+        if key.eq("S") { continue }
+        if key.eq("Type") && group.is_name("Type", "Group") { continue }
+        if (key.eq("I") || key.eq("K")) && e.value is .Bool(false) { continue }
+        return false
+    }
+    true
+}
+
+@derive(Copy, Eq, Hash)
+pub enum PageBox { Media, Crop, Bleed, Trim, Art }
+
+@derive(Copy, Eq, Hash)
+pub struct PageRequest {
+    pub number: u32
+    pub page_box: PageBox = .Crop
+    pub attributes: ImageAttributes = ImageAttributes {}
+}

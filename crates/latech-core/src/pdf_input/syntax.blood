@@ -1,0 +1,339 @@
+namespace latech.core.pdf_input.syntax
+
+@derive(Copy, Eq, Hash, Show)
+pub struct SourceRef { pub number: u32, pub generation: u16 = 0 }
+
+pub enum Value {
+    Null
+    Bool(bool)
+    Integer(i64)
+    Real(Vec<u8>)
+    Name(Vec<u8>)
+    String(Vec<u8>)
+    Array(Vec<Value>)
+    Dict(Dictionary)
+    Ref(SourceRef)
+}
+
+pub struct Entry { pub key: Vec<u8>, pub value: Value }
+pub struct Dictionary { pub entries: Vec<Entry> = [] }
+
+pub fn Dictionary.get(d: Dictionary, key: [u8]) -> Option<view Value> {
+    let lo: u64 = 0
+    let hi = d.entries.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        match std.bytes.cmp(d.entries[mid].key, key) {
+            .Less => lo = mid + 1
+            .Greater => hi = mid
+            .Equal => return .Some(d.entries[mid].value)
+        }
+    }
+    .None
+}
+
+pub fn Dictionary.field(d: Dictionary, key: [u8]) -> Value {
+    if d.get(key) is .Some(v) { return v.to_owned() }
+    .Null
+}
+
+pub fn Dictionary.is_name(d: Dictionary, key: [u8], name: [u8]) -> bool {
+    d.get(key) is .Some(.Name(v)) && v.view_of().eq(name)
+}
+
+pub fn Value.integer(v: Value) -> Option<i64> {
+    if v is .Integer(x) { .Some(x) } else { .None }
+}
+
+pub fn Value.numeric(v: Value) -> Option<f64> {
+    match v {
+        .Integer(x) => .Some(x.to_f64())
+        .Real(bytes) => (try std.num.parse_f64(std.text.from_utf8_lossy(bytes))).ok()
+        _ => .None
+    }
+}
+
+@derive(Copy)
+pub struct Syntax { pub bytes: [u8], pub offset: u64 = 0 }
+
+pub fn Syntax.error(s: Syntax, description: str) -> latech.core.pdf_input.Error {
+    latech.core.pdf_input.Error { message: "$description at byte ${s.offset}" }
+}
+
+pub fn whitespace(b: u8) -> bool { b is 0 | 9 | 10 | 12 | 13 | 32 }
+
+pub fn separator(b: u8) -> bool {
+    whitespace(b) || b is '(' | ')' | '<' | '>' | '[' | ']' | '{' | '}' | '/' | '%'
+}
+
+pub fn Syntax.skip_space(mut s: Syntax) {
+    while s.offset < s.bytes.len() {
+        let b = s.bytes[s.offset]
+        if b == '%' {
+            while s.offset < s.bytes.len() && !(s.bytes[s.offset] is '\r' | '\n') { s.offset += 1 }
+        } else if whitespace(b) { s.offset += 1 } else { break }
+    }
+}
+
+pub fn Syntax.at_end(mut s: Syntax) -> bool {
+    s.skip_space()
+    s.offset == s.bytes.len()
+}
+
+pub fn Syntax.atom(mut s: Syntax) -> [u8] {
+    s.skip_space()
+    let start = s.offset
+    while s.offset < s.bytes.len() && !separator(s.bytes[s.offset]) { s.offset += 1 }
+    s.bytes[start..s.offset]
+}
+
+pub fn Syntax.exact_keyword(mut s: Syntax, key: [u8]) -> bool {
+    let end = s.offset + key.len()
+    if end > s.bytes.len() || !s.bytes[s.offset..end].eq(key) { return false }
+    if end < s.bytes.len() && !separator(s.bytes[end]) { return false }
+    s.offset = end
+    true
+}
+
+pub fn Syntax.matches_keyword(mut s: Syntax, key: [u8]) -> bool {
+    s.skip_space()
+    s.exact_keyword(key)
+}
+
+priv fn digits(bytes: [u8]) -> bool {
+    for b in bytes { if b < '0' || b > '9' { return false } }
+    !bytes.is_empty()
+}
+
+priv fn decimal(bytes: [u8]) -> Option<u64> {
+    let n: u64 = 0
+    for b in bytes {
+        let digit = b.to_u64() - 48
+        if n > (std.u64.MAX - digit) / 10 { return .None }
+        n = n * 10 + digit
+    }
+    .Some(n)
+}
+
+pub fn Syntax.unsigned(mut s: Syntax, field: str) -> u64 fails { latech.core.pdf_input.Error } {
+    let bytes = s.atom()
+    if !digits(bytes) { fail s.error("expected $field") }
+    let .Some(n) = decimal(bytes) else { fail s.error("$field out of range") }
+    n
+}
+
+pub fn Syntax.value(mut s: Syntax, mut budget: latech.core.pdf_input.Budget) -> Value fails { latech.core.pdf_input.Error } {
+    s.nested(mut budget, 0)?
+}
+
+priv fn Syntax.nested(mut s: Syntax, mut budget: latech.core.pdf_input.Budget, depth: u64) -> Value fails { latech.core.pdf_input.Error } {
+    if depth == 64 { fail s.error("PDF object nesting limit exceeded") }
+    budget.retain(24)?
+    s.skip_space()
+    if s.offset == s.bytes.len() { fail s.error("expected a PDF value") }
+    match s.bytes[s.offset] {
+        '/' => .Name(s.name(mut budget)?)
+        '(' => .String(s.string(mut budget, false)?)
+        '<' if s.offset + 1 < s.bytes.len() && s.bytes[s.offset + 1] == '<' => {
+            s.offset += 2
+            .Dict(s.dictionary(mut budget, depth, true)?)
+        }
+        '<' => .String(s.string(mut budget, true)?)
+        '[' => {
+            s.offset += 1
+            let values: Vec<Value> = []
+            loop {
+                s.skip_space()
+                if s.offset < s.bytes.len() && s.bytes[s.offset] == ']' {
+                    s.offset += 1
+                    break
+                }
+                values.push(s.nested(mut budget, depth + 1)?)
+            }
+            .Array(values)
+        }
+        _ => {
+            let start = s.offset
+            let token = s.atom()
+            if token.eq("null") { return .Null }
+            if token.eq("true") { return .Bool(true) }
+            if token.eq("false") { return .Bool(false) }
+            s.number_or_reference(start, mut budget)?
+        }
+    }
+}
+
+pub fn Syntax.attribute_entries(mut s: Syntax, mut budget: latech.core.pdf_input.Budget) -> Dictionary fails { latech.core.pdf_input.Error } {
+    s.dictionary(mut budget, 0, false)?
+}
+
+pub fn Syntax.attribute_entries_ordered(mut s: Syntax, mut budget: latech.core.pdf_input.Budget) -> Vec<Entry> fails { latech.core.pdf_input.Error } {
+    s.entries(mut budget, 0, false)?
+}
+
+priv fn Syntax.dictionary(mut s: Syntax, mut budget: latech.core.pdf_input.Budget, depth: u64, enclosed: bool) -> Dictionary fails { latech.core.pdf_input.Error } {
+    let entries = s.entries(mut budget, depth, enclosed)?
+    entries.sort_by { a, b => std.bytes.cmp(a.key, b.key) }
+    for i in 1..entries.len() {
+        if entries[i - 1].key == entries[i].key { fail s.error("duplicate PDF dictionary key") }
+    }
+    Dictionary { entries }
+}
+
+priv fn Syntax.entries(mut s: Syntax, mut budget: latech.core.pdf_input.Budget, depth: u64, enclosed: bool) -> Vec<Entry> fails { latech.core.pdf_input.Error } {
+    let entries: Vec<Entry> = []
+    loop {
+        s.skip_space()
+        if enclosed {
+            if s.offset + 1 < s.bytes.len() && s.bytes[s.offset..s.offset + 2].eq(">>") {
+                s.offset += 2
+                break
+            }
+        } else if s.offset == s.bytes.len() { break }
+        budget.retain(16)?
+        let key = s.name(mut budget)?
+        let value = s.nested(mut budget, depth + 1)?
+        entries.push(Entry { key, value })
+    }
+    entries
+}
+
+priv fn Syntax.number_or_reference(mut s: Syntax, start: u64, mut budget: latech.core.pdf_input.Budget) -> Value fails { latech.core.pdf_input.Error } {
+    let bytes = s.bytes[start..s.offset]
+    if bytes.is_empty() { fail s.error("expected a PDF value") }
+    let signed = bytes[0] is '-' | '+'
+    let first: u64 = if signed { 1 } else { 0 }
+    let real = false
+    let has_digit = false
+    for b in bytes[first..] {
+        if b >= '0' && b <= '9' { has_digit = true }
+        else if b == '.' && !real { real = true }
+        else { fail s.error("expected a PDF value") }
+    }
+    if !has_digit { fail s.error("expected a PDF value") }
+    if bytes.len() > 128 { fail s.error("PDF number exceeds 128 bytes") }
+    if real {
+        budget.retain(bytes.len())?
+        return .Real(bytes.to_vec())
+    }
+    let .Some(n) = decimal(bytes[first..]) else { fail s.error("PDF integer out of range") }
+    let integer = if bytes[0] == '-' && n == 9223372036854775808 { std.i64.MIN }
+        else if n > 9223372036854775807 { fail s.error("PDF integer out of range") }
+        else if bytes[0] == '-' { -n.to_i64() } else { n.to_i64() }
+    let look = s
+    look.skip_space()
+    if look.offset < look.bytes.len() && look.bytes[look.offset] >= '0' && look.bytes[look.offset] <= '9' {
+        let gen = look.atom()
+        let generation = if digits(gen) { decimal(gen) } else { return .Integer(integer) }
+        if look.matches_keyword("R") {
+            s.offset = look.offset
+            if signed || integer <= 0 || integer > 4294967295 { fail s.error("PDF reference object number out of range") }
+            let g = generation ?? 65536
+            if g > 65535 { fail s.error("PDF reference generation out of range") }
+            return .Ref(SourceRef { number: integer.to_u32(), generation: g.to_u16() })
+        }
+    }
+    .Integer(integer)
+}
+
+priv fn hex(b: u8) -> u8 {
+    if b >= '0' && b <= '9' { return b - 48 }
+    if b >= 'A' && b <= 'F' { return b - 55 }
+    if b >= 'a' && b <= 'f' { return b - 87 }
+    255
+}
+
+priv fn Syntax.name(mut s: Syntax, mut budget: latech.core.pdf_input.Budget) -> Vec<u8> fails { latech.core.pdf_input.Error } {
+    if s.offset >= s.bytes.len() || s.bytes[s.offset] != '/' { fail s.error("expected a PDF dictionary name") }
+    s.offset += 1
+    let bytes: Vec<u8> = []
+    while s.offset < s.bytes.len() {
+        let b = s.bytes[s.offset]
+        if separator(b) { break }
+        s.offset += 1
+        if b == '#' {
+            if s.offset + 2 > s.bytes.len() { fail s.error("truncated PDF name escape") }
+            let hi = hex(s.bytes[s.offset])
+            let lo = hex(s.bytes[s.offset + 1])
+            if hi > 15 || lo > 15 || (hi == 0 && lo == 0) { fail s.error("invalid PDF name escape") }
+            b = hi * 16 + lo
+            s.offset += 2
+        }
+        if bytes.len() == 4096 { fail s.error("PDF name exceeds 4096 bytes") }
+        budget.retain(1)?
+        bytes.push(b)
+    }
+    bytes
+}
+
+priv fn Syntax.skip_lf(mut s: Syntax) {
+    if s.offset < s.bytes.len() && s.bytes[s.offset] == '\n' { s.offset += 1 }
+}
+
+priv fn Syntax.string(mut s: Syntax, mut budget: latech.core.pdf_input.Budget, hexadecimal: bool) -> Vec<u8> fails { latech.core.pdf_input.Error } {
+    s.offset += 1
+    let bytes: Vec<u8> = []
+    let depth: u64 = 1
+    let high: u8 = 255
+    while s.offset < s.bytes.len() {
+        let b = s.bytes[s.offset]
+        s.offset += 1
+        let last = false
+        if hexadecimal {
+            if whitespace(b) { continue }
+            last = b == '>'
+            if last && high == 255 { return bytes }
+            let low: u8 = if last { 0 } else { hex(b) }
+            if low == 255 { fail s.error("invalid PDF hexadecimal string digit") }
+            if high == 255 {
+                high = low
+                continue
+            }
+            b = high * 16 + low
+            high = 255
+        } else if b == '(' {
+            depth += 1
+            if depth > 64 { fail s.error("PDF literal string nesting limit exceeded") }
+        } else if b == ')' {
+            depth -= 1
+            if depth == 0 { return bytes }
+        } else if b == '\r' {
+            s.skip_lf()
+            b = '\n'
+        } else if b == '\\' {
+            if s.offset == s.bytes.len() { fail s.error("truncated PDF literal string escape") }
+            let escaped = s.bytes[s.offset]
+            s.offset += 1
+            b = match escaped {
+                '\n' => continue
+                '\r' => {
+                    s.skip_lf()
+                    continue
+                }
+                'n' => '\n'
+                'r' => '\r'
+                't' => '\t'
+                'b' => 8
+                'f' => 12
+                _ if escaped >= '0' && escaped <= '7' => {
+                    let octal = escaped - 48
+                    for _ in 0..2 {
+                        if s.offset == s.bytes.len() { break }
+                        let digit = s.bytes[s.offset]
+                        if digit < '0' || digit > '7' { break }
+                        octal = (octal & 31) * 8 + (digit - 48)
+                        s.offset += 1
+                    }
+                    octal
+                }
+                _ => escaped
+            }
+        }
+        if bytes.len() == 1048576 { fail s.error("PDF string exceeds 1 MiB") }
+        budget.retain(1)?
+        bytes.push(b)
+        if last { return bytes }
+    }
+    if hexadecimal { fail s.error("unterminated PDF hexadecimal string") }
+    fail s.error("unterminated PDF literal string")
+}
