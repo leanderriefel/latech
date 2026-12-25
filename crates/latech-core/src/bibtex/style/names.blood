@@ -1,0 +1,215 @@
+namespace latech.core.bibtex
+
+priv fn name_end(text: [u8], start: u64) -> u64 {
+    let i = start
+    while i < text.len() {
+        if text[i] == '{' {
+            let (end, _) = group_end(text, i)
+            i = end
+        } else if i > start && i+3 < text.len() && horizontal_space(text[i-1]) && horizontal_space(text[i+3]) && text.eq_ignore_ascii_case(i, i+3, "and") {
+            return i
+        } else { i += 1 }
+    }
+    text.len()
+}
+
+priv fn num_names(text: [u8]) -> i32 {
+    let count: i32 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        at = name_end(text, at) + 3
+        count += 1
+    }
+    count
+}
+
+@derive(Copy)
+priv struct Word {
+    start: u64
+    end: u64
+    separator: u8
+}
+
+priv struct Name {
+    words: Vec<Word>
+    first: (u64, u64)
+    von: (u64, u64)
+    last: (u64, u64)
+    junior: (u64, u64)
+}
+
+priv fn separator(b: u8) -> bool { horizontal_space(b) || b == '-' || b == '~' }
+
+priv fn lowercase(word: Word, text: [u8]) -> bool {
+    let i = word.start
+    while i < word.end {
+        if std.text.is_ascii_alpha(text[i]) { return std.text.is_ascii_lower(text[i]) }
+        if text[i] == '{' {
+            let (end, _) = group_end(text, i)
+            if end-i >= 4 && text[i+1] == '\\' {
+                let control = control_end(text[..end], i+2)
+                if foreign(text[i+2..control]) { return std.text.is_ascii_lower(text[i+2]) }
+                for b in text[control..end] {
+                    if std.text.is_ascii_alpha(b) { return std.text.is_ascii_lower(b) }
+                }
+                return false
+            }
+            i = end
+        } else { i += 1 }
+    }
+    false
+}
+
+priv fn parse_name(text: [u8], start: u64, end: u64, index: i32, loc: Location) -> Name fails { Failure } {
+    let stop = end
+    while stop > start && separator(text[stop-1]) { stop -= 1 }
+    if stop > start && text[stop-1] == ',' {
+        fail Failure.syntax(loc.clone(), "Name $index in \"${show(text)}\" has a comma at the end")
+    }
+    let words: Vec<Word> = []
+    let commas: Vec<u64> = []
+    let sep: Option<u8> = .None
+    let i = start
+    while i < stop {
+        if text[i] == ',' {
+            if commas.len() == 2 { fail Failure.syntax(loc.clone(), "Too many commas in name $index of \"${show(text)}\"") }
+            commas.push(words.len())
+            sep = .Some(',')
+            i += 1
+        } else if separator(text[i]) {
+            if sep.is_none() { sep = .Some(text[i]) }
+            i += 1
+        } else {
+            let from = i
+            while i < stop && text[i] != ',' && !separator(text[i]) {
+                if text[i] == '{' {
+                    let (next, _) = group_end(text[..stop], i)
+                    i = next
+                } else { i += 1 }
+            }
+            words.push(Word { start: from, end: i, separator: sep ?? ' ' })
+            sep = .None
+        }
+    }
+    let last_end = commas.get(0) ?? words.len()
+    let junior_end = commas.get(1) ?? last_end
+    let before = if last_end == 0 { 0 } else { last_end - 1 }
+    let von: u64 = 0
+    let last: u64 = 0
+    let first = (junior_end, words.len())
+    if commas.is_empty() {
+        while von < before && !lowercase(words[von], text) { von += 1 }
+        if von == before {
+            while von > 0 && words[von].separator == '-' { von -= 1 }
+        }
+        first = (0, von)
+    }
+    last = von
+    for j in von..before { if lowercase(words[j], text) { last = j+1 } }
+    Name { words, first, von: (von,last), last: (last,last_end), junior: (last_end,junior_end) }
+}
+
+priv fn initial(word: [u8]) -> [u8] {
+    for i in 0..word.len() {
+        if alpha(word[i]) { return word[i..i+1] }
+        if word[i..].starts_with(r"{\") {
+            let (end, _) = group_end(word, i)
+            return word[i..end]
+        }
+    }
+    word[..0]
+}
+
+priv fn long_name(text: [u8]) -> bool {
+    let (_, count, _) = scan_text(text, 3, true)
+    count == 3
+}
+
+priv fn append_name(mut out: Vec<u8>, bytes: [u8], loc: Location) fails { Failure } {
+    if bytes.len() > 1024*1024-out.len() { fail Failure.syntax(loc.clone(), "BST formatted name exceeds the string size limit") }
+    out.push_bytes(bytes)
+}
+
+priv fn format_component(name: Name, text: [u8], format: [u8], mut out: Vec<u8>, loc: Location) fails { Failure } {
+    let start = out.len()
+    let i: u64 = 0
+    let part: Option<(u64, bool, (u64, u64))> = .None
+    while i < format.len() {
+        if format[i] == '{' {
+            let (end, _) = group_end(format, i)
+            i = end
+        } else if alpha(format[i]) {
+            if part.is_some() { fail Failure.syntax(loc.clone(), "BST name format group contains multiple part letters") }
+            let b = std.text.ascii_lower(format[i])
+            let range = match b {
+                'f' => name.first
+                'v' => name.von
+                'l' => name.last
+                'j' => name.junior
+                _ => fail Failure.syntax(loc.clone(), "unknown part letter in BST name format")
+            }
+            let full = i+1 < format.len() && std.text.ascii_lower(format[i+1]) == b
+            part = .Some((i, full, range))
+            i += if full { 2 } else { 1 }
+        } else { i += 1 }
+    }
+    if part is .Some((at, full, (from, to))) {
+        if from == to { return }
+        append_name(mut out, format[..at], loc)?
+        let suffix = at + (if full { 2 } else { 1 })
+        let between = suffix < format.len() && format[suffix] == '{'
+        let next = if between {
+            let (end, _) = group_end(format, suffix)
+            end
+        } else { suffix }
+        for j in from..to {
+            let word = name.words[j]
+            if j != from {
+                if between { append_name(mut out, format[suffix+1..next-1], loc)? }
+                else {
+                    if !full { append_name(mut out, ".", loc)? }
+                    let separator: u8 = if word.separator == '-' || word.separator == '~' { word.separator }
+                        else if j+1 == to || !long_name(out[start..]) { '~' } else { ' ' }
+                    let space: [u8; 1] = [separator]
+                    append_name(mut out, space, loc)?
+                }
+            }
+            let bytes = text[word.start..word.end]
+            append_name(mut out, if full { bytes } else { initial(bytes) }, loc)?
+        }
+        append_name(mut out, format[next..], loc)?
+    } else { append_name(mut out, format, loc)? }
+    if out.view_of().ends_with("~") {
+        let _ = out.pop() ?? 0
+        if !out.view_of().ends_with("~") {
+            let space: u8 = if out.len() >= start && long_name(out[start..]) { ' ' } else { '~' }
+            out.push(space)
+        }
+    }
+}
+
+priv fn format_name(text: [u8], index: i32, format: [u8], loc: Location) -> Vec<u8> fails { Failure } {
+    if index < 1 { fail Failure.syntax(loc.clone(), "BST format.name$ requires a positive name index") }
+    let start: u64 = 0
+    for _ in 1..index.to_u64() {
+        if start >= text.len() { break }
+        start = name_end(text, start)+3
+    }
+    if start >= text.len() { fail Failure.syntax(loc.clone(), "BST format.name$ index exceeds the name list") }
+    let name = parse_name(text, start, name_end(text, start), index, loc)?
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < format.len() {
+        if format[i] == '{' {
+            let (end, remaining) = group_end(format, i)
+            if remaining != 0 { fail Failure.syntax(loc.clone(), "unbalanced name format in BST format.name$") }
+            format_component(name, text, format[i+1..end-1], mut out, loc)?
+            i = end
+        } else if format[i] == '}' { fail Failure.syntax(loc.clone(), "unbalanced name format in BST format.name$") }
+        else {
+            append_name(mut out, format[i..i+1], loc)?
+            i += 1
+        }
+    }
+    out
+}

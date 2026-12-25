@@ -1,0 +1,376 @@
+namespace latech.core.bibtex
+
+@derive(Copy, Eq)
+pub enum Symbol {
+    Builtin(Builtin)
+    Function(u64)
+    Field(u64)
+    GlobalInteger(u64)
+    GlobalString(u64)
+    EntryInteger(u64)
+    EntryString(u64)
+}
+
+pub enum Literal {
+    Integer(i32)
+    String(Vec<u8>)
+    Function(Symbol)
+    Missing(u64)
+}
+
+priv enum Operation { Call(Symbol), Push(Literal) }
+
+priv struct Instruction {
+    op: Operation
+    loc: Location
+}
+
+priv struct Row {
+    integers: Vec<i32>
+    strings: Vec<Vec<u8>>
+}
+
+pub struct Machine {
+    symbols: Map<Vec<u8>, Symbol> = Map.new()
+    fields: Vec<Vec<u8>> = [b"crossref"]
+    integers: Vec<i32> = [500, 200000]
+    strings: Vec<Vec<u8>> = []
+    entry_integers: u64 = 0
+    entry_strings: u64 = 1
+    macros: Map<Vec<u8>, Vec<u8>> = Map.new()
+    declared: bool = false
+    loaded: bool = false
+    entries: ReadData = ReadData {}
+    rows: Vec<Row> = []
+    order: Vec<u64> = []
+    current: Option<u64> = .None
+    stack: Vec<Literal> = []
+    stack_bytes: u64 = 0
+    report: Report
+    command_end: u64 = 0
+    calls: Map<Builtin, u64> = Map.new()
+    output: StyleOutput = StyleOutput {}
+    line: Vec<u8> = []
+    steps: u64 = 0
+    text_bytes: u64 = 0
+}
+
+pub fn run_style(style: InputFile, min_crossrefs: u64, read: ReadSchema -> Outcome<ReadData>) -> Outcome<StyleOutput> {
+    let report = Report {}
+    let data = run_style_recorded(style, min_crossrefs, mut report) { schema, mut log =>
+        let outcome = read(schema)
+        for d in outcome.diagnostics { let _ = log.add(d.severity, d.location.clone(), d.message) }
+        outcome.data
+    }
+    Outcome { data, diagnostics: report.items }
+}
+
+priv fn run_style_recorded(style: InputFile, minimum: u64, mut report: Report, read: (ReadSchema, mut Report) -> Option<ReadData>) -> Option<StyleOutput> {
+    let m = Machine { report: std.mem.replace(mut report, Report {}) }
+    for (name, builtin) in builtin_names() {
+        m.symbols.insert(std.bytes.of_str(name), .Builtin(builtin))
+        m.calls.insert(builtin, 0)
+    }
+    m.symbols.insert(b"crossref", .Field(0))
+    m.symbols.insert(b"sort.key$", .EntryString(0))
+    m.symbols.insert(b"entry.max$", .GlobalInteger(0))
+    m.symbols.insert(b"global.max$", .GlobalInteger(1))
+    let functions: Vec<Vec<Instruction>> = []
+    let result = try m.run(style, minimum, mut functions, read)
+    if result is .Err(error) {
+        if m.current is .Some(i) {
+            if error.kind != .Input { m.report.stopped = true }
+            if m.report.add(.Error, error.location.clone(), error.message) {
+                m.report.named("${error.message} for entry ", m.entries.entries[i].key)
+                let lines = Lines.new(style.bytes)
+                let number = lines.at(style.bytes, m.command_end)
+                m.report.named("while executing---line $number of file ", style.name())
+            }
+        } else { m.report.error(error) }
+    }
+    if m.report.active { m.statistics(functions) }
+    report = m.report
+    if result.is_err() || report.exceeded() { .None } else { .Some(m.output) }
+}
+
+priv fn Machine.statistics(mut m: Machine, functions: [Vec<Instruction>]) {
+    if m.loaded {
+        let n = m.rows.len()
+        let unit = if n == 1 { "entry" } else { "entries" }
+        m.report.line("You've used $n $unit,")
+    }
+    let locations = functions.len()
+    for body in functions {
+        for inst in body {
+            locations += if inst.op is .Push(.Function(_)) { 2 } else { 1 }
+        }
+    }
+    m.report.line("            $locations wiz_defined-function locations,")
+    let total: u64 = 0
+    for (_, builtin) in builtin_names() { total += m.calls.get(builtin) ?? 0 }
+    m.report.line("and the built_in function-call counts, $total in all, are:")
+    for (name, builtin) in builtin_names() {
+        let count = m.calls.get(builtin) ?? 0
+        m.report.line("$name -- $count")
+    }
+}
+
+priv fn Machine.run(mut m: Machine, style: InputFile, minimum: u64, mut functions: Vec<Vec<Instruction>>, read: (ReadSchema, mut Report) -> Option<ReadData>) fails { Failure } {
+    if style.bytes.len() > MAX_INPUT_BYTES { fail Failure.limit(style.location(0,0), "bibliography style exceeds 16 MiB") }
+    let parser = BstParser { file: style }
+    while parser.command()? is .Some((cmd, loc)) {
+        m.command_end = parser.offset
+        match cmd {
+            .Entry(fields, ints, strings) => {
+                if m.declared { fail Failure.syntax(loc, "duplicate BST ENTRY command") }
+                m.declared = true
+                for field in fields {
+                    let i = m.fields.len()
+                    m.define(field, .Field(i))?
+                    m.fields.push(folded(field.bytes))
+                }
+                for name in ints {
+                    let i = m.entry_integers
+                    m.define(name, .EntryInteger(i))?
+                    m.entry_integers += 1
+                }
+                for name in strings {
+                    let i = m.entry_strings
+                    m.define(name, .EntryString(i))?
+                    m.entry_strings += 1
+                }
+            }
+            .Integers(names) => {
+                for name in names {
+                    let i = m.integers.len()
+                    m.define(name, .GlobalInteger(i))?
+                    m.integers.push(0)
+                }
+            }
+            .Strings(names) => {
+                for name in names {
+                    let i = m.strings.len()
+                    m.define(name, .GlobalString(i))?
+                    m.strings.push([])
+                }
+            }
+            .Function(name, body) => {
+                let function = m.compile(body, mut functions)?
+                m.define(name, function)?
+            }
+            .Macro(name, text) => {
+                if m.loaded { fail Failure.syntax(loc, "BST MACRO must precede READ") }
+                let key = folded(name.bytes)
+                if m.macros.contains(key) { fail Failure.syntax(name.loc, "duplicate BST macro \"${show(key)}\"") }
+                m.macros.insert(key, text.bytes)
+            }
+            .Read => {
+                if m.loaded { fail Failure.syntax(loc, "duplicate BST READ command") }
+                if !m.declared { fail Failure.syntax(loc, "BST READ requires ENTRY") }
+                let schema = ReadSchema { fields: m.fields.slice(1, m.fields.len()), min_crossrefs: minimum }
+                for key in m.symbols.keys_view() {
+                    if m.symbols.lookup(key) is .Some(.Function(_)) { schema.entry_types.push(key.clone()) }
+                }
+                for key in m.macros.keys_view() { schema.macros.push((key.clone(), m.macros.get(key) ?? [])) }
+                let .Some(data) = read(schema, mut m.report) else { fail Failure.syntax(loc, "BST READ could not load bibliography data") }
+                if data.entries.len() > 2000000 / (m.entry_integers + m.entry_strings) {
+                    fail Failure.limit(loc, "BST entry variable limit exceeded")
+                }
+                for i in 0..data.entries.len() {
+                    m.order.push(i)
+                    m.rows.push(Row { integers: Vec.filled(m.entry_integers, 0), strings: Vec.filled(m.entry_strings, []) })
+                }
+                m.entries = data
+                m.loaded = true
+            }
+            .Execute(name) => {
+                m.require_read(loc)?
+                let symbol = m.function(name)?
+                m.call(symbol, name.loc, functions)?
+            }
+            .Iterate(name, reverse) => {
+                m.require_read(loc)?
+                let symbol = m.function(name)?
+                let n = m.order.len()
+                for j in 0..n {
+                    m.current = .Some(m.order[if reverse { n-1-j } else { j }])
+                    m.call(symbol, name.loc, functions)?
+                }
+                m.current = .None
+            }
+            .Sort => {
+                m.require_read(loc)?
+                let n = m.order.len()
+                let size = n
+                while size > 0 {
+                    m.charge(n, loc)?
+                    size /= 2
+                }
+                let order = std.mem.take(mut m.order)
+                order.sort_by { a, b =>
+                    let cmp = std.bytes.cmp(m.rows[a].strings[0], m.rows[b].strings[0])
+                    if cmp is .Equal { a.cmp(b) } else { cmp }
+                }
+                m.order = order
+            }
+        }
+        if m.report.exceeded() { return }
+    }
+    if !m.loaded { fail Failure.syntax(style.location(0,0), "BST style has no READ command") }
+}
+
+pub fn Machine.require_read(m: Machine, loc: Location) fails { Failure } {
+    if !m.loaded { fail Failure.syntax(loc.clone(), "BST command requires READ") }
+}
+
+priv fn Machine.define(mut m: Machine, token: BstToken, symbol: Symbol) fails { Failure } {
+    let key = folded(token.bytes)
+    if m.symbols.contains(key) { fail Failure.syntax(token.loc.clone(), "duplicate BST symbol \"${show(key)}\"") }
+    m.symbols.insert(key, symbol)
+}
+
+priv fn Machine.lookup(m: Machine, bytes: [u8], loc: Location) -> Symbol fails { Failure } {
+    let .Some(symbol) = m.symbols.lookup(folded(bytes)) else {
+        let name = loc.clone()
+        name.span.start = name.span.end - bytes.len()
+        fail Failure.syntax(name, "unknown BST symbol \"${show(bytes)}\"")
+    }
+    symbol
+}
+
+priv fn Machine.function(m: Machine, token: BstToken) -> Symbol fails { Failure } {
+    let symbol = m.lookup(token.bytes, token.loc)?
+    if symbol is .Builtin(_) | .Function(_) { return symbol }
+    fail Failure.syntax(token.loc.clone(), "expected a BST function")
+}
+
+priv fn Machine.compile(m: Machine, body: [Expression], mut functions: Vec<Vec<Instruction>>) -> Symbol fails { Failure } {
+    let code: Vec<Instruction> = []
+    for expr in body {
+        let op: Operation = match expr.kind {
+            .Integer(n) => .Push(.Integer(n))
+            .String(bytes) => .Push(.String(bytes.clone()))
+            .Block(inner) => .Push(.Function(m.compile(inner, mut functions)?))
+            .Symbol(name, quoted) => {
+                let symbol = m.lookup(name, expr.loc)?
+                if quoted { .Push(.Function(symbol)) } else { .Call(symbol) }
+            }
+        }
+        code.push(Instruction { op, loc: expr.loc.clone() })
+    }
+    let id = functions.len()
+    functions.push(code)
+    .Function(id)
+}
+
+priv fn Machine.call(mut m: Machine, symbol: Symbol, loc: Location, functions: [Vec<Instruction>]) fails { Failure } {
+    m.evaluate(symbol, loc, 0, functions)?
+    if !m.stack.is_empty() { fail Failure.syntax(loc.clone(), "BST function left literals on its stack") }
+}
+
+pub fn Machine.evaluate(mut m: Machine, initial: Symbol, origin: Location, depth: u64, functions: [Vec<Instruction>]) fails { Failure } {
+    if depth >= 128 { fail Failure.limit(origin.clone(), "BST function call depth exceeded") }
+    let symbol = initial
+    let loc = origin.clone()
+    loop {
+        if m.report.exceeded() { fail Failure.limit(loc, "BST diagnostic limit exceeded") }
+        m.charge(1, loc)?
+        let value: Literal = match symbol {
+            .Builtin(builtin) => {
+                if m.report.active {
+                    let count = m.calls.get(builtin) ?? 0
+                    m.calls.insert(builtin, count+1)
+                }
+                if m.builtin(builtin, loc, depth, functions)? is .Some(next) {
+                    symbol = next
+                    continue
+                }
+                return
+            }
+            .Function(id) => {
+                let tail = false
+                for i in 0..functions[id].len() {
+                    let instruction = functions[id][i]
+                    match instruction.op {
+                        .Push(literal) => {
+                            m.charge(1, instruction.loc)?
+                            m.push(literal.clone(), instruction.loc)?
+                        }
+                        .Call(next) => {
+                            if i+1 == functions[id].len() {
+                                tail = true
+                                symbol = next
+                                loc = instruction.loc.clone()
+                            } else { m.evaluate(next, instruction.loc, depth+1, functions)? }
+                        }
+                    }
+                }
+                if tail { continue }
+                return
+            }
+            .Field(i) => {
+                let row = m.row(loc)?
+                if m.entries.entries[row].fields.get_view(m.fields[i]) is .Some(field) { .String(field.bytes.clone()) }
+                else { .Missing(i) }
+            }
+            .GlobalInteger(i) => .Integer(m.integers[i])
+            .GlobalString(i) => .String(m.strings[i].clone())
+            .EntryInteger(i) => .Integer(m.rows[m.row(loc)?].integers[i])
+            .EntryString(i) => .String(m.rows[m.row(loc)?].strings[i].clone())
+        }
+        m.push(value, loc)?
+        return
+    }
+}
+
+pub fn Machine.row(m: Machine, loc: Location) -> u64 fails { Failure } {
+    let .Some(i) = m.current else { fail Failure.syntax(loc.clone(), "BST function requires a current entry") }
+    i
+}
+
+pub fn Machine.charge(mut m: Machine, n: u64, loc: Location) fails { Failure } {
+    if n > 20000000 - m.steps { fail Failure.limit(loc.clone(), "BST execution step limit exceeded") }
+    m.steps += n
+}
+
+pub fn Machine.charge_text(mut m: Machine, n: u64, loc: Location) fails { Failure } {
+    if n > 1024*1024 || n > 128*1024*1024 - m.text_bytes { fail Failure.limit(loc.clone(), "BST string allocation limit exceeded") }
+    m.text_bytes += n
+}
+
+pub fn Machine.push(mut m: Machine, move value: Literal, loc: Location) fails { Failure } {
+    if m.stack.len() == 16384 { fail Failure.limit(loc.clone(), "BST stack depth exceeded") }
+    if value is .String(bytes) {
+        if bytes.len() > 128*1024*1024 - m.stack_bytes { fail Failure.limit(loc.clone(), "BST string allocation limit exceeded") }
+        m.stack_bytes += bytes.len()
+    }
+    m.stack.push(value)
+}
+
+pub fn Machine.pop(mut m: Machine, loc: Location) -> Literal fails { Failure } {
+    let value = m.stack.pop() catch { NotFound { .. } => fail Failure.syntax(loc.clone(), "BST stack underflow") }
+    if value is .String(bytes) { m.stack_bytes -= bytes.len() }
+    value
+}
+
+priv fn wrong_type(loc: Location, expected: str, actual: Literal) -> Failure {
+    let found = match actual { .String(_) => "string", .Integer(_) => "integer", .Function(_) => "function", .Missing(_) => "missing field" }
+    Failure.syntax(loc.clone(), "expected BST $expected, found $found")
+}
+
+pub fn Machine.integer(mut m: Machine, loc: Location) -> i32 fails { Failure } {
+    match m.pop(loc)? { .Integer(n) => n, value => fail wrong_type(loc, "integer", value) }
+}
+
+pub fn Machine.string(mut m: Machine, loc: Location) -> Vec<u8> fails { Failure } {
+    match m.pop(loc)? { .String(s) => s, value => fail wrong_type(loc, "string", value) }
+}
+
+pub fn Machine.reference(mut m: Machine, loc: Location) -> Symbol fails { Failure } {
+    match m.pop(loc)? { .Function(symbol) => symbol, value => fail wrong_type(loc, "function", value) }
+}
+
+pub fn Machine.text(mut m: Machine, move bytes: Vec<u8>, loc: Location) fails { Failure } {
+    m.charge_text(bytes.len(), loc)?
+    m.push(.String(bytes), loc)?
+}

@@ -1,0 +1,315 @@
+namespace latech.core.bibtex
+
+@derive(Copy, Eq, Hash)
+pub enum Builtin {
+    Equal,
+    Greater,
+    Less,
+    Add,
+    Subtract,
+    Concatenate,
+    Assign,
+    AddPeriod,
+    CallType,
+    ChangeCase,
+    ChrToInt,
+    Cite,
+    Duplicate,
+    Empty,
+    FormatName,
+    If,
+    IntToChr,
+    IntToStr,
+    Missing,
+    Newline,
+    NumNames,
+    Pop,
+    Preamble,
+    Purify,
+    Quote,
+    Skip,
+    Stack,
+    Substring,
+    Swap,
+    TextLength,
+    TextPrefix,
+    Top,
+    Type,
+    Warning,
+    While,
+    Width,
+    Write
+}
+
+priv fn builtin_names() -> Vec<(str, Builtin)> {
+    [
+        ("=", .Equal),
+        (">", .Greater),
+        ("<", .Less),
+        ("+", .Add),
+        ("-", .Subtract),
+        ("*", .Concatenate),
+        (":=", .Assign),
+        ("add.period$", .AddPeriod),
+        ("call.type$", .CallType),
+        ("change.case$", .ChangeCase),
+        ("chr.to.int$", .ChrToInt),
+        ("cite$", .Cite),
+        ("duplicate$", .Duplicate),
+        ("empty$", .Empty),
+        ("format.name$", .FormatName),
+        ("if$", .If),
+        ("int.to.chr$", .IntToChr),
+        ("int.to.str$", .IntToStr),
+        ("missing$", .Missing),
+        ("newline$", .Newline),
+        ("num.names$", .NumNames),
+        ("pop$", .Pop),
+        ("preamble$", .Preamble),
+        ("purify$", .Purify),
+        ("quote$", .Quote),
+        ("skip$", .Skip),
+        ("stack$", .Stack),
+        ("substring$", .Substring),
+        ("swap$", .Swap),
+        ("text.length$", .TextLength),
+        ("text.prefix$", .TextPrefix),
+        ("top$", .Top),
+        ("type$", .Type),
+        ("warning$", .Warning),
+        ("while$", .While),
+        ("width$", .Width),
+        ("write$", .Write)
+    ]
+}
+
+priv fn flag(value: bool) -> i32 { if value { 1 } else { 0 } }
+
+@overflow(wrap)
+priv fn arithmetic(op: Builtin, left: i32, right: i32) -> i32 {
+    match op {
+        .Greater => flag(left > right)
+        .Less => flag(left < right)
+        .Add => left + right
+        _ => left - right
+    }
+}
+
+pub fn Machine.builtin(mut m: Machine, op: Builtin, loc: Location, depth: u64, functions: [Vec<Instruction>]) -> Option<Symbol> fails { Failure } {
+    match op {
+        .Equal => {
+            let right = m.pop(loc)?
+            let left = m.pop(loc)?
+            let equal = match (left, right) {
+                (.Integer(a), .Integer(b)) => a == b
+                (.String(a), .String(b)) => a == b
+                _ => fail Failure.syntax(loc.clone(), "BST '=' requires two integers or two strings")
+            }
+            m.push(.Integer(flag(equal)), loc)?
+        }
+        .Greater | .Less | .Add | .Subtract => {
+            let right = m.integer(loc)?
+            let left = m.integer(loc)?
+            m.push(.Integer(arithmetic(op, left, right)), loc)?
+        }
+        .Concatenate => {
+            let right = m.string(loc)?
+            let left = m.string(loc)?
+            m.charge_text(left.len()+right.len(), loc)?
+            left.push_bytes(right)
+            m.push(.String(left), loc)?
+        }
+        .Assign => m.assign(loc)?
+        .AddPeriod => {
+            let text = m.string(loc)?
+            let i = text.len()
+            while i > 0 && text[i-1] == '}' { i -= 1 }
+            if !text.is_empty() && (i == 0 || !(text[i-1] is '.' | '?' | '!')) { text.push('.') }
+            m.text(text, loc)?
+        }
+        .CallType => {
+            let row = m.row(loc)?
+            let key: Vec<u8> = if m.entries.entries[row].type_is_defined { m.entries.entries[row].entry_type.clone() } else { b"default.type" }
+            return .Some(m.symbols.get(key) ?? .Builtin(.Skip))
+        }
+        .ChangeCase => {
+            let mode = m.string(loc)?
+            let text = m.string(loc)?
+            m.charge(text.len(), loc)?
+            m.text(change_case(text, mode, loc)?, loc)?
+        }
+        .ChrToInt => {
+            let bytes = m.string(loc)?
+            if bytes.len() != 1 { fail Failure.syntax(loc.clone(), "BST chr.to.int$ requires one byte") }
+            m.push(.Integer(bytes[0].to_i32()), loc)?
+        }
+        .Cite | .Type => {
+            let row = m.row(loc)?
+            let bytes = if op == .Cite { m.entries.entries[row].key.clone() }
+                else if m.entries.entries[row].type_is_defined { m.entries.entries[row].entry_type.clone() } else { [] }
+            m.text(bytes, loc)?
+        }
+        .Duplicate => {
+            if m.stack.is_empty() { fail Failure.syntax(loc.clone(), "BST stack underflow") }
+            let copy = m.stack[m.stack.len()-1].clone()
+            m.push(copy, loc)?
+        }
+        .Empty | .Missing => {
+            if op == .Missing { let _ = m.row(loc)? }
+            let yes = match m.pop(loc)? {
+                .Missing(_) => true
+                .String(text) => {
+                    if op == .Missing { false }
+                    else {
+                        m.charge(text.len(), loc)?
+                        for b in text { if !horizontal_space(b) { break false } } else { true }
+                    }
+                }
+                value => fail wrong_type(loc, "string or missing field", value)
+            }
+            m.push(.Integer(flag(yes)), loc)?
+        }
+        .FormatName => {
+            let format = m.string(loc)?
+            let index = m.integer(loc)?
+            let names = m.string(loc)?
+            m.charge(names.len() + format.len(), loc)?
+            m.text(format_name(names, index, format, loc)?, loc)?
+        }
+        .If => {
+            let no = m.reference(loc)?
+            let yes = m.reference(loc)?
+            return .Some(if m.integer(loc)? > 0 { yes } else { no })
+        }
+        .IntToChr => {
+            let code = m.integer(loc)?
+            if code < 0 || code > 127 { fail Failure.syntax(loc.clone(), "BST character code is outside 0..=127") }
+            m.text([code.to_u8()], loc)?
+        }
+        .IntToStr => {
+            let n = m.integer(loc)?
+            m.text(std.bytes.of_str("$n"), loc)?
+        }
+        .Newline => {
+            emit_line(mut m.output.bbl, m.line, 0, loc)?
+            m.line.clear()
+        }
+        .NumNames | .TextLength | .Width => {
+            let text = m.string(loc)?
+            m.charge(text.len(), loc)?
+            let n = if op == .NumNames { num_names(text) }
+                else if op == .Width { text_width(text) }
+                else {
+                    let (_, count, _) = scan_text(text, std.u64.MAX, false)
+                    count.to_i32()
+                }
+            m.push(.Integer(n), loc)?
+        }
+        .Pop => { let _ = m.pop(loc)? }
+        .Preamble => {
+            m.require_read(loc)?
+            let text: Vec<u8> = []
+            for value in m.entries.preambles {
+                if value.bytes.len() > 1024*1024-text.len() { fail Failure.limit(loc.clone(), "BST preamble exceeds string size limit") }
+                text.push_bytes(value.bytes)
+            }
+            m.text(text, loc)?
+        }
+        .Purify => {
+            let text = m.string(loc)?
+            m.charge(text.len(), loc)?
+            m.text(purify(text), loc)?
+        }
+        .Quote => m.text(b"\"", loc)?
+        .Skip => ()
+        .Stack => { while !m.stack.is_empty() { m.print_top(loc)? } }
+        .Substring => {
+            let length = m.integer(loc)?
+            let start = m.integer(loc)?
+            let text = m.string(loc)?
+            m.text(substring(text, start, length), loc)?
+        }
+        .Swap => {
+            let top = m.pop(loc)?
+            let second = m.pop(loc)?
+            m.push(top, loc)?
+            m.push(second, loc)?
+        }
+        .TextPrefix => {
+            let count = m.integer(loc)?
+            let text = m.string(loc)?
+            m.charge(text.len(), loc)?
+            m.text(text_prefix(text, count), loc)?
+        }
+        .Top => m.print_top(loc)?
+        .Warning => {
+            let text = m.string(loc)?
+            m.charge(text.len(), loc)?
+            if m.report.add(.Warning, loc.clone(), show(text)) { m.report.named("Warning--", text) }
+        }
+        .While => {
+            let body = m.reference(loc)?
+            let test_fn = m.reference(loc)?
+            loop {
+                m.evaluate(test_fn, loc, depth+1, functions)?
+                if m.integer(loc)? <= 0 { break }
+                m.evaluate(body, loc, depth+1, functions)?
+                continue
+            }
+        }
+        .Write => {
+            let bytes = m.string(loc)?
+            m.charge(bytes.len(), loc)?
+            write_line(mut m.output.bbl, mut m.line, bytes, loc)?
+        }
+    }
+    .None
+}
+
+priv fn Machine.assign(mut m: Machine, loc: Location) fails { Failure } {
+    let target = m.reference(loc)?
+    match target {
+        .GlobalInteger(i) => {
+            let value = m.integer(loc)?
+            m.integers[i] = value
+        }
+        .EntryInteger(i) => {
+            let value = m.integer(loc)?
+            let row = m.row(loc)?
+            m.rows[row].integers[i] = value
+        }
+        .GlobalString(i) | .EntryString(i) => {
+            let value = m.string(loc)?
+            let limit: u64 = if target is .GlobalString(_) { 200000 } else { 500 }
+            if value.len() > limit {
+                m.report.warn(loc.clone(), "BST string assignment exceeds $limit bytes")
+                value.truncate(limit)
+            }
+            if target is .GlobalString(_) { m.strings[i] = value }
+            else {
+                let row = m.row(loc)?
+                m.rows[row].strings[i] = value
+            }
+        }
+        _ => fail Failure.syntax(loc.clone(), "BST ':=' requires a variable")
+    }
+}
+
+priv fn Machine.print_top(mut m: Machine, loc: Location) fails { Failure } {
+    if m.output.messages.len() == 16384 { fail Failure.limit(loc.clone(), "BST message limit exceeded") }
+    let bytes: Vec<u8> = match m.pop(loc)? {
+        .Integer(n) => std.bytes.of_str("$n")
+        .String(text) => text
+        .Missing(i) => m.fields[i].clone()
+        .Function(symbol) => {
+            let size = m.symbols.len()
+            m.charge(size, loc)?
+            for name in m.symbols.keys_view() {
+                if m.symbols.lookup(name) == .Some(symbol) { break name.clone() }
+            } else { b"<anonymous function>" }
+        }
+    }
+    m.charge_text(bytes.len()+1, loc)?
+    m.report.line(bytes)
+    m.output.messages.push(bytes)
+}

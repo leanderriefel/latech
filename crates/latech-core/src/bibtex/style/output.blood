@@ -1,0 +1,44 @@
+namespace latech.core.bibtex
+
+pub struct StyleOutput {
+    pub bbl: Vec<u8> = []
+    pub messages: Vec<Vec<u8>> = []
+}
+
+priv fn emit_line(mut bytes: Vec<u8>, line: [u8], indent: u64, loc: Location) fails { Failure } {
+    let n = line.len()
+    while n > 0 && horizontal_space(line[n-1]) { n -= 1 }
+    if n == 0 && (!line.is_empty() || indent > 0) { return }
+    if n + indent + 1 > 64*1024*1024 - bytes.len() { fail Failure.limit(loc.clone(), "BST output exceeds 64 MiB") }
+    for _ in 0..indent { bytes.push(' ') }
+    bytes.push_bytes(line[..n])
+    bytes.push('\n')
+}
+
+priv fn write_line(mut bytes: Vec<u8>, mut line: Vec<u8>, text: [u8], loc: Location) fails { Failure } {
+    let before = line.len()
+    if text.len() > 4*1024*1024 - before { fail Failure.limit(loc.clone(), "BST pending output line exceeds 4 MiB") }
+    line.push_bytes(text)
+    let start: u64 = 0
+    let indent: u64 = 0
+    while line.len() - start + indent > 79 {
+        let end = start+79-indent
+        let min = start+3-indent
+        let split = end
+        while split >= min && !horizontal_space(line[split]) { split -= 1 }
+        if split < min {
+            let from = if start == 0 { std.num.max(before, end+1) } else { end+1 }
+            split = line.view_of().find_byte2(from, line.len(), ' ', '\t')
+            if split == line.len() { break }
+            while split+1 < line.len() && horizontal_space(line[split+1]) { split += 1 }
+        }
+        emit_line(mut bytes, line[start..split], indent, loc)?
+        start = split+1
+        indent = 2
+    }
+    if start > 0 {
+        let next: Vec<u8> = b"  "
+        next.push_bytes(line[start..])
+        line = next
+    }
+}

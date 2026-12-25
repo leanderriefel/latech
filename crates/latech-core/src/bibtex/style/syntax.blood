@@ -1,0 +1,205 @@
+namespace latech.core.bibtex
+
+@derive(Copy)
+pub struct BstParser {
+    file: view InputFile
+    offset: u64 = 0
+    tokens: u64 = 0
+}
+
+priv struct BstToken {
+    bytes: Vec<u8>
+    loc: Location
+}
+
+priv enum Command {
+    Entry(Vec<BstToken>, Vec<BstToken>, Vec<BstToken>)
+    Function(BstToken, Vec<Expression>)
+    Integers(Vec<BstToken>)
+    Strings(Vec<BstToken>)
+    Macro(BstToken, BstToken)
+    Read
+    Execute(BstToken)
+    Iterate(BstToken, bool)
+    Sort
+}
+
+priv struct Expression {
+    kind: ExpressionKind
+    loc: Location
+}
+
+priv enum ExpressionKind {
+    Symbol(Vec<u8>, bool)
+    Integer(i32)
+    String(Vec<u8>)
+    Block(Vec<Expression>)
+}
+
+priv fn BstParser.here(p: BstParser) -> Location {
+    p.file.location(p.offset, std.num.min(p.file.bytes.len(), p.offset+1))
+}
+
+priv fn BstParser.bump(mut p: BstParser) fails { Failure } {
+    if p.tokens == 500000 { fail Failure.limit(p.here(), "BST token limit exceeded") }
+    p.tokens += 1
+}
+
+priv fn BstParser.skip(mut p: BstParser) {
+    while p.offset < p.file.bytes.len() {
+        let b = p.file.bytes[p.offset]
+        if white(b) { p.offset += 1 }
+        else if b == '%' { p.offset = p.file.bytes.view_of().find_byte2(p.offset, p.file.bytes.len(), '\r', '\n') }
+        else { break }
+    }
+}
+
+priv fn BstParser.consume(mut p: BstParser, b: u8) -> bool {
+    if p.offset >= p.file.bytes.len() || p.file.bytes[p.offset] != b { return false }
+    p.offset += 1
+    true
+}
+
+priv fn BstParser.delimiter(p: BstParser) -> bool {
+    if p.offset >= p.file.bytes.len() { return true }
+    let b = p.file.bytes[p.offset]
+    white(b) || b == '%' || b == '}'
+}
+
+priv fn BstParser.open(mut p: BstParser) fails { Failure } {
+    p.skip()
+    p.bump()?
+    if !p.consume('{') { fail Failure.syntax(p.here(), "expected '{' in BST command") }
+}
+
+priv fn BstParser.close(mut p: BstParser) fails { Failure } {
+    p.skip()
+    if !p.consume('}') { fail Failure.syntax(p.here(), "expected '}' in BST command") }
+}
+
+priv fn BstParser.name(mut p: BstParser) -> BstToken fails { Failure } {
+    p.skip()
+    p.bump()?
+    let start = p.offset
+    while p.offset < p.file.bytes.len() && identifier_byte(p.file.bytes[p.offset]) { p.offset += 1 }
+    if start == p.offset || std.text.is_ascii_digit(p.file.bytes[start]) { fail Failure.syntax(p.here(), "expected BST identifier") }
+    BstToken { bytes: p.file.bytes.slice(start, p.offset), loc: p.file.location(start, p.offset) }
+}
+
+priv fn BstParser.names(mut p: BstParser) -> Vec<BstToken> fails { Failure } {
+    p.open()?
+    let names: Vec<BstToken> = []
+    loop {
+        p.skip()
+        if p.consume('}') { return names }
+        names.push(p.name()?)
+        continue
+    }
+}
+
+priv fn BstParser.one_name(mut p: BstParser) -> BstToken fails { Failure } {
+    p.open()?
+    let name = p.name()?
+    p.close()?
+    name
+}
+
+priv fn BstParser.string(mut p: BstParser) -> BstToken fails { Failure } {
+    p.bump()?
+    if !p.consume('"') { fail Failure.syntax(p.here(), "expected quoted BST string") }
+    let start = p.offset
+    while p.offset < p.file.bytes.len() {
+        let b = p.file.bytes[p.offset]
+        if b == '"' {
+            let end = p.offset
+            p.offset += 1
+            if !p.delimiter() { fail Failure.syntax(p.here(), "unexpected byte after BST string literal") }
+            return BstToken { bytes: p.file.bytes.slice(start, end), loc: p.file.location(start, end) }
+        }
+        if b == '\r' || b == '\n' { break }
+        p.offset += 1
+    }
+    fail Failure.syntax(p.here(), "unterminated BST string literal")
+}
+
+@overflow(wrap)
+priv fn BstParser.integer(mut p: BstParser) -> i32 fails { Failure } {
+    p.bump()?
+    p.offset += 1
+    let neg = p.consume('-')
+    let start = p.offset
+    let value: i32 = 0
+    while p.offset < p.file.bytes.len() && std.text.is_ascii_digit(p.file.bytes[p.offset]) {
+        value = value * 10 + (p.file.bytes[p.offset] - '0').to_i32()
+        p.offset += 1
+    }
+    if p.offset == start || !p.delimiter() { fail Failure.syntax(p.here(), "invalid BST integer literal") }
+    if neg { -value } else { value }
+}
+
+priv fn BstParser.block(mut p: BstParser, depth: u64) -> Vec<Expression> fails { Failure } {
+    if depth == 128 { fail Failure.limit(p.here(), "BST function nesting limit exceeded") }
+    p.open()?
+    let body: Vec<Expression> = []
+    loop {
+        p.skip()
+        if p.consume('}') { return body }
+        if p.offset >= p.file.bytes.len() { fail Failure.syntax(p.here(), "unexpected end of BST file in function") }
+        let start = p.offset
+        let kind: ExpressionKind = match p.file.bytes[start] {
+            '{' => .Block(p.block(depth+1)?)
+            '"' => .String(p.string()?.bytes)
+            '#' => .Integer(p.integer()?)
+            _ => {
+                let quoted = p.consume('\'')
+                if quoted { p.bump()? }
+                p.bump()?
+                let from = p.offset
+                while !p.delimiter() { p.offset += 1 }
+                if from == p.offset { fail Failure.syntax(p.here(), "expected BST function name") }
+                .Symbol(p.file.bytes.slice(from, p.offset), quoted)
+            }
+        }
+        body.push(Expression { kind, loc: p.file.location(start, p.offset) })
+        continue
+    }
+}
+
+pub fn BstParser.command(mut p: BstParser) -> Option<(Command, Location)> fails { Failure } {
+    p.skip()
+    if p.offset == p.file.bytes.len() { return .None }
+    let token = p.name()?
+    let command: Command = match show(folded(token.bytes)) {
+        "entry" => {
+            let fields = p.names()?
+            let ints = p.names()?
+            .Entry(fields, ints, p.names()?)
+        }
+        "function" => {
+            let name = p.one_name()?
+            .Function(name, p.block(0)?)
+        }
+        "integers" => .Integers(p.names()?)
+        "strings" => .Strings(p.names()?)
+        "macro" => {
+            let name = p.one_name()?
+            p.open()?
+            p.skip()
+            let text = p.string()?
+            p.close()?
+            .Macro(name, text)
+        }
+        "read" => .Read
+        "execute" => .Execute(p.one_name()?)
+        "iterate" => .Iterate(p.one_name()?, false)
+        "reverse" => .Iterate(p.one_name()?, true)
+        "sort" => .Sort
+        _ => {
+            let n = token.bytes.len()
+            let name = show(token.bytes[..std.num.min(n, 512)])
+            let message = if n > 512 { "unknown BST command beginning with \"$name\" ($n bytes)" } else { "unknown BST command \"$name\"" }
+            fail Failure.syntax(token.loc, message)
+        }
+    }
+    .Some((command, token.loc))
+}

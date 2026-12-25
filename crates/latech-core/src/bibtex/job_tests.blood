@@ -1,0 +1,143 @@
+namespace latech.core.bibtex
+
+priv fn run_job(style: str, db: [u8], citations: str) -> PreparedJob {
+    let aux = InputFile.new("main.aux", "\\citation{$citations}\n\\bibstyle{check}\n\\bibdata{refs}\n")
+    prepare_job(aux, 3) { _, kind, _ =>
+        match kind {
+            .Style => .Ok(InputFile.new("check.bst", style))
+            .Database => .Ok(InputFile.new("refs.bib", db))
+            .Aux => .Err(ResolveError { message: "unexpected AUX" })
+        }
+    }
+}
+
+test "tied sort keys retain citation order with inherited fields and formatted names" {
+    let style = """
+ENTRY { author title year } {} {}
+FUNCTION {article} {}
+FUNCTION {sortkey} { year 'sort.key$ := }
+FUNCTION {show} {
+  cite$ write$ ":" write$
+  author #1 "{vv~}{ll}{, jj}{, f.}" format.name$ write$
+  " / " write$ title write$ " / " write$ year write$ newline$
+}
+READ
+ITERATE {SoRtKeY}
+SORT
+ITERATE {SHOW}
+"""
+    let db = """
+@string{prefix = "A " # "{TeX}"}
+@article{a, author={{Research and Data}}, title="An {ABC} report", crossref={p}}
+@article{b, author={de la Cruz, Jr., Juan-Paul and M. Lee}, title=PREFIX # " study", crossref={p}}
+@article{p, year=2020}
+"""
+    let job = run_job(style, db, "b,a")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    assert job.bbl is .Some(bytes) && bytes.view_of().eq("b:de~la Cruz, Jr., J.-P. / A {TeX} study / 2020\na:{Research and Data} / An {ABC} report / 2020\n")
+}
+
+test "indirect calls resume after empty bodies fields and loops" {
+    let style = """
+ENTRY { title } { count } {}
+FUNCTION {article} { title missing$ { "?" } 'title if$ }
+FUNCTION {noop} {}
+FUNCTION {book} { "" noop }
+FUNCTION {show} {
+  #2 'count :=
+  { count #0 > }
+  { cite$ write$ call.type$ write$ count #1 - 'count := }
+  while$
+  newline$
+}
+READ
+SORT
+ITERATE {show}
+REVERSE {show}
+"""
+    let job = run_job(style, b"@article{a,title={\xff}} @book{b,} @article{c,}", "c,b,a")
+    assert job.status == .Success
+    assert job.bbl is .Some(bytes) && bytes.view_of().eq(b"c?c?\nbb\na\xffa\xff\na\xffa\xff\nbb\nc?c?\n")
+    let log = show(job.log)
+    assert log.contains("call.type$ -- 12\n") && log.contains("if$ -- 8\n") && log.contains("while$ -- 6\n")
+}
+
+test "quoted symbols exclude the apostrophe from their diagnostic span" {
+    let style = "FUNCTION {test} { { 'Unknown } }"
+    let job = run_job(style, "", "a")
+    assert job.status.code() == 2 && job.bbl.is_none()
+    assert job.diagnostics[0].message == "unknown BST symbol \"Unknown\""
+    let span = job.diagnostics[0].location.span
+    assert style[span.start..span.end] == "Unknown"
+}
+
+test "tail call retains warnings and reports the failing instruction" {
+    let style = "ENTRY {} {} {}\nFUNCTION {article} {}\nFUNCTION {fail} { \"before\" warning$ pop$ }\nFUNCTION {test} { #1 'FaIL 'skip$ if$ }\nREAD\nITERATE {test}"
+    let job = run_job(style, "@article{a,} @article{b,}", "b,a")
+    assert job.status == .BibliographyError && job.bbl.is_none()
+    assert job.diagnostics.len() == 2 && job.diagnostics[0].message == "before" && job.diagnostics[1].message == "BST stack underflow"
+    assert show(job.log).contains("Warning--before\nBST stack underflow for entry b\nwhile executing---line 6 of file check.bst\n")
+}
+
+test "malformed concatenation with top messages withholds the BBL" {
+    let style = "ENTRY { title } {} {} FUNCTION {article} {} READ FUNCTION {show} { title top$ } ITERATE {show}"
+    let job = run_job(style, b"@article{a,title={stale} # ,}\n@article{b,title={ M\xff } # {  text},title={ignored}}", "b,a")
+    assert job.status == .BibliographyError && job.bbl.is_none()
+    assert job.messages.len() == 2 && job.messages[0].view_of().eq(b"M\xff text") && job.messages[1].view_of().eq("title")
+}
+
+test "only tail calls can dispatch at the last allowed depth" {
+    let extra: Vec<str> = ["", "skip$"]
+    for suffix in extra {
+        let style = "ENTRY {} {} {} FUNCTION {article} {} READ\nFUNCTION {f0} { #1 { \"ok\" } { \"bad\" } if$ $suffix }\n"
+        for i in 1..127 {
+            let prev = i-1
+            style.push("FUNCTION {f$i} { f$prev skip$ }\n")
+        }
+        style.push("FUNCTION {show} { f126 write$ newline$ } EXECUTE {show}")
+        let job = run_job(style, "@article{a,} @article{b,}", "b,a")
+        if suffix.is_empty() {
+            assert job.status == .Success && job.bbl is .Some(bytes) && bytes.view_of().eq("ok\n")
+        } else {
+            assert job.status == .NativeFailure && job.diagnostics[0].message == "BST function call depth exceeded"
+            let span = job.diagnostics[0].location.span
+            assert style[span.start..span.end] == "if$"
+        }
+    }
+}
+
+test "stack limit reports the first excess literal" {
+    let style = "ENTRY {} {} {} READ FUNCTION {fill} { "
+    for _ in 0..16384 { style.push("#0 ") }
+    let at = style.len()
+    style.push("#1 } EXECUTE {fill}")
+    let outcome = run_style(InputFile.new("check.bst", style), 2) { _ => Outcome { data: .Some(ReadData {}), diagnostics: [] } }
+    assert outcome.data.is_none() && outcome.diagnostics[0].message == "BST stack depth exceeded"
+    assert outcome.diagnostics[0].location.span.start == at
+}
+
+test "style resolution failures distinguish input errors from host failures" {
+    let aux = InputFile.new("m.aux", "\\citation{A}\n\\bibstyle{check}\n\\bibdata{refs}")
+    let flags: Vec<bool> = [false, true]
+    for host in flags {
+        let job = prepare_job(aux, 2) { _, _, _ => .Err(ResolveError { message: "no entry", host }) }
+        assert job.bbl.is_none() && job.diagnostics[0].location.span.start == 23
+        if host { assert job.status.code() == 1 }
+        else { assert job.status.code() == 2 && show(job.log).contains("I couldn't open style file check.bst\n") }
+    }
+}
+
+test "special groups, title case, CMR widths, negative substrings and long lines" {
+    let loc = InputFile.new("test", "").location(0,0)
+    assert change_case("TITLE: BOOK {ABC} {\\OE}", "t", loc)?.view_of().eq("Title: Book {ABC} {\\oe}")
+    assert purify("a-{\\oe}~b").view_of().eq("a oe b")
+    assert text_width("A{\\oe}") == 1528
+    assert text_prefix("A{bc}d", 2).view_of().eq("A{b}")
+    assert substring("abcd", -2, 2).view_of().eq("bc")
+    let bytes: Vec<u8> = []
+    let line: Vec<u8> = []
+    let text: Vec<u8> = Vec.filled(78, 'a')
+    write_line(mut bytes, mut line, text, loc)?
+    write_line(mut bytes, mut line, " b", loc)?
+    assert bytes.len() == 79 && line.view_of().eq("  b")
+}

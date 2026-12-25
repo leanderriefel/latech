@@ -1,0 +1,64 @@
+namespace latech.core.bibtex
+
+@derive(Copy, Eq, Show)
+pub enum JobStatus { Success, NativeFailure, BibliographyError }
+
+pub fn JobStatus.code(status: JobStatus) -> u8 {
+    match status { .Success => 0, .NativeFailure => 1, .BibliographyError => 2 }
+}
+
+pub struct PreparedJob {
+    pub bbl: Option<Vec<u8>>
+    pub log: Vec<u8>
+    pub diagnostics: Vec<Diagnostic>
+    pub messages: Vec<Vec<u8>>
+    pub status: JobStatus
+}
+
+pub fn prepare_job(main: InputFile, min_crossrefs: u64, resolve: (Reference, Kind, u64) -> Result<InputFile, ResolveError>) -> PreparedJob {
+    let report = Report { active: true }
+    report.line("This is Latech BibTeX (native)")
+    report.named("The top-level auxiliary file: ", main.name())
+    let plan = read_aux_recorded(main, mut report) { reference, limit => resolve(reference, .Aux, limit) }
+    let output: Option<StyleOutput> = if plan is .Some(aux) {
+        match resolve(aux.style, .Style, MAX_INPUT_BYTES) {
+            .Err(error) => {
+                let message = "cannot read bibliography style: ${error.message}"
+                if error.host {
+                    report.stopped = true
+                    report.style("Latech: ", message)
+                } else {
+                    let name = Kind.Style.requested_name(aux.style.name) ?? aux.style.name.clone()
+                    report.style("I couldn't open style file ", name)
+                }
+                let _ = report.add(.Error, aux.style.location.clone(), message)
+                .None
+            }
+            .Ok(style) => {
+                report.style("The style file: ", style.name())
+                run_style_recorded(style, min_crossrefs, mut report) { schema, mut log =>
+                    read_databases_recorded(aux, schema, mut log) { reference, limit => resolve(reference, .Database, limit) }
+                }
+            }
+        }
+    } else { .None }
+    if report.truncated {
+        report.items.push(Diagnostic { severity: .Error, location: main.location(0,0), message: LOG_LIMIT_MESSAGE })
+    }
+    let errors: u64 = 0
+    for item in report.items { if item.severity == .Error { errors += 1 } }
+    let warnings = report.items.len()-errors
+    let status: JobStatus = if report.stopped || report.truncated { .NativeFailure }
+        else if errors != 0 { .BibliographyError }
+        else if output.is_some() { .Success }
+        else { .NativeFailure }
+    let log = report.finish(errors, warnings)
+    let result = output ?? StyleOutput {}
+    PreparedJob {
+        bbl: if status == .Success { .Some(result.bbl) } else { .None }
+        log
+        diagnostics: report.items
+        messages: result.messages
+        status
+    }
+}
