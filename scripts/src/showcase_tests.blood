@@ -1,0 +1,35 @@
+namespace latech.scripts.showcase
+
+priv fn published() -> Report needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    std.json.decode_bytes<Report>(std.sys.Fs.read("docs/showcase/results.json")?)?
+}
+
+test "all published source inputs, PDF structures, previews and timings agree with the recorded gallery" {
+    provide { std.sys.Host } {
+        let report = published()?
+        validate(report)?
+        check_files("docs/showcase", report)?
+        let text = std.sys.Fs.read_text("docs/showcase/README.md")?.replace("\r\n", "\n")
+        let prefix = text.split("### Refresh locally")[0].clone()
+        assert markdown(report)? == "${prefix}### Refresh locally\n"
+        assert report.cases.len() == 4 && report.rounds >= 5
+    }
+}
+
+test "gallery refuses partial rounds and erroneous median timings" {
+    provide { std.sys.Host } {
+        let report = published()?
+        let p = gallery()[0].clone()
+        let item = report.cases.get(p.id)?
+        let row = item.engines.get("latech")?
+        row.samples_ms = [1.0, 2.0, 3.0, 4.0, 5.0]
+        row.median_ms = .Some(1.0)
+        item.engines.insert("latech", row.clone())
+        let bad: Option<()> = try validate_case(p, item, 5)
+        assert bad.is_none()
+        row.samples_ms = [1.0]
+        item.engines.insert("latech", move row)
+        let short: Option<()> = try validate_case(p, item, 5)
+        assert short.is_none()
+    }
+}

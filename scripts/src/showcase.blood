@@ -1,0 +1,196 @@
+namespace latech.scripts.showcase
+
+priv struct Error { reason: str }
+
+priv struct Project {
+    id: str
+    title: str
+    files: Vec<str>
+    pages: u64
+    passes: u64 = 2
+    preview: u64 = 1
+}
+
+priv fn gallery() -> Vec<Project> {
+    [
+        .{ id: "charging-curve", title: "PGFPlots · Measurements from a CSV file",
+            files: ["main.tex", "charging.csv"], pages: 1 },
+        .{ id: "charging-slides", title: "Beamer · Overlays and a live TikZ plot",
+            files: ["main.tex"], pages: 5, preview: 3 },
+        .{ id: "lost-sample", title: "ACM · Two columns, aligned equations and a table",
+            files: ["main.tex"], pages: 1 },
+        .{ id: "thermal-ring", title: "REVTeX · Equations, a diagram and BibTeX",
+            files: ["main.tex", "references.bib"], pages: 2, passes: 3 },
+    ]
+}
+
+priv fn engines() -> Vec<str> { ["latech", "pdflatex", "xelatex", "lualatex"] }
+
+@derive(std.Json)
+priv struct Page {
+    size_pt: Vec<f64>
+    width: u64
+    height: u64
+    rgb_sha256: str
+}
+
+@derive(std.Json)
+priv struct Pdf {
+    pages: u64
+    links: u64
+    bookmarks: u64
+    text_chars: u64
+    text_sha256: str
+    links_sha256: str
+    outline_sha256: str
+    dpi: u64
+    page_details: Vec<Page>
+}
+
+@derive(std.Json)
+priv struct Run {
+    pdf: Pdf
+    pdf_sha256: str
+    samples_ms: Vec<f64>
+    median_ms: Option<f64>
+    preview_sha256: Option<str>
+}
+
+@derive(std.Json)
+priv struct Case {
+    inputs: Map<str, str>
+    passes: u64
+    preview_page: u64
+    bibtex_runs: u64
+    engines: Map<str, Run>
+}
+
+@derive(std.Json)
+priv struct Machine { os: str, cpu: str, logical_cpus: u64, model: Option<str> }
+
+@derive(std.Json)
+priv struct FirstUse { project: str, ms: f64 }
+
+@derive(std.Json)
+priv struct Report {
+    revision: str
+    date: str
+    machine: Machine
+    versions: Map<str, str>
+    pymupdf: str
+    rounds: u64
+    cases: Map<str, Case>
+    first_use: Option<FirstUse>
+}
+
+priv fn hash_ok(hash: str) -> bool { hash.len() == 64 && std.enc.is_lower_hex(hash) }
+
+priv fn verify_inputs(p: Project, inputs: Map<str, str>) needs { std.sys.Fs }
+    fails { Error, std.sys.IoError, std.Malformed } {
+    if inputs.len() != p.files.len() { fail Error { reason: "unexpected input set for ${p.id}" } }
+    for file in p.files {
+        let path = "examples/${p.id}/$file"
+        let source = std.sys.Fs.read_text(path)?.replace("\r\n", "\n")
+        if (inputs.get(file) ?? "") != latech.scripts.archive.digest(source) {
+            fail Error { reason: "changed input $path" }
+        }
+    }
+}
+
+priv fn validate_pdf(doc: Pdf, label: str) fails { Error } {
+    if doc.pages == 0 || doc.pages != doc.page_details.len() || doc.dpi != 144 || doc.text_chars == 0
+        || !hash_ok(doc.text_sha256) || !hash_ok(doc.links_sha256) || !hash_ok(doc.outline_sha256) {
+        fail Error { reason: "incomplete PDF observations for $label" }
+    }
+    for page in doc.page_details {
+        if page.width == 0 || page.height == 0 || !hash_ok(page.rgb_sha256) || page.size_pt.len() != 2
+            || page.size_pt[0] <= 0.0 || page.size_pt[1] <= 0.0 {
+            fail Error { reason: "invalid page detail for $label" }
+        }
+    }
+}
+
+@derive(std.Json, Copy)
+priv struct Summary { median: f64, minimum: f64, maximum: f64 }
+
+priv fn summarize(samples: Vec<f64>) -> Summary fails { Error } {
+    if samples.is_empty() { fail Error { reason: "empty timing data" } }
+    for v in samples {
+        if !v.is_finite() || v <= 0.0 { fail Error { reason: "non-positive or non-finite timing" } }
+    }
+    let ordered = samples.clone()
+    std.perf.stats.sort_f64(mut ordered)
+    Summary { median: std.perf.stats.median_sorted(ordered), minimum: ordered[0], maximum: ordered[ordered.len() - 1] }
+}
+
+priv fn validate_case(p: Project, item: Case, rounds: u64) needs { std.sys.Fs }
+    fails { Error, std.sys.IoError, std.Malformed } {
+    verify_inputs(p, item.inputs)?
+    let bib_runs: u64 = if p.files.contains("references.bib") { p.passes - 1 } else { 0 }
+    if item.engines.len() != 4 || item.preview_page != p.preview || item.passes != p.passes || item.bibtex_runs != bib_runs {
+        fail Error { reason: "unexpected build plan for ${p.id}" }
+    }
+    let length: Option<u64> = .None
+    for engine in engines() {
+        let label = "${p.id}/$engine"
+        let .Some(run) = item.engines.get_view(engine) else { fail Error { reason: "missing engine $label" } }
+        if !hash_ok(run.pdf_sha256) || run.pdf.pages < p.preview
+            || ((engine == "latech" || engine == "pdflatex") && run.pdf.pages != p.pages) {
+            fail Error { reason: "unexpected PDF metadata for $label" }
+        }
+        validate_pdf(run.pdf, label)?
+        let n = run.samples_ms.len()
+        if (n != 0 && n != rounds) || (length ?? n) != n { fail Error { reason: "incomplete timing data for $label" } }
+        length = .Some(n)
+        if n > 0 {
+            let stats = summarize(run.samples_ms)?
+            let rounded = std.text.fmt_f64_fixed_ties_even(stats.median, 3)
+            if (run.median_ms ?? -1.0) != (std.num.parse_f64(rounded) ?? 0.0) {
+                fail Error { reason: "incorrect timing data for $label" }
+            }
+        }
+    }
+}
+
+priv fn validate(report: Report) needs { std.sys.Fs } fails { Error, std.sys.IoError, std.Malformed } {
+    if report.revision.len() != 40 || !std.enc.is_lower_hex(report.revision) {
+        fail Error { reason: "expected the full commit hash of the measured compiler" }
+    }
+    if report.cases.len() != 4 || report.rounds < 5 { fail Error { reason: "incomplete showcase run" } }
+    if report.first_use is .Some(setup) && (setup.project != "charging-curve" || setup.ms <= 0.0) {
+        fail Error { reason: "invalid first-use measurement" }
+    }
+    for p in gallery() {
+        let .Some(item) = report.cases.get_view(p.id) else { fail Error { reason: "missing project ${p.id}" } }
+        validate_case(p, item, report.rounds)?
+    }
+}
+
+priv fn check_revision(revision: str) needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["diff", "--quiet", revision.clone(), "--", ":/workspace.blood", ":/package.lock", ":/assets",
+        ":/crates/latech-core", ":/crates/latech-cli", ":/crates/latech-pdf", ":/crates/latech-host", ":/crates/latech-json"]
+    if !(std.sys.Process.run_status(cmd)?.status is .Code(0)) {
+        fail Error { reason: "compiler inputs differ from measured revision $revision or its history is missing" }
+    }
+}
+
+priv fn check_files(dir: str, report: Report) needs { std.sys.Fs } fails { Error, std.sys.IoError, NotFound } {
+    for p in gallery() {
+        let item = report.cases.get(p.id)?
+        for engine in engines() {
+            let row = item.engines.get(engine)?
+            let stem = "$dir/${p.id}/$engine"
+            let data = std.sys.Fs.read("$stem.pdf")?
+            let png = std.sys.Fs.read("$stem.png")?
+            if latech.scripts.archive.digest(data) != row.pdf_sha256
+                || latech.scripts.archive.digest(png) != (row.preview_sha256 ?? "")
+                || !png.view_of().starts_with(b"\x89PNG\r\n\x1a\n") {
+                fail Error { reason: "changed artifact $stem" }
+            }
+            let doc = pdf.parse_doc(data) catch { e => fail Error { reason: "cannot parse $stem.pdf: $e" } }
+            let info = pdf.check_doc(data, mut doc) catch { e => fail Error { reason: "invalid $stem.pdf: $e" } }
+            if info.pages != row.pdf.pages { fail Error { reason: "page count mismatch in $stem.pdf" } }
+        }
+    }
+}

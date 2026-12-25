@@ -1,0 +1,159 @@
+namespace latech.scripts.showcase
+
+priv fn label(engine: str) -> str {
+    match engine { "latech" => "Latech", "pdflatex" => "pdfLaTeX", "xelatex" => "XeLaTeX", _ => "LuaLaTeX" }
+}
+
+priv fn flag(equal: bool) -> str { if equal { "Same" } else { "Different" } }
+
+priv fn same_size(a: Page, b: Page) -> bool {
+    a.size_pt[0] == b.size_pt[0] && a.size_pt[1] == b.size_pt[1]
+}
+
+priv fn compare(a: Pdf, b: Pdf) -> str {
+    let size = a.pages == b.pages
+    let rgb = size
+    for i in 0..std.num.min(a.pages, b.pages) {
+        if !same_size(a.page_details[i], b.page_details[i]) { size = false }
+        if a.page_details[i].rgb_sha256 != b.page_details[i].rgb_sha256 { rgb = false }
+    }
+    let checks: Vec<str> = [flag(size), flag(rgb), flag(a.text_sha256 == b.text_sha256),
+        flag(a.links_sha256 == b.links_sha256), flag(a.outline_sha256 == b.outline_sha256)]
+    std.text.join(checks, " | ")
+}
+
+priv fn thumb(p: Project, engine: str) -> str {
+    let stem = "${p.id}/$engine"
+    "[![${label(engine)} page ${p.preview} of ${p.title}]($stem.png)]($stem.pdf)"
+}
+
+priv fn project_table(mut out: str, p: Project, item: Case) fails { NotFound } {
+    let native = item.engines.get("latech")?
+    out.push("## ${p.title}\n\n[Source](../../examples/${p.id}/main.tex) · [All inputs](../../examples/${p.id}) · Page ${p.preview} of ${native.pdf.pages} in Latech\n\n")
+    let ids = engines()
+    for i in [0u64, 2u64] {
+        let a = ids[i].clone()
+        let b = ids[i + 1].clone()
+        out.push("| [${label(a)} PDF](${p.id}/$a.pdf) | [${label(b)} PDF](${p.id}/$b.pdf) |\n| :---: | :---: |\n")
+        out.push("| ${thumb(p, a)} | ${thumb(p, b)} |\n\n")
+    }
+    out.push("How each complete document compares with Latech\n\n| Engine | Pages | Size | Pixels | Text | Links | Outline |\n| --- | ---: | --- | --- | --- | --- | --- |\n")
+    for id in ids {
+        if id != "latech" {
+            let other = item.engines.get(id)?
+            out.push("| ${label(id)} | ${other.pdf.pages} | ${compare(native.pdf, other.pdf)} |\n")
+        }
+    }
+    out.push("\n")
+}
+
+priv fn seconds(ms: f64) -> str { std.text.fmt_f64_fixed_ties_even(ms / 1000.0, 2) }
+
+priv fn time_table(mut out: str, report: Report) fails { Error, NotFound } {
+    out.push("## Build times\n\nMedian seconds per complete build, with the full range in parentheses. Each cell covers ${report.rounds} measured builds. Lower is faster.\n\n")
+    out.push("| Document | Latech | pdfLaTeX | XeLaTeX | LuaLaTeX |\n| --- | ---: | ---: | ---: | ---: |\n")
+    let ids = engines()
+    let winner: Option<str> = .None
+    for p in gallery() {
+        let item = report.cases.get(p.id)?
+        if item.engines.get("latech")?.samples_ms.is_empty() { continue }
+        let title = p.title.split(" · ")[0].clone()
+        out.push("| [$title](../../examples/${p.id}) |")
+        let times: Vec<Summary> = []
+        let best: u64 = 0
+        for id in ids {
+            let row = item.engines.get(id)?
+            let s = summarize(row.samples_ms)?
+            let median = row.median_ms ?? s.median
+            out.push(" ${seconds(median)} (${seconds(s.minimum)}–${seconds(s.maximum)}) |")
+            if !times.is_empty() && s.median < times[best].median { best = times.len() }
+            times.push(s)
+        }
+        out.push("\n")
+        let clear = true
+        for i in 0..ids.len() {
+            if i != best && times[best].maximum >= times[i].minimum { clear = false }
+        }
+        if !clear || (winner is .Some(previous) && previous != ids[best]) { winner = .Some("") }
+        else { winner = .Some(ids[best].clone()) }
+    }
+    if winner is .Some(id) && !id.is_empty() {
+        out.push("\n**${label(id)} was fastest on every timed project.** Its slowest run on each project finished before any of the other engines on that project.\n")
+    }
+    if report.first_use is .Some(setup) {
+        out.push("\n**First use.** Starting with an empty Latech format cache, the PGFPlots paper took ${seconds(setup.ms)} seconds in a separate run. This includes creating the reusable LaTeX format. The reference distribution ships prebuilt formats.\n")
+    }
+}
+
+priv fn markdown(report: Report) -> str fails { Error, NotFound } {
+    let projects = gallery()
+    let matches: u64 = 0
+    let total: u64 = 0
+    for p in projects {
+        let item = report.cases.get(p.id)?
+        let a = item.engines.get("latech")?
+        let b = item.engines.get("pdflatex")?
+        total += std.num.max(a.pdf.pages, b.pdf.pages)
+        for i in 0..std.num.min(a.pdf.pages, b.pdf.pages) {
+            let x: view Page = a.pdf.page_details[i]
+            let y: view Page = b.pdf.page_details[i]
+            if same_size(x, y) && x.rgb_sha256 == y.rgb_sha256 && x.width == y.width && x.height == y.height {
+                matches += 1
+            }
+        }
+    }
+    let rev = report.revision.clone()
+    let out = "# Latech render gallery\n\nBuilt ${report.date} with [Latech `${rev[..7]}`](https://github.com/leanderriefel/latech/commit/$rev) and three TeX Live engines. Open a preview to inspect its complete PDF. Each project uses identical source files across all four engines.\n\n"
+    out.push("[Build times](#build-times) · [Method](#method) · [Raw measurements](results.json)\n\n")
+    out.push("**$matches of $total pages** matched pdfLaTeX in size and RGB pixels at 144 dpi. See the individual comparisons for text, links and bookmarks.\n\n")
+    for i in [2u64, 3u64, 1u64, 0u64] { project_table(mut out, projects[i], report.cases.get(projects[i].id)?)? }
+    time_table(mut out, report)?
+    let cpu = report.machine.model ?? report.machine.cpu.clone()
+    out.push("\n${report.machine.os}, $cpu, ${report.machine.logical_cpus} logical CPUs. Results apply to this machine and these documents. Other fonts, line breaks and graphics backends can change the work each engine does.\n\n")
+    out.push("## Method\n\n- All engines read identical files with LF line endings. Each build started a new process in a fresh directory. TeX formats and font caches were warm. Each project had one untimed build per engine, then the starting engine rotated.\n")
+    out.push("- Wall time includes process startup, all passes and writing the PDF. It excludes source copying, inspecting outputs, first-time format creation and package installation. The reference commands ran with shell escape disabled. REVTeX used three TeX passes and two BibTeX runs to mirror the native driver. The other jobs used two TeX passes. Only projects listed in the timing table ran measured rounds.\n")
+    out.push("- Every timed build had to reproduce its engine’s untimed page sizes, text, links, outlines and RGB hashes. A failed command or unstable result stops publication. Downloads come from the untimed runs.\n")
+    out.push("- PyMuPDF ${report.pymupdf} compared each full page at 144 dpi. Portrait previews trim outer white space. Text comparison preserves extraction order. Links include positions and destinations returned by `get_links()`. Viewer commands outside that API are excluded. Object IDs and timestamps are ignored.\n")
+    out.push("- Pixel differences can come from different default fonts or positioning. Visual agreement alone cannot establish accessibility, metadata or full TeX compatibility.\n\n### Versions\n\n")
+    for id in report.versions.keys_view() { out.push("- ${report.versions.get(id)?}\n") }
+    out.push("\n### Refresh locally\n")
+    out
+}
+
+@derive(cli.Command)
+@cli.Command(name: "showcase", about: "Verify recorded gallery artifacts and comparisons without invoking TeX engines.")
+priv struct Args {
+    @cli.Command(help: "Also require the compiler to match the measured revision") check: bool
+    @cli.Command(help: "Verify the historical snapshot without claiming compiler parity") artifacts_only: bool
+    @cli.Command(default: "docs/showcase", help: "Directory containing the published gallery") directory: str
+}
+
+priv fn run(args: Args) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { Error, NotFound, std.sys.IoError, std.Malformed, std.json.Bad } {
+    if args.check == args.artifacts_only { fail Error { reason: "select --check or --artifacts-only" } }
+    let dir = args.directory.clone()
+    let report = std.json.decode_bytes<Report>(std.sys.Fs.read("$dir/results.json")?)?
+    validate(report)?
+    if args.check { check_revision(report.revision)? }
+    check_files(dir, report)?
+    let actual = std.sys.Fs.read_text("$dir/README.md")?.replace("\r\n", "\n")
+    if !actual.starts_with(markdown(report)?) { fail Error { reason: "gallery text is stale" } }
+    let label = if args.check { "Verified" } else { "Verified archived artifacts for" }
+    std.sys.Stdio.write_out("$label 4 projects on 4 engines at ${report.revision}\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = cli.parse<Args>(std.os.args()) catch { usage => { return cli.report(usage) } }
+    let reason = try {
+        run(args)?
+        return 0
+    } catch {
+        Error { reason } => reason.clone(),
+        std.sys.IoError { path, kind } => "$path: $kind",
+        std.Malformed { .. } => "invalid UTF-8",
+        std.json.Bad { .. } => "invalid results.json",
+        NotFound {} => "missing observation",
+    }
+    std.sys.Stdio.eprintln("showcase: $reason")
+    1
+}
