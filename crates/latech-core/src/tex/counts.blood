@@ -58,6 +58,8 @@ priv fn scan_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: 
         .Primitive(.Character(.Lccode)) => .LcCode(character_code(mut e, at)?)
         .Primitive(.Character(.Uccode)) => .UcCode(character_code(mut e, at)?)
         .Primitive(.Dimension(.Boxmaxdepth)) => .Dimen(BOX_MAX_DEPTH)
+        .Primitive(.Pdfcompresslevel) => .Count(PDF_COMPRESS_LEVEL)
+        .Primitive(.Pdfoutput) => .Count(PDF_OUTPUT)
         .Primitive(.Page(.Hsize)) => .Dimen(HSIZE)
         .Primitive(.Page(.Vsize)) => .Dimen(VSIZE)
         .Primitive(.Page(.Maxdepth)) => .Dimen(MAX_DEPTH)
@@ -83,6 +85,7 @@ priv fn scan_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: 
 priv fn slot_value<P>(e: TexEngine<P>, key: Slot) -> i64 {
     match key {
         .Dimen(BOX_MAX_DEPTH) if e.native_bootstrap => number(e.state, key, MAX_DIMENSION)
+        .Count(PDF_COMPRESS_LEVEL) => number(e.state, key, 9)
         .CatCode(ch) => category(e, ch).number()
         .MathCode(ch) => number(e.state, key, initial_mathcode(ch))
         .DelCode(ch) => number(e.state, key, if ch == '.' { 0 } else { -1 })
@@ -112,6 +115,7 @@ priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
             let index = register_index(mut e, t.origin)?
             return (box_measurement(e.state, index, op), true)
         }
+        .Primitive(.Image(.LastForm)) => e.forms.len().to_i64()
         .Primitive(.Page(.Outputpenalty)) => e.page.penalty
         .Primitive(.Page(.Deadcycles)) => e.page.deadcycles
         .Primitive(.Runtime(op)) => runtime_integer(e, op, t.origin)?
@@ -175,8 +179,8 @@ priv fn assign_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, k
         let list = if t.kind is .Character(_, .BeginGroup) {
             collect_list(mut e, at, false)?
         } else {
-            let other = scan_slot(mut e, t)? ?? fail e.source_map.error(t.origin, "expected a token register")
-            if !(other is .Toks(_) | .EveryJob | .EveryEof | .Output) { fail e.source_map.error(t.origin, "expected a token register") }
+            let other = scan_slot(mut e, t)? ?? fail e.source_map.error(t.origin, "Missing { inserted")
+            if !(other is .Toks(_) | .EveryJob | .EveryEof | .Output) { fail e.source_map.error(t.origin, "Missing { inserted") }
             token_list(e.state, other)
         }
         set_list(mut e.state, key, move list, global)

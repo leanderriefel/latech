@@ -35,6 +35,7 @@ pub struct ShippedPage {
     pub hoffset_sp: i64
     pub voffset_sp: i64
     pub origin: latech.core.source.Origin
+    pub pdf_stream_compression: PdfStreamCompression
     pub items: Vec<ShippedItem> = []
     priv nodes: u64
 }
@@ -65,7 +66,7 @@ priv fn append_node<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, m
         }
         if p < 10000 { e.page.candidate = .Some((e.page.pending.nodes.len(), p)) }
     }
-    if node.kind is .Rule | .Box(_) {
+    if node.kind is .Rule | .Box(_) | .Form(_) {
         let extent = node.height + std.num.max(0, node.depth - max_depth)
         if !e.page.in_output && goal > 0 && e.page.total + e.page.depth + extent > goal && e.page.candidate is .Some(point) {
             let remaining = e.page.pending.nodes.slice(point.0 + 1, e.page.pending.nodes.len())

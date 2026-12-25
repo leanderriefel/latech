@@ -15,6 +15,7 @@ priv struct Flex {
 priv enum NodeKind {
     Rule
     Box(u64)
+    Form(u64)
     Special(Vec<TexToken>)
     Deferred(DeferredOutput)
     Mark(Vec<TexToken>)
@@ -91,7 +92,7 @@ priv fn last_node_type<P>(e: TexEngine<P>) -> i64 {
         .Box(id) => if e.state.packed[id].vertical { 2 } else { 1 }
         .Rule => 3
         .Mark(_) => 5
-        .Special(_) | .Deferred(_) => 9
+        .Special(_) | .Deferred(_) | .Form(_) => 9
         .Glue(_, _) => 11
         .Kern => 12
         .Penalty(_) => 13
@@ -147,7 +148,7 @@ priv fn pack<P>(mut e: TexEngine<P>, move list: Builder, target: Option<i64>, ma
     for node in nodes {
         if node.kind is .Box(child) { nesting = std.num.max(nesting, e.state.packed[child].nesting + 1) }
         match node.kind {
-            .Rule | .Box(_) => {
+            .Rule | .Box(_) | .Form(_) => {
                 if vertical {
                     height += depth + node.height
                     depth = node.depth

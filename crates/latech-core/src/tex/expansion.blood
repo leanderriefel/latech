@@ -190,6 +190,9 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
             let value = integer(mut e, at)?
             replay_tokens(mut e, string_tokens("$value", at), at, false, false)?
         }
+        .Runtime(.Pdftexrevision) => replay_tokens(mut e, string_tokens("29", at), at, false, false)?
+        .Runtime(.Etexrevision) => replay_tokens(mut e, string_tokens(".6", at), at, false, false)?
+        .Runtime(.Pdftexbanner) => replay_tokens(mut e, string_tokens(latech.core.pdf_input.BANNER, at), at, false, false)?
         .Runtime(.Jobname) => {
             let name = jobname(e)
             replay_tokens(mut e, string_tokens(name, at), at, false, false)?

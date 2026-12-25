@@ -1,0 +1,76 @@
+namespace latech.core.tex
+
+priv const PDF_OUTPUT: u32 = 41_052
+priv const PDF_COMPRESS_LEVEL: u32 = 41_056
+
+@derive(Copy, Eq, Show)
+pub enum TexOutputMode { Dvi, Pdf }
+
+@derive(Copy, Eq, Show)
+pub struct PdfStreamCompression { pub level: i64 = 0 }
+
+priv fn compression_error(level: i64) -> latech.core.pdf_input.Error {
+    latech.core.pdf_input.Error { message: "invalid \\pdfcompresslevel $level. PDF stream compression supports levels 1 through 9" }
+}
+
+pub fn PdfStreamCompression.encode(c: PdfStreamCompression, bytes: [u8]) -> Option<Vec<u8>> fails { latech.core.pdf_input.Error } {
+    if c.level > 9 { fail compression_error(c.level) }
+    if c.level <= 0 { return .None }
+    .Some(latech.core.deflate.encode_zlib_level(bytes, c.level.to_u8()))
+}
+
+pub fn PdfStreamCompression.encode_cached(c: PdfStreamCompression, bytes: [u8], mut memo: latech.core.stream_memo.Memo) -> Option<Vec<u8>> fails { latech.core.pdf_input.Error } {
+    if c.level > 9 { fail compression_error(c.level) }
+    if c.level <= 0 { return .None }
+    let level = c.level.to_u8()
+    let encoded = memo.compress(bytes, level) { latech.core.deflate.encode_zlib_level(bytes, level) }
+    .Some(encoded)
+}
+
+pub fn PdfStreamCompression.encode_type1(c: PdfStreamCompression, bytes: [u8], clear_len: u64) -> Option<Vec<u8>> fails { latech.core.pdf_input.Error } {
+    if c.level > 9 { fail compression_error(c.level) }
+    if c.level <= 0 { return .None }
+    .Some(latech.core.deflate.encode_zlib_with_random_tail(bytes, clear_len, c.level.to_u8()))
+}
+
+priv fn validate_level<P>(e: TexEngine<P>, c: PdfStreamCompression, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if c.level > 9 { fail e.source_map.error(at, compression_error(c.level).message) }
+}
+
+priv fn selected_output<P>(e: TexEngine<P>) -> Option<i64> {
+    let n = number(e.state, .Count(PDF_OUTPUT), std.i64.MIN)
+    if n == std.i64.MIN { .None } else { .Some(n) }
+}
+
+priv fn fix_output<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let selected = selected_output(e)
+    if e.output_lock is .Some(lock) {
+        if (lock.0 ?? 0) != (selected ?? 0) {
+            fail e.source_map.error(at, "\\pdfoutput can only be changed before anything is written to the output")
+        }
+    } else { e.output_lock = .Some((selected, at)) }
+}
+
+pub fn TexEngine.fixed_output_mode<P>(e: TexEngine<P>) -> Option<(TexOutputMode, latech.core.source.Origin)> {
+    let pair = e.output_lock?
+    let n = pair.0?
+    .Some((if n > 0 { .Pdf } else { .Dvi }, pair.1))
+}
+
+pub fn TexEngine.pdf_stream_compression<P>(e: TexEngine<P>) -> PdfStreamCompression {
+    if e.fixed_output_mode() is .Some(mode) && mode.0 == .Dvi { return PdfStreamCompression {} }
+    PdfStreamCompression { level: number(e.state, .Count(PDF_COMPRESS_LEVEL), 0) }
+}
+
+pub fn TexEngine.enable_pdftex_compatibility<P>(mut e: TexEngine<P>) fails { latech.core.source.CompileError } {
+    if !e.initialization || e.tokens != 0 || e.finished {
+        fail e.source_map.error(e.source_map.main_origin(), "select pdfTeX compatibility before executing initialization source")
+    }
+    if e.mode != .ClassicBytes {
+        fail e.source_map.error(e.source_map.main_origin(), "pdfTeX compatibility requires classic-byte input")
+    }
+    e.pdftex = true
+    e.locked = true
+}
+
+pub fn TexEngine.pdftex_compatibility_enabled<P>(e: TexEngine<P>) -> bool { e.pdftex }

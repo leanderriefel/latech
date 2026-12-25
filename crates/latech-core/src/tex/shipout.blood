@@ -3,6 +3,7 @@ namespace latech.core.tex
 @derive(Eq, Show)
 pub enum ShippedItem {
     Rule { x_sp: i64, y_sp: i64, width_sp: i64, height_sp: i64, origin: latech.core.source.Origin }
+    Form { slot: u64, x_sp: i64, y_sp: i64, width_sp: i64, height_sp: i64, origin: latech.core.source.Origin }
     Special { payload: Vec<u8>, x_sp: i64, y_sp: i64, origin: latech.core.source.Origin }
 }
 
@@ -34,11 +35,13 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
         let d = if node.depth == RUNNING { depth } else { node.depth }
         let shift = node.shift
         match node.kind {
-            .Rule | .Box(_) => {
+            .Rule | .Box(_) | .Form(_) => {
                 let x_sp = if vertical { left + shift } else { left }
                 let y_sp = if vertical { top } else { top - h + shift }
                 if node.kind is .Box(child) {
                     walk_box(mut e, child, x_sp, y_sp, mut page)?
+                } else if node.kind is .Form(slot) {
+                    page.items.push(.Form { slot, x_sp, y_sp, width_sp: w, height_sp: h + d, origin })
                 } else if w > 0 && h + d > 0 {
                     page.items.push(.Rule { x_sp, y_sp, width_sp: w, height_sp: h + d, origin })
                 }
@@ -60,16 +63,88 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
     }
 }
 
-priv fn shipout<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u64, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
-    if e.page.shipped.len() >= 10_000 { fail e.source_map.error(origin, "shipout page count exceeded") }
+priv fn render_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u64, origin: latech.core.source.Origin) -> ShippedPage fails { latech.core.source.CompileError } {
+    let pdf_stream_compression = e.pdf_stream_compression()
+    validate_level(e, pdf_stream_compression, origin)?
     let counts: [i64; 10] = [0; 10]
     for i in 0..10 { counts[i] = slot_value(e, .Count(i.to_u32())) }
     let page = ShippedPage {
-        counts, origin, width_sp: e.state.packed[id].width, height_sp: e.state.packed[id].height,
+        counts, origin, pdf_stream_compression, width_sp: e.state.packed[id].width, height_sp: e.state.packed[id].height,
         depth_sp: e.state.packed[id].depth, nodes: e.state.packed[id].nodes.len(),
         hoffset_sp: slot_value(e, .Dimen(H_OFFSET)), voffset_sp: slot_value(e, .Dimen(V_OFFSET))
     }
     walk_box(mut e, id, 0, 0, mut page)?
+    page
+}
+
+priv fn shipout<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u64, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if e.page.shipped.len() >= 10_000 { fail e.source_map.error(origin, "shipout page count exceeded") }
+    fix_output(mut e, origin)?
+    let page = render_box(mut e, id, origin)?
+    let _ = ship_references(mut e, page.items, 0)?
     e.page.shipped.push(page)
     e.page.deadcycles = 0
+}
+
+/// A reusable PDF form. Its slot is stable within a job, including across copies.
+pub struct ShippedForm {
+    pub slot: u64
+    pub origin: latech.core.source.Origin
+    pub width_sp: i64
+    pub height_sp: i64
+    pub pdf_stream_compression: PdfStreamCompression
+    pub pdf_attributes: latech.core.pdf_input.objects.PdfEntries
+    pub pdf_resources: latech.core.pdf_input.objects.PdfEntries
+    priv nesting: u64
+    priv content: Vec<ShippedItem>
+}
+
+pub fn ShippedForm.items(form: ShippedForm) -> [ShippedItem] { form.content.view_of() }
+
+pub fn TexEngine.shipped_form<P>(e: TexEngine<P>, slot: u64) -> Option<view ShippedForm> {
+    if slot >= e.forms.len() { return .None }
+    if e.forms[slot].shipped is .Some(form) { return .Some(form) }
+    .None
+}
+
+priv fn expand_entries<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, tokens: [TexToken], at: latech.core.source.Origin) -> latech.core.pdf_input.objects.PdfEntries fails { latech.core.source.CompileError } {
+    let list = expand_deferred(mut e, tokens, at, "unbalanced PDF entries")?
+    let bytes = special_bytes(e, list, at)?
+    latech.core.pdf_input.objects.PdfEntries.parse_with_budget(bytes, mut e.pdf_budget, .Some(at)) catch {
+        latech.core.pdf_input.Error { message } => fail e.source_map.error(at, message)
+    }
+}
+
+priv fn ship_pdf_form<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, slot: u64, depth: u64) fails { latech.core.source.CompileError } {
+    if e.forms[slot].shipped.is_some() { return }
+    let origin = e.forms[slot].origin
+    if depth >= 32 { fail e.source_map.error(origin, "PDF form nesting limit exceeded") }
+    let id = e.forms[slot].id
+    fix_output(mut e, origin)?
+    let attrs = std.mem.take(mut e.forms[slot].attributes)
+    let resources = std.mem.take(mut e.forms[slot].resources)
+    let pdf_attributes = expand_entries(mut e, attrs, origin)?
+    let pdf_resources = expand_entries(mut e, resources, origin)?
+    let page = render_box(mut e, id, origin)?
+    let nesting = ship_references(mut e, page.items, depth + 1)? + 1
+    if nesting > 32 { fail e.source_map.error(origin, "PDF form nesting limit exceeded") }
+    let height_sp = page.height_sp + page.depth_sp
+    if height_sp > MAX_DIMENSION { fail e.source_map.error(origin, "PDF form height is too large") }
+    e.forms[slot].shipped = .Some(ShippedForm {
+        slot, nesting, origin, width_sp: page.width_sp, height_sp, pdf_stream_compression: page.pdf_stream_compression,
+        pdf_attributes, pdf_resources, content: page.items
+    })
+}
+
+// Execute the enclosing box's deferred writes before shipping its referenced forms.
+priv fn ship_references<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, items: [ShippedItem], depth: u64) -> u64 fails { latech.core.source.CompileError } {
+    let nesting: u64 = 0
+    for item in items {
+        if item is .Form { slot, origin, .. } {
+            ship_pdf_form(mut e, slot, depth)?
+            let form = e.shipped_form(slot) ?? fail e.source_map.error(origin, "missing shipped PDF form")
+            nesting = std.num.max(nesting, form.nesting)
+        }
+    }
+    nesting
 }

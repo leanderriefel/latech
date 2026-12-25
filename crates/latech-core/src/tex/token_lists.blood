@@ -106,7 +106,7 @@ priv fn collect_list<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, 
 
 priv fn group_tokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, expand: bool) -> Vec<TexToken> fails { latech.core.source.CompileError } {
     let t = required(mut e, at)?
-    if !(t.kind is .Character(_, .BeginGroup)) { fail e.source_map.error(t.origin, "expected a token list in braces") }
+    if !(t.kind is .Character(_, .BeginGroup)) { fail e.source_map.error(t.origin, "Missing { inserted") }
     collect_list(mut e, at, expand)?
 }
 
@@ -139,4 +139,18 @@ priv fn token_text<P>(e: TexEngine<P>, tokens: [TexToken], delimit: bool) -> str
         }
     }
     text
+}
+
+priv fn expand_deferred<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, tokens: [TexToken], at: latech.core.source.Origin, error_message: str) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+    let body = tokens.to_vec()
+    body.push(TexToken { kind: .Character('}', .EndGroup), origin: at })
+    replay_tokens(mut e, move body, at, false, true)?
+    let depth = e.replay.len()
+    let list = collect_list(mut e, at, true)?
+    trim_replay(mut e)
+    if e.replay.len() != depth || e.replay[depth - 1].pos != e.replay[depth - 1].tokens.len() {
+        fail e.source_map.error(at, error_message)
+    }
+    e.replay.truncate(depth - 1)
+    list
 }

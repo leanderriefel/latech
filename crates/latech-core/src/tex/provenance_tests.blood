@@ -1,0 +1,31 @@
+namespace latech.core.tex
+
+test "initialization reuses only identical call and definition origins" {
+    let source = r"\catcode123=1 \catcode125=2 \def\leaf{X}\def\call{\leaf}\toks0={\call}\the\toks0 \the\toks0 \begingroup\def\leaf{Y}\the\toks0 \endgroup\the\toks0 \call\end"
+    let engine = TexEngine.new_initialization(source)
+    let origins: Vec<latech.core.source.Origin> = []
+    while engine.next()? is .Some(t) {
+        if t.kind is .Character(_, .Letter) { origins.push(t.origin) }
+    }
+    assert origins.len() == 5
+    assert origins[0] == origins[1] && origins[0] == origins[3]
+    assert engine.source_map.source_slice(origins[0].span) == .Some("X")
+    assert engine.source_map.source_slice(origins[2].span) == .Some("Y")
+    let traces: Vec<latech.core.source.ExpansionTrace> = []
+    for origin in origins {
+        let id = origin.expansion ?? fail NotFound {}
+        traces.push(engine.source_map.expansions.get(id.to_u64()) ?? fail NotFound {})
+    }
+    assert traces[0].call == traces[2].call && traces[0].definition != traces[2].definition
+    assert traces[0].definition == traces[4].definition && traces[0].call.span == traces[4].call.span
+    assert traces[0].call.expansion != traces[4].call.expansion
+}
+
+test "token assignments and grouped scanners diagnose a missing opening brace at the unexpected token" {
+    for body in [r"\toks0 A", r"\output A", r"\toks1=\end", r"\special A", r"\mark A"] {
+        let engine = TexEngine.new_initialization(body)
+        let .Err(err) = try engine.next() else { fail NotFound {} }
+        assert err.message == "Missing { inserted"
+        assert err.span.start == body.len() - (if body.ends_with("A") { 1 } else { 4 })
+    }
+}

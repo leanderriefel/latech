@@ -1,0 +1,55 @@
+namespace latech.core.tex
+
+priv fn pdf_job(source: str) -> TexEngine<latech.core.project.MemoryFiles> fails { latech.core.source.CompileError } {
+    let e = TexEngine.new_initialization(source)
+    e.set_input_mode(.ClassicBytes)?
+    e.enable_pdftex_compatibility()?
+    e.run_format_initialization()?
+    e
+}
+
+test "immediate PDF forms capture typed entries rule geometry and compression at registration" {
+    let e = pdf_job(r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=5 \setbox0=\hbox{\vrule width3pt height4pt depth1pt}\immediate\pdfxform attr{/Foo 17} resources{/XObject << >>}0 \pdfcompresslevel=2 \shipout\hbox{\kern6pt\pdfrefxform\pdflastxform}\end")?
+    assert e.pdftex_compatibility_enabled()
+    assert e.fixed_output_mode() is .Some(mode) && mode.0 == .Pdf
+    let form = e.shipped_form(0) ?? fail NotFound {}
+    assert form.slot == 0 && form.width_sp == 3 * UNITY && form.height_sp == 5 * UNITY
+    assert form.items().len() == 1
+    assert form.items()[0] is .Rule { x_sp, y_sp, height_sp, .. } && x_sp == 0 && y_sp == 0 && height_sp == 5 * UNITY
+    assert form.pdf_attributes.contains(b"Foo") && form.pdf_attributes.origin() == .Some(form.origin)
+    assert form.pdf_resources.contains(b"XObject")
+    assert form.pdf_stream_compression.level == 5
+    assert e.shipped_pages()[0].pdf_stream_compression.level == 2
+    assert e.shipped_pages()[0].items[0] is .Form { slot, x_sp, y_sp, .. } && slot == 0 && x_sp == 6 * UNITY && y_sp == 0
+    assert e.shipped_form(1).is_none()
+}
+
+test "deferred forms run once after the page and expand registers at shipout" {
+    let e = pdf_job(r"\catcode123=1 \catcode125=2 \setbox0=\hbox{\write16{FORM=\the\count0}}\pdfxform attr{/Value \the\count0}0 \count0=7 \shipout\hbox{\pdfrefxform1\write16{PAGE}\pdfrefxform1}\count0=8 \shipout\hbox{\pdfrefxform1}\end")?
+    assert e.source_map.warnings.len() == 2
+    assert e.source_map.warnings[0].message.contains("PAGE")
+    assert e.source_map.warnings[1].message.contains("FORM=7")
+    let captured = e.shipped_form(0) ?? fail NotFound {}
+    let expected = latech.core.pdf_input.objects.PdfEntries.parse(b"/Value 7")?
+    assert captured.pdf_attributes.same_fields(expected)
+    assert captured.pdf_resources.keys().is_empty()
+    assert e.shipped_pages()[0].items.len() == 2 && e.shipped_pages()[1].items.len() == 1
+}
+
+test "form errors distinguish DVI void and unknown references and reject post-output mode switches" {
+    assert (try pdf_job(r"\pdfoutput=0 \pdfxform0")) is .Err(a) && a.message.contains("DVI mode")
+    assert (try pdf_job(r"\pdfxform0")) is .Err(b) && b.message.contains("void box")
+    assert (try pdf_job(r"\pdfrefxform7")) is .Err(c) && c.message.contains("no form registered")
+    assert (try pdf_job(r"\catcode123=1 \catcode125=2 \pdfoutput=1 \shipout\hbox{}\pdfoutput=0 \shipout\hbox{}")) is .Err(d) && d.message.contains("can only be changed")
+    assert (try pdf_job(r"\catcode123=1 \catcode125=2 \pdfcompresslevel=10 \shipout\hbox{}")) is .Err(f) && f.message.contains("pdfcompresslevel")
+}
+
+test "default stream compression leaves bytes untouched and configured deflate is reversible" {
+    let e = pdf_job(r"\catcode123=1 \catcode125=2 \message{level=\the\pdfcompresslevel}\end")?
+    assert e.source_map.warnings[0].message.contains("level=9")
+    let data = b"BT 42 17 Td (Hello) Tj ET"
+    assert e.pdf_stream_compression().encode(data)?.is_none()
+    let c = PdfStreamCompression { level: 7 }
+    let bytes = c.encode(data)? ?? fail NotFound {}
+    assert latech.core.deflate.inflate_zlib(bytes, .exact(data.len()), false)? == data
+}

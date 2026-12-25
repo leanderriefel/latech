@@ -49,6 +49,11 @@ pub enum Command {
     Errorstopmode
     End
     Dump
+    Pdftexversion
+    Pdftexrevision
+    Pdftexbanner
+    Etexversion
+    Etexrevision
 }
 
 namespace latech.core.tex.streams
@@ -196,6 +201,8 @@ priv enum Primitive {
     Everyjob
     Everyeof
     Output
+    Pdfoutput
+    Pdfcompresslevel
     Extra(latech.core.tex.primitives.Command)
     Expansion(latech.core.tex.expansion.Command)
     Runtime(latech.core.tex.runtime.Command)
@@ -206,6 +213,7 @@ priv enum Primitive {
     Box(latech.core.tex.boxes.Command)
     Page(latech.core.tex.page.Command)
     Mark(latech.core.tex.marks.Command)
+    Image(latech.core.tex.images.Command)
 }
 
 priv fn primitive(name: str) -> Option<Primitive> {
@@ -240,6 +248,8 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "everyjob" => .Everyjob
         "everyeof" => .Everyeof
         "output" => .Output
+        "pdfoutput" => .Pdfoutput
+        "pdfcompresslevel" => .Pdfcompresslevel
         "numexpr" => .Extra(.Numexpr)
         "romannumeral" => .Extra(.Romannumeral)
         "string" => .Extra(.String)
@@ -275,6 +285,11 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "errorstopmode" => .Runtime(.Errorstopmode)
         "end" => .Runtime(.End)
         "dump" => .Runtime(.Dump)
+        "pdftexversion" => .Runtime(.Pdftexversion)
+        "pdftexrevision" => .Runtime(.Pdftexrevision)
+        "pdftexbanner" => .Runtime(.Pdftexbanner)
+        "eTeXversion" => .Runtime(.Etexversion)
+        "eTeXrevision" => .Runtime(.Etexrevision)
         "immediate" => .Stream(.Immediate)
         "openout" => .Stream(.Openout)
         "closeout" => .Stream(.Closeout)
@@ -344,6 +359,9 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "firstmark" => .Mark(.Firstmark)
         "topmark" => .Mark(.Topmark)
         "botmark" => .Mark(.Botmark)
+        "pdfxform" => .Image(.RegisterForm)
+        "pdfrefxform" => .Image(.ReferenceForm)
+        "pdflastxform" => .Image(.LastForm)
         _ => return .None
     }
     .Some(op)

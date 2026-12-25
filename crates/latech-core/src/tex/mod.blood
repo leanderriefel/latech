@@ -68,6 +68,7 @@ pub struct TexEngine<P> {
     priv number_depth: u64 = 0
     priv dimension_depth: u64 = 0
     priv unproductive: u64 = 0
+    priv trace_ids: Map<TraceIdentity, u32> = []
     priv definition_index: latech.core.source.DefinitionIndex
     priv after_assignment: Option<TexToken> = .None
     priv conditionals: Vec<Conditional> = []
@@ -76,6 +77,10 @@ pub struct TexEngine<P> {
     priv ex: Option<i64> = .Some(282_168)
     priv builders: Vec<Builder> = []
     priv page: Page = Page {}
+    priv pdftex: bool = false
+    priv output_lock: Option<(Option<i64>, latech.core.source.Origin)> = .None
+    priv forms: Vec<FormSlot> = []
+    priv pdf_budget: latech.core.pdf_input.Budget
     priv random: Random = Random {}
     priv state: State = State {}
 }
@@ -110,7 +115,7 @@ priv fn start_engine<P: latech.core.project.InputProvider>(move source: latech.c
     let span = latech.core.source.Span { start: 0, end: input_bytes }
     let index = source_map.push_source(source.path, source.text, span, .None)
     let e = TexEngine {
-        definition_index: latech.core.source.DefinitionIndex.new(),
+        definition_index: latech.core.source.DefinitionIndex.new(), pdf_budget: latech.core.pdf_input.Budget.new(),
         provider: files, clock, source_map, mode, input_bytes, input: [InputFrame { index }]
         initialization: init, native_bootstrap: !init
         budget: if init { MAX_INITIALIZATION_TOKEN_BUDGET } else { MAX_TOKEN_BUDGET }
@@ -169,7 +174,10 @@ pub fn TexEngine.set_code_limits<P>(mut e: TexEngine<P>, limits: TexCodeLimits) 
 pub fn TexEngine.set_input_mode<P>(mut e: TexEngine<P>, mode: TexInputMode) fails { latech.core.source.CompileError } {
     if e.mode == mode { return }
     let at = e.source_map.main_origin()
-    if e.locked { fail e.source_map.error(at, "input mode is fixed by the restored format") }
+    if e.locked {
+        let reason = if e.initialization { "input mode is fixed by pdfTeX compatibility" } else { "input mode is fixed by the restored format" }
+        fail e.source_map.error(at, reason)
+    }
     if e.tokens != 0 || e.finished { fail e.source_map.error(at, "input mode must be selected before executing source") }
     if mode == .Unicode && !e.source_map.raw_sources.is_empty() {
         fail e.source_map.error(at, "Unicode input requires a valid UTF-8 source snapshot")
@@ -337,6 +345,14 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
             }
             .Primitive(.Box(op)) => {
                 execute_box(mut e, op, at)?
+                continue
+            }
+            .Primitive(.Image(.ReferenceForm)) => {
+                reference_form(mut e, at)?
+                continue
+            }
+            .Primitive(.Image(.RegisterForm)) => {
+                register_form(mut e, at, false)?
                 continue
             }
             .Primitive(.Page(.Shipout)) => {

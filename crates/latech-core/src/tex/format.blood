@@ -10,6 +10,7 @@ pub struct TexFormat {
     priv input_bytes: u64
     priv mode: TexInputMode
     priv limits: TexCodeLimits
+    priv pdftex: bool
     priv interaction: TexInteractionMode
     priv em: i64
     priv ex: Option<i64>
@@ -39,6 +40,8 @@ pub fn TexEngine.capture_format<P>(e: TexEngine<P>) -> TexFormat fails { latech.
         fail e.source_map.error(e.source_map.main_origin(), "format provenance was already drained")
     }
     let dump = e.dump ?? fail e.source_map.error(e.source_map.main_origin(), "initialization did not finish with an enabled \\dump")
+    if !e.forms.is_empty() { fail e.source_map.error(dump, "cannot capture a format with registered PDF forms") }
+    if !e.page.shipped.is_empty() { fail e.source_map.error(dump, "consume shipped initialization pages before capturing a format") }
     let map = e.source_map.clone()
     map.generated_files = []
     map.warnings = []
@@ -46,7 +49,7 @@ pub fn TexEngine.capture_format<P>(e: TexEngine<P>) -> TexFormat fails { latech.
     map.recovered_errors = []
     map.expansions.freeze_format()
     TexFormat {
-        map, dump, names: e.names.clone(), state: e.state.clone(), mode: e.mode, limits: e.limits,
+        map, dump, pdftex: e.pdftex, names: e.names.clone(), state: e.state.clone(), mode: e.mode, limits: e.limits,
         interaction: e.interaction, tokens: e.tokens, input_bytes: e.input_bytes, em: e.em, ex: e.ex
     }
 }
@@ -95,6 +98,7 @@ pub fn TexFormat.start_job_with_source<P: latech.core.project.InputProvider>(fmt
         provider: files, clock, source_map, input_bytes, input: [frame], locked: true,
         native_bootstrap: false, state: fmt.state.clone(), names: fmt.names.clone(),
         mode: fmt.mode, limits: fmt.limits, interaction: fmt.interaction,
+        pdftex: fmt.pdftex, pdf_budget: latech.core.pdf_input.Budget.new(),
         definition_index: latech.core.source.DefinitionIndex.new(), em: fmt.em, ex: fmt.ex
     }
     let hook = token_list(e.state, .EveryJob)

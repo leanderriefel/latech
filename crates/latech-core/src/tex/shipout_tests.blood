@@ -36,6 +36,7 @@ test "packed boxes match the reference DVI rule and special coordinates in scale
                 output.push("rule\t$x_sp\t$y_sp\t$width_sp\t$height_sp\n")
                 assert engine.source_map.locate(origin.span).is_some()
             }
+            .Form { .. } => fail NotFound {}
             .Special { payload, x_sp, y_sp, origin } => {
                 let name = std.text.from_utf8_slice(payload)?
                 output.push("special\t$name\t$x_sp\t$y_sp\n")

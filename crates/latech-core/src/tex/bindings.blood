@@ -31,7 +31,12 @@ priv fn meaning<P>(e: TexEngine<P>, kind: TexTokenKind) -> Meaning {
     if key is .Control(id) {
         let name = e.name(id)
         if e.native_bootstrap && (name is "end" | "kern" | "hbox" | "vbox" | "hskip" | "vskip") { return .Undefined }
-        if primitive(name) is .Some(op) { return .Primitive(op) }
+        if primitive(name) is .Some(op) {
+            if !e.pdftex && (op is .Image(_) | .Runtime(.Pdftexversion | .Pdftexrevision | .Pdftexbanner)) {
+                return .Undefined
+            }
+            return .Primitive(op)
+        }
     }
     .Undefined
 }

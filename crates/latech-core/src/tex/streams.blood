@@ -104,16 +104,7 @@ priv fn emit_output<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, a
         .Open(index, name) => open_out(mut e, index, name, at)?
         .Close(index) => { let _ = e.streams.open.remove(index) }
         .Write(index, tokens) => {
-            let body = tokens.clone()
-            body.push(TexToken { kind: .Character('}', .EndGroup), origin: at })
-            replay_tokens(mut e, move body, at, false, true)?
-            let depth = e.replay.len()
-            let list = collect_list(mut e, at, true)?
-            trim_replay(mut e)
-            if e.replay.len() != depth || e.replay[depth - 1].pos != e.replay[depth - 1].tokens.len() {
-                fail e.source_map.error(at, "unbalanced write command")
-            }
-            e.replay.truncate(depth - 1)
+            let list = expand_deferred(mut e, tokens, at, "unbalanced write command")?
             let text = token_text(e, list, true)
             write_out(mut e, index, text, at)?
         }
@@ -122,6 +113,10 @@ priv fn emit_output<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, a
 
 priv fn immediate<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     let t = required(mut e, at)?
+    if meaning(e, t.kind) == .Primitive(.Image(.RegisterForm)) {
+        register_form(mut e, t.origin, true)?
+        return
+    }
     let .Primitive(.Stream(op)) = meaning(e, t.kind) else { fail e.source_map.error(t.origin, "expected stream operation") }
     let task = scan_output(mut e, op, at)?
     emit_output(mut e, task, at)?
