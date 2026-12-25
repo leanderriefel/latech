@@ -749,3 +749,70 @@ test "optional content counts limits across nested arrays" {
     a.push_str("]")
     assert (try latech.core.pdf_input.objects.PdfObject.parse(a.view_of())?.oc_usage_applications()) is .Err(e) && e.message.contains("64 usage applications")
 }
+
+priv fn test_origin() -> latech.core.source.Origin {
+    latech.core.source.Origin { span: latech.core.source.Span { start: 5, end: 9 } }
+}
+
+priv fn catalog_from(text: str) -> latech.core.pdf_input.catalog.PdfCatalog fails { Error } {
+    let c = latech.core.pdf_input.catalog.PdfCatalog.new()
+    let b = Budget.new()
+    c.append(text, test_origin(), mut b)?
+    c
+}
+
+test "PDF catalog separates managed entries, encodes direct settings and reserves field references" {
+    let c = catalog_from("/PageMode/UseOC /Lang(en-US) /PageLayout/TwoPageRight /Metadata 3 0 R /URI <</Base (https://example.org/)>> /PageLabels <</Nums [0 <</Type/PageLabel /S/r /P(preface)/St 1>> 4 <</S /D>>]>>")?
+    assert c.page_mode is .Some(.UseOc) && c.minimum_version() == .V1_5
+    assert c.metadata is .Some(meta) && meta.origin == test_origin() && meta.object == 3
+    assert c.page_labels is .Some(labels) && labels.len() == 2 && labels[0].has_type && labels[1].index == 4
+    let b = Budget.new()
+    c.append("/ViewerPreferences <</PrintPageRange [1 2 3 6] /Direction /R2L /NumCopies 2 /HideToolbar true>>", test_origin(), mut b)?
+    c.append("/AcroForm <</Fields [7 0 R 11 0 R] /CO [11 0 R] /XFA 15 0 R>> /OCProperties <</OCGs [12 0 R] /D <<>>>>", test_origin(), mut b)?
+    let ids = c.annotation_references()
+    assert ids.len() == 3 && ids[0] == 7 && ids[1] == 11 && ids[2] == 11
+    assert c.minimum_version() == .V1_7 && c.optional_content is .Some(.Direct(_))
+    let out = std.bytes.Bytes.new()
+    c.encode_direct_entries(mut out)?
+    let direct = out.to_str()?
+    assert direct.contains("/PageLayout /TwoPageRight") && direct.contains("/PrintPageRange [1 2 3 6]")
+    assert !direct.contains("/PageMode") && !direct.contains("/Metadata") && !direct.contains("/AcroForm")
+    assert (try c.append("/PageLayout /OneColumn", test_origin(), mut b)) is .Err(e) && e.message == "duplicate PDF catalog /PageLayout"
+    assert catalog_from("/AF 12 0 R")?.minimum_version() == .V2_0
+    assert catalog_from("/PageMode/UseAttachments")?.minimum_version() == .V1_6
+    for invalid in ["/PageLabels <</Nums [1 <<>>]>>", "/ViewerPreferences <</PrintPageRange [2 1]>>", "/URI <</Base (a\\nb)>>", "/Metadata 4 2 R", "/Pages 5 0 R"] {
+        assert (try catalog_from(invalid)).is_err()
+    }
+}
+
+test "PDF catalog opening actions preserve source references, structure destinations and chained actions" {
+    let c = catalog_from("/OpenAction << /S /GoTo /D [9 0 R /XYZ 1 null 1] /SD [12 0 R /Fit] /Next [7 0 R] >>")?
+    assert c.open_action_origin is .Some(at) && at == test_origin()
+    assert c.minimum_version() == .V2_0
+    assert c.open_action is .Some(.GoToSource { destination: .PageSource { source: 9, .. }, structure: .Some(.Inline { source: 12, .. }), next, .. }) && next[0] is .Object(7)
+    assert catalog_from("/OpenAction [2 0 R /Fit]")?.open_action is .Some(.PageSource { source: 2, .. })
+    assert catalog_from("/OpenAction 6 0 R")?.open_action is .Some(.ActionObject(6))
+    let uri = catalog_from("/OpenAction << /Type /Action /S /URI /URI (https://example.org/open) /IsMap true /Next [<< /S /Named /N /Find >> << /S /Launch /F (readme.txt) /NewWindow true >>] >>")?
+    assert uri.open_action is .Some(.Action { has_type: true, action }) && action.target is .Uri(target) && target.is_map && action.next.len() == 2
+    for action in [
+        "<< /S /Launch /F (readme.txt) /NewWindow true /Win << /F (readme.txt) /P (-open) /O /Print >> >>",
+        "<< /S /GoToR /F (other.pdf) /D [0 /Fit] /NewWindow false >>",
+        "<< /S /Named /N /GoForward >>", "<< /S /JavaScript /JS 7 0 R >>",
+        "<< /S /SetOCGState /State [/ON 5 0 R /Toggle 6 0 R] /PreserveRB false >>",
+        "<< /S /ResetForm /Fields [12 0 R] /Flags 1 >>",
+        "<< /S /SubmitForm /F << /Type /Filespec /FS /URL /F (https://example.com/submit) >> /Fields [12 0 R] /Flags 256 >>"
+    ] {
+        assert catalog_from("/OpenAction $action")?.open_action is .Some(.Action { has_type: false, .. })
+    }
+    let cases: Vec<(str, str)> = [
+        ("<< /S /Sound /Sound (bell) >>", "PDF catalog /OpenAction: unsupported PDF link action"),
+        ("<< /S /URI /URI (ftp://example.org) >>", "PDF catalog /OpenAction: PDF link URI must be an ASCII http, https, or mailto URI"),
+        ("<< /Type /Annot /S /URI /URI (https://example.org) >>", "PDF catalog /OpenAction: PDF link action /Type requires /Action"),
+        ("<< /S /ResetForm /Fields [(x)] >>", "/Fields entries require indirect field references"),
+        ("<< /S /SetOCGState /State [/ON] >>", "sequence requires at least one OCG reference"),
+        ("<< /S /SubmitForm /F (https://example.com) >>", "requires a URL file specification dictionary or indirect reference")
+    ]
+    for pair in cases {
+        assert (try catalog_from("/OpenAction ${pair.0}")) is .Err(e) && e.message.contains(pair.1)
+    }
+}
