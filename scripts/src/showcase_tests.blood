@@ -48,6 +48,27 @@ test "private showcase runs reject unsettled references and missing tool provena
     }
 }
 
+test "gallery refresh reuses a preview only for the same PDF and the same page observations" {
+    provide { std.sys.Host } {
+        let previous = published()?
+        let report = published()?
+        let item = report.cases.get("charging-slides")?
+        let row = item.engines.get("latech")?
+        let expected = row.preview_sha256.clone()
+        row.preview_sha256 = .None
+        item.engines.insert("latech", row.clone())
+        report.cases.insert("charging-slides", item.clone())
+        reuse_previews(mut report, previous)?
+        assert report.cases.get("charging-slides")?.engines.get("latech")?.preview_sha256 == expected
+
+        row.pdf.page_details[0].rgb_sha256 = latech.scripts.archive.digest(b"changed")
+        item.engines.insert("latech", move row)
+        report.cases.insert("charging-slides", move item)
+        let refused: Option<()> = try reuse_previews(mut report, previous)
+        assert refused.is_none()
+    }
+}
+
 namespace latech.scripts.conformance
 
 test "gallery PDF screening detects local paths even amid arbitrary binary bytes" {

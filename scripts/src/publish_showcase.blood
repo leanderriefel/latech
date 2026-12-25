@@ -1,0 +1,71 @@
+namespace latech.scripts.showcase
+
+// The old measurement is the provenance for every cached preview. Never carry
+// one forward across a change in the PDF, observed pages or featured page.
+priv fn reuse_previews(mut report: Report, previous: Report) fails { Error, NotFound } {
+    for p in gallery() {
+        let item = report.cases.get(p.id)?
+        let prior = previous.cases.get(p.id)?
+        for engine in engines() {
+            let row = item.engines.get(engine)?
+            let old = prior.engines.get(engine)?
+            if item.preview_page != prior.preview_page || row.pdf_sha256 != old.pdf_sha256
+                || std.json.encode(row.pdf) != std.json.encode(old.pdf)
+                || !hash_ok(old.preview_sha256 ?? "") {
+                fail Error { reason: "${p.id}/$engine needs a new preview. Blood PDF rasterization is unavailable." }
+            }
+            row.preview_sha256 = old.preview_sha256
+            item.engines.insert(engine.clone(), move row)
+        }
+        report.cases.insert(p.id.clone(), move item)
+    }
+}
+
+priv fn gallery_path(dir: str, name: str) -> str needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let path = std.path.normalize(std.path.join(dir, name))
+    if std.path.resolve(path)? != path || !(std.sys.Fs.lstat(path)?.kind is .File) {
+        fail Error { reason: "refusing redirected gallery file $path" }
+    }
+    path
+}
+
+priv fn publish_run(source: str, directory: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { Error, NotFound, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let report = std.json.decode_bytes<Report>(std.sys.Fs.read("$source/results.json")?)?
+    validate(report)?
+    check_revision(report.revision)?
+    check_run(source, report)?
+
+    let dir = std.path.normalize(std.path.join(std.path.resolve(".")?, directory))
+    let results = gallery_path(dir, "results.json")?
+    let readme = gallery_path(dir, "README.md")?
+    let original = std.sys.Fs.read(results)?
+    let previous = std.json.decode_bytes<Report>(original)?
+    reuse_previews(mut report, previous)?
+    for p in gallery() {
+        for engine in engines() {
+            let _ = gallery_path(dir, "${p.id}/$engine.pdf")?
+            let _ = gallery_path(dir, "${p.id}/$engine.png")?
+        }
+    }
+    check_files(dir, report)?
+    let text = std.sys.Fs.read_text(readme)?.replace("\r\n", "\n")
+    let marker = "### Refresh locally\n"
+    let split = text.find(marker) catch { _ => fail Error { reason: "missing gallery refresh instructions" } }
+    let updated = "${markdown(report)?}${text[split + marker.len()..]}"
+    let payload = "${std.json.encode_pretty(report)}\n"
+    let staged = std.json.decode<Report>(payload)?
+    validate(staged)?
+    if !updated.starts_with(markdown(staged)?) { fail Error { reason: "unstable generated gallery text" } }
+
+    // The verified PDF and PNG files stay in place. Replace only the two
+    // generated documents, rolling back the report on a failed second write.
+    std.sys.Fs.write_atomic(results, payload)?
+    std.sys.Fs.write_atomic(readme, updated) catch {
+        error => {
+            std.sys.Fs.write_atomic(results, original)?
+            fail error
+        }
+    }
+    std.sys.Stdio.write_out("Updated local gallery measurements at ${report.revision} using 16 unchanged previews.\n")?
+}

@@ -52,7 +52,7 @@ priv struct Run {
     pdf: Pdf
     pdf_sha256: str
     samples_ms: Vec<f64>
-    median_ms: Option<f64>
+    @std.Json(omit_empty) median_ms: Option<f64>
     preview_sha256: Option<str>
 }
 
@@ -66,7 +66,13 @@ priv struct Case {
 }
 
 @derive(std.Json)
-priv struct Machine { os: str, cpu: str, logical_cpus: u64, model: Option<str> }
+priv struct Machine {
+    os: str
+    @std.Json(omit_empty) arch: Option<str>
+    cpu: str
+    logical_cpus: u64
+    @std.Json(omit_empty) model: Option<str>
+}
 
 @derive(std.Json)
 priv struct FirstUse { project: str, ms: f64 }
