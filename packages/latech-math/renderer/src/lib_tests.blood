@@ -60,3 +60,60 @@ test "slice dispatch rejects unknown operations, options, fonts and short output
     assert (try request(r#"{"operation":"renderMath","source":"x","options":{"displayMode":1}}"#)).is_err()
     assert (try request(r#"{"operation":"renderMath","source":"x","options":{"macros":[]}}"#)).is_err()
 }
+
+test "rasterized math includes a four channel bitmap and the same logical dimensions as SVG" {
+    let source = r##"{"operation":"rasterizeMath","source":"\\sq{x}","options":{"macros":{"\\sq":"#1^2"},"pixelsPerEm":12.5,"color":[23,42,67,180],"subpixelRows":3}}"##
+    let json = std.json.Value.parse(request(source)?)?
+    let bitmap = json.get("binary")?
+    let image = json.get("result")?
+    let width = image.get("width")?.as_u64() ?? 0
+    let height = image.get("height")?.as_u64() ?? 0
+    assert width > 0 && height > 0 && bitmap.len() == 4 * width * height
+    let visible = false
+    for i in 0..width * height {
+        let alpha = bitmap.at(i * 4 + 3)?.as_u64() ?? 256
+        if alpha > 0 {
+            visible = true
+            assert alpha <= 180
+            assert bitmap.at(i * 4)?.as_u64() == .Some(23)
+            assert bitmap.at(i * 4 + 1)?.as_u64() == .Some(42)
+            assert bitmap.at(i * 4 + 2)?.as_u64() == .Some(67)
+        }
+    }
+    assert visible
+    let vector = request(r##"{"operation":"renderMath","source":"\\sq{x}","options":{"macros":{"\\sq":"#1^2"}}}"##)?
+    let rendered = std.json.Value.parse(vector)?.get("result")?
+    assert image.get("mathml")? == rendered.get("mathml")?
+    assert image.get("sourceMap")? == rendered.get("sourceMap")?
+    assert image.get("logicalWidth")? == rendered.get("width")?
+    assert image.get("logicalHeight")? == rendered.get("height")?
+    assert image.get("logicalDepth")? == rendered.get("depth")?
+}
+
+test "glyph raster request accepts a single scalar and rejects bad colors and sampling" {
+    let json = request(r#"{"operation":"rasterizeGlyph","source":"α","pixelsPerEm":12}"#)?
+    let envelope = std.json.Value.parse(json)?
+    let result = envelope.get("result")?
+    assert (result.get("advance")?.as_f64() ?? 0.0) > 0.0
+    assert envelope.get("binary")?.len() > 0
+    assert (try request(r#"{"operation":"rasterizeGlyph","source":"aβ"}"#)).is_err()
+    assert (try request(r#"{"operation":"rasterizeGlyph","source":"α","color":[1,2,3,256]}"#)).is_err()
+    assert (try request(r#"{"operation":"rasterizeGlyph","source":"α","subpixelRows":0}"#)).is_err()
+    let bad = request(r#"{"operation":"rasterizeMath","source":"α","options":{"subpixelRows":0}}"#)?
+    assert std.json.Value.parse(bad)?.get("error")?.get("code")? == .Str("compile")
+}
+
+test "the full bridge can pass a resolved font for all three math operations" {
+    let font = latech.core.font.Font.bundled()?
+    for json in [
+        r#"{"operation":"renderMath","source":"a","options":{"font":7}}"#,
+        r#"{"operation":"rasterizeMath","source":"a","options":{"font":7}}"#,
+        r#"{"operation":"rasterizeGlyph","source":"a","font":7}"#
+    ] {
+        let call = latech.math.decode_request(json)?
+        assert (try render(call)) is .Err(err) && err.code == "font"
+        let result = std.json.Value.parse(render_with_font(call, font)?)?
+        assert result.get("ok")? == .Bool(true)
+        assert (result.get("result")?.get("width")?.as_f64() ?? 0.0) > 0.0
+    }
+}

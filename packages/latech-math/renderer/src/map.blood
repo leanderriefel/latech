@@ -1,6 +1,6 @@
 namespace latech.math.renderer
 
-priv fn compile_error(input: Expression, error: latech.core.source.CompileError) -> str fails { latech.math.Error } {
+pub fn compile_error(input: Expression, error: latech.core.source.CompileError) -> str fails { latech.math.Error } {
     let index = latech.core.source.LineIndex.new(input.source)
     let out = std.json.Writer.new()
     out.begin_object()
@@ -69,7 +69,7 @@ priv fn message(mut out: std.json.Writer, map: latech.core.source.SourceMap, ite
     latech.math.check_size(out)?
 }
 
-priv fn source_map(mut out: std.json.Writer, map: latech.core.source.SourceMap, input: Expression) fails { latech.math.Error } {
+pub fn source_map(mut out: std.json.Writer, map: latech.core.source.SourceMap, input: Expression) fails { latech.math.Error } {
     out.key("sourceMap")
     out.begin_object()
     out.field_u64("inputOffset", input.offset)

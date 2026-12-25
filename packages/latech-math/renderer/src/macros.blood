@@ -1,15 +1,15 @@
 namespace latech.math.renderer
 
-priv struct Definition {
-    name: str
-    span: latech.core.source.Span
-    body: latech.core.source.Span
+pub struct Definition {
+    pub name: str
+    pub span: latech.core.source.Span
+    pub body: latech.core.source.Span
 }
 
-priv struct Expression {
-    source: str = ""
-    definitions: Vec<Definition> = []
-    offset: u64 = 0
+pub struct Expression {
+    pub source: str = ""
+    pub definitions: Vec<Definition> = []
+    pub offset: u64 = 0
 }
 
 priv fn option(message: str) -> latech.math.Error {
@@ -71,7 +71,7 @@ priv fn definition(mut input: Expression, name: str, body: str) fails { latech.m
     })
 }
 
-priv fn expression(source: str, macros: latech.math.Fields) -> Expression fails { latech.math.Error } {
+pub fn expression(source: str, macros: latech.math.Fields) -> Expression fails { latech.math.Error } {
     if macros.data.len() > 1024 { fail option("macros exceeds the 1024 definition limit") }
     let result = Expression {}
     let names: Vec<str> = []

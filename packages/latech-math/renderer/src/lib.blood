@@ -15,35 +15,54 @@ pub fn dispatch(input: [u8], mut out: [u8]) -> u32 {
 }
 
 priv fn request(input: [u8]) -> str fails { latech.math.Error } {
-    let call = latech.math.decode_request(input)?
-    let operation = call.text("operation", "")?
-    if operation != "renderMath" {
-        fail latech.math.Error { code: "operation", message: "The math module does not support operation ${std.json.encode(operation)}" }
-    }
-    render(call)?
+    render(latech.math.decode_request(input)?)?
 }
 
-/// The JSON entry point is reusable from a full engine dispatching renderMath.
-pub fn render(call: latech.math.Fields) -> str fails { latech.math.Error } {
-    call.only("operation source options")?
-    let .Some(source) = call.get("source").as_str() else {
-        fail latech.math.Error { code: "request", message: "source must be a string" }
-    }
-    let options = call.object("options")?
-    options.only("displayMode macros font")?
-    if options.has("font") {
-        fail latech.math.Error { code: "font", message: "This renderer only supports the bundled math font" }
-    }
-    let input = expression(source, options.object("macros")?)?
-    let settings = latech.core.math_render.MathOptions { display_mode: options.flag("displayMode", false)? }
-    let result = latech.core.math_render.render_math(input.source, settings) catch {
-        error => return compile_error(input, error)?
-    }
+priv fn result_writer() -> std.json.Writer {
     let out = std.json.Writer.new()
     out.begin_object()
     out.field_bool("ok", true)
     out.key("result")
     out.begin_object()
+    out
+}
+
+/// The full engine can route all three v1 math operations here.
+pub fn render(call: latech.math.Fields) -> str fails { latech.math.Error } {
+    if call.has("font") || call.object("options")?.has("font") {
+        fail latech.math.Error { code: "font", message: "This renderer only supports the bundled math font" }
+    }
+    let font = latech.core.font.Font.bundled() catch {
+        error => fail latech.math.Error { code: "font", message: error.message }
+    }
+    render_with_font(call, font)?
+}
+
+/// The caller resolves any font handle on this request before passing the borrowed font.
+pub fn render_with_font(call: latech.math.Fields, font: latech.core.font.Font) -> str fails { latech.math.Error } {
+    let operation = call.text("operation", "")?
+    if operation != "renderMath" && operation != "rasterizeMath" && operation != "rasterizeGlyph" {
+        fail latech.math.Error { code: "operation", message: "The math module does not support operation ${std.json.encode(operation)}" }
+    }
+    let .Some(source) = call.get("source").as_str() else {
+        fail latech.math.Error { code: "request", message: "source must be a string" }
+    }
+    if operation == "rasterizeGlyph" {
+        call.only("operation source pixelsPerEm color subpixelRows font")?
+        return glyph(source, call, font)?
+    }
+    call.only("operation source options")?
+    let options = call.object("options")?
+    let raster = operation == "rasterizeMath"
+    options.only(if raster { "displayMode macros font pixelsPerEm color subpixelRows" } else { "displayMode macros font" })?
+    let display = options.flag("displayMode", false)?
+    let input = expression(source, options.object("macros")?)?
+    if raster { return pixels(input, display, raster_options(options)?, font)? }
+    let settings = latech.core.math_render.MathOptions { display_mode: display }
+    let result = latech.core.math_render.render_math_with_font(input.source, settings, font) catch {
+        error => return compile_error(input, error)?
+    }
+    let out = result_writer()
     out.field_str("svg", result.svg)
     out.field_str("mathml", result.mathml)
     out.field_f64("width", result.width.to_f64())

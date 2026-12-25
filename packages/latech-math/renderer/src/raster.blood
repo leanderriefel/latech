@@ -1,0 +1,83 @@
+namespace latech.math.renderer
+
+priv fn raster_options(options: latech.math.Fields) -> latech.core.font_outline.RasterOptions fails { latech.math.Error } {
+    let settings = latech.core.font_outline.RasterOptions {}
+    if options.has("pixelsPerEm") {
+        let scale = options.get("pixelsPerEm").as_f64() ?? fail option("pixelsPerEm must be a finite number")
+        if !scale.is_finite() { fail option("pixelsPerEm must be a finite number") }
+        settings.pixels_per_em = scale.to_f32()
+    }
+    if options.has("subpixelRows") {
+        let rows = options.get("subpixelRows").as_u64() ?? 256
+        if rows > 255 { fail option("subpixelRows must be an integer in 1..16") }
+        settings.subpixel_rows = rows.to_u8()
+    }
+    if options.has("color") {
+        let color = options.get("color")
+        if !color.is_array() || color.len() != 4 { fail option("color must contain four byte channels") }
+        for i in 0..4 {
+            let item = color.at_view(i) ?? fail option("color must contain four byte channels")
+            let channel = item.as_u64() ?? 256
+            if channel > 255 { fail option("color channels must be integers in 0..255") }
+            settings.color[i] = channel.to_u8()
+        }
+    }
+    settings
+}
+
+// Use the existing slice ABI. The host takes an independent copy of the binary field.
+priv fn with_pixels(move out: std.json.Writer, rgba: [u8]) -> str fails { latech.math.Error } {
+    out.end_object()
+    out.key("binary")
+    out.begin_array()
+    if rgba.len() * 2 + out.len() > latech.math.OUTPUT_LIMIT {
+        fail latech.math.Error { code: "outputLimit", message: "Output exceeds the 32 MiB bridge limit" }
+    }
+    for i in 0..rgba.len() {
+        out.u64(rgba[i].to_u64())
+        if i % 4096 == 0 { latech.math.check_size(out)? }
+    }
+    out.end_array()
+    out.end_object()
+    latech.math.check_size(out)?
+    std.json.Writer.finish(move out)
+}
+
+priv fn glyph(source: str, options: latech.math.Fields, font: latech.core.font.Font) -> str fails { latech.math.Error } {
+    let chars = source.chars()
+    let code = chars.next() ?? fail option("Glyph source must contain one Unicode scalar")
+    if chars.next().is_some() { fail option("Glyph source must contain one Unicode scalar") }
+    let settings = raster_options(options)?
+    let item = font.glyph(code) ?? fail latech.math.Error { code: "font", message: "Font has no glyph for the character" }
+    let result = font.rasterize(item.id, settings) catch {
+        error => fail latech.math.Error { code: "raster", message: error.message }
+    }
+    let out = result_writer()
+    out.field_u64("width", result.width.to_u64())
+    out.field_u64("height", result.height.to_u64())
+    out.field_i64("left", result.left.to_i64())
+    out.field_i64("top", result.top.to_i64())
+    out.field_f64("advance", result.advance.to_f64())
+    with_pixels(move out, result.rgba.view_of())?
+}
+
+priv fn pixels(input: Expression, display: bool, settings: latech.core.font_outline.RasterOptions, font: latech.core.font.Font) -> str fails { latech.math.Error } {
+    let raster = latech.core.math_raster.RasterMathOptions {
+        display_mode: display, pixels_per_em: settings.pixels_per_em,
+        color: settings.color, subpixel_rows: settings.subpixel_rows
+    }
+    let result = latech.core.math_raster.render_math_raster_with_font(input.source, raster, font) catch {
+        error => return compile_error(input, error)?
+    }
+    let out = result_writer()
+    out.field_u64("width", result.width.to_u64())
+    out.field_u64("height", result.height.to_u64())
+    out.field_f64("baseline", result.baseline.to_f64())
+    out.field_f64("originX", result.origin_x.to_f64())
+    out.field_f64("logicalWidth", result.logical_width.to_f64())
+    out.field_f64("logicalHeight", result.logical_height.to_f64())
+    out.field_f64("logicalDepth", result.logical_depth.to_f64())
+    out.field_str("mathml", result.mathml)
+    source_map(mut out, result.source_map, input)?
+    with_pixels(move out, result.rgba.view_of())?
+}
