@@ -140,6 +140,24 @@ priv fn shape_tfm_word(tfm: latech.core.tfm.ScaledTfm, font: u16, word: [Shipped
     m.output
 }
 
+// TeX places an empty discretionary after the glyph which consumed
+// hyphenchar, before any pair kern. The ligature code can be different.
+priv fn append_shaped_node<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move node: Node) fails { latech.core.source.CompileError } {
+    let point: Option<latech.core.source.Origin> = .None
+    if in_paragraph(e) && node.kind is .Character { font, character } {
+        let hyphen = e.state.fonts.parameters[font].hyphenchar
+        if hyphen >= 0 && hyphen <= 255 {
+            if node.components is .Some(parts) {
+                if !parts.is_empty() && parts[parts.len() - 1].character == hyphen.to_u32() {
+                    point = .Some(parts[parts.len() - 1].origin)
+                }
+            } else if character == hyphen.to_u32() { point = .Some(node.origin) }
+        }
+    }
+    append_node(mut e, move node)?
+    if point is .Some(origin) { append_node(mut e, Node { kind: .Discretionary, origin })? }
+}
+
 priv fn finish_text_word<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, right: bool) fails { latech.core.source.CompileError } {
     if e.builders.is_empty() { return }
     let i = e.builders.len() - 1
@@ -152,7 +170,7 @@ priv fn finish_text_word<P: latech.core.project.InputProvider>(mut e: TexEngine<
         fail e.source_map.error(word[0].origin, "font metrics missing from deferred word")
     }
     let nodes = shape_tfm_word(tfm, font, word, e.source_map, left, right)?
-    for node in move nodes { append_node(mut e, move node)? }
+    for node in move nodes { append_shaped_node(mut e, move node)? }
 }
 
 priv fn before_word_command<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) fails { latech.core.source.CompileError } {

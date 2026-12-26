@@ -169,6 +169,7 @@ priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: 
                 }
             }
         }
+        .Discretionary => d.text.push("discretionary")
         .Insertion(item) => {
             let ins = item.view()
             let value: view PackedBox = e.state.packed[ins.id]

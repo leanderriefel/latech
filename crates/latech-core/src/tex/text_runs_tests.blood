@@ -109,7 +109,8 @@ test "a forced break inside a chained ligature rebuilds the prefix and shapes th
 }
 
 test "only the selected branch drops a normal font kern at a hyphenation point" {
-    let suffix = r"\hyphenation{C-A} \noindent\hskip0pt CA\par\hyphenpenalty=10000 \noindent\hskip0pt CA\par\end"
+    let suffix = r"\hyphenation{C-A} \hyphenchar\t=-1 \noindent\hskip0pt CA\relax\hyphenchar\t=67 \par"
+    suffix.push(r"\hyphenpenalty=10000 \hyphenchar\t=-1 \noindent\hskip0pt CA\relax\hyphenchar\t=67 \par\end")
     let job = TexEngine.initialization_with_provider("$BREAK_SETUP$suffix", "job.tex", ligature_files(0x80410042)?)
     job.enable_source_typesetting()?
     assert job.next()?.is_none()
@@ -132,7 +133,9 @@ test "a nonselected ligature break retains its original source components" {
 }
 
 test "the proposed hyphen can ligate with the prefix even when the ordinary pair does not" {
-    let suffix = r"\hyphenchar\t=65 \hyphenation{A-C} \noindent\hskip0pt AC\par\end"
+    // Set the proposed hyphen after shaping. A literal A must not have
+    // inserted an empty discretionary in the word under reconstruction.
+    let suffix = r"\hyphenchar\t=-1 \hyphenation{A-C} \noindent\hskip0pt AC\relax\hyphenchar\t=65 \par\end"
     let job = TexEngine.initialization_with_provider("$BREAK_SETUP$suffix", "job.tex", ligature_files(0x80410042)?)
     job.enable_source_typesetting()?
     assert job.next()?.is_none()
@@ -155,10 +158,59 @@ test "missing hyphen glyphs use exhyphenpenalty and retain an origin warning" {
 }
 
 test "a repeating ligature on the hyphen branch fails with the defining exception note" {
-    let suffix = r"\hyphenchar\t=65 \hyphenation{A-C} \noindent\hskip0pt AC\par\end"
+    // Set the proposed hyphen after shaping. A literal A must not have
+    // inserted an empty discretionary in the word under reconstruction.
+    let suffix = r"\hyphenchar\t=-1 \hyphenation{A-C} \noindent\hskip0pt AC\relax\hyphenchar\t=65 \par\end"
     let job = TexEngine.initialization_with_provider("$BREAK_SETUP$suffix", "job.tex", ligature_files(0x80410341)?)
     job.enable_source_typesetting()?
     let .Err(err) = try job.next() else { fail NotFound {} }
     assert err.message == "hyphenation ligature stack limit exceeded"
     assert err.notes.len() > 0 && err.notes[err.notes.len() - 1].message == "hyphenation candidate defined here"
+}
+
+test "the current font hyphen character offers a first-pass discretionary before pair kern or following glyph" {
+    let source = r"\f\hsize=5pt \baselineskip=12pt \parfillskip=0pt plus1fil \pretolerance=10000 \exhyphenpenalty=-10000 "
+    source.push(r"\shipout\vbox{\noindent\hyphenchar\f=65 A\relax\ifnum\lastnodetype=8 \else\errmessage{type}\fi\hyphenchar\f=-1 A\par}\end")
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    let items = job.shipped_pages()[0].items.view_of()
+    assert items.len() == 2
+    assert items[0] is .Glyph { character, x_sp, baseline_sp, .. } && character == 65 && x_sp == 0 && baseline_sp == 0
+    assert items[1] is .Glyph { character, x_sp, baseline_sp, .. } && character == 65 && x_sp == 0 && baseline_sp == 12 * UNITY
+}
+
+test "restricted horizontal mode keeps hyphens literal and saved paragraph lists keep empty discretionary nodes" {
+    let source = r"\f\hsize=30pt \parfillskip=0pt plus1fil \exhyphenpenalty=10000 \showboxdepth=5 \showboxbreadth=10 "
+    source.push(r"\hyphenchar\f=65 \setbox1=\hbox{A\relax\ifnum\lastnodetype=0 \else\errmessage{type}\fi}\setbox2=\vbox{\noindent AA\par}\dump")
+    let init = inline_job(source)?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    assert fmt.to_bytes()? == bytes
+    let job = fmt.start_job(r"\showbox2\shipout\box2\end", "discretionary.tex")?
+    job.run_format_initialization()?
+    assert job.source_map.log_messages[0].diagnostic.message.contains(r"\discretionary")
+    let items = job.shipped_pages()[0].items.view_of()
+    assert items.len() == 2 && items[1] is .Glyph { x_sp, .. } && x_sp == 5 * UNITY
+}
+
+test "a literal hyphen vetoes Liang reconstruction and uses the explicit break penalty" {
+    let source = r"\hyphenchar\t=65 \hyphenation{A-C} \exhyphenpenalty=-10000 \noindent\hskip0pt AC\par\end"
+    let job = TexEngine.initialization_with_provider("$BREAK_SETUP$source", "job.tex", ligature_files(0x80410341)?)
+    job.enable_source_typesetting()?
+    assert job.next()?.is_none()
+    let items = job.shipped_pages()[0].display_list()
+    assert items.len() == 2 && job.paragraph_statistics().lines == 2
+    assert items[0] is .Glyph { character: 'A', .. } && items[1] is .Glyph { character: 'C', x_sp: 0, .. }
+}
+
+test "a ligature ending in hyphenchar retains its last source origin at the discretionary" {
+    let source = r"\hyphenchar\t=65 \noindent AAA\relax\message{\the\lastnodetype}\par\end"
+    let job = TexEngine.initialization_with_provider("$BREAK_SETUP$source", "job.tex", ligature_files(0x80410042)?)
+    job.enable_source_typesetting()?
+    assert job.next()?.is_none()
+    assert job.source_map.warnings[0].message == "TeX message: 8"
+    let items = job.shipped_pages()[0].display_list()
+    assert items.len() == 1 && items[0] is .Glyph { character: 'C', components: .Some(parts), .. } && parts.len() == 3
 }

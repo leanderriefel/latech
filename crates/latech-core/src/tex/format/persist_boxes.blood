@@ -70,6 +70,7 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                     put_signed(mut w, ins.settings.max_depth)?
                     put_signed(mut w, ins.settings.cost)?
                 }
+                .Discretionary => put_byte(mut w, 27)?
                 .Adjustment(id, pre) => {
                     put_byte(mut w, 19)?
                     put_word(mut w, id)?
@@ -242,6 +243,7 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
                         .Adjustment(id, read_flag(mut r)?)
                     } else { .Box(id) }
                 }
+                27 => .Discretionary
                 26 => {
                     let class = read_byte(mut r)?.to_u32()
                     let id = read_word(mut r)?

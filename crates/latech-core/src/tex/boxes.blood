@@ -29,6 +29,7 @@ pub enum NodeKind {
     Deferred(DeferredOutput)
     Mark(Vec<TexToken>)
     Adjustment(u64, bool)
+    Discretionary
     Insertion(Box<Insertion>)
     Penalty(i64)
     FontKern
@@ -147,6 +148,7 @@ priv fn last_node_type<P>(e: TexEngine<P>) -> i64 {
         .Mark(_) => 5
         .Insertion(_) => 4
         .Adjustment(_, _) => 6
+        .Discretionary => 8
         .Language(_) | .Special(_) | .Deferred(_) | .Form(_) | .Object(_) | .ColorStack(_, _) | .Graphics(_) | .PdfLink(_) => 9
         .Glue(_, _) => 11
         .MathBoundary(_) => 10

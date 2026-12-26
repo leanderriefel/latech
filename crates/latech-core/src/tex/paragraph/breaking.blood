@@ -36,13 +36,15 @@ priv fn paragraph_candidates<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, mut r
         let penalty: i64 = match nodes[i].kind {
             .Glue(_, _) if automatic && i > 0 && !discard_at_break(nodes[i - 1]) => 0
             .Kern | .MathBoundary(_) if automatic && i + 1 < nodes.len() && nodes[i + 1].kind is .Glue(_, _) => 0
+            .Discretionary => slot_value(e, .Count(41_004))
             .Penalty(n) if n < 10000 => n
             _ => continue
         }
         // A run of adjacent penalties can share its surviving suffix.
         next = std.num.max(next, i + 1)
         while next < nodes.len() && discard_at_break(nodes[next]) { next += 1 }
-        breaks.push(latech.core.tex.line_break.Breakpoint { at: i, next, penalty })
+        let hyphenated = nodes[i].kind is .Discretionary
+        breaks.push(latech.core.tex.line_break.Breakpoint { at: i, next, penalty, hyphenated })
     }
     breaks.push(latech.core.tex.line_break.Breakpoint.end(nodes.len()))
 }
@@ -123,7 +125,8 @@ priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P
         let left_edge = content.nodes.len()
         let prefix = std.mem.take(mut post)
         for node in move prefix { content.nodes.push(move node) }
-        let stop = if !b.hyphenated && b.at < nodes.len() && nodes[b.at].kind is .Penalty(_) { b.at + 1 } else { b.at }
+        let marker = b.at < nodes.len() && (nodes[b.at].kind is .Penalty(_) | .Discretionary) && !choices.contains(line.breakpoint)
+        let stop = if marker { b.at + 1 } else { b.at }
         for j in start..stop {
             let n = std.mem.replace(mut nodes[j], Node { kind: .Kern, origin: at })
             content.nodes.push(n)

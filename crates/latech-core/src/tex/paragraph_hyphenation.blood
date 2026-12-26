@@ -162,10 +162,10 @@ priv fn hyphenate_word<P>(mut e: TexEngine<P>, nodes: [Node], start: u64, initia
     let n = original.len()
     if n < left + right { return }
     let end = i
-    // A following rule or box vetoes the word, even if separated by punctuation.
+    // A following rule, box or discretionary vetoes the word, even through punctuation.
     while i < nodes.len() {
         scan_hyphen_step(mut plan, e.source_map, at)?
-        if nodes[i].kind is .Box(_) | .Rule { return }
+        if nodes[i].kind is .Box(_) | .Rule | .Discretionary | .MathBoundary(_) { return }
         if !(nodes[i].kind is .Character { .. } | .FontKern) { break }
         i += 1
     }

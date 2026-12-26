@@ -343,7 +343,7 @@ priv fn append_text<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
             return
         }
         let node = Node { kind: .Character { character, font }, origin, width: m[0], height: m[1], depth: m[2] }
-        append_node(mut e, move node)?
+        append_shaped_node(mut e, move node)?
     }
 }
 
