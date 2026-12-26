@@ -61,7 +61,7 @@ test "saved format replay exposes raw tokens by default and ships a paragraph on
         let raw = Recording.take()
         assert raw.stdout.contains("Character('Z', Letter)")
         assert raw.stderr.contains("0 shipped semantic page(s)")
-        std.sys.write_text(job, r"\font\face=face.ttf at 10pt \face\hsize=50pt \baselineskip=14pt \parfillskip=0pt plus1fil \letter,\hfil\penalty-10000 B\par\end")?
+        std.sys.write_text(job, r"\font\face=face.ttf at 10pt \face\hsize=50pt \vsize=100pt \baselineskip=14pt \parfillskip=0pt plus1fil \letter,\hfil\penalty-10000 B\par\end")?
         assert run(["run-format", "--format", snapshot, job, "--typeset"]) == 0
         let output = Recording.take()
         assert output.stdout.is_empty()
@@ -83,7 +83,7 @@ test "source jobs typeset paragraphs before and after restoring a format while r
         std.sys.write_text(job, r"\letter\end")?
         assert run(["run-format", "--format", snapshot.clone(), job.clone()]) == 0
         assert Recording.take().stdout.contains("Character('Z', Letter)")
-        let text = r"\font\face=face.ttf at 10pt \face\hsize=50pt \baselineskip=14pt \parfillskip=0pt plus1fil A\hfil\penalty-10000 B\par\end"
+        let text = r"\font\face=face.ttf at 10pt \face\hsize=50pt \vsize=100pt \baselineskip=14pt \parfillskip=0pt plus1fil A\hfil\penalty-10000 B\par\end"
         std.sys.write_text(job, text)?
         let cases: Vec<Vec<str>> = [
             ["source-pdf", job.clone()],
