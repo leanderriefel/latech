@@ -111,7 +111,7 @@ priv fn Painter.paint<P>(mut p: Painter, engine: latech.core.tex.TexEngine<P>, i
                 pen += if vertical { -width } else { width }
                 continue
             }
-            .Penalty(_) | .Mark(_) | .Adjustment(_, _) | .Language(_) => { p.invisible(OBJECT, origin); continue }
+            .Penalty(_) | .Mark(_) | .Adjustment(_, _) | .Insertion(_) | .Language(_) => { p.invisible(OBJECT, origin); continue }
             .PdfLink(_) => fail engine.source_map.error(origin, "PDF links require the source PDF backend")
             .Graphics(_) => fail engine.source_map.error(origin, "PDF graphics require the source PDF backend")
             .ColorStack(_, _) => fail engine.source_map.error(origin, "PDF color commands require the source PDF backend")

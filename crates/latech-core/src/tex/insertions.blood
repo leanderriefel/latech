@@ -1,7 +1,7 @@
 namespace latech.core.tex.insertions
 
 @derive(Copy, Eq, Show)
-pub enum Command { Adjust }
+pub enum Command { Insert, Adjust }
 
 namespace latech.core.tex
 
@@ -14,12 +14,12 @@ priv struct Adjustments {
 
 priv fn extract_adjustments(mut nodes: Vec<Node>, mut migrated: Adjustments) {
     for i in 0..nodes.len() {
-        if nodes[i].kind is .Adjustment(_, _) | .Mark(_) {
+        if nodes[i].kind is .Adjustment(_, _) | .Insertion(_) | .Mark(_) {
             let input = std.mem.take(mut nodes)
             for item in move input {
                 match item.kind {
                     .Adjustment(_, true) => migrated.before.push(move item)
-                    .Adjustment(_, false) | .Mark(_) => migrated.after.push(move item)
+                    .Adjustment(_, false) | .Insertion(_) | .Mark(_) => migrated.after.push(move item)
                     _ => nodes.push(move item)
                 }
             }
@@ -39,8 +39,9 @@ priv fn emit_adjustments<P: latech.core.project.InputProvider>(mut e: TexEngine<
     }
 }
 
-priv fn execute_adjustment<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
-    if e.builders.is_empty() || e.builders[e.builders.len() - 1].vertical {
+priv fn execute_insertion<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, op: latech.core.tex.insertions.Command) fails { latech.core.source.CompileError } {
+    let class: Option<u32> = if op == .Insert { .Some(scan_insert_class(mut e, at)?) } else { .None }
+    if op == .Adjust && (e.builders.is_empty() || e.builders[e.builders.len() - 1].vertical) {
         let mode = if e.builders.is_empty() { "vertical" } else { "internal vertical" }
         let message = "You can't use `\\vadjust' in $mode mode"
         if !recovery_active(e) { fail e.source_map.error(at, message) }
@@ -50,7 +51,7 @@ priv fn execute_adjustment<P: latech.core.project.InputProvider>(mut e: TexEngin
     if e.builders.len() >= MAX_BOX_DEPTH { fail e.source_map.error(at, "insertion/adjustment nesting depth exceeded") }
     // pdfTeX probes for pre in the outer group. The brace expands after the
     // save level changes, still in the surrounding horizontal or math list.
-    let pre = keyword(mut e, "pre")?
+    let pre = op == .Adjust && keyword(mut e, "pre")?
     begin_group(mut e, at, .Insert)
     let open = next_nonspace_nonrelax(mut e)? ?? fail e.source_map.error(at, "missing adjustment opening brace")
     if !(meaning(e, open.kind) is .Token(.Character(_, .BeginGroup))) {
@@ -61,6 +62,203 @@ priv fn execute_adjustment<P: latech.core.project.InputProvider>(mut e: TexEngin
     e.builders.push(Builder { body_depth })
     consume_group(mut e, open.origin)?
     let list = e.builders.pop() ?? fail e.source_map.error(at, "adjustment body stack underflow")
+    let settings = list.insert_settings ?? fail e.source_map.error(at, "missing insertion group closing parameters")
     let id = pack(mut e, move list, .None, MAX_DIMENSION, at)?
-    append_node(mut e, Node { kind: .Adjustment(id, pre), origin: at })?
+    let kind: NodeKind = if class is .Some(index) {
+        .Insertion(Box.new(Insertion { class: index, id, settings }))
+    } else { .Adjustment(id, pre) }
+    append_node(mut e, Node { kind, origin: at })?
+}
+
+// The insertion group owns these parameters until unsave. Page building
+// reads the class registers later, when the node reaches the vertical list.
+@derive(Copy)
+priv struct InsertSettings {
+    split_top: Glue
+    max_depth: i64
+    cost: i64
+}
+
+pub struct Insertion {
+    pub class: u32
+    pub id: u64
+    settings: InsertSettings
+}
+
+@derive(Copy)
+priv struct InsertClass {
+    height: i64
+    split: Option<(u64, u64)> = .None
+}
+
+priv fn scan_insert_class<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
+    let n = integer(mut e, at)?
+    if n >= 0 && n < 255 { return n.to_u32() }
+    if !recovery_active(e) { fail e.source_map.error(at, "insertion class must be 0..254; box 255 is reserved for output") }
+    if n == 255 {
+        report_diagnostic(mut e, at, r"You can't \insert255", .None, false, r"I'm changing to \insert0; box 255 is special.")?
+    } else {
+        report_diagnostic(mut e, at, "Bad register code ($n)", .None, false,
+            "A register number must be between 0 and 255.\nI changed this one to zero.")?
+    }
+    0
+}
+
+priv fn insertion_box<P>(mut e: TexEngine<P>, class: u32, at: latech.core.source.Origin) -> Option<u64> fails { latech.core.source.CompileError } {
+    let id = box_id(e.state, class) ?? return .None
+    if e.state.packed[id].vertical { return .Some(id) }
+    if !recovery_active(e) { fail e.source_map.error(at, "insertion class box must be vertical") }
+    report_diagnostic(mut e, at, "Insertions can only be added to a vbox", .None, false,
+        "Tut tut: You're trying to \\insert into a\n\\box register that now contains an \\hbox.\nProceed, and I'll discard its present contents.")?
+    replace_box(mut e.state, class, .None)
+    .None
+}
+
+priv fn weighted_insertion<P>(e: TexEngine<P>, height: i64, factor: i64, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
+    if factor == 1000 { return height }
+    // WEB deliberately truncates toward zero before multiplication.
+    (height / 1000).checked_mul(factor) ?? fail e.source_map.error(at, "insertion scaling arithmetic overflow")
+}
+
+priv fn charge_insertions<P>(mut e: TexEngine<P>, count: u64, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if count > MAX_NODE_WORK - e.page.insertion_work {
+        fail e.source_map.error(at, "insertion page planning work limit exceeded")
+    }
+    e.page.insertion_work += count
+}
+
+priv fn reserve_class<P>(mut e: TexEngine<P>, class: u32, factor: i64, at: latech.core.source.Origin) -> InsertClass fails { latech.core.source.CompileError } {
+    let height: i64 = 0
+    if insertion_box(mut e, class, at)? is .Some(id) {
+        height = e.state.packed[id].height + e.state.packed[id].depth
+    }
+    let initial = weighted_insertion(e, height, factor, at)?
+    let skip = glue_value(e.state, .Skip(class))
+    e.page.dimensions[0] = e.page.dimensions[0].checked_sub(initial + skip.width) ?? fail e.source_map.error(at, "page dimension arithmetic overflow")
+    page_flex(mut e.page, skip.stretch, skip.shrink)
+    if skip.shrink.order != 0 && skip.shrink.value != 0 {
+        if !recovery_active(e) { fail e.source_map.error(at, "infinite glue shrinkage inserted from insertion skip") }
+        report_diagnostic(mut e, at, "Infinite glue shrinkage inserted from \\skip$class", .None, false,
+            "The correction glue for page breaking with insertions\nmust have finite shrinkability. But you may proceed,\nsince the offensive shrinkability has been made finite.")?
+    }
+    InsertClass { height }
+}
+
+// The page list is only truncated at its selected breakpoint. Storing the
+// split node's position lets extraction ignore later, losing contributions.
+priv fn plan_insertion<P>(mut e: TexEngine<P>, mut node: Node) fails { latech.core.source.CompileError } {
+    let .Insertion(boxed) = node.kind else { return }
+    let item = boxed.view()
+    let at = node.origin
+    let class = item.class
+    if e.page.insertions.lookup(class) is .Some(known) && known.split.is_some() {
+        e.page.insert_penalties += item.settings.cost
+        return
+    }
+    let factor = slot_value(e, .Count(class))
+    let limit = slot_value(e, .Dimen(class))
+    let state = e.page.insertions.remove(class) ?? reserve_class(mut e, class, factor, at)?
+    let natural = e.state.packed[item.id].height + e.state.packed[item.id].depth
+    let needed = weighted_insertion(e, natural, factor, at)?
+    let goal = e.page.dimensions[0]
+    let used = e.page.dimensions[1] + e.page.dimensions[7]
+    let room = goal.checked_sub(used) ?? fail e.source_map.error(at, "page dimension arithmetic overflow")
+    let available = room.checked_add(e.page.dimensions[6]) ?? fail e.source_map.error(at, "page dimension arithmetic overflow")
+    if (needed <= 0 || needed <= available) && natural + state.height <= limit {
+        e.page.dimensions[0] = goal.checked_sub(needed) ?? fail e.source_map.error(at, "page dimension arithmetic overflow")
+        state.height += natural
+    } else {
+        let target = if factor <= 0 { MAX_DIMENSION } else if factor == 1000 { room } else {
+            (room / factor).checked_mul(1000) ?? fail e.source_map.error(at, "insertion split target arithmetic overflow")
+        }
+        target = std.num.min(target, limit - state.height)
+        let count = e.state.packed[item.id].nodes.len()
+        charge_insertions(mut e, count, at)?
+        let nodes = e.state.packed[item.id].nodes.clone()
+        let selected = vertical_break(mut e, mut nodes, target, item.settings.max_depth, at)?
+        // Infinite shrink recovery modifies this insertion alone. A copied
+        // hbox or a saved format can still refer to the original list.
+        if selected.changed_shrink {
+            charge_insertions(mut e, count, at)?
+            let copy = e.state.packed[item.id].clone()
+            copy.nodes = move nodes
+            let id = e.state.packed.len()
+            e.state.packed.push(move copy)
+            node.kind = .Insertion(Box.new(Insertion { id, class, settings: item.settings }))
+        }
+        let accepted = selected.height + selected.depth
+        state.height += accepted
+        let reserved = weighted_insertion(e, accepted, factor, at)?
+        e.page.dimensions[0] = goal.checked_sub(reserved) ?? fail e.source_map.error(at, "page dimension arithmetic overflow")
+        state.split = .Some((e.page.pending.nodes.len(), selected.index))
+        e.page.insert_penalties += selected.penalty
+    }
+    e.page.insertions.insert(class, state)
+}
+
+priv fn charge_insert_repack<P>(mut e: TexEngine<P>, n: u64, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if n > MAX_NODE_WORK - e.page.node_work { fail e.source_map.error(at, "box list node budget exceeded") }
+    e.page.node_work += n
+}
+
+priv fn initial_insert_queue<P>(mut e: TexEngine<P>, class: u32, at: latech.core.source.Origin) -> Builder fails { latech.core.source.CompileError } {
+    let queue = Builder {}
+    if insertion_box(mut e, class, at)? is .Some(id) {
+        let n = e.state.packed[id].nodes.len()
+        charge_insert_repack(mut e, n, at)?
+        queue.nodes = e.state.packed[id].nodes.clone()
+        for node in mut queue.nodes { unset_glue(mut node) }
+    }
+    queue
+}
+
+priv fn extract_insertions<P>(mut e: TexEngine<P>, mut list: Builder, at: latech.core.source.Origin) -> Vec<Node> fails { latech.core.source.CompileError } {
+    let plans = std.mem.take(mut e.page.insertions)
+    if plans.is_empty() || slot_value(e, .Count(41_034)) > 0 { return [] }
+    let queues: Map<u32, Builder> = []
+    let held: Vec<Node> = []
+    let nodes = std.mem.take(mut list.nodes)
+    let i: u64 = 0
+    for node in move nodes {
+        let index = i
+        i += 1
+        let .Insertion(boxed) = node.kind else { list.nodes.push(move node); continue }
+        let item = boxed.view()
+        let class = item.class
+        let plan = plans.lookup(class) ?? fail e.source_map.error(node.origin, "current page insertion has no class record")
+        let n = e.state.packed[item.id].nodes.len()
+        let accepted = n
+        if plan.split is .Some((split, position)) {
+            if index > split { held.push(move node); continue }
+            if index == split { accepted = position }
+        }
+        let queue = queues.remove(class) ?? initial_insert_queue(mut e, class, at)?
+        if accepted > n || accepted + queue.nodes.len() > MAX_LIST_NODES {
+            fail e.source_map.error(node.origin, "insertion class node budget exceeded")
+        }
+        charge_insert_repack(mut e, n, node.origin)?
+        let material = e.state.packed[item.id].nodes.clone()
+        let rest = Builder {}
+        let pruning = true
+        let j: u64 = 0
+        for child in move material {
+            if j < accepted { queue.nodes.push(move child) }
+            else { append_split_tail(mut e, move child, mut rest, mut pruning, item.settings.split_top, false, node.origin)? }
+            j += 1
+        }
+        queues.insert(class, move queue)
+        if !rest.nodes.is_empty() {
+            charge_insert_repack(mut e, 1, node.origin)?
+            let id = pack(mut e, move rest, .None, MAX_DIMENSION, node.origin)?
+            node.kind = .Insertion(Box.new(Insertion { id, class, settings: item.settings }))
+            held.push(move node)
+        }
+    }
+    for n in 0..255 {
+        let class = n.to_u32()
+        let queue = queues.remove(class) ?? continue
+        let id = pack(mut e, move queue, .None, MAX_DIMENSION, at)?
+        replace_box(mut e.state, class, .Some(id))
+    }
+    held
 }

@@ -28,6 +28,8 @@ priv fn consider_page_break<P>(mut e: TexEngine<P>, index: u64, penalty: i64, at
         else if badness < 10_000 { badness + penalty + e.page.insert_penalties }
         else { 100_000 }
     if e.page.candidate is .None || (e.page.candidate is .Some(previous) && cost <= previous.cost) {
+        let classes = e.page.insertions.len()
+        charge_insertions(mut e, classes, at)?
         e.page.candidate = .Some(PageCandidate { index, cost, goal: e.page.dimensions[0] })
     }
     cost == AWFUL_BAD || penalty <= EJECT_PENALTY

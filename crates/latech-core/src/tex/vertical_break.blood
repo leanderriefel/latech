@@ -9,6 +9,7 @@ priv struct VerticalBreak {
     height: i64
     depth: i64
     penalty: i64
+    changed_shrink: bool = false
 }
 
 priv fn checked_vertical<P>(e: TexEngine<P>, amount: i64, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
@@ -40,6 +41,7 @@ priv fn vertical_break<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, target: i64
     let depth: i64 = 0
     let stretch: [i64; 4] = [0; 4]
     let shrink: i64 = 0
+    let changed_shrink = false
     let least = AWFUL_BAD
     let best = VerticalBreak { index: nodes.len(), height, depth, penalty: EJECT_PENALTY }
     for i in 0..=nodes.len() {
@@ -61,7 +63,7 @@ priv fn vertical_break<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, target: i64
                 .Penalty(n) => penalty = n
                 .MathBoundary(_) => fail e.source_map.error(nodes[i].origin, "math boundaries cannot be split as vertical TeX list material")
                 .Character { .. } => fail e.source_map.error(nodes[i].origin, "glyph nodes cannot be split as a vertical TeX list")
-                .Language(_) | .Mark(_) | .Adjustment(_, _) | .Deferred(_) | .Object(_) | .PdfLink(_) | .Graphics(_) | .ColorStack(_, _) | .Special(_) => ()
+                .Language(_) | .Mark(_) | .Adjustment(_, _) | .Insertion(_) | .Deferred(_) | .Object(_) | .PdfLink(_) | .Graphics(_) | .ColorStack(_, _) | .Special(_) => ()
             }
         }
         if penalty < 10_000 {
@@ -77,6 +79,7 @@ priv fn vertical_break<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, target: i64
                 let origin = nodes[i].origin
                 if !recovery_active(e) { fail e.source_map.error(origin, "infinite glue shrinkage found in box being split") }
                 report_error(mut e, origin, "Infinite glue shrinkage found in box being split")?
+                changed_shrink = true
                 nodes[i].kind = .Glue(plus, Flex { value: minus.value })
             }
             stretch[plus.order] = checked_vertical(e, stretch[plus.order] + plus.value, at)?
@@ -91,5 +94,6 @@ priv fn vertical_break<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, target: i64
             depth = max_depth
         }
     }
+    best.changed_shrink = changed_shrink
     best
 }

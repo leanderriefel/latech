@@ -69,3 +69,111 @@ test "horizontal alignment migrates adjustments around the entire row" {
     assert items[2] is .Special { payload, .. } && payload == b"d"
     assert items[3] is .Special { payload, .. } && payload == b"b"
 }
+
+test "insertions freeze page specs before topskip and accumulate in an existing vertical class box" {
+    let source = r"\catcode123=1 \catcode125=2 \count7=1000 \dimen7=20pt \skip7=1pt plus2pt minus3pt \vsize=30pt \topskip=5pt "
+    source.push(r"\setbox7=\vbox{\hrule width1pt height2pt}\insert7{\hrule width1pt height3pt}\vsize=40pt ")
+    source.push(r"\message{\the\pagegoal:\the\pagetotal:\the\pagestretch:\the\pageshrink}\hrule width2pt height1pt\insert7{\hrule width1pt height2pt}")
+    source.push(r"\output{\message{\the\pagegoal:\the\pagetotal:\the\ht7:\the\insertpenalties}\shipout\vbox{\box255\box7}}\penalty-10000\end")
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 24.0pt:0.0pt:2.0pt:3.0pt"
+    assert job.source_map.warnings[1].message == "TeX message: 22.0pt:5.0pt:7.0pt:0"
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.items.len() == 4 && page.height_sp == 29 * UNITY
+    assert page.items[0] is .Rule { y_sp, .. } && y_sp == 4 * UNITY
+    assert page.items[3] is .Rule { y_sp, .. } && y_sp == 27 * UNITY
+}
+
+test "paragraph insertions are removed from the line and exposed to the output routine in reading order" {
+    let source = r"\f\hsize=40pt \parfillskip=0pt plus1fil \vsize=20pt \count7=1000 \dimen7=10pt "
+    source.push(r"\output{\shipout\vbox{\box255\unvbox7}}\noindent A\insert7{\special{first}}A\insert7{\special{second}}\par\penalty-10000\end")
+    let job = inline_job(source)?
+    job.enable_source_typesetting()?
+    job.run_format_initialization()?
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.items.len() == 4 && page.items[0] is .Glyph { .. } && page.items[1] is .Glyph { .. }
+    assert page.items[2] is .Special { payload, .. } && payload == b"first"
+    assert page.items[3] is .Special { payload, .. } && payload == b"second"
+}
+
+test "held insertions split on a penalty and use the group's split topskip when requeued" {
+    let source = r"\catcode123=1 \catcode125=2 \vsize=20pt \count7=1000 \dimen7=6pt \splittopskip=9pt "
+    source.push(r"\output{\message{\the\ht7:\the\insertpenalties}\shipout\vbox{\box255\unvbox7}}")
+    source.push(r"\hrule width1pt height1pt\insert7{\splittopskip=4pt \hrule width1pt height3pt\penalty-10000\vskip6pt\hrule width2pt height2pt}")
+    source.push(r"\penalty-10000\hrule width1pt height1pt\penalty-10000\end")
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.shipped_pages().len() == 2
+    assert job.source_map.warnings[0].message == "TeX message: 3.0pt:1"
+    assert job.source_map.warnings[1].message == "TeX message: 4.0pt:0"
+    assert job.shipped_pages()[1].items[1] is .Rule { width_sp, y_sp, .. } && width_sp == 2 * UNITY && y_sp == 18 * UNITY
+}
+
+test "holdinginserts leaves insertion nodes in box255 with their original split settings" {
+    let source = r"\catcode123=1 \catcode125=2 \vsize=20pt \count7=1000 \dimen7=10pt \holdinginserts=1 \showboxdepth=5 \showboxbreadth=10 "
+    source.push(r"\output{\ifvoid7\else\errmessage{unexpected extraction}\fi\showbox255 \shipout\box255}")
+    source.push(r"\hrule width1pt height1pt\insert7{\splittopskip=2pt plus1fil \splitmaxdepth=3pt \floatingpenalty=17 \hrule width2pt height2pt}\penalty-10000\end")
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.source_map.log_messages[0].diagnostic.message.contains(r"\insert7, natural size 2.0; split(2.0 plus 1.0fil,3.0); float cost 17")
+    assert job.shipped_pages()[0].items.len() == 1
+}
+
+test "stored insertions migrate on unboxing and retain class settings through snapshots" {
+    let source = r"\catcode123=1 \catcode125=2 \count5=1000 \dimen5=10pt \vsize=20pt \showboxdepth=5 \showboxbreadth=10 "
+    source.push(r"\setbox0=\hbox{\insert5{\splittopskip=3pt \splitmaxdepth=1pt \floatingpenalty=11 \special{saved}}\ifnum\lastnodetype=4\else\errmessage{type}\fi}\dump")
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    assert fmt.to_bytes()? == bytes
+    let restored = fmt.start_job(r"\showbox0\output{\shipout\vbox{\box255\unvbox5}}\hbox{\unhbox0}\penalty-10000\end", "insert.tex")?
+    restored.run_format_initialization()?
+    assert restored.source_map.log_messages[0].diagnostic.message.contains(r"\insert5, natural size 0.0; split(3.0,1.0); float cost 11")
+    assert restored.shipped_pages()[0].items[0] is .Special { payload, .. } && payload == b"saved"
+}
+
+test "insertion class 255 is reserved and horizontal class registers are recovered only in nonstop mode" {
+    let invalid = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \insert255{}\end")
+    assert (try invalid.run_format_initialization()) is .Err(err) && err.message.contains("box 255 is reserved for output")
+    let wrong = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \setbox7=\hbox{}\insert7{}\end")
+    assert (try wrong.run_format_initialization()) is .Err(err) && err.message == "insertion class box must be vertical"
+    let source = r"\catcode123=1 \catcode125=2 \setbox0=\hbox{}\vsize=10pt \dimen0=5pt \skip0=0pt minus1fil \insert255{\special{recovered}}\hrule width1pt height1pt\penalty-10000\shipout\box0\end"
+    let job = TexEngine.new_initialization(source)
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 3
+    assert job.source_map.recovered_errors[0].diagnostic.message.contains(r"You can't \insert255")
+    assert job.source_map.recovered_errors[1].diagnostic.message.contains("Insertions can only be added to a vbox")
+    assert job.source_map.recovered_errors[2].diagnostic.message.contains(r"Infinite glue shrinkage inserted from \skip0")
+    assert job.shipped_pages()[1].items[0] is .Special { payload, .. } && payload == b"recovered"
+}
+
+test "a losing page split cannot extract an insertion beyond the selected page breakpoint" {
+    let source = r"\catcode123=1 \catcode125=2 \vsize=10pt \dimen7=10pt \count7=1000 \output{\ifvoid7\message{empty}\else\message{full}\fi\shipout\vbox{\box255\box7}}"
+    source.push(r"\hrule width1pt height10pt\penalty0\hrule width1pt height1pt\insert7{\special{second}}\penalty-10000\end")
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.shipped_pages().len() == 2 && job.shipped_pages()[0].items.len() == 1
+    assert job.source_map.warnings[0].message == "TeX message: empty"
+    assert job.source_map.warnings[1].message == "TeX message: full"
+    assert job.shipped_pages()[1].items[1] is .Special { payload, .. } && payload == b"second"
+}
+
+test "scaled insertions truncate before multiplying and capture local settings without running everyvbox" {
+    let source = r"\catcode123=1 \catcode125=2 \count7=1500 \dimen7=1pt \vsize=10pt \everyvbox{\errmessage{everyvbox fired}}"
+    source.push(r"\insert7{\ifnum\currentgrouptype=11\else\errmessage{group}\fi\count7=3000 \kern1999sp}")
+    source.push(r"\ifdim\pagegoal=653860sp\else\errmessage{weighted goal}\fi\hrule width1pt height1pt\penalty-10000\shipout\box7\end")
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.shipped_pages().len() == 2 && job.shipped_pages()[0].height_sp == 653860
+    assert job.shipped_pages()[1].height_sp == 1999
+}
+
+test "split planning charges the bounded work budget before copying an insertion list" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \count7=1000 \insert7{\kern1pt}\end")
+    job.page.insertion_work = MAX_NODE_WORK
+    assert (try job.run_format_initialization()) is .Err(err) && err.message == "insertion page planning work limit exceeded"
+}

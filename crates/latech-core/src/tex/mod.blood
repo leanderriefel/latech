@@ -450,8 +450,8 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 if next_nonspace(mut e)? is .Some(next) && !e.raw_noexpand { unread(mut e, next) }
                 continue
             }
-            .Primitive(.Insertion(.Adjust)) => {
-                execute_adjustment(mut e, at)?
+            .Primitive(.Insertion(op)) => {
+                execute_insertion(mut e, at, op)?
                 continue
             }
             .Primitive(.Alignment(op)) => {

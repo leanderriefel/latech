@@ -29,6 +29,7 @@ pub enum NodeKind {
     Deferred(DeferredOutput)
     Mark(Vec<TexToken>)
     Adjustment(u64, bool)
+    Insertion(Box<Insertion>)
     Penalty(i64)
     FontKern
     MarginKern(bool)
@@ -58,6 +59,7 @@ pub struct Node {
 priv enum PackingContext { Explicit, Page, Paragraph(i64), Alignment(i64) }
 
 priv struct Builder {
+    insert_settings: Option<InsertSettings> = .None
     context: PackingContext = .Explicit
     spread: i64 = 0
     vertical: bool = true
@@ -143,6 +145,7 @@ priv fn last_node_type<P>(e: TexEngine<P>) -> i64 {
         .Character { .. } => if node.components.is_some() { 7 } else { 0 }
         .Rule => 3
         .Mark(_) => 5
+        .Insertion(_) => 4
         .Adjustment(_, _) => 6
         .Language(_) | .Special(_) | .Deferred(_) | .Form(_) | .Object(_) | .ColorStack(_, _) | .Graphics(_) | .PdfLink(_) => 9
         .Glue(_, _) => 11
@@ -204,6 +207,7 @@ priv fn pack<P>(mut e: TexEngine<P>, move list: Builder, target: Option<i64>, ma
     let vertical = list.vertical
     let nodes = list.nodes
     for node in nodes {
+        if node.kind is .Insertion(item) { nesting = std.num.max(nesting, e.state.packed[item.view().id].nesting + 1) }
         if node.kind is .Box(child) | .Adjustment(child, _) { nesting = std.num.max(nesting, e.state.packed[child].nesting + 1) }
         match node.kind {
             .Rule | .Box(_) | .Form(_) | .Character { .. } => {
@@ -529,6 +533,22 @@ priv fn box_space<P>(e: TexEngine<P>, font: u16, factor: i64, at: latech.core.so
     Node { kind: .Glue(spec.stretch, spec.shrink), width: spec.width, origin: at }
 }
 
+priv fn append_split_tail<P>(mut e: TexEngine<P>, move node: Node, mut tail: Builder, mut prune: bool,
+                             skip: Glue, save: bool, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if prune && (node.kind is .Kern | .Penalty(_) | .Glue(_, _)) {
+        if save { e.page.split_discards.push(move node) }
+        return
+    }
+    if prune && (node.kind is .Box(_) | .Rule | .Form(_)) {
+        let height = if node.height == RUNNING { 0 } else { node.height }
+        let width = checked_vertical(e, std.num.max(0, skip.width - height), at)?
+        tail.nodes.push(Node { kind: .Glue(skip.stretch, skip.shrink), width, origin: at, glue_parameter: .Some(SPLIT_TOP_SKIP) })
+        prune = false
+    }
+    if tail.nodes.len() >= MAX_LIST_NODES { fail e.source_map.error(at, "box list node budget exceeded") }
+    tail.nodes.push(move node)
+}
+
 priv fn split_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Option<u64> fails { latech.core.source.CompileError } {
     let index = register_index(mut e, at)?
     if !keyword(mut e, "to")? {
@@ -554,6 +574,7 @@ priv fn split_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at:
     let prefix = Builder {}
     let tail = Builder {}
     let save = slot_value(e, .Count(SAVING_VDISCARDS)) > 0
+    let skip = glue_value(e.state, .Skip(SPLIT_TOP_SKIP))
     let prune = true
     let i: u64 = 0
     for node in move nodes {
@@ -564,18 +585,7 @@ priv fn split_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at:
                 e.page.split_marks.insert(node.mark_class, move marks)
             }
             prefix.nodes.push(move node)
-        } else if prune && (node.kind is .Kern | .Penalty(_) | .Glue(_, _)) {
-            if save { e.page.split_discards.push(move node) }
-        } else {
-            if prune && (node.kind is .Box(_) | .Rule) {
-                let height = if node.height == RUNNING { 0 } else { node.height }
-                let skip = glue_value(e.state, .Skip(SPLIT_TOP_SKIP))
-                let width = checked_vertical(e, std.num.max(0, skip.width - height), at)?
-                tail.nodes.push(Node { kind: .Glue(skip.stretch, skip.shrink), width, origin: at, glue_parameter: .Some(SPLIT_TOP_SKIP) })
-                prune = false
-            }
-            tail.nodes.push(move node)
-        }
+        } else { append_split_tail(mut e, move node, mut tail, mut prune, skip, save, at)? }
         i += 1
     }
     if tail.nodes.len() > MAX_LIST_NODES { fail e.source_map.error(at, "box list node budget exceeded") }

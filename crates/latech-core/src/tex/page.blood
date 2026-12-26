@@ -25,6 +25,8 @@ priv struct Page {
     in_output: bool = false
     started: bool = false
     insert_penalties: i64 = 0
+    insertions: Map<u32, InsertClass> = []
+    insertion_work: u64 = 0
     // Goal, total, four stretch orders, finite shrink and depth.
     dimensions: [i64; 8] = [0; 8]
     output_dimensions: [i64; 8] = [0; 8]
@@ -71,7 +73,7 @@ pub fn TexEngine.take_shipped_pages<P>(mut e: TexEngine<P>) -> Vec<ShippedPage> 
 
 priv fn page_dimension(page: Page, index: u64) -> i64 {
     if page.in_output { return page.output_dimensions[index] }
-    if page.started { return page.dimensions[index] }
+    if page.started || !page.insertions.is_empty() { return page.dimensions[index] }
     if index == 0 { MAX_DIMENSION } else { 0 }
 }
 
@@ -149,12 +151,17 @@ priv fn contribute_node<P: latech.core.project.InputProvider>(mut e: TexEngine<P
         fire_page(mut e, move node, mut returned)?
         return
     }
-    if node.kind is .Rule | .Box(_) | .Form(_) {
+    // An insertion can freeze the page goal before the first box. Only
+    // the first box contributes topskip and enables ordinary breakpoints.
+    if !e.page.started && e.page.insertions.is_empty() && (node.kind is .Insertion(_) | .Rule | .Box(_) | .Form(_)) {
+        e.page.dimensions = [0; 8]
+        e.page.dimensions[0] = slot_value(e, .Dimen(VSIZE))
+        e.page.max_depth = slot_value(e, .Dimen(MAX_DEPTH))
+    }
+    if node.kind is .Insertion(_) {
+        plan_insertion(mut e, mut node)?
+    } else if node.kind is .Rule | .Box(_) | .Form(_) {
         if !e.page.started {
-            // The first box freezes the specifications for this page.
-            e.page.dimensions = [0; 8]
-            e.page.dimensions[0] = slot_value(e, .Dimen(VSIZE))
-            e.page.max_depth = slot_value(e, .Dimen(MAX_DEPTH))
             let top = glue_value(e.state, .Skip(TOP_SKIP))
             let skip = std.num.max(0, top.width - node.height)
             e.page.pending.nodes.push(Node { kind: .Glue(top.stretch, top.shrink), width: skip, origin: at, glue_parameter: .Some(TOP_SKIP) })
@@ -178,15 +185,18 @@ priv fn contribute_node<P: latech.core.project.InputProvider>(mut e: TexEngine<P
 priv fn break_page<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, penalty: i64, at: latech.core.source.Origin, mut returned: Vec<Node>) fails { latech.core.source.CompileError } {
     let depth = e.page.pending.prev_depth
     let graf = e.page.pending.prev_graf
-    output_page(mut e, penalty, at)?
+    let held: Vec<Node> = []
+    output_page(mut e, penalty, at, mut held)?
     e.page.discards.clear()
     e.page.pending.prev_depth = depth
     e.page.pending.prev_graf = graf
-    if returned.len() + e.page.pending.nodes.len() > MAX_LIST_NODES { fail e.source_map.error(at, "page node limit exceeded") }
+    if returned.len() + e.page.pending.nodes.len() + held.len() > MAX_LIST_NODES { fail e.source_map.error(at, "page node limit exceeded") }
     loop { returned.push(e.page.pending.nodes.pop() ?? break) }
+    // The contribution stack drains in reverse order, with held insertions first.
+    loop { returned.push(held.pop() ?? break) }
 }
 
-priv fn output_page<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, penalty: i64, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+priv fn output_page<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, penalty: i64, at: latech.core.source.Origin, mut held: Vec<Node>) fails { latech.core.source.CompileError } {
     if e.page.in_output { fail e.source_map.error(at, "recursive output routine") }
     let list = std.mem.replace(mut e.page.pending, Builder {})
     e.page.started = false
@@ -195,7 +205,8 @@ priv fn output_page<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, p
     e.page.output_dimensions = e.page.dimensions
     e.page.output_dimensions[7] = 0
     e.page.dimensions = [0; 8]
-    e.page.insert_penalties = 0
+    held = extract_insertions(mut e, mut list, at)?
+    e.page.insert_penalties = held.len().to_i64()
     let goal = if e.page.candidate is .Some(best) { best.goal } else { e.page.output_dimensions[0] }
     e.page.candidate = .None
     set_number(mut e.state, .Count(OUTPUT_PENALTY), penalty, true)

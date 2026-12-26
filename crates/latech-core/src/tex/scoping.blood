@@ -30,6 +30,12 @@ priv fn end_group<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, close: 
         if e.builders[last].body_depth == depth {
             let max_depth = slot_value(e, .Dimen(BOX_MAX_DEPTH))
             e.builders[last].max_depth = max_depth
+            if e.state.groups[depth - 1].entry == .Insert {
+                let split_top = glue_value(e.state, .Skip(SPLIT_TOP_SKIP))
+                let limit = slot_value(e, .Dimen(SPLIT_MAX_DEPTH))
+                let cost = slot_value(e, .Count(41_037))
+                e.builders[last].insert_settings = .Some(InsertSettings { split_top, max_depth: limit, cost })
+            }
         }
     }
     let n = depth - 1

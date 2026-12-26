@@ -540,6 +540,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "uccode" => .Character(.Uccode)
         "lowercase" => .Character(.Lowercase)
         "uppercase" => .Character(.Uppercase)
+        "insert" => .Insertion(.Insert)
         "vadjust" => .Insertion(.Adjust)
         "halign" => .Alignment(.Halign)
         "valign" => .Alignment(.Valign)

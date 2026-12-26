@@ -47,6 +47,16 @@ priv fn flex_unit(order: u64) -> str {
 
 // Packing stores cumulative rounded movements alongside each natural width.
 // Their sum gives the amount actually set, including saturated normal shrink.
+priv fn display_glue_spec(mut text: str, width: i64, stretch: Flex, shrink: Flex) {
+    text.push(print_scaled(width))
+    for (label, f) in [(" plus ", stretch), (" minus ", shrink)] {
+        if f.value == 0 { continue }
+        text.push(label)
+        text.push(print_scaled(f.value))
+        text.push(flex_unit(f.order))
+    }
+}
+
 priv fn display_glue_set(mut text: str, nodes: [Node]) {
     let plus: [i64; 4] = [0; 4]
     let minus: [i64; 4] = [0; 4]
@@ -145,13 +155,7 @@ priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: 
                 d.text.push(")")
             }
             d.text.push(" ")
-            d.text.push(print_scaled(node.natural_width_sp ?? node.width))
-            for (label, f) in [(" plus ", stretch), (" minus ", shrink)] {
-                if f.value == 0 { continue }
-                d.text.push(label)
-                d.text.push(print_scaled(f.value))
-                d.text.push(flex_unit(f.order))
-            }
+            display_glue_spec(mut d.text, node.natural_width_sp ?? node.width, stretch, shrink)
             if node.leaders is .Some(leader) {
                 if level >= d.depth { d.text.push(" []"); return }
                 d.text.push("\n")
@@ -164,6 +168,22 @@ priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: 
                     }
                 }
             }
+        }
+        .Insertion(item) => {
+            let ins = item.view()
+            let value: view PackedBox = e.state.packed[ins.id]
+            let spec = ins.settings.split_top
+            d.text.push("insert")
+            d.text.push_i64(ins.class.to_i64())
+            d.text.push(", natural size ")
+            d.text.push(print_scaled(value.height + value.depth))
+            d.text.push("; split(")
+            display_glue_spec(mut d.text, spec.width, spec.stretch, spec.shrink)
+            d.text.push(",")
+            d.text.push(print_scaled(ins.settings.max_depth))
+            d.text.push("); float cost ")
+            d.text.push_i64(ins.settings.cost)
+            display_child_nodes(e, mut d, value, level)?
         }
         .Adjustment(id, pre) => {
             d.text.push(if pre { "vadjust pre" } else { "vadjust" })
