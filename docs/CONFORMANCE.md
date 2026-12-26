@@ -499,6 +499,19 @@ exited 1 for the same two transcript differences and seven incomplete jobs.
 | Dimension too large | `m3intarray001` |
 | Extra closing brace in macro argument | `m3token002` |
 
+With the `78b7185c` release CLI and the `30995a9e` runner, **137 of 140**
+cases passed. Numeric recovery resolved all six number, expression and
+dimension failures above. All 131 previously passing native transcripts
+and all 140 live reference transcripts remained byte-identical to the
+`606a1c1a` run. The native format still used `--input-mode classic-bytes`.
+The strict run exited 1 with three failures and no unsupported cases.
+
+| Case | First remaining difference or terminal error |
+| --- | --- |
+| `m3regex009` | Normalized line 49 contained `#1` where the reference printed `##1`. |
+| `m3str002` | Normalized line 35 contained an unexpanded `\tex_mdfivesum:D`. |
+| `m3token002` | The native job stopped at line 188 with an extra closing brace in a macro argument. |
+
 The original seven checks cover:
 
 - `m3clist006` checks comma-list reversal, including empty and grouped items.
