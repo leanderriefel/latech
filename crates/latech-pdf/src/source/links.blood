@@ -1,0 +1,550 @@
+namespace latech.pdf.source.links
+
+priv fn error(move message: str) -> latech.pdf.Error { latech.pdf.Error { message } }
+
+priv fn point(g: latech.pdf.Geometry, x: i64, y: i64) -> [f64; 2] fails { latech.pdf.Error } {
+    let xy = g.position(x, y)?
+    [std.num.parse_f64(g.paper(xy[0])) ?? fail error("invalid PDF link x coordinate"),
+        std.num.parse_f64(g.paper(xy[1])) ?? fail error("invalid PDF link y coordinate")]
+}
+
+pub fn rectangle(g: latech.pdf.Geometry, rect: [i64; 4]) -> [f64; 4] fails { latech.pdf.Error } {
+    let lower = point(g, rect[0], rect[3])?
+    let upper = point(g, rect[2], rect[1])?
+    [lower[0], lower[1], upper[0], upper[1]]
+}
+
+priv fn start_view(name: str, values: [Option<f64>]) -> latech.pdf.pdfmark.View fails { latech.pdf.Error } {
+    let start = latech.core.pdf_input.catalog.StartView.from_pdf_view(name, values) catch { e => fail error(e.message) }
+    .Start(start)
+}
+
+// pdfTeX writes the remainder after the point without zero padding.
+priv fn zoom_factor(zoom: i64) -> f64 {
+    let fraction = zoom % 1000
+    let scale = if fraction >= 0 && fraction < 10 { 10.0 } else if fraction >= 10 && fraction < 100 { 100.0 } else { 1000.0 }
+    (zoom / 1000).to_f64() + fraction.to_f64() / scale
+}
+
+pub fn destination_view(g: latech.pdf.Geometry, anchor: [i64; 2], target: latech.core.tex.PdfDestinationView)
+    -> latech.pdf.pdfmark.View fails { latech.pdf.Error } {
+    let x = anchor[0]
+    let y = anchor[1]
+    match target {
+        .Xyz { zoom } => {
+            let at = point(g, x, y)?
+            let factor: Option<f64> = if zoom is .Some(z) { .Some(zoom_factor(z)) } else { .None }
+            .Xyz([.Some(at[0]), .Some(at[1]), factor])
+        }
+        .Fit => .Fit
+        .FitB => start_view("FitB", [])?
+        .FitH => start_view("FitH", [.Some(point(g, x, y)?[1])])?
+        .FitBH => start_view("FitBH", [.Some(point(g, x, y)?[1])])?
+        .FitV => start_view("FitV", [.Some(point(g, x, y)?[0])])?
+        .FitBV => start_view("FitBV", [.Some(point(g, x, y)?[0])])?
+        .FitR { width, height, depth } => {
+            let right = x.checked_add(width) ?? fail error("PDF FitR destination overflow")
+            let top = y.checked_sub(height) ?? fail error("PDF FitR destination overflow")
+            let bottom = y.checked_add(depth) ?? fail error("PDF FitR destination overflow")
+            let r = rectangle(g, [x, top, right, bottom])?
+            start_view("FitR", [.Some(r[0]), .Some(r[1]), .Some(r[2]), .Some(r[3])])?
+        }
+    }
+}
+
+priv struct Article {
+    id: u32
+    title: Vec<u8>
+    attributes: Option<latech.core.pdf_input.objects.PdfEntries> = .None
+    beads: Vec<u32> = []
+}
+
+priv enum Slot {
+    Annotation { page: u64, index: u64, rect: [f64; 4] }
+    Article(u64)
+    Bead { article: u64, index: u64, page: u32, rect: [f64; 4] }
+    Threads
+    Destination(str)
+}
+
+priv struct Plan {
+    slots: Map<u32, Slot> = []
+    used: Set<u32> = []
+    named: latech.pdf.pdfmark.MarkWriter
+    numeric: Map<u32, u32> = []
+    structure: Map<latech.core.pdf_input.links.PdfDestinationKey, u32> = []
+    articles: Vec<Article> = []
+    indices: Map<latech.core.pdf_input.threads.PdfThreadKey, u64> = []
+    pages: [u32]
+    next: u32
+}
+
+priv fn add_bead(mut plan: Plan, page: u32, rect: [f64; 4], bead: latech.core.pdf_input.threads.PdfThreadBead)
+    -> u32 fails { latech.pdf.Error } {
+    let article = plan.indices.get_cloned(bead.key) ?? {
+        let i = plan.articles.len()
+        let id = latech.pdf.allocate_id(mut plan.next)?
+        let title = match bead.key {
+            .Named(bytes) => bytes.clone()
+            .Numeric(n) => std.bytes.of_str("$n")
+        }
+        plan.indices.insert(bead.key.clone(), i)
+        plan.articles.push(Article { id, title })
+        plan.slots.insert(id, .Article(i))
+        i
+    }
+    if bead.attributes.is_some() { plan.articles[article].attributes = bead.attributes.clone() }
+    let id = latech.pdf.allocate_id(mut plan.next)?
+    let _ = latech.pdf.allocate_id(mut plan.next)?
+    let index = plan.articles[article].beads.len()
+    plan.slots.insert(id, .Bead { article, index, page, rect })
+    plan.articles[article].beads.push(id)
+    id
+}
+
+priv fn annotation_id(mut plan: Plan, objects: latech.pdf.source_objects.NumberedObjects, source: u32)
+    -> u32 fails { latech.pdf.Error } {
+    // Repeated segments of a split link and copied boxes share the source ID.
+    if objects.reserved_link(source) is .Some(id) && plan.used.insert(id) { return id }
+    latech.pdf.allocate_id(mut plan.next)?
+}
+
+priv fn append_page(mut plan: Plan, page: u64, marks: [latech.core.tex.ShippedPdfMark], g: latech.pdf.Geometry,
+    objects: latech.pdf.source_objects.NumberedObjects, mut doc: latech.pdf.Pdf,
+    mut numbers: Map<u32, str>, mut structures: Map<latech.core.pdf_input.links.PdfDestinationKey, str>,
+    definitions: latech.pdf.source_objects.SourceObjects) fails { latech.pdf.Error } {
+    let annotations: Vec<u32> = []
+    let links: Vec<u32> = []
+    let beads: Vec<u32> = []
+    let page_id = plan.pages[page]
+    for i in 0..marks.len() {
+        let mark: view latech.core.tex.ShippedPdfMark = marks[i]
+        match mark {
+            .Destination { name, point_sp, view: target, .. } => {
+                if plan.named.destinations.len() + numbers.len() >= 4095 { fail error("PDF /Dests exceeds the 4095-name limit") }
+                plan.named.destination(name.clone(), .{ index: page, target: destination_view(g, point_sp, target)? })?
+            }
+            .NumericDestination { number, point_sp, view: target, .. } => {
+                if plan.named.destinations.len() + numbers.len() >= 4095 { fail error("PDF /Dests exceeds the 4095-name limit") }
+                if numbers.contains(number) { fail error("duplicate pdfmark /DEST number") }
+                numbers.insert(number, destination_view(g, point_sp, target)?.write_on(page_id))
+            }
+            .StructureDestination { key, target, point_sp, view: dest, .. } => {
+                if structures.len() >= 4095 { fail error("PDF structure destinations exceed the 4095-name limit") }
+                if structures.contains(key) { fail error("duplicate PDF structure destination") }
+                let object = match target {
+                    .FirstPage => page_id
+                    .Object(source) => objects.resolve_structure_element(source)?
+                }
+                structures.insert(key.clone(), destination_view(g, point_sp, dest)?.write_on(object))
+            }
+            .Link { link, rect_sp, .. } => {
+                let id = annotation_id(mut plan, objects, link.source_id)?
+                links.push(id)
+                plan.slots.insert(id, .Annotation { page, index: i, rect: rectangle(g, rect_sp)? })
+            }
+            .Annotation { annotation, rect_sp, .. } => {
+                let id = annotation_id(mut plan, objects, annotation.source_id)?
+                annotations.push(id)
+                plan.slots.insert(id, .Annotation { page, index: i, rect: rectangle(g, rect_sp)? })
+            }
+            .Thread { rect_sp, bead, .. } => beads.push(add_bead(mut plan, page_id, rectangle(g, rect_sp)?, bead)?)
+        }
+    }
+    let count = annotations.len() + links.len()
+    if count > 8191 { fail error("PDF /Annots exceeds the 8191-link page limit") }
+    if definitions.page(page) is .Some(entries) && entries.attributes is .Some(attrs) {
+        if count > 0 && attrs.contains("Annots") { fail error("source PDF entry /Annots conflicts with a generated dictionary entry") }
+        if !beads.is_empty() && attrs.contains("B") { fail error("source PDF entry /B conflicts with a generated dictionary entry") }
+    }
+    let body = ""
+    if count > 0 {
+        body.push(" /Annots [")
+        for id in annotations { body.push(" $id 0 R") }
+        for id in links { body.push(" $id 0 R") }
+        body.push(" ]")
+    }
+    if !beads.is_empty() {
+        body.push(" /B [")
+        for id in beads { body.push(" $id 0 R") }
+        body.push(" ]")
+    }
+    doc.extend_object(page_id, body)?
+}
+
+priv fn key_order(a: latech.core.pdf_input.links.PdfDestinationKey, b: latech.core.pdf_input.links.PdfDestinationKey) -> std.Ordering {
+    match a {
+        .Named(name) => if b is .Named(other) { std.bytes.cmp(name, other) } else { .Less }
+        .Numeric(n) => if b is .Numeric(other) { n.cmp(other) } else { .Greater }
+    }
+}
+
+priv fn finish_ids(mut plan: Plan, numbers: Map<u32, str>,
+    structures: Map<latech.core.pdf_input.links.PdfDestinationKey, str>) fails { latech.pdf.Error } {
+    if !plan.articles.is_empty() {
+        let id = latech.pdf.allocate_id(mut plan.next)?
+        plan.slots.insert(id, .Threads)
+    }
+    let keys = structures.keys()
+    keys.sort_by { a, b => key_order(a, b) }
+    for key in keys {
+        let id = latech.pdf.allocate_id(mut plan.next)?
+        plan.structure.insert(key.clone(), id)
+        plan.slots.insert(id, .Destination(structures.get_cloned(key) ?? fail error("missing PDF structure destination")))
+    }
+    let numeric = numbers.keys()
+    numeric.sort()
+    for number in numeric {
+        let id = latech.pdf.allocate_id(mut plan.next)?
+        plan.numeric.insert(number, id)
+        plan.slots.insert(id, .Destination(numbers.get_cloned(number) ?? fail error("missing numeric PDF destination")))
+    }
+}
+
+pub fn write(mut doc: latech.pdf.Pdf, definitions: latech.pdf.source_objects.SourceObjects,
+    objects: latech.pdf.source_objects.NumberedObjects, pages: [u32], geometry: [latech.pdf.Geometry], next: u32)
+    fails { latech.pdf.Error } {
+    if !definitions.has_marks() && !definitions.has_reserved_links() { return }
+    if geometry.len() != pages.len() { fail error("missing PDF page geometry") }
+    let plan = Plan { pages, next, named: latech.pdf.pdfmark.MarkWriter.new() }
+    let numeric: Map<u32, str> = []
+    let structures: Map<latech.core.pdf_input.links.PdfDestinationKey, str> = []
+    for i in 0..pages.len() {
+        if definitions.marks(i) is .Some(marks) {
+            append_page(mut plan, i, marks, geometry[i], objects, mut doc, mut numeric, mut structures, definitions)?
+        }
+    }
+    if plan.used.len() != objects.reservation_count() { fail error("reserved PDF annotation has no shipped segment") }
+    finish_ids(mut plan, numeric, structures)?
+    let slots = plan.slots.keys()
+    slots.sort()
+    let body = std.bytes.Bytes.new()
+    for id in slots {
+        let slot = plan.slots.get_view(id) ?? fail error("unassigned PDF mark object")
+        match slot {
+            .Destination(text) => doc.object(id, text)?
+            .Annotation { page, index, rect } => {
+                let marks = definitions.marks(page) ?? fail error("missing PDF page marks")
+                body.clear()
+                write_annotation(mut body, marks[index], rect, plan, objects)?
+                doc.object(id, body)?
+            }
+            .Article(i) => {
+                let article: view Article = plan.articles[i]
+                body.clear()
+                body.push_str("<<")
+                if article.attributes is .Some(attrs) { objects.ids().append(mut body, attrs)? }
+                else { body.push_str(" /I << /Title ${latech.pdf.pdfmark.hex(article.title)} >>") }
+                body.push_str(" /F ${article.beads[0]} 0 R >>")
+                doc.object(id, body)?
+            }
+            .Bead { article, index, page, rect } => {
+                let parent: view Article = plan.articles[article]
+                let n = parent.beads.len()
+                let previous = parent.beads[(index + n - 1) % n]
+                let following = parent.beads[(index + 1) % n]
+                let first = if index == 0 { " /T ${parent.id} 0 R" } else { "" }
+                doc.object(id, "<<$first /V $previous 0 R /N $following 0 R /P $page 0 R /R ${id + 1} 0 R >>")?
+                doc.object(id + 1, latech.pdf.pdfmark.numbers(rect))?
+            }
+            .Threads => {
+                let array = "["
+                for article in plan.articles { array.push(" ${article.id} 0 R") }
+                array.push(" ]")
+                doc.object(id, array)?
+                doc.extend_object(1, " /Threads $id 0 R")?
+            }
+        }
+    }
+    if !plan.named.destinations.is_empty() {
+        let _ = plan.named.write(mut doc, pages, objects.ids())?
+    }
+}
+
+priv fn source_object(objects: latech.pdf.source_objects.NumberedObjects, source: u32)
+    -> view latech.core.pdf_input.objects.PdfObject from { objects } fails { latech.core.pdf_input.Error } {
+    objects.source_object(source) ?? fail latech.core.pdf_input.Error { message: "PDF reference $source 0 R has no emitted source object" }
+}
+
+priv fn reference(objects: latech.pdf.source_objects.NumberedObjects, source: u32) -> str fails { latech.pdf.Error } {
+    "${objects.ids().resolve(source)?} 0 R"
+}
+
+priv fn local_page(plan: Plan, index: u64, target: latech.core.pdf_input.catalog.StartView) -> str fails { latech.pdf.Error } {
+    if index >= plan.pages.len() { fail error("PDF GoTo action references missing page ${index + 1}") }
+    "[${plan.pages[index]} 0 R ${std.text.from_utf8_lossy(target.encoded())}]"
+}
+
+priv fn named(plan: Plan, name: [u8]) -> str fails { latech.pdf.Error } {
+    if !plan.named.destinations.contains(name.to_vec()) { fail error("undefined /GoTo destination \"${std.text.from_utf8_lossy(name)}\"") }
+    latech.pdf.pdfmark.hex(name)
+}
+
+priv fn remote_file(file: latech.core.pdf_input.links.PdfRemoteFile, objects: latech.pdf.source_objects.NumberedObjects)
+    -> str fails { latech.pdf.Error } {
+    match file {
+        .Direct(bytes) => latech.pdf.pdfmark.hex(bytes)
+        .Object(source) => {
+            let _ = source_object(objects, source)?.filespec_name() catch { e => fail error(e.message) }
+            reference(objects, source)?
+        }
+    }
+}
+
+priv fn fields(mut out: str, values: [u32], flags: Option<u32>, objects: latech.pdf.source_objects.NumberedObjects)
+    fails { latech.pdf.Error } {
+    if !values.is_empty() {
+        out.push(" /Fields [")
+        for value in values { out.push(" ${reference(objects, value)?}") }
+        out.push("]")
+    }
+    if flags is .Some(n) { out.push(" /Flags $n") }
+}
+
+priv fn target_text(target: latech.core.pdf_input.links.PdfLinkTarget, plan: Plan, objects: latech.pdf.source_objects.NumberedObjects)
+    -> str fails { latech.pdf.Error } {
+    let out = ""
+    match target {
+        .NoAction => fail error("PDF action requires a link target")
+        .ActionObject(_) => fail error("PDF nested indirect action reference is unsupported")
+        .GoTo(name) => out.push(" /S /GoTo /D ${named(plan, name)?}")
+        .GoToNumber(n) => {
+            let id = plan.numeric.get_cloned(n) ?? fail error("undefined /GoTo numeric destination num$n")
+            out.push(" /S /GoTo /D $id 0 R")
+        }
+        .GoToPage(dest) => out.push(" /S /GoTo /D ${local_page(plan, dest.index.to_u64(), dest.view)?}")
+        .GoToSourcePage { source, view: dest } => {
+            let i = objects.page_index(source) ?? fail error("PDF GoTo action page reference $source 0 R has no shipped page")
+            out.push(" /S /GoTo /D ${local_page(plan, i, dest)?}")
+        }
+        .GoToDestinationObject(source) => {
+            let destination = source_object(objects, source)?.destination() catch { e => fail error(e.message) }
+            match destination {
+                .Named(name) => { let _ = named(plan, name)? }
+                .Page { source: ref_id, .. } if objects.page_index(ref_id).is_none() => fail error("missing referenced PDF page")
+                .Page { .. } => ()
+            }
+            out.push(" /S /GoTo /D ${reference(objects, source)?}")
+        }
+        .Uri(uri) => {
+            out.push(" /S /URI /URI ${latech.pdf.pdfmark.hex(uri.uri)}")
+            if uri.is_map { out.push(" /IsMap true") }
+        }
+        .Viewer(action) => out.push(" /S /Named /N /${action.name()}")
+        .GoToRemote(remote) => {
+            out.push(" /F ${remote_file(remote.file, objects)?}")
+            if remote.new_window is .Some(mode) { out.push(" /NewWindow $mode") }
+            out.push(" /S /GoToR /D ")
+            match remote.destination {
+                .Named(name) => out.push(latech.pdf.pdfmark.hex(name))
+                .Page { index, view: dest } => out.push("[$index ${std.text.from_utf8_lossy(dest.encoded())}]")
+                .Object(id) => {
+                    let _ = source_object(objects, id)?.remote_destination() catch { e => fail error(e.message) }
+                    out.push(reference(objects, id)?)
+                }
+            }
+            if remote.structure is .Some(s) {
+                out.push(" /SD [${latech.pdf.pdfmark.hex(s.id)} ${std.text.from_utf8_lossy(s.view.encoded())}]")
+            }
+        }
+        .Launch(launch) => {
+            out.push(" /S /Launch /F ${remote_file(launch.file, objects)?}")
+            if launch.new_window is .Some(mode) { out.push(" /NewWindow $mode") }
+            if launch.win is .Some(win) {
+                out.push(" /Win <<")
+                if win.file is .Some(text) { out.push(" /F ${latech.pdf.pdfmark.hex(text)}") }
+                if win.parameter is .Some(text) { out.push(" /P ${latech.pdf.pdfmark.hex(text)}") }
+                if win.operation is .Some(op) { out.push(" /O /${op.name()}") }
+                out.push(" >>")
+            }
+        }
+        .JavaScript(script) => {
+            out.push(" /S /JavaScript /JS ")
+            match script.script {
+                .String(bytes) => out.push(latech.pdf.pdfmark.hex(bytes))
+                .Object(id) => {
+                    source_object(objects, id)?.javascript() catch { e => fail error(e.message) }
+                    out.push(reference(objects, id)?)
+                }
+            }
+        }
+        .SetOcgState(state) => {
+            out.push(" /S /SetOCGState /State [")
+            for change in state.changes {
+                out.push(" /${change.operation.name()}")
+                for group in change.groups {
+                    source_object(objects, group)?.ocg() catch { e => fail error(e.message) }
+                    out.push(" ${reference(objects, group)?}")
+                }
+            }
+            out.push(" ]")
+            if state.preserve_rb is .Some(value) { out.push(" /PreserveRB $value") }
+        }
+        .ResetForm(reset) => {
+            out.push(" /S /ResetForm")
+            fields(mut out, reset.fields, reset.flags, objects)?
+        }
+        .SubmitForm(submit) => {
+            out.push(" /S /SubmitForm /F ")
+            match submit.file {
+                .Direct(file) => out.push("<< /FS /URL /F ${latech.pdf.pdfmark.hex(file)} >>")
+                .Object(id) => {
+                    let _ = source_object(objects, id)?.submit_form_url() catch { e => fail error(e.message) }
+                    out.push(reference(objects, id)?)
+                }
+            }
+            fields(mut out, submit.fields, submit.flags, objects)?
+        }
+        .Thread(action) => {
+            if action.file is .Some(file) { out.push(" /F ${remote_file(file, objects)?}") }
+            out.push(" /S /Thread /D ")
+            match action.destination {
+                .Named(name) => {
+                    if action.file.is_none() && !plan.indices.contains(.Named(name.clone())) { fail error("undefined PDF article thread") }
+                    out.push(latech.pdf.pdfmark.hex(name))
+                }
+                .Numeric(n) if action.file.is_some() => out.push("$n")
+                .Numeric(n) => {
+                    let i = plan.indices.get_cloned(.Numeric(n)) ?? fail error("undefined PDF article thread num$n")
+                    out.push("${plan.articles[i].id} 0 R")
+                }
+                .Object(id) => {
+                    if action.file.is_some() { fail error("PDF Thread action file cannot use an indirect local thread reference") }
+                    source_object(objects, id)?.thread() catch { e => fail error(e.message) }
+                    out.push(reference(objects, id)?)
+                }
+            }
+            if action.bead is .Some(bead) {
+                source_object(objects, bead)?.bead() catch { e => fail error(e.message) }
+                out.push(" /B ${reference(objects, bead)?}")
+            }
+        }
+    }
+    out
+}
+
+priv struct ActionState {
+    active: Set<u32> = []
+    checked: Map<u32, u64> = []
+}
+
+priv fn action_ref(id: u32, plan: Plan, objects: latech.pdf.source_objects.NumberedObjects, mut state: ActionState,
+    depth: u64) -> str fails { latech.pdf.Error } {
+    if depth >= 16 { fail error("PDF action chain depth exceeds 16 actions") }
+    if state.checked.get_cloned(id) is .Some(done) && done >= depth { return reference(objects, id)? }
+    if !state.active.insert(id) { fail error("PDF action reference $id 0 R: action chain contains a cycle") }
+    let action = source_object(objects, id)?.action() catch { e => fail error(e.message) }
+    // This action's bytes were emitted with the source objects. Walk its
+    // references to check that the targets exist and /Next is acyclic.
+    let _ = action_text(action.target, .None, action.structure, action.next, plan, objects, mut state, depth)?
+    let _ = state.active.remove(id)
+    state.checked.insert(id, depth)
+    reference(objects, id)?
+}
+
+priv fn action_text(target: latech.core.pdf_input.links.PdfLinkTarget, keyed: Option<u32>,
+    structure: Option<latech.core.pdf_input.links.PdfActionStructureDestination>, next: [latech.core.pdf_input.links.PdfActionStep],
+    plan: Plan, objects: latech.pdf.source_objects.NumberedObjects, mut state: ActionState, depth: u64) -> str fails { latech.pdf.Error } {
+    if depth >= 16 { fail error("PDF action chain depth exceeds 16 actions") }
+    if keyed.is_some() && structure.is_some() { fail error("PDF action combines conflicting structure destinations") }
+    if (keyed.is_some() || structure.is_some()) && !(target is .GoTo(_) | .GoToNumber(_) | .GoToPage(_) |
+        .GoToSourcePage { .. } | .GoToDestinationObject(_)) {
+        fail error("PDF structure destination requires a /GoTo link target")
+    }
+    if target is .ActionObject(id) {
+        if !next.is_empty() { fail error("PDF indirect action cannot have an additional /Next") }
+        return action_ref(id, plan, objects, mut state, depth)?
+    }
+    let text = "<<"
+    text.push(target_text(target, plan, objects)?)
+    if keyed is .Some(id) { text.push(" /SD $id 0 R") }
+    if structure is .Some(dest) {
+        match dest {
+            .Inline { source, view: target_view } => {
+                let id = objects.resolve_structure_element(source)?
+                text.push(" /SD [$id 0 R ${std.text.from_utf8_lossy(target_view.encoded())}]")
+            }
+            .Object(id) => {
+                let value = source_object(objects, id)?.structure_destination() catch { e => fail error(e.message) }
+                let _ = objects.resolve_structure_element(value.source)?
+                text.push(" /SD ${reference(objects, id)?}")
+            }
+        }
+    }
+    if !next.is_empty() {
+        text.push(" /Next ")
+        if next.len() > 1 { text.push("[") }
+        for i in 0..next.len() {
+            if i > 0 { text.push(" ") }
+            match next[i] {
+                .Inline(a) => text.push(action_text(a.target, .None, a.structure, a.next, plan, objects, mut state, depth + 1)?)
+                .Object(id) => text.push(action_ref(id, plan, objects, mut state, depth + 1)?)
+            }
+        }
+        if next.len() > 1 { text.push("]") }
+    }
+    text.push(" >>")
+    text
+}
+
+priv fn annotation_action(action: latech.core.pdf_input.annotations.PdfAnnotationAction, plan: Plan,
+    objects: latech.pdf.source_objects.NumberedObjects, mut state: ActionState) -> str fails { latech.pdf.Error } {
+    match action {
+        .Direct(a) => action_text(a.target, .None, a.structure, a.next, plan, objects, mut state, 0)?
+        .Object(id) => action_ref(id, plan, objects, mut state, 0)?
+    }
+}
+
+priv fn additional(mut out: std.bytes.Bytes, group: [latech.core.pdf_input.annotations.PdfAnnotationAdditionalAction],
+    plan: Plan, objects: latech.pdf.source_objects.NumberedObjects, mut state: ActionState) fails { latech.pdf.Error } {
+    if group.is_empty() { return }
+    out.push_str(" /AA <<")
+    for item in group {
+        out.push_str(" /${latech.pdf.pdf_name(item.event)} ")
+        out.push_str(annotation_action(item.action, plan, objects, mut state)?)
+    }
+    out.push_str(" >>")
+}
+
+priv fn write_annotation(mut out: std.bytes.Bytes, mark: latech.core.tex.ShippedPdfMark, rect: [f64; 4],
+    plan: Plan, objects: latech.pdf.source_objects.NumberedObjects) fails { latech.pdf.Error } {
+    let state = ActionState {}
+    out.push_str("<< /Type /Annot")
+    match mark {
+        .Link { link, .. } => {
+            out.push_str(" /Subtype /${link.subtype.name()} /Rect ${latech.pdf.pdfmark.numbers(rect)}")
+            if link.border is .Some(border) { out.push_str(" /Border ${latech.pdf.pdfmark.numbers(border)}") }
+            if link.color is .Some(color) { out.push_str(" /C ${latech.pdf.pdfmark.numbers(color)}") }
+            if link.highlight is .Some(name) { out.push_str(" /H /${latech.pdf.pdf_name(name)}") }
+            if link.flags is .Some(flags) { out.push_str(" /F $flags") }
+            if link.contents is .Some(contents) { out.push_str(" /Contents ${latech.pdf.pdfmark.hex(contents)}") }
+            if link.entries is .Some(entries) { objects.ids().append(mut out, entries)? }
+            if link.struct_parent is .Some(parent) { out.push_str(" /StructParent $parent") }
+            if link.target is .NoAction {
+                if link.structure.is_some() || link.action_structure.is_some() || !link.action_next.is_empty() {
+                    fail error("PDF annotation action attributes require an /A action")
+                }
+            } else {
+                let keyed: Option<u32> = .None
+                if link.structure is .Some(key) {
+                    let id = plan.structure.get_cloned(key) ?? fail error("undefined PDF structure destination")
+                    keyed = .Some(id)
+                }
+                out.push_str(" /A ")
+                out.push_str(action_text(link.target, keyed, link.action_structure, link.action_next, plan, objects, mut state, 0)?)
+            }
+            additional(mut out, link.additional_actions, plan, objects, mut state)?
+        }
+        .Annotation { annotation, .. } => {
+            objects.ids().append(mut out, annotation.entries)?
+            for action in annotation.actions {
+                out.push_str(" /A ")
+                out.push_str(annotation_action(action, plan, objects, mut state)?)
+            }
+            for group in annotation.additional_action_groups { additional(mut out, group, plan, objects, mut state)? }
+            out.push_str(" /Rect ${latech.pdf.pdfmark.numbers(rect)}")
+        }
+        _ => fail error("invalid PDF annotation slot")
+    }
+    out.push_str(" >>")
+}

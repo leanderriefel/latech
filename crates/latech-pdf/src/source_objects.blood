@@ -70,6 +70,7 @@ pub struct SourceObjects {
     priv graphics: Vec<(u32, u64)> = []
     priv links: Vec<u32> = []
     priv pages: Map<u64, PageEntries> = []
+    priv marks: Map<u64, Vec<latech.core.tex.ShippedPdfMark>> = []
     priv operations: Map<SurfaceKey, Vec<PositionedGraphics>> = []
     priv count: u64 = 0
 }
@@ -230,10 +231,13 @@ pub fn SourceObjects.operations(objects: SourceObjects, key: SurfaceKey) -> Opti
 }
 
 pub fn SourceObjects.validate_surfaces(objects: SourceObjects, pages: u64, forms: Map<u64, u32>) fails { latech.pdf.Error } {
-    for index in objects.pages.keys() {
+    for index in objects.marks.keys_view() {
+        if index >= pages { fail latech.pdf.Error { message: "missing marked PDF page" } }
+    }
+    for index in objects.pages.keys_view() {
         if index >= pages { fail latech.pdf.Error { message: "missing referenced PDF page" } }
     }
-    for key in objects.operations.keys() {
+    for key in objects.operations.keys_view() {
         match key {
             .Page(index) if index >= pages => fail latech.pdf.Error { message: "missing referenced PDF page" }
             .Form(slot) if !forms.contains(slot) => fail latech.pdf.Error { message: "missing PDF form resource" }
@@ -295,3 +299,19 @@ priv fn page_resource(page: PageEntries) -> Option<view latech.core.pdf_input.ob
     if page.resources is .Some(resources) { return .Some(resources) }
     .None
 }
+
+pub fn SourceObjects.set_marks(mut objects: SourceObjects, page: u64, move marks: Vec<latech.core.tex.ShippedPdfMark>)
+    fails { latech.pdf.Error } {
+    if objects.marks.contains(page) { fail latech.pdf.Error { message: "duplicate source PDF page marks" } }
+    if marks.len() > 2000000 - objects.count { fail latech.pdf.Error { message: "source PDF exceeds the 2000000-item limit" } }
+    objects.count += marks.len()
+    objects.marks.insert(page, move marks)
+}
+
+pub fn SourceObjects.marks(objects: SourceObjects, page: u64) -> Option<[latech.core.tex.ShippedPdfMark]> {
+    .Some(objects.marks.get_view(page)?.view_of())
+}
+
+pub fn SourceObjects.has_marks(objects: SourceObjects) -> bool { !objects.marks.is_empty() }
+
+pub fn NumberedObjects.reservation_count(objects: NumberedObjects) -> u64 { objects.reserved_links.len() }

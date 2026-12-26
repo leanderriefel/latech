@@ -1,0 +1,143 @@
+namespace latech.pdf
+
+priv fn source_link(origin: latech.core.source.Origin, source: u32, move target: latech.core.pdf_input.links.PdfLinkTarget)
+    -> latech.core.tex.ShippedPdfMark {
+    let link = latech.core.pdf_input.links.link(source, .{ border: .Some([0.0, 0.0, 1.0]) }, move target, .None)
+    .Link { rect_sp: [0, 1644544, 3289088, 4933632], link, origin }
+}
+
+test "source destination views use TeX anchors, bottom-up PDF rectangles and unpadded pdfTeX zoom" {
+    let g = Geometry.new([100.0, 100.0], [0, 0], 1000, .Some(3))?
+    let anchor = [1644544i64, 3289088i64]
+    let rect = latech.pdf.source.links.rectangle(g, [0, 1644544, 3289088, 4933632])?
+    assert rect == [0.0, 25.0, 50.0, 75.0]
+    for zoom in [1005i64, 1050i64, 1500i64] {
+        let v = latech.pdf.source.links.destination_view(g, anchor, .Xyz { zoom: .Some(zoom) })?
+        assert v.write_on(7) == "[7 0 R /XYZ 25.0000000000 50.0000000000 1.5000000000]"
+    }
+    let modes: Vec<(latech.core.tex.PdfDestinationView, str)> = [
+        (.Fit, "/Fit"), (.FitB, "/FitB"), (.FitH, "/FitH 50"), (.FitV, "/FitV 25"),
+        (.FitBH, "/FitBH 50"), (.FitBV, "/FitBV 25"),
+        (.FitR { width: 3289088, height: 1644544, depth: 1644544 }, "/FitR 25 25 75 75")
+    ]
+    for (mode, expected) in modes {
+        let v = latech.pdf.source.links.destination_view(g, anchor, mode)?
+        assert v.write_on(7) == "[7 0 R $expected]"
+    }
+    let bad = latech.core.tex.PdfDestinationView.FitR { width: 9223372036854775807, height: 0, depth: 0 }
+    assert (try latech.pdf.source.links.destination_view(g, anchor, bad)) is .Err(e) && e.message.contains("FitR destination overflow")
+}
+
+test "copied links use their reservation once and relocate forward references to actual page and named destinations" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \shipout\hbox{}\shipout\hbox{}\end")?
+    let origin = job.map.main_origin()
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.reserve_link(90)?
+    objects.reference_page(12, 1)?
+    objects.define(42, latech.core.pdf_input.objects.PdfObject.parse("<< /Target 90 0 R >>")?, .{})?
+    let link = source_link(origin, 90, .GoTo(b"target"))
+    let budget = latech.core.pdf_input.Budget.new()
+    let annotation = latech.core.pdf_input.annotations.PdfAnnotation.parse("/Subtype /Text /Contents (note) /P 12 0 R /AA << /E << /S /Named /N /Find >> >>", 91, mut budget, .Some(origin))?
+    objects.set_marks(0, [link.clone(), .Annotation { rect_sp: [0, 0, 1644544, 1644544], annotation, origin }])?
+    objects.set_marks(1, [link, .Destination { name: b"target", point_sp: [0, 0], view: .Fit, origin }])?
+    let output = job.pages.paint_with_objects(square_page(), objects)?
+    let d = output.pdf.view_of()
+    verify_xref(d, 12)
+    assert d.find(0, d.len(), "/Target 8 0 R") < d.len()
+    assert d.find(0, d.len(), "/Annots [ 9 0 R 8 0 R ]") < d.len()
+    assert d.find(0, d.len(), "/Annots [ 10 0 R ]") < d.len()
+    assert d.find(0, d.len(), "/S /GoTo /D <746172676574>") < d.len()
+    assert d.find(0, d.len(), "/Names [ <746172676574> [5 0 R /Fit] ]") < d.len()
+    assert d.find(0, d.len(), "/AA << /E << /S /Named /N /Find >> >>") < d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 2
+}
+
+test "numeric and structure destinations remain distinct from similarly spelled names and support /Next" {
+    let job = graphics_job()?
+    let origin = job.map.main_origin()
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.define(20, latech.core.pdf_input.objects.PdfObject.parse("<< /Type /StructElem /P 20 0 R /S /P >>")?, .{})?
+    let attrs = latech.core.pdf_input.links.LinkAttributes {
+        action_next: [.Inline(.{ target: .Viewer(.GoForward) }), .Inline(.{ target: .GoTo(b"num2") })]
+    }
+    let link = latech.core.pdf_input.links.link(80, attrs, .GoToNumber(2), .Some(.Numeric(2)))
+    objects.set_marks(0, [
+        .Link { rect_sp: [0, 1644544, 3289088, 4933632], link, origin },
+        .Destination { name: b"num2", point_sp: [0, 0], view: .Fit, origin },
+        .NumericDestination { number: 2, point_sp: [0, 0], view: .FitH, origin },
+        .StructureDestination { key: .Numeric(2), target: .Object(20), point_sp: [0, 0], view: .Fit, origin }
+    ])?
+    let output = job.pages.paint_with_objects(square_page(), objects)?
+    let d = output.pdf.view_of()
+    verify_xref(d, 10)
+    assert d.find(0, d.len(), "/Rect [ 0.0000000000 25.0000000000 50.0000000000 75.0000000000 ]") < d.len()
+    assert d.find(0, d.len(), "/A << /S /GoTo /D 8 0 R /SD 7 0 R /Next [<< /S /Named /N /GoForward >> << /S /GoTo /D <6E756D32> >>]") < d.len()
+    assert d.find(0, d.len(), "7 0 obj\n[5 0 R /Fit]\nendobj") < d.len()
+    assert d.find(0, d.len(), "8 0 obj\n[3 0 R /FitH 100]\nendobj") < d.len()
+}
+
+test "source article threads join circular beads across pages and relocate actions" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \shipout\hbox{}\shipout\hbox{}\end")?
+    let origin = job.map.main_origin()
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    let bead = latech.core.tex.ShippedPdfMark.Thread { rect_sp: [0, 0, 1644544, 1644544], origin,
+        bead: .{ key: .Numeric(3), attributes: .None } }
+    let link = source_link(origin, 70, .Thread(.{ destination: .Numeric(3), file: .None, bead: .None }))
+    objects.set_marks(0, [link, bead.clone()])?
+    objects.set_marks(1, [bead])?
+    let output = job.pages.paint_with_objects(square_page(), objects)?
+    let d = output.pdf.view_of()
+    verify_xref(d, 14)
+    assert d.find(0, d.len(), "/S /Thread /D 8 0 R") < d.len()
+    assert d.find(0, d.len(), "/Threads 13 0 R") < d.len()
+    assert d.find(0, d.len(), "/T 8 0 R /V 11 0 R /N 11 0 R /P 3 0 R /R 10 0 R") < d.len()
+    assert d.find(0, d.len(), "/V 9 0 R /N 9 0 R /P 5 0 R /R 12 0 R") < d.len()
+}
+
+test "source page marks reject missing, duplicate and cyclical targets and /Annots conflicts" {
+    let job = graphics_job()?
+    let origin = job.map.main_origin()
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.reserve_link(5)?
+    assert (try job.pages.paint_with_objects(.{}, objects)) is .Err(e) && e.message.contains("no shipped segment")
+    objects.set_marks(0, [source_link(origin, 5, .GoToNumber(3))])?
+    assert (try job.pages.paint_with_objects(.{}, objects)) is .Err(e) && e.message.contains("undefined")
+    let duplicate = latech.pdf.source_objects.SourceObjects.new()
+    let mark = latech.core.tex.ShippedPdfMark.Destination { name: b"X", point_sp: [0, 0], view: .Fit, origin }
+    duplicate.set_marks(0, [mark.clone(), mark])?
+    assert (try job.pages.paint_with_objects(.{}, duplicate)) is .Err(e) && e.message.contains("duplicate")
+    let looped = latech.pdf.source_objects.SourceObjects.new()
+    looped.define(78, latech.core.pdf_input.objects.PdfObject.parse("<< /S /Named /N /Find /Next 78 0 R >>")?, .{})?
+    looped.set_marks(0, [source_link(origin, 9, .ActionObject(78))])?
+    assert (try job.pages.paint_with_objects(.{}, looped)) is .Err(e) && e.message.contains("cycle")
+    looped.set_page(0, .{ attributes: .Some(latech.core.pdf_input.objects.PdfEntries.parse("/Annots []")?) })?
+    assert (try job.pages.paint_with_objects(.{}, looped)) is .Err(e) && e.message.contains("Annots")
+}
+
+test "byte URI links, explicit page actions and remote page views survive packed PDF output" {
+    let job = graphics_job()?
+    let origin = job.map.main_origin()
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    let budget = latech.core.pdf_input.Budget.new()
+    let attrs = latech.core.pdf_input.links.link_attributes("/Border [0 0 0] /C [0 0 .25] /H /P /F 4 /Contents (open)", mut budget)?
+    let uri = latech.core.pdf_input.links.link(80, attrs, .Uri(.{ uri: b"link)\x00\xff", is_map: true }), .None)
+    let target_view = latech.core.pdf_input.catalog.StartView.parse("/FitV 9", mut budget)?
+    objects.reference_page(17, 0)?
+    objects.set_marks(0, [
+        .Link { link: uri, origin, rect_sp: [0, 0, 1644544, 1644544] },
+        source_link(origin, 81, .GoToSourcePage { source: 17, view: target_view.clone() }),
+        source_link(origin, 82, .GoToRemote(.{ file: .Direct(b"x.pdf"), new_window: .Some(true),
+            destination: .Page { index: 0, view: target_view }, structure: .None }))
+    ])?
+    let output = job.pages.paint_with_objects(square_page(), objects)?
+    let d = output.pdf.view_of()
+    assert d.find(0, d.len(), "/S /URI /URI <6C696E6B2900FF> /IsMap true") < d.len()
+    assert d.find(0, d.len(), "/H /P /F 4 /Contents <6F70656E>") < d.len()
+    assert d.find(0, d.len(), "/S /GoTo /D [3 0 R /FitV 9]") < d.len()
+    assert d.find(0, d.len(), "/F <782E706466> /NewWindow true /S /GoToR /D [0 /FitV 9]") < d.len()
+    job.pages.settings.object_compression = 2
+    let packed = job.pages.paint_with_objects(square_page(), objects)?
+    let reader = pdf.parse_doc(packed.pdf)?
+    assert pdf.check_doc(packed.pdf, mut reader)?.pages == 1
+}

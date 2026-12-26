@@ -355,7 +355,6 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     let _ = Geometry.for_page(options, .None, [0; 3], [.None; 2], [0; 2], 1000, .None)?
     let notices: Vec<(latech.core.source.Origin, str)> = []
     let first_page = first_page_id(data)?
-    if definitions.has_reserved_links() { fail Error { message: "source PDF links require an annotation writer" } }
     let plan = surfaces(pages, forms, definitions.graphics(), first_page)?
     let next = plan.next_id
     definitions.validate_surfaces(pages.len(), plan.form_ids)?
@@ -490,6 +489,7 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
         }
     }
     objects.write(mut doc)?
+    latech.pdf.source.links.write(mut doc, definitions, objects, plan.page_ids, sizes, next)?
     PaintedSourcePages { pdf: doc.finish()?, notices, first_page_size_bp: [sizes[0].width, sizes[0].height] }
 }
 
