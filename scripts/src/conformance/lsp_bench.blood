@@ -20,8 +20,8 @@ priv struct LspRow {
 @derive(std.Json)
 priv struct LspResources {
     benchmark: str
-    reference: Vec<LspUsage> = []
-    latech: Vec<LspUsage> = []
+    reference: Vec<ProcessUsage> = []
+    latech: Vec<ProcessUsage> = []
 }
 
 @derive(std.Json)
@@ -113,7 +113,7 @@ priv fn run_lsp_bench(args: LspBench) -> LspReport
     let competitor = bench_command(args.texlab, ["--version"])?
     if competitor != "texlab 5.25.1" { fail Problem { message: "unexpected version: $competitor" } }
     let status = std.sys.Fs.read_text("/proc/self/status") ?? fail Problem { message: "missing process status" }
-    let affinity = proc_field(status, "Cpus_allowed_list")?
+    let affinity = linux_field(status, "Cpus_allowed_list")?
     if !digits(affinity) { fail Problem { message: "use taskset to pin the client and servers to one CPU" } }
     std.sys.Fs.create_dir(args.output)?
     let report = LspReport { revision, tree, competitor, affinity, measured_pairs: args.pairs,

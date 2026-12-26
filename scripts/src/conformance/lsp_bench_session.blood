@@ -76,42 +76,7 @@ priv fn bench_conversation(mut child: std.sys.IoChild, mut stream: LspStream, p:
     times
 }
 
-@derive(std.Json, Copy)
-priv struct LspUsage {
-    wall_ms: f64
-    user_ms: f64
-    sys_ms: f64
-    max_rss_kib: u64
-    major_faults: u64
-    minor_faults: u64
-    read_bytes: u64
-    write_bytes: u64
-}
-
-priv struct SessionSample { times: Vec<u64>, usage: LspUsage }
-
-priv fn proc_field(content: str, key: str) -> str fails { Problem } {
-    for line in content.lines() {
-        if line.starts_with("$key:") { return line[key.len() + 1..].trim() }
-    }
-    fail Problem { message: "missing /proc field $key" }
-}
-
-priv fn proc_bytes(content: str, key: str) -> u64 fails { Problem } {
-    std.num.parse_u64(proc_field(content, key)?) ?? fail Problem { message: "invalid /proc field $key" }
-}
-
-// Leave the child waitable until Linux has supplied the final disk counters.
-// Poll only after the timed requests. Keep ownership for abort on timeout.
-priv fn bench_exit(pid: i32, timeout: u64) needs { std.sys.Clock, std.sys.Fs } fails { Problem } {
-    let start = std.sys.Clock.now()
-    loop {
-        let status = std.sys.Fs.read_text("/proc/$pid/status") ?? fail Problem { message: "missing child process status" }
-        if proc_field(status, "State")?.starts_with("Z") { return }
-        if std.sys.Clock.now() - start > timeout { fail Problem { message: "LSP exit timed out" } }
-        std.sys.Clock.sleep(std.time.nanos(100000))
-    }
-}
+priv struct SessionSample { times: Vec<u64>, usage: ProcessUsage }
 
 priv fn bench_session(example: LspExample, executable: str, folder: str, latech: bool, defaults: bool)
     -> SessionSample needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
@@ -133,36 +98,17 @@ priv fn bench_session(example: LspExample, executable: str, folder: str, latech:
     let init = "{\"processId\":null,\"rootUri\":${std.json.encode(file_uri(workspace))},\"capabilities\":$caps}"
     let start = std.sys.Clock.now()
     let child = std.sys.spawn_io(cmd, options)?
-    let pid = child.pid().to_i32()
-    let (times, elapsed, io) = try {
-        let times = bench_conversation(mut child, mut stream, p, latech, defaults, start, init)?
-        bench_exit(pid, stream.timeout)?
-        let elapsed = std.sys.Clock.now() - start
-        let io = std.sys.Fs.read_text("/proc/$pid/io") ?? fail Problem { message: "missing process I/O counters" }
-        (times, elapsed, io)
-    } catch {
+    let times = bench_conversation(mut child, mut stream, p, latech, defaults, start, init) catch {
         error => {
             child.abort()
             std.sys.Fs.write_atomic("$folder/messages.json", std.json.encode(stream.messages))?
             fail error
         }
     }
-    let detached = match std.sys.IoChild.detach(move child) {
-        .Ok(value) => value.to_i32(),
-        .Err { error: std.sys.IoDetachError { child: leftover, error } } => { leftover.abort(); fail error }
-    }
-    let (status, usage) = std.perf.wait4_rusage(detached) catch {
-        std.os.Errno { code } => fail Problem { message: "wait4 failed: $code" }
-    }
+    let (status, usage) = finish_measured(move child, start, stream.timeout)?
     std.sys.Fs.write_atomic("$folder/messages.json", std.json.encode(stream.messages))?
     if !(status is .Code(0)) || std.sys.Fs.stat(stream.stderr)?.len != 0 {
         fail Problem { message: "LSP did not exit cleanly in $folder" }
     }
-    let rss = usage.peak_rss_bytes ?? fail Problem { message: "missing peak RSS" }
-    SessionSample { times, usage: LspUsage {
-        wall_ms: elapsed.to_f64() / 1000000.0, user_ms: usage.user_ns.to_f64() / 1000000.0,
-        sys_ms: usage.sys_ns.to_f64() / 1000000.0, max_rss_kib: rss / 1024,
-        major_faults: usage.major_faults, minor_faults: usage.minor_faults,
-        read_bytes: proc_bytes(io, "read_bytes")?, write_bytes: proc_bytes(io, "write_bytes")?
-    } }
+    SessionSample { times, usage }
 }
