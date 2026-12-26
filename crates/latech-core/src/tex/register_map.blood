@@ -47,6 +47,7 @@ priv struct Group {
 }
 
 priv struct State {
+    glyphs: GlyphMappings = GlyphMappings {}
     hyphenation: latech.core.tex.hyphenation.State = latech.core.tex.hyphenation.State.new()
     packed: Vec<PackedBox> = []
     fonts: Fonts = Fonts {}

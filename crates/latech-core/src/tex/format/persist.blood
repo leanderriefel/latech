@@ -60,6 +60,7 @@ priv fn encode_format(mut w: FormatWriter, fmt: TexFormat) fails { FormatError }
     encode_bindings(mut w, fmt)?
     encode_paragraph(mut w, fmt.state)?
     encode_hyphenation(mut w, fmt.state.hyphenation)?
+    encode_glyphs(mut w, fmt.state.glyphs)?
 }
 
 priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
@@ -169,15 +170,19 @@ priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
     decode_definitions(mut r, mut state)?
     decode_boxes(mut r, mut state)?
     decode_bindings(mut r, map, mut state)?
-    if r.input.remaining() > 0 {
-        let tag = read_word(mut r)?
-        if tag == PARAGRAPH_TAG {
-            decode_paragraph(mut r, mut state)?
-            if r.input.remaining() > 0 {
-                let next = read_word(mut r)?
-                decode_hyphenation(mut r, mut state.hyphenation, next)?
-            }
-        } else { decode_hyphenation(mut r, mut state.hyphenation, tag)? }
+    // Extensions are optional, but each may appear only once and in wire order.
+    let tag: Option<u64> = if r.input.remaining() > 0 { .Some(read_word(mut r)?) } else { .None }
+    if tag == .Some(PARAGRAPH_TAG) {
+        decode_paragraph(mut r, mut state)?
+        tag = if r.input.remaining() > 0 { .Some(read_word(mut r)?) } else { .None }
+    }
+    if tag is .Some(next) && next != GLYPH_TAG {
+        decode_hyphenation(mut r, mut state.hyphenation, next)?
+        tag = if r.input.remaining() > 0 { .Some(read_word(mut r)?) } else { .None }
+    }
+    if tag is .Some(last) {
+        if last != GLYPH_TAG || !pdftex { fail bad_format("invalid ToUnicode glyph table tag") }
+        decode_glyphs(mut r, mut state.glyphs)?
     }
     state.hyphenation.freeze_patterns()
     TexFormat { map, names, state, dump, tokens, input_bytes, mode, limits, pdftex, interaction, em, ex }

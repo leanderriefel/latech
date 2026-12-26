@@ -6,9 +6,107 @@ pub fn TexEngine.pdf_gen_to_unicode<P>(e: TexEngine<P>) -> Option<i64> {
 }
 
 pub fn TexEngine.take_pdf_glyph_to_unicode<P>(mut e: TexEngine<P>) -> Map<str, str> {
-    std.mem.take(mut e.pdf.glyphs)
+    e.state.glyphs.bytes = 0
+    std.mem.take(mut e.state.glyphs.entries)
 }
 
 pub fn TexEngine.take_pdf_no_builtin_to_unicode<P>(mut e: TexEngine<P>) -> Set<u16> {
     std.mem.take(mut e.pdf.no_builtin)
+}
+
+// pdfTeX definitions ignore TeX scopes and output mode. Only the exclusion
+// list is job-local. Reserve space for both strings and sparse map slots.
+priv const GLYPH_ENTRY_BYTES: u64 = 144
+priv struct GlyphMappings {
+    entries: Map<str, str> = []
+    bytes: u64 = 0
+}
+
+priv fn GlyphMappings.forget(mut g: GlyphMappings, name: str) {
+    if g.entries.remove(name) is .Some(old) {
+        g.bytes -= GLYPH_ENTRY_BYTES + name.len() + old.len()
+    }
+}
+
+priv fn define_glyph_mapping(mut g: GlyphMappings, name: str, text: str) -> bool {
+    g.forget(name)
+    let size = GLYPH_ENTRY_BYTES + name.len() + text.len()
+    if size > MAX_INPUT_BYTES - g.bytes { return false }
+    g.bytes += size
+    g.entries.insert(name.clone(), text.clone())
+    true
+}
+
+priv fn execute_pdf_no_builtin_to_unicode<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if selected_output(e) is .Some(mode) && mode <= 0 {
+        fail e.source_map.error(at, "\\pdfnobuiltintounicode is unavailable in DVI mode (\\pdfoutput <= 0)")
+    }
+    let id = font_reference(mut e, at)?
+    if id == 0 { fail e.source_map.error(at, "\\pdfnobuiltintounicode: invalid font identifier") }
+    let _ = e.pdf.no_builtin.insert(id)
+}
+
+priv fn glyph_argument<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let tokens = conversion_list(mut e, at, true)?
+    let bytes = special_bytes(e, tokens, at)?
+    let value = ""
+    for byte in bytes {
+        if byte == 0 { break }
+        value.push_scalar(byte.to_u32())
+    }
+    value
+}
+
+priv enum GlyphValue { Text(str), Invalid, OutOfRange, Malformed }
+
+priv fn decode_glyph_value(hex: str) -> GlyphValue {
+    if hex.is_empty() { return .Invalid }
+    let sequence = hex.contains(" ")
+    let units: Vec<u16> = []
+    let digits: u64 = 0
+    let value: u32 = 0
+    for ch in hex.chars() {
+        if ch == ' ' { continue }
+        let nibble = if ch >= '0' && ch <= '9' { ch - '0' }
+            else if ch >= 'A' && ch <= 'F' { ch - 'A' + 10 }
+            else { return .Invalid }
+        // Keep checking syntax after an overflow. Only a syntactically valid
+        // out-of-range scalar is allowed to clear an existing definition.
+        if value <= 0x10ffff { value = (value << 4) + nibble }
+        digits += 1
+        if sequence && digits % 4 == 0 {
+            units.push(value.to_u16())
+            value = 0
+        }
+    }
+    if sequence {
+        if digits % 4 != 0 { return .Malformed }
+        let text = std.utf16.utf16_to_utf8_strict(units) ?? return .Malformed
+        return .Text(move text)
+    }
+    if value > 0x10ffff { return .OutOfRange }
+    if value >= 0xd800 && value <= 0xdfff { return .Malformed }
+    .Text(std.text.from_scalar(value))
+}
+
+priv fn execute_pdf_glyph_to_unicode<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let name = glyph_argument(mut e, at)?
+    let value = glyph_argument(mut e, at)?
+    let start: u64 = 0
+    let end = value.len()
+    while start < end && value.byte(start) == ' ' { start += 1 }
+    while end > start && value.byte(end - 1) == ' ' { end -= 1 }
+    let hex = value[start..end]
+    let decoded: GlyphValue = if name.is_empty() || name == ".notdef" { .Invalid } else { decode_glyph_value(hex) }
+    match decoded {
+        .Invalid => transcript(mut e, at, "warning", "ToUnicode: invalid parameter(s): `$name' => `$hex'")?
+        .Malformed => transcript(mut e, at, "warning", "ToUnicode: malformed UTF-16 mapping for `$name': `$hex'")?
+        .OutOfRange => {
+            e.state.glyphs.forget(name)
+            transcript(mut e, at, "warning", "ToUnicode: value out of range [0,10FFFF]: $hex")?
+        }
+        .Text(text) => {
+            if !define_glyph_mapping(mut e.state.glyphs, name, text) { fail e.source_map.error(at, "ToUnicode glyph table exceeds 16 MiB") }
+        }
+    }
 }

@@ -536,6 +536,14 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 append_node(mut e, Node { kind: .Mark(tokens), mark_class, origin: at })?
                 continue
             }
+            .Primitive(.Runtime(.PdfGlyphToUnicode)) => {
+                execute_pdf_glyph_to_unicode(mut e, at)?
+                continue
+            }
+            .Primitive(.Runtime(.PdfNoBuiltinToUnicode)) => {
+                execute_pdf_no_builtin_to_unicode(mut e, at)?
+                continue
+            }
             .Primitive(.Runtime(.PdfMapFile)) => {
                 execute_pdf_map_file(mut e, at)?
                 continue

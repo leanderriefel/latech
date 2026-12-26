@@ -27,7 +27,6 @@ priv struct PdfRegistrations {
     object_tokens: u64 = 0
     last_object: u32 = 0
     last_form: u32 = 0
-    glyphs: Map<str, str> = []
     no_builtin: Set<u16> = []
 }
 

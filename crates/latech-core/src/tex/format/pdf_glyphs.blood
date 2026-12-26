@@ -1,0 +1,33 @@
+namespace latech.core.tex
+
+// Optional G2U1 suffix after paragraph settings and hyphenation patterns.
+priv const GLYPH_TAG: u64 = 0x31553247
+
+priv fn encode_glyphs(mut w: FormatWriter, glyphs: GlyphMappings) fails { FormatError } {
+    if glyphs.entries.is_empty() { return }
+    put_word(mut w, GLYPH_TAG)?
+    let names = glyphs.entries.keys_view().to_vec()
+    names.sort()
+    put_word(mut w, names.len())?
+    for name in names {
+        let text = glyphs.entries.get_view(name) ?? fail bad_format("missing ToUnicode definition")
+        put_blob(mut w, name)?
+        put_blob(mut w, text)?
+    }
+}
+
+priv fn decode_glyphs(mut r: FormatReader, mut glyphs: GlyphMappings) fails { FormatError } {
+    let count = read_count(mut r, MAX_INPUT_BYTES / GLYPH_ENTRY_BYTES, GLYPH_ENTRY_BYTES)?
+    if count == 0 { fail bad_format("empty ToUnicode glyph table") }
+    let previous = ""
+    for _ in 0..count {
+        let name = read_text(mut r)?
+        let text = read_text(mut r)?
+        if name <= previous || name == ".notdef" || text.is_empty() { fail bad_format("invalid or unordered ToUnicode glyph mapping") }
+        for ch in name.chars() {
+            if ch == 0 || ch > 255 { fail bad_format("invalid ToUnicode glyph name") }
+        }
+        if !define_glyph_mapping(mut glyphs, name, text) { fail bad_format("ToUnicode glyph table exceeds 16 MiB") }
+        previous = name
+    }
+}

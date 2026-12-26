@@ -1,0 +1,47 @@
+namespace latech.core.tex
+
+test "PDF glyph primitives share the pdfTeX gate and preserve font-specific names" {
+    let raw = TexEngine.new_initialization(r"\ifdefined\pdfglyphtounicode X\fi\ifdefined\pdfnobuiltintounicode Y\fi\ifdefined\pdfgentounicode Z\fi\end")
+    assert drain(mut raw)? == ""
+    let job = pdf_job(r"\catcode123=1 \catcode125=2 \pdfoutput=0 \def\name{A}\def\value{0041}\begingroup\pdfglyphtounicode{\name}{ \value }\pdfglyphtounicode{tfm:cmr10/ffi}{0066 0066 0069}\endgroup\pdfglyphtounicode{Smile}{1F600}\pdfglyphtounicode{Pair}{D83D DE00 0041}\end")?
+    let map = job.take_pdf_glyph_to_unicode()
+    assert map.len() == 4 && map.lookup("A") == .Some("A") && map.lookup("tfm:cmr10/ffi") == .Some("ffi")
+    assert map.lookup("Smile") == .Some("😀") && map.lookup("Pair") == .Some("😀A")
+    assert job.source_map.warnings.is_empty() && job.take_pdf_glyph_to_unicode().is_empty()
+}
+
+test "only out-of-range scalar replacements remove existing glyph mappings" {
+    let job = pdf_job(r"\catcode123=1 \catcode125=2 \let\g=\pdfglyphtounicode\g{A}{41}\g{A}{004a}\g{A}{D800}\g{A}{D800 0041}\g{A}{00 0}\g{.notdef}{0041}\g{B}{42}\g{B}{110000}\end")?
+    let map = job.take_pdf_glyph_to_unicode()
+    assert map.len() == 1 && map.lookup("A") == .Some("A")
+    assert job.source_map.warnings.len() == 6
+    assert job.source_map.warnings[0].message.contains("invalid parameter(s)")
+    assert job.source_map.warnings[1].message.contains("malformed UTF-16")
+    assert job.source_map.warnings[5].message.contains("out of range")
+}
+
+test "glyph aliases, ordered mappings and the final policy survive capture while font exclusions stay job-local" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \font\f=single \f\pdfnobuiltintounicode\font \let\g=\pdfglyphtounicode \g{Z}{005A}\g{A}{0041}\pdfgentounicode=1 \dump"
+    let init = TexEngine.initialization_with_provider(source, "glyph.tex", single_metric_files()?)
+    init.set_input_mode(.ClassicBytes)?
+    init.enable_pdftex_compatibility()?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let encoded = init.capture_format()?.to_bytes()?
+    assert init.take_pdf_no_builtin_to_unicode().contains(1)
+    let fmt = TexFormat.from_bytes(encoded)?
+    assert fmt.to_bytes()? == encoded
+    let job = fmt.start_job(r"\g{Z}{0042}\end", "job.tex")?
+    job.run_format_initialization()?
+    assert job.pdf_gen_to_unicode() == .Some(1) && job.take_pdf_no_builtin_to_unicode().is_empty()
+    assert job.take_pdf_glyph_to_unicode().lookup("Z") == .Some("B")
+    let fresh = fmt.start_job(r"\pdfnobuiltintounicode\f\end", "next.tex")?
+    fresh.run_format_initialization()?
+    assert fresh.take_pdf_no_builtin_to_unicode().contains(1)
+    assert fresh.take_pdf_glyph_to_unicode().lookup("Z") == .Some("Z")
+}
+
+test "PDF font exclusions reject null font and DVI output" {
+    assert (try pdf_job(r"\pdfoutput=0 \pdfnobuiltintounicode\nullfont")) is .Err(a) && a.message.contains("DVI mode")
+    assert (try pdf_job(r"\pdfoutput=1 \pdfnobuiltintounicode\nullfont")) is .Err(b) && b.message.contains("invalid font identifier")
+}
