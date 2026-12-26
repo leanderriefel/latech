@@ -233,6 +233,7 @@ priv fn math_script<P>(mut e: TexEngine<P>, atom: MathAtom, style: latech.core.t
 
 priv fn adjacent_math_character(atom: MathAtom, next: MathAtom) -> bool {
     if atom.class != .Some(.Ord) || !(atom.sup is .Empty) || !(atom.sub is .Empty) { return false }
+    if atom.decoration.is_some() || next.decoration.is_some() { return false }
     if atom.nucleus is .Glyph(left, _, _) && next.nucleus is .Glyph(right, _, _) {
         return left == right && next.class != .Some(.Inner)
     }
@@ -296,12 +297,18 @@ priv fn convert_math_list<P>(mut e: TexEngine<P>, move frame: MathFrame, initial
         let (result, delta): (Option<Node>, i64) = if decorated.is_some() { (move decorated, 0) }
                               else { layout_field(mut e, atom.nucleus, style, cramped, depth, origin)? }
         let glyph = false
+        let pair_kern: Option<i64> = .None
         let height: i64 = 0
         let below: i64 = 0
         if result is .Some(node) {
             if node.kind is .Character { font, .. } {
                 glyph = true
-                if i + 1 < atoms.len() && adjacent_math_character(atom, atoms[i + 1]) && (e.source_font_parameter(font, 2) ?? 0) != 0 { delta = 0 }
+                if i + 1 < atoms.len() && adjacent_math_character(atom, atoms[i + 1]) {
+                    if (e.source_font_parameter(font, 2) ?? 0) != 0 { delta = 0 }
+                    if atom.nucleus is .Glyph(_, left, glyph_origin) && atoms[i + 1].nucleus is .Glyph(_, right, _) {
+                        pair_kern = math_pair_kern(mut e, font, left, right, glyph_origin)?
+                    }
+                }
             }
             height = std.num.max(0, node.height - node.shift)
             below = std.num.max(0, node.depth + node.shift)
@@ -309,6 +316,11 @@ priv fn convert_math_list<P>(mut e: TexEngine<P>, move frame: MathFrame, initial
             if delta != 0 && atom.sub is .Empty {
                 nodes.push(Node { kind: .FontKern, width: delta, origin })
                 delta = 0
+            }
+            // make_ord inserts an implicit kern after the completed noad,
+            // including its italic correction, before the next atom's spacing.
+            if pair_kern is .Some(width) {
+                nodes.push(Node { kind: .FontKern, width, origin })
             }
         }
         if !(atom.sub is .Empty) || !(atom.sup is .Empty) {
@@ -665,15 +677,14 @@ priv fn math_radical<P>(mut e: TexEngine<P>, move nucleus: Node, delimiter: Math
     math_pack(mut e, [move sign, move bar], false, at)?
 }
 
-priv fn math_accent_skew<P>(mut e: TexEngine<P>, font: u16, ch: u8, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
-    let skew = e.state.fonts.parameters[font.to_u64()].skewchar
-    if skew < 0 || skew > 255 { return 0 }
-    let .Some(metrics) = e.state.fonts.instances[font.to_u64() - 1].metrics else { return 0 }
+priv fn math_pair_kern<P>(mut e: TexEngine<P>, font: u16, left: u8, right: u8,
+                           at: latech.core.source.Origin) -> Option<i64> fails { latech.core.source.CompileError } {
+    let .Some(metrics) = e.state.fonts.instances[font.to_u64() - 1].metrics else { return .None }
     let budget = MAX_NODE_WORK - e.page.node_work
-    let step = pair_step(metrics, .Some(ch), .Some(skew.to_u8()), mut budget, e.source_map, at, "source math list work budget exceeded")?
+    let step = pair_step(metrics, .Some(left), .Some(right), mut budget, e.source_map, at, "source math list work budget exceeded")?
     e.page.node_work = MAX_NODE_WORK - budget
-    if step is .Some(op) && op.operation() is .Kern(index) { return metrics.kern_sp(index.to_u64()) ?? 0 }
-    0
+    if step is .Some(op) && op.operation() is .Kern(index) { return metrics.kern_sp(index.to_u64()) }
+    .None
 }
 
 priv fn math_accent<P>(mut e: TexEngine<P>, mut atom: MathAtom, family: u8, initial: u8, style: latech.core.tex.math_list.MathStyle,
@@ -687,7 +698,8 @@ priv fn math_accent<P>(mut e: TexEngine<P>, mut atom: MathAtom, family: u8, init
     if atom.nucleus is .Glyph(f, ch, at) {
         let fid = source_math_font(e, f, style)
         if fid != 0 && e.state.fonts.instances[fid.to_u64() - 1].metrics is .Some(metrics) && metrics.glyph(ch).is_some() {
-            skew = math_accent_skew(mut e, fid, ch, at)?
+            let code = e.state.fonts.parameters[fid.to_u64()].skewchar
+            if code >= 0 && code <= 255 { skew = math_pair_kern(mut e, fid, ch, code.to_u8(), at)? ?? 0 }
             scripted = !(atom.sup is .Empty) || !(atom.sub is .Empty)
         }
     }

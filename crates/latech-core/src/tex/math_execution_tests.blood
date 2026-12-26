@@ -318,3 +318,35 @@ test "a middle fence keeps its prefix out of a subsequent fraction and rejects s
         assert (try invalid.run_format_initialization()) is .Err(err) && err.message.contains("without matching left")
     }
 }
+
+priv fn math_pair_job(body: str) -> TexEngine<latech.core.project.MemoryFiles> fails { latech.core.project.InputError } {
+    let source = r"\font\t=lig \font\u=lig at 8pt \textfont4=\t \textfont5=\t \scriptfont4=\u \mathchardef\first=1091 \mathchardef\second=1089 \mathchardef\other=1345 "
+    source.push(body)
+    let job = inline_job(source)?
+    install_ligature_font(mut job.provider, 0x80410042)?
+    job
+}
+
+test "ordinary math pairs kern after italic correction at the current style and retain glyph sources" {
+    let job = math_pair_job(r"\shipout\hbox{$\first\second$}\shipout\hbox{$\scriptstyle\first\second$}\shipout\hbox{$\first{\second}$}\end")?
+    job.run_format_initialization()?
+    let pages = job.shipped_pages()
+    assert pages.len() == 3 && pages[0].items.len() == 2
+    // At 10pt, each glyph is 5pt wide with 0.625pt italic correction.
+    // The pair kern is -1.25pt. It also scales to -1pt at 8pt.
+    assert pages[0].width_sp == 10 * UNITY && pages[1].width_sp == 8 * UNITY && pages[2].width_sp == 10 * UNITY
+    assert pages[0].items[0] is .Glyph { character, origin, .. } && character == 'C' && job.source_map.source_slice(origin.span) == .Some(r"\first")
+    assert pages[0].items[1] is .Glyph { x_sp, character, origin, .. } && character == 'A' && x_sp == 35 * UNITY / 8 &&
+        job.source_map.source_slice(origin.span) == .Some(r"\second")
+    assert pages[1].items[1] is .Glyph { x_sp, .. } && x_sp == 7 * UNITY / 2
+}
+
+test "ordinary pair lookup honors font family, intervening groups, scripts, classes and interword space" {
+    let job = math_pair_job(r"\shipout\hbox{$\first{}\second$}\shipout\hbox{$\first\other$}\shipout\hbox{$\mathinner\first\second$}\shipout\hbox{$\first^A\second$}\fontdimen2\t=1pt \shipout\hbox{$\first\second$}\end")?
+    job.run_format_initialization()?
+    let pages = job.shipped_pages()
+    assert pages.len() == 5
+    for i in 0..3 { assert pages[i].width_sp == 45 * UNITY / 4 }
+    assert pages[3].items[2] is .Glyph { x_sp, .. } && x_sp == 77 * UNITY / 8
+    assert pages[4].width_sp == 75 * UNITY / 8
+}

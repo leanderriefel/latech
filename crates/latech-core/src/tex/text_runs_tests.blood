@@ -2,6 +2,12 @@ namespace latech.core.tex
 
 // A+A -> B, B+A -> C, and C+A inserts a -1.25 pt kern at 10 pt.
 priv fn ligature_files(first: u32) -> latech.core.project.MemoryFiles fails { latech.core.project.InputError } {
+    let files = latech.core.project.MemoryFiles.new()
+    install_ligature_font(mut files, first)?
+    files
+}
+
+priv fn install_ligature_font(mut files: latech.core.project.MemoryFiles, first: u32) fails { latech.core.project.InputError } {
     let dir: [u16; 12] = [21, 2, 65, 67, 2, 1, 1, 2, 3, 1, 0, 0]
     let words: [u32; 15] = [
         7, 10 << 20, 0x01000500, 0x01000501, 0x01000502,
@@ -11,9 +17,7 @@ priv fn ligature_files(first: u32) -> latech.core.project.MemoryFiles fails { la
     let data: Vec<u8> = []
     for n in dir { data.push_u16_be(n) }
     for n in words { data.push_u32_be(n) }
-    let files = latech.core.project.MemoryFiles.new()
     files.insert_binary("lig.tfm", data)?
-    files
 }
 
 test "TFM ligature chains retain components, kerning and italic correction at shipout" {
