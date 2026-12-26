@@ -93,6 +93,25 @@ priv fn typesets_paragraphs<P>(e: TexEngine<P>) -> bool {
         (in_paragraph(e) || e.builders[e.builders.len() - 1].vertical))
 }
 
+priv fn insert_paragraph_before<P>(mut e: TexEngine<P>, t: TexToken) fails { latech.core.source.CompileError } {
+    // The paragraph macro may take the backed-up command as an argument.
+    unread(mut e, t)
+    let par = intern(mut e, "par")
+    replay_tokens(mut e, [TexToken { kind: .Control(par), origin: t.origin }], t.origin, false, false)?
+}
+
+priv fn finish_implicit_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) -> bool fails { latech.core.source.CompileError } {
+    if !in_paragraph(e) { return false }
+    let box = e.group_depth() > 0 && e.state.groups[e.group_depth() - 1].entry is .Vbox | .Vtop | .Vcenter
+    let threshold: i64 = if box { 1 } else { 2 }
+    if slot_value(e, .Count(PAR_TOKEN_CONTEXT)) >= threshold {
+        insert_paragraph_before(mut e, t)?
+        return true
+    }
+    finish_paragraph(mut e, t.origin)?
+    false
+}
+
 priv fn prepare_paragraph_token<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) -> bool fails { latech.core.source.CompileError } {
     if !typesets_paragraphs(e) { return false }
     let m = meaning(e, t.kind)
@@ -101,12 +120,11 @@ priv fn prepare_paragraph_token<P: latech.core.project.InputProvider>(mut e: Tex
         let closes = t.kind is .Character(_, .EndGroup) &&
             ((count > 1 && e.builders[count - 2].vertical && e.builders[count - 2].body_depth == e.group_depth()) ||
              (count == 1 && e.group_depth() > 0 && e.state.groups[e.group_depth() - 1].entry == .Output))
-        if closes { finish_paragraph(mut e, t.origin)? }
-        else if m is .Primitive(.Runtime(.End | .Dump) | .Box(.Vskip | .Vfil | .Vfill | .Vfilneg | .Vss | .Hrule | .Unvbox | .Unvcopy | .Pagediscards | .Splitdiscards)) {
-            // The paragraph macro may take the backed-up command as an argument.
-            unread(mut e, t)
-            let par = intern(mut e, "par")
-            replay_tokens(mut e, [TexToken { kind: .Control(par), origin: t.origin }], t.origin, false, false)?
+        let noalign = t.kind is .Character(_, .EndGroup) && e.group_depth() > 0 &&
+            e.state.groups[e.group_depth() - 1].entry == .NoAlign
+        if closes || noalign { return finish_implicit_paragraph(mut e, t)? }
+        if m is .Primitive(.Runtime(.End | .Dump) | .Box(.Vskip | .Vfil | .Vfill | .Vfilneg | .Vss | .Hrule | .Unvbox | .Unvcopy | .Pagediscards | .Splitdiscards)) {
+            insert_paragraph_before(mut e, t)?
             return true
         }
         return false

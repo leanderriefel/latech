@@ -210,9 +210,9 @@ priv fn scan_alignment_entry<P: latech.core.project.InputProvider>(mut e: TexEng
         let t = e.next()? ?? fail e.source_map.error(origin, "unfinished TeX alignment entry")
         if e.group_depth() < level { fail e.source_map.error(t.origin, "missing \\cr in TeX alignment") }
         if e.alignment.frames[n].ending && t.kind == e.alignment.frames[n].terminator {
-            e.alignment.frames[n].ending = false
             if e.group_depth() != level { fail e.source_map.error(t.origin, "unfinished group in TeX alignment entry") }
-            if in_paragraph(e) { finish_paragraph(mut e, t.origin)? }
+            if finish_implicit_paragraph(mut e, t)? { continue }
+            e.alignment.frames[n].ending = false
             return e.alignment.frames[n].delimiter ?? fail e.source_map.error(t.origin, "interwoven TeX alignment templates")
         }
         if !e.builders.is_empty() && !e.builders[e.builders.len() - 1].vertical &&

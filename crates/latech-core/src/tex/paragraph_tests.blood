@@ -179,3 +179,26 @@ test "control space starts a source paragraph and survives a stored alias" {
     assert drain(mut job)? == ""
     assert job.paragraph_statistics().paragraphs == 1
 }
+
+test "pdfTeX partokencontext is gated, local, and preserved through native formats" {
+    let raw = TexEngine.new_initialization(r"\ifdefined\partokencontext Y\else N\fi\end")
+    assert drain(mut raw)? == "N"
+    let source = r"\catcode123=1 \catcode125=2 \catcode64=11 \chardef\tw@=2 \chardef\z@=0 \ifdefined\partokencontext\partokencontext=\tw@\fi\let\normalpar=\par\def\par{\global\advance\count0 by1 \normalpar}\dump"
+    let init = TexEngine.new_initialization(source)
+    init.set_input_mode(.ClassicBytes)?
+    init.enable_pdftex_compatibility()?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let saved = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = saved.start_job(r"\setbox0=\vbox{\partokencontext\z@\indent}\the\count0:\the\partokencontext;\setbox1=\vtop{\partokencontext=1 \indent}\setbox2=\vbox{\indent}\the\count0:\the\partokencontext\end", "job.tex")?
+    assert drain(mut job)? == "0:2;2:2"
+}
+
+test "only partokencontext two inserts the paragraph token at alignment boundaries" {
+    let source = ALIGN_CATCODES.clone()
+    source.push(r"\let\normalpar=\par\def\par{\global\advance\count0 by1 \normalpar}\def\cells{\setbox0=\hbox{\valign{##\cr\indent\cr}}\setbox1=\vbox{\halign{##\cr\noalign{\indent}\crcr}}}\partokencontext=1 \cells\the\count0:\partokencontext=2 \cells\the\count0\end")
+    let job = TexEngine.new_initialization(source)
+    job.set_input_mode(.ClassicBytes)?
+    job.enable_pdftex_compatibility()?
+    assert drain(mut job)? == "0:2"
+}

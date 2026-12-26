@@ -21,6 +21,7 @@ priv const PDF_PK_RESOLUTION: u32 = 41_058
 priv const PDF_ADJUST_SPACING: u32 = 41_063
 priv const PDF_PROTRUDE_CHARS: u32 = 41_064
 priv const PDF_GEN_TO_UNICODE: u32 = 41_065
+priv const PAR_TOKEN_CONTEXT: u32 = 41_066
 priv const PDF_PAGE_RESOURCES: u32 = 45_008
 priv const PDF_PAGE_ATTR: u32 = 45_009
 priv const PDF_PAGES_ATTR: u32 = 45_010

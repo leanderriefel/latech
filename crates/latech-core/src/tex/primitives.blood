@@ -412,6 +412,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "pdfadjustspacing" => .Parameter(.Count(PDF_ADJUST_SPACING))
         "pdfprotrudechars" => .Parameter(.Count(PDF_PROTRUDE_CHARS))
         "pdfgentounicode" => .Parameter(.Count(PDF_GEN_TO_UNICODE))
+        "partokencontext" => .Parameter(.Count(PAR_TOKEN_CONTEXT))
         "pdflinkmargin" => .Parameter(.Dimen(PDF_LINK_MARGIN))
         "pdfdestmargin" => .Parameter(.Dimen(PDF_DEST_MARGIN))
         "pdfpxdimen" => .Parameter(.Dimen(PDF_PX_DIMEN))
