@@ -37,11 +37,12 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
     if cache.is_some() { files.start_watching() }
     if options.started is .Some(start) { std.sys.Stdio.eprintln("Build setup in ${phase_time(start)} ms") }
     let number: u64 = 0
+    let preamble: Option<PassPreamble> = .None
     loop {
         number += 1
         let started = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
         let record = number == 1 && options.build && captured.is_some() && options.execution.interaction.is_none()
-        let .Some(pass) = run_pass(options, source, mut format, reusable, mut files, record)? else { return 1 }
+        let .Some(pass) = run_pass(options, source, mut format, reusable, mut files, record, mut preamble)? else { return 1 }
         let job = pass.job
         if options.started.is_some() { std.sys.Stdio.eprintln("Pass $number execution in ${phase_time(started)} ms") }
         if captured is .Some(init) {
@@ -86,7 +87,15 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
                 }
                 files = next
                 let check = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
-                if !repeats_pass(pass.observed, job.map.generated_files, mut files) {
+                // After a split the remaining journal describes only the body.
+                // A failed prefix check invalidates both reuse paths.
+                let valid = if preamble is .Some(prefix) { files.matches_prefix(prefix.inputs) } else { true }
+                if preamble.is_some() && options.started.is_some() {
+                    let status = if valid { "validated" } else { "changed, restarting" }
+                    std.sys.Stdio.eprintln("Pass ${number + 1} preamble $status in ${phase_time(check)} ms")
+                }
+                if !valid { preamble = .None }
+                if !valid || !repeats_pass(pass.observed, job.map.generated_files, mut files) {
                     passes.retain(move job.map.generated_files)
                     continue
                 }

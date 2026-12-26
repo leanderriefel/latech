@@ -1,0 +1,52 @@
+namespace latech.core.tex
+
+test "a saved prefix preserves streams, diagnostics and budgets but rereads the body on each pass" {
+    let prefix = r"\catcode123=1 \catcode125=2 \def\banner{Saved}\count20=40 \immediate\openout0=result.aux \immediate\write0{before}\message{prefix}"
+    let body = r"\input body.tex \immediate\write0{\banner:\the\count20}\immediate\closeout0\end"
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("body.tex", r"\advance\count20 by1 ")?
+    let first = TexEngine.initialization_with_provider("$prefix$body", "main.tex", move files)
+    first.enable_source_typesetting()?
+    first.set_execution_token_budget(4096)?
+    assert first.next_until(false, .Some(prefix.len()))?.is_none()
+    let saved = first.capture_preamble() ?? fail NotFound {}
+    let used = first.execution_token_count()
+    assert used > 0
+    assert drain(mut first)? == ""
+    assert first.source_map.generated_files[0].text == "before\nSaved:41\n"
+    for amount in [1u64, 2, 1] {
+        let next = latech.core.project.MemoryFiles.new()
+        next.insert("body.tex", "\\advance\\count20 by$amount ")?
+        let pass = saved.resume(move next)
+        assert pass.execution_token_count() == used && pass.execution_token_budget() == 4096
+        assert drain(mut pass)? == ""
+        assert pass.execution_token_count() == first.execution_token_count()
+        assert pass.source_map.generated_files[0].text == "before\nSaved:${40 + amount}\n"
+        assert pass.source_map.warnings == first.source_map.warnings
+    }
+}
+
+test "a pause inside macro replay preserves the exact expansion error and source spans" {
+    let prefix = r"\catcode123=1 \catcode125=2 \def\boom{\count0=1 \errmessage{Bad}}\boom"
+    let first = TexEngine.new_initialization("$prefix\\end")
+    first.enable_source_typesetting()?
+    assert first.next_until(false, .Some(prefix.len()))?.is_none()
+    let saved = first.capture_preamble() ?? fail NotFound {}
+    let second = saved.resume(latech.core.project.MemoryFiles.new())
+    let .Err(a) = try first.next() else { fail NotFound {} }
+    let .Err(b) = try second.next() else { fail NotFound {} }
+    assert a.message.contains("Bad") && a.notes.len() > 0
+    assert a == b
+}
+
+test "preamble snapshots reject recovery, non-typesetting and completed jobs" {
+    let job = TexEngine.new_initialization(r"\end")
+    assert job.capture_preamble().is_none()
+    job.enable_source_typesetting()?
+    job.enable_error_recovery(.Nonstop)?
+    assert job.capture_preamble().is_none()
+    let done = TexEngine.new_initialization(r"\end")
+    done.enable_source_typesetting()?
+    assert done.next_until(false, .Some(200))?.is_none()
+    assert done.capture_preamble().is_none()
+}

@@ -404,7 +404,14 @@ pub fn TexEngine.next<P: latech.core.project.InputProvider>(mut e: TexEngine<P>)
 }
 
 pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, keep_groups: bool) -> Option<TexToken> fails { latech.core.source.CompileError } {
+    e.next_until(keep_groups, .None)?
+}
+
+/// A stop offset pauses at a root input boundary. Calling next again continues
+/// with the same scanner and pending tokens, even if the offset was in a macro.
+pub fn TexEngine.next_until<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, keep_groups: bool, stop: Option<u64>) -> Option<TexToken> fails { latech.core.source.CompileError } {
     while !e.finished {
+        if stop is .Some(offset) && e.input.len() == 1 && e.input[0].cursor >= offset { break }
         let .Some(item) = expanded(mut e)? else {
             finish(mut e)?
             break

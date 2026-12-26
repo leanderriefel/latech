@@ -1,0 +1,60 @@
+namespace latech.cli
+
+test "unchanged preambles resume with the same PDF and diagnostics while body inputs stay live" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-preamble")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("job.tex")?
+        let root = tmp.path()
+        let prefix = tmp.join("prefix.tex")?
+        let body = tmp.join("body.tex")?
+        let text = r"\input prefix.tex \message{started}\begin{document}\input body.tex \shipout\hbox{\vrule width\size pt height\height pt}\end"
+        let source = latech.core.project.InputSnapshot { path: path.clone(), text: latech.core.source.SourceText.utf8(text) }
+        let init = latech.core.tex.TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \catcode35=6 \def\begin#1{}\dump")
+        let options = SourceOptions { input: path, build: true, rerun: true }
+        init.enable_format_capture()?
+        init.run_format_initialization()?
+        let format: Option<latech.core.tex.TexFormat> = .Some(init.capture_format()?)
+        let clock = latech.core.project.JobClock.new(2024, 8, 2, 101)?
+        let base = latech.host.LocalFiles.new(root)
+        base.set_job_clock(clock)
+        base.overlay(prefix, r"\def\size{2}")?
+        base.overlay(body, r"\def\height{3}")?
+        let first = base.for_pass([])?
+        let checkpoint: Option<PassPreamble> = .None
+        let a = run_pass(options, source, mut format, true, mut first, true, mut checkpoint)? ?? fail NotFound {}
+        let .Some(pass) = checkpoint else { fail NotFound {} }
+        let same = base.for_pass([])?
+        assert same.matches_prefix(pass.inputs)
+        assert repeats_pass(a.observed, [], mut same)
+        let b = run_pass(options, source, mut format, true, mut same, false, mut checkpoint)? ?? fail NotFound {}
+        assert a.job.map.warnings == b.job.map.warnings
+        let (old, _) = render_job(options, mut a.job, mut first)? ?? fail NotFound {}
+        let (restored, _) = render_job(options, mut b.job, mut same)? ?? fail NotFound {}
+        assert old == restored
+
+        let next = latech.host.LocalFiles.new(root)
+        next.set_job_clock(clock)
+        next.overlay(prefix, r"\def\size{2}")?
+        next.overlay(body, r"\def\height{9}")?
+        let .Some(snapshot) = checkpoint else { fail NotFound {} }
+        assert next.matches_prefix(snapshot.inputs)
+        assert !repeats_pass(a.observed, [], mut next)
+        let changed = run_pass(options, source, mut format, true, mut next, false, mut checkpoint)? ?? fail NotFound {}
+        let (other, _) = render_job(options, mut changed.job, mut next)? ?? fail NotFound {}
+        assert old != other
+        let altered = latech.host.LocalFiles.new(root)
+        altered.set_job_clock(clock)
+        altered.overlay(prefix, r"\def\size{6}")?
+        altered.overlay(body, r"\def\height{3}")?
+        let .Some(last) = checkpoint else { fail NotFound {} }
+        assert !altered.matches_prefix(last.inputs)
+        let missing = latech.host.LocalFiles.new(root)
+        missing.set_job_clock(clock)
+        assert !missing.matches_prefix(last.inputs)
+        let later = base.for_pass([])?
+        later.set_job_clock(latech.core.project.JobClock.new(2024, 8, 2, 102)?)
+        assert !later.matches_prefix(last.inputs)
+        assert Recording.take().stderr.is_empty()
+    }
+}

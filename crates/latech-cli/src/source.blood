@@ -144,9 +144,10 @@ priv fn mapping(mut assignments: Map<str, str>, value: str) fails { Error } {
     assignments.insert(key.to_owned(), value[at + 1..].clone())
 }
 
-priv fn execute_pass(options: SourceOptions, source: latech.core.project.InputSnapshot,
+priv fn start_pass(options: SourceOptions, source: latech.core.project.InputSnapshot,
     mut format: Option<latech.core.tex.TexFormat>, reusable: bool,
-    move provider: latech.core.input_journal.Recording<latech.host.Provider>) -> Option<Pass>
+    move provider: latech.core.input_journal.Recording<latech.host.Provider>)
+    -> Option<latech.core.tex.TexEngine<latech.core.input_journal.Recording<latech.host.Provider>>>
     needs { std.sys.Stdio } fails { Error } {
     let engine = if format.is_some() {
         let job = if reusable && format is .Some(fmt) {
@@ -179,6 +180,36 @@ priv fn execute_pass(options: SourceOptions, source: latech.core.project.InputSn
             return .None
         }
     }
+    .Some(move engine)
+}
+
+priv fn execute_pass(options: SourceOptions, source: latech.core.project.InputSnapshot,
+    mut format: Option<latech.core.tex.TexFormat>, reusable: bool,
+    move provider: latech.core.input_journal.Recording<latech.host.Provider>, mut preamble: Option<PassPreamble>) -> Option<Pass>
+    needs { std.sys.Stdio } fails { Error } {
+    if preamble is .Some(saved) {
+        let resumed = saved.state.resume(move provider)
+        return finish_pass(options, mut resumed)
+    }
+    let .Some(engine) = start_pass(options, source, mut format, reusable, move provider)? else { return .None }
+    if engine.provider.journal.is_active() && preamble_offset(source.text.as_bytes()) is .Some(offset) {
+        latech.pdf.execute_preamble(mut engine, offset) catch {
+            failure => {
+                source_messages(options, engine.source_map, .Some(failure), .None)
+                return .None
+            }
+        }
+        if engine.provider.journal.is_active() && engine.capture_preamble() is .Some(state)
+            && engine.provider.journal.checkpoint() is .Some(inputs) {
+            preamble = .Some(PassPreamble { state, inputs })
+        }
+    }
+    finish_pass(options, mut engine)
+}
+
+priv fn finish_pass(options: SourceOptions,
+    mut engine: latech.core.tex.TexEngine<latech.core.input_journal.Recording<latech.host.Provider>>) -> Option<Pass>
+    needs { std.sys.Stdio } {
     let job = latech.pdf.execute_source(mut engine) catch {
         failure => {
             source_messages(options, failure.source_map.view(), .Some(failure.error), .None)

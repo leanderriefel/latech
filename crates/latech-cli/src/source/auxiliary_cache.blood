@@ -7,14 +7,32 @@ priv struct Pass {
     observed: Option<latech.core.input_journal.RemainingInputs>
 }
 
+priv struct PassPreamble {
+    state: latech.core.tex.TexPreamble
+    inputs: latech.core.input_journal.PrefixInputs
+}
+
+// A literal is only a scheduling hint. TeX still tokenizes it normally,
+// including when the bytes are part of a comment or a macro argument.
+priv fn preamble_offset(source: [u8]) -> Option<u64> {
+    let start: u64 = 0
+    while start < source.len() {
+        start = std.bytes.find_byte(source, start, source.len(), '\\')
+        if start == source.len() { break }
+        if std.bytes.starts_with(source[start..], r"\begin{document}") { return .Some(start) }
+        start += 1
+    }
+    .None
+}
+
 priv fn run_pass(options: SourceOptions, source: latech.core.project.InputSnapshot,
     mut format: Option<latech.core.tex.TexFormat>, reusable: bool,
-    mut files: latech.host.LocalFiles, record: bool) -> Option<Pass>
+    mut files: latech.host.LocalFiles, record: bool, mut preamble: Option<PassPreamble>) -> Option<Pass>
     needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Error } {
     let result: Result<Option<Pass>, Error> = files.with_provider { mut provider =>
         let client = provider.record()
         if !record { let _ = client.journal.finish() }
-        try execute_pass(options, source, mut format, reusable, move client)
+        try execute_pass(options, source, mut format, reusable, move client, mut preamble)
     }
     result?
 }

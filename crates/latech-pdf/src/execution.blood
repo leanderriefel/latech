@@ -70,7 +70,19 @@ pub struct SourceExecution {
 
 priv fn drain_source<P: latech.core.project.InputProvider>(mut engine: latech.core.tex.TexEngine<P>)
     fails { latech.core.source.CompileError } {
-    while engine.next()? is .Some(token) {
+    drain_until(mut engine, .None)?
+}
+
+/// Pause at a root input boundary using the normal source output checks.
+/// The returned engine remains ready for execute_source, even at EOF.
+pub fn execute_preamble<P: latech.core.project.InputProvider>(mut engine: latech.core.tex.TexEngine<P>, offset: u64)
+    fails { latech.core.source.CompileError } {
+    drain_until(mut engine, .Some(offset))?
+}
+
+priv fn drain_until<P: latech.core.project.InputProvider>(mut engine: latech.core.tex.TexEngine<P>, stop: Option<u64>)
+    fails { latech.core.source.CompileError } {
+    while engine.next_until(false, stop)? is .Some(token) {
         if engine.initialization_output_allowed(token.kind) { continue }
         let description = match token.kind {
             .Control(id) => "control sequence \\${engine.name(id)}"

@@ -1,0 +1,51 @@
+namespace latech.core.tex
+
+/// A snapshot for further passes of the same source and job clock. No live
+/// filesystem handle or borrowed provider crosses a pass boundary.
+pub struct TexPreamble {
+    priv saved: Box<TexEngine<()>>
+}
+
+// Only the provider type changes. Keep the current input position, expansion
+// tree, pending replay, output buffers, counters and budgets exactly as read.
+priv fn fork_preamble<P, Q>(e: TexEngine<P>, move provider: Q) -> TexEngine<Q> {
+    TexEngine {
+        provider: move provider, source_map: e.source_map.clone(), clock: e.clock,
+        creation_date_read: e.creation_date_read, input: e.input.clone(), names: e.names.clone(),
+        mode: e.mode, limits: e.limits, interaction: e.interaction, recovery_enabled: e.recovery_enabled,
+        diagnostic_reports: e.diagnostic_reports, errors_since_paragraph: e.errors_since_paragraph,
+        long_help_seen: e.long_help_seen, max_print_line: e.max_print_line, next_cancel_check: e.next_cancel_check,
+        initialization: e.initialization, native_bootstrap: e.native_bootstrap, capture_enabled: e.capture_enabled,
+        dump: e.dump, locked: e.locked, finished: e.finished, tokens: e.tokens, budget: e.budget, input_bytes: e.input_bytes,
+        replay: e.replay.clone(), frozen: e.frozen, raw_noexpand: e.raw_noexpand, converted_alias: e.converted_alias,
+        expansion_depth: e.expansion_depth, notice_bytes: e.notice_bytes, literal_depth: e.literal_depth,
+        defining_tokens: e.defining_tokens, scanner: e.scanner, scanning_csname: e.scanning_csname,
+        expanding_output: e.expanding_output, number_depth: e.number_depth, dimension_depth: e.dimension_depth,
+        // Macro buffers are empty scratch space. Only the runaway counter affects execution.
+        expansion: ExpansionState { unproductive: e.expansion.unproductive },
+        trace_ids: e.trace_ids.clone(), deferred_traces: e.deferred_traces.clone(),
+        definition_index: e.definition_index.clone(), after_assignment: e.after_assignment, conditionals: e.conditionals.clone(),
+        streams: e.streams.clone(), em: e.em, ex: e.ex, builders: e.builders.clone(), typeset: e.typeset,
+        paragraph_stats: e.paragraph_stats.clone(), box_output: e.box_output.clone(), font_output: e.font_output.clone(),
+        page: e.page.clone(), pdftex: e.pdftex, output_lock: e.output_lock, pdf: e.pdf.clone(), pdf_budget: e.pdf_budget,
+        latex: e.latex.clone(), random: e.random.clone(), state: e.state.clone(), alignment: e.alignment.clone()
+    }
+}
+
+/// Call only between engine steps. The caller must validate the provider's
+/// prefix journal before resuming the snapshot with a new provider.
+pub fn TexEngine.capture_preamble<P>(e: TexEngine<P>) -> Option<TexPreamble> {
+    if !e.typeset || e.finished || e.cancelled.is_some() || e.recovery_enabled || e.scanner.is_some()
+        || e.input.len() != 1 || e.input[0].index != e.source_map.main_source || e.input[0].pseudo.is_some()
+        || e.page.in_output || e.expanding_output || !e.alignment.frames.is_empty() || e.defining_tokens
+        || e.expansion_depth != 0 || e.number_depth != 0 || e.dimension_depth != 0
+        || !e.source_map.recovered_errors.is_empty() {
+        return .None
+    }
+    .Some(TexPreamble { saved: Box.new(fork_preamble(e, ())) })
+}
+
+pub fn TexPreamble.resume<P: latech.core.project.InputProvider>(preamble: TexPreamble, move provider: P)
+    -> TexEngine<P> {
+    fork_preamble(preamble.saved.view(), move provider)
+}
