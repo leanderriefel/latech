@@ -56,6 +56,12 @@ priv fn replay_engine<P: latech.core.project.InputProvider>(mut engine: latech.c
     if options.execution.interaction is .Some(mode) {
         engine.enable_error_recovery(mode) catch { e => fail error(e.message) }
     }
+    engine.enable_source_typesetting() catch {
+        failure => {
+            report(engine.source_map, .Some(failure))
+            return .None
+        }
+    }
     let job = latech.pdf.execute_source(mut engine) catch {
         failure => {
             report(failure.source_map.view(), .Some(failure.error))
