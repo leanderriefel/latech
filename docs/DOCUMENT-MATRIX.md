@@ -61,10 +61,11 @@ tree. In the Linux replay, a separate unprivileged account could read the
 copied snapshot but failed to resolve the original `pdflatex.ini`. The
 successful replay used the original account with a temporary home and cache.
 
-The Blood runner uses the PDF package for document structure. For comparisons
-it runs Poppler's `pdftoppm` and `pdftotext -layout` on temporary copies of
-fixture PDFs, records both versions and compares results from the same
-tools. They run only in the verification script. The older
+The Blood runner uses the PDF package for document structure. It runs
+Poppler's `pdftoppm` and `pdftotext` on temporary copies of fixture PDFs
+and records both versions. It uses `pdftotext -raw` for local text fragments
+and `pdftotext -layout` for page-by-page comparisons with the reference.
+These tools run only in the verification script. The older
 `check-document-matrix.py` retains the PyMuPDF baseline. Its extraction
 order, page coordinates and pixel hashes can differ from Poppler's.
 The Blood self-checks exercise the tracked manifest, filesystem boundaries,
@@ -132,10 +133,13 @@ For every successful compilation the runner requires a readable, unrepaired,
 unencrypted PDF with at least one page. It then checks the actual page count,
 extracted text fragments, requested page geometry and rotations, embedded
 fonts, link and bookmark counts, and any pinned SHA-256 output hash. Text
-fragments are compared after whitespace normalization. Native `compile` cases
-pin exact output hashes because their inputs and bundled fonts need no external
-TeX tree; changing compiler output intentionally requires reviewing and updating
-that expectation.
+fragments must occur in PDF content order. The runner joins the extracted
+pages and collapses whitespace in the text and each fragment to single
+spaces. It records the normalized content digest as `content_text_sha256`.
+The existing `text_sha256` and page excerpts still describe the layout view.
+Native `compile` cases pin exact output hashes because their inputs and
+bundled fonts need no external TeX tree. An intentional change in compiler
+output requires reviewing and updating that expectation.
 
 Reference cases run `pdflatex -no-shell-escape -interaction=nonstopmode
 -halt-on-error` in a separate copied workspace for the declared number of
@@ -372,6 +376,33 @@ inputs. After updating only the hello hash, a strict rerun of the five
 `native-article` and exited 1. The unchanged hashes for `native-project`,
 `native-kernel` and `native-mathematics` still failed. In each PDF only
 the first page's content stream differed, starting at a numbered heading.
+
+### Text extraction audit
+
+At `578d5908` the local fragment check missed 11 fragments across nine
+cases using Poppler 26.01.0 with `-layout`. All 11 were also missing from
+the corresponding fresh two-pass pdfLaTeX extractions. For instance, the
+`array` table placed the adjacent column's `17` between two lines of one
+description. The IEEEtran equation appeared as `a=b+c` in both PDFs.
+
+With `pdftotext -raw`, all 434 expected fragments matched across 135
+native PDFs. All 423 matched across 130 pdfLaTeX PDFs, including those
+nine fresh references. PyMuPDF 1.28.0's `Page.get_text()` from the archived
+verification method passed the same checks after whitespace normalization.
+The switch to content order kept every fragment and every comparison of
+normalized page layouts intact.
+
+Two strict replays selected the same 15 cases with the same format, tools
+and manifest. At `578d5908` every layout digest and RGB hash matched its
+original observation. All nine cases now reached reference comparison.
+`array`, `tabularx`, `makecell` and `tabulary` passed. The other five
+differed only in rendered pixels.
+
+At `52b82814`, `supertabular` and `xtab` also matched, bringing the subset
+to six passes. The ACM paper, source alignments and `amsmath` matched
+in text and still differed in pixels. Both runs exited 1. In the second
+run, eight cases differed only in pixels and the REVTeX paper differed
+in links and pixels with its documented text exception.
 
 ## Current coverage and limits
 

@@ -186,7 +186,14 @@ priv fn matrix_structure(data: [u8]) -> MatrixStructure fails { Problem, pdf.Err
     result
 }
 
-priv fn observe_matrix(data: [u8], tools: MatrixTools, dpi: u64) -> MatrixEvidence
+@derive(Copy)
+priv enum MatrixSide { Native, Reference }
+
+priv fn matrix_fragment_text(content: PageLayout) -> str {
+    normalize_text(std.text.join(content.pages, " "))
+}
+
+priv fn observe_matrix(data: [u8], tools: MatrixTools, dpi: u64, side: MatrixSide) -> MatrixEvidence
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
     fails { Problem, std.sys.IoError, std.json.Bad } {
     let .Some(renderer) = tools.renderer else { fail Problem { message: "missing renderer" } }
@@ -197,8 +204,14 @@ priv fn observe_matrix(data: [u8], tools: MatrixTools, dpi: u64) -> MatrixEviden
     }
     let count = structure.pages.len()
     let text: Vec<str> = []
+    let fragments: Option<str> = .None
     let renders: Vec<RGB> = []
     try {
+        // A table cell or column can span several lines in the layout view.
+        // Check local fragments in content order while retaining every layout check.
+        if side is .Native {
+            fragments = .Some(matrix_fragment_text(extract_pages(layout, data, count, .Content)?))
+        }
         let extracted = layout.extract(data, count)?
         for i in 0..count {
             let raw = extracted.pages[i]
@@ -217,9 +230,10 @@ priv fn observe_matrix(data: [u8], tools: MatrixTools, dpi: u64) -> MatrixEviden
             renders.push(renderer.rgb(data, i+1, dpi)?)
         }
     } catch { RenderError { reason } => fail Problem { message: reason.clone() }, _ => ? }
+    let layout_text = std.text.join(text, " ")
     let info = PdfObservation {
         pages: count, bytes: data.len(), embedded_font: structure.measurements.fonts_embedded, rules: 0,
-        text: std.text.join(text, " "), sha256: std.enc.hex_32(std.crypto.sha256(data))
+        text: fragments ?? layout_text.clone(), sha256: std.enc.hex_32(std.crypto.sha256(data))
     }
     let report = std.json.Writer.new()
     report.begin_object()
@@ -228,7 +242,8 @@ priv fn observe_matrix(data: [u8], tools: MatrixTools, dpi: u64) -> MatrixEviden
     report.field_u64("pages", count)
     report.field("page_sizes", structure.measurements.sizes)
     report.field("rotations", structure.measurements.rotations)
-    report.field_str("text_sha256", std.enc.hex_32(std.crypto.sha256(info.text)))
+    report.field_str("text_sha256", std.enc.hex_32(std.crypto.sha256(layout_text)))
+    if side is .Native { report.field_str("content_text_sha256", std.enc.hex_32(std.crypto.sha256(info.text))) }
     report.field("pages_detail", structure.pages)
     report.field_u64("link_count", structure.measurements.total_links)
     report.field("links_by_page", structure.measurements.links)

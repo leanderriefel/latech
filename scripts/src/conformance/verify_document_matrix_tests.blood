@@ -391,6 +391,36 @@ test "matrix checks every expected observation and reports the failed fields" {
     }
 }
 
+test "matrix fragments follow content order while exact comparisons preserve the page layout" {
+    let actual = matrix_observation()
+    let content = layout_result("Line one\nLine two\nRight Cell\x0ca   =\tb\n\x0c", 2)?
+    actual.info.text = matrix_fragment_text(content)
+    actual.text = ["Line one Right Line two Cell", "a=b"]
+    let spec = std.json.decode<MatrixExpectation>(r#"{"pages":2,"text":["Line one Line two","Right Cell","a = b"]}"#)?
+    let result = MatrixResult { id: "doc", group: "docs", profile: "build", description: "" }
+    check_matrix_values(actual.info, actual.measurements, spec, mut result)?
+    assert result.status == "PASS"
+    let reference = matrix_observation()
+    reference.info.text = actual.info.text.clone()
+    reference.text = ["Line one Right Line two Cell", "a = b"]
+    let comparison = std.json.decode<MatrixReference>(r#"{"engine":"pdflatex","passes":1}"#)?
+    let record = ReferenceStatus { status: "failed" }
+    let errors: Vec<str> = []
+    compare_matrix(actual, reference, comparison, mut record, mut errors)
+    assert record.status == "different" && record.diffs.contains("text") && errors.len() == 1
+}
+
+test "matrix fragment failures cannot fall back to interleaved layout text" {
+    let actual = matrix_observation()
+    actual.info.text = matrix_fragment_text(layout_result("Alpha\nOne 1\n\x0cTwo 2\n\x0c", 2)?)
+    actual.text = ["One 1 Alpha", "Two 2"]
+    let spec = std.json.decode<MatrixExpectation>(r#"{"pages":2,"text":["Alpha One 1","One 1 Alpha"]}"#)?
+    let result = MatrixResult { id: "doc", group: "docs", profile: "build", description: "" }
+    check_matrix_values(actual.info, actual.measurements, spec, mut result)?
+    assert result.status == "FAIL" && result.errors == ["missing expected PDF text: 'One 1 Alpha'"]
+    assert (try layout_result("first\x0cincomplete", 2)).is_err()
+}
+
 test "matrix reference differences distinguish text, rendering, geometry, fonts, links and outlines" {
     let source = matrix_observation()
     let spec = std.json.decode<MatrixReference>(r#"{"engine":"pdflatex","passes":1}"#)?

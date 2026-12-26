@@ -32,7 +32,7 @@ priv fn matrix_tools(args: CheckDocumentMatrix) -> MatrixTools
         }
         if args.pdftotext is .Some(path) {
             let layout = FixtureLayout.probe(path)?
-            tools.info.pdftotext = .Some("${layout.version} (${layout.capability})")
+            tools.info.pdftotext = .Some("${layout.version} (pdftotext -raw for fragments, ${layout.capability} for comparison)")
             tools.layout = .Some(layout)
         }
     } catch {

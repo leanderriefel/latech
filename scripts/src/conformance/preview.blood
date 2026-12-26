@@ -38,12 +38,21 @@ priv fn layout_result(text: str, expected: u64) -> PageLayout fails { RenderErro
 
 pub fn FixtureLayout.extract(tool: FixtureLayout, data: [u8], pages: u64) -> PageLayout
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { RenderError, std.sys.IoError } {
+    extract_pages(tool, data, pages, .Layout)?
+}
+
+@derive(Copy)
+priv enum PdfTextOrder { Layout, Content }
+
+priv fn extract_pages(tool: FixtureLayout, data: [u8], pages: u64, order: PdfTextOrder) -> PageLayout
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { RenderError, std.sys.IoError } {
     if pages == 0 || pages > 100000 || data.len() > 134217728 { fail RenderError { reason: "invalid fixture PDF" } }
     let scratch = std.r#test.TempDir.with_prefix("latech-layout-")?
     defer std.r#test.TempDir.close_quiet(move scratch)
     let dir = std.path.resolve(scratch.path())?
     std.sys.Fs.write_atomic(std.path.join(dir, "fixture.pdf"), data)?
-    let run = check_process([tool.program.clone(), "-layout", "fixture.pdf", "-"], dir, dir, "layout", 30.0)?
+    let flag = match order { .Layout => "-layout", .Content => "-raw" }
+    let run = check_process([tool.program.clone(), flag, "fixture.pdf", "-"], dir, dir, "layout", 30.0)?
     if run.timed_out || run.log_limit { fail RenderError { reason: "pdftotext exceeded its resource bound" } }
     if run.exit != 0 { fail RenderError { reason: "pdftotext failed with exit ${run.exit}" } }
     let text = read_text(run.stdout_path, LOG_LIMIT) catch { Problem { message } => fail RenderError { reason: message.clone() }, _ => ? }

@@ -8,7 +8,7 @@ priv struct CheckDocumentMatrix {
     reference_bin: Option<str>
     @cli.Command(help: "Local pdftoppm for full-page comparison of staged fixtures")
     renderer: Option<str>
-    @cli.Command(help: "Local pdftotext for layout extraction on staged fixtures (requires --renderer)")
+    @cli.Command(help: "Local pdftotext for content and layout extraction on staged fixtures (requires --renderer)")
     pdftotext: Option<str>
     texlive_root: Option<str>
     texmf_tree: Vec<str>
@@ -415,7 +415,7 @@ priv fn run_matrix_case(item: MatrixCase, args: CheckDocumentMatrix, tools: Matr
     else {
         let data = std.sys.Fs.read_regular_bounded_nofollow(path, 134217728)?
         if tools.layout.is_some() {
-            let evidence = observe_matrix(data, tools, args.render_dpi)?
+            let evidence = observe_matrix(data, tools, args.render_dpi, .Native)?
             check_matrix_values(evidence.info, evidence.measurements, item.expect, mut result)?
             result.observed = .Some(evidence.report.clone())
             observed = .Some(evidence)
@@ -428,7 +428,7 @@ priv fn run_matrix_case(item: MatrixCase, args: CheckDocumentMatrix, tools: Matr
     try {
         if run_matrix_reference(job, spec, tools.info, mut record)? is .Some(reference_path) {
             let data = std.sys.Fs.read_regular_bounded_nofollow(reference_path, 134217728)?
-            let expected = observe_matrix(data, tools, args.render_dpi)?
+            let expected = observe_matrix(data, tools, args.render_dpi, .Reference)?
             let .Some(actual) = observed else { fail Problem { message: "missing native observations" } }
             record.observed = .Some(expected.report.clone())
             compare_matrix(actual, expected, spec, mut record, mut result.errors)
