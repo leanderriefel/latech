@@ -160,12 +160,13 @@ An `ignore` entry is not silent: the runner still computes and records the
 difference, fails when any non-ignored check differs, lists the ignored check
 and reason in the case result, summary and reference counts, and treats the
 reference result as matched-with-ignored rather than a plain match. The current
-manifest uses that mechanism for the documented REVTeX text-extraction
-difference in `document-thermal-ring`; its geometry, fonts, links, bookmarks
-and rendered pixels are still compared. It also ignores only the rendered
-pixels of `source-color` and `source-xcolor`, because pdfLaTeX ignores the
-dvips color and background specials in those examples while the native source
-backend paints them; their text, pages, geometry and fonts are still compared.
+manifest uses that mechanism for the [REVTeX text extraction
+difference](#revtex-text-extraction) in `document-thermal-ring`. The runner
+still compares geometry, fonts, links, bookmarks and rendered pixels.
+For `source-color` and `source-xcolor`, the manifest excludes only the
+rendered pixels because pdfLaTeX ignores the dvips color and background
+specials that the native source backend paints. The runner still compares
+text, pages, geometry and fonts.
 
 Statuses are counted explicitly:
 
@@ -487,8 +488,8 @@ rendering the affected pages again.
 
 All 11 REVTeX link rectangles and destinations now matched exactly. Both
 links to equation 5 landed at (383.657, 187.663) PDF points. The existing
-text exception still applied. The two PDFs differed in six CMEX10 character
-mappings, including delimiters and accents. The
+text exception still applied. Six CMEX10 glyphs extracted differently,
+including delimiters and accents. The
 [four gallery projects](BLOOD-SCRIPTS.md#gallery-reference-verification)
 also ran in fresh workspaces at 144 dpi.
 
@@ -517,8 +518,9 @@ and one confirmed a rejection. Independent renders found differences
 only on the three `source-color` pages and the first two `source-xcolor`
 pages. Latech paints the dvips color specials that pdfLaTeX ignores.
 Independent text extraction matched 129 of 130 reference PDFs in both
-content order and normalized page layout. The six REVTeX character
-mappings still differed. All 11 links and the renders of both pages matched.
+content order and normalized page layout. The [REVTeX text
+exception](#revtex-text-extraction) remained. All 11 links and the renders
+of both pages matched.
 
 The width and text-run fixes at `9c43491c` resolved the five
 [previous failures](#full-replay-after-pdf-text-positioning). The generated
@@ -533,6 +535,28 @@ matched all nine pages at both resolutions.
 The tested source tree was `c363d443552b813981c56b75125fb819f418f5e2`.
 The SHA-256 of the release CLI was
 `c8d1f00e378478e7ef86166b132fd3ab0d724a13c5b642c6a14704351a430006`.
+
+### REVTeX text extraction
+
+The [thermal ring article](../examples/thermal-ring/main.tex) loads neither
+`cmap` nor `mmap`. pdfLaTeX generates the `TeX-cmex10-builtin-0`
+`/ToUnicode` map, which omits five slots used in the article. For hexadecimal
+slots `10`, `11`, `14` and `15`, Poppler extracts control characters from the
+reference where Latech supplies `(`, `)`, `[` and `]`. Slot `62` occurs twice.
+Poppler extracts `b` from the reference and a combining circumflex (U+0302)
+from Latech.
+
+In the [article's diagram](SOURCE-PDF.md#build-a-journal-article), Latech
+uses seven empty `/ActualText` spans to keep 12 `LCIRCLE10` picture glyphs
+out of extracted text. Poppler reads the reference glyphs as punctuation
+and letters.
+
+On a diagnostic copy, removing the five mappings and seven spans made
+the output of `pdftotext -raw` byte-identical to the reference. Matching
+`-layout` also required the reference `/Ascent` and `/Descent` values
+for both fonts. Both pages still matched at 72 and 144 dpi, with unchanged
+geometry and links. Latech keeps its mappings and spans so readers can
+copy the math without picking up stray characters from the diagram.
 
 ## Current coverage and limits
 
