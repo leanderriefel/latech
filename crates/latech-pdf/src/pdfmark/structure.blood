@@ -232,14 +232,13 @@ pub fn StructureTree.validate(t: StructureTree, name: str, coverage: [Coverage])
     let pt = t.dictionary(root.require("ParentTree")?.reference()?)?
     if pt.has("Limits") || !pt.has("Nums") { fail latech.pdf.pdfmark.error("/ParentTree must reference a number tree with /Nums") }
     latech.pdf.pdfmark.structure.number_tree.check(pt)?
+    let roles = latech.pdf.pdfmark.structure.namespaces.link(t, root)?
     if root.get("ClassMap") is .Some(v) {
         let map = t.dictionary(v.reference()?)?
         for pair in map.pairs {
             if !(pair.1 is .Dict(_) | .Array(_)) { fail latech.pdf.pdfmark.error("/ClassMap must reference an attribute class dictionary") }
         }
     }
-    let roles = latech.pdf.pdfmark.structure.namespaces.link(t, root)?
-    for pair in roles.mappings.keys_view() { let _ = latech.pdf.pdfmark.structure.roles.resolve(roles, pair.0, pair.1)? }
     let owners = parent_owners(pt.require("Nums")?.array()?, coverage)?
     if owners.content.is_empty() && owners.annotations.is_empty() { fail latech.pdf.pdfmark.error("pdfmark structure tree has no marked content or annotations") }
     let identifiers: Map<str, str> = []
@@ -274,7 +273,6 @@ pub fn StructureTree.validate(t: StructureTree, name: str, coverage: [Coverage])
         let parent = d.require("P")?.reference()?
         if parent != owner { fail latech.pdf.pdfmark.error("structure element $n has /P $parent, expected $owner") }
         let ns = if d.get("NS") is .Some(v) { v.reference()? } else { "" }
-        if !ns.is_empty() && !roles.registered.contains(ns) { fail latech.pdf.pdfmark.error("structure element $n: /NS $ns is missing from /StructTreeRoot /Namespaces") }
         let role = latech.pdf.pdfmark.structure.roles.resolve(roles, ns, d.require("S")?.name()?) catch { e => fail latech.pdf.pdfmark.error("structure element $n: ${e.message}") }
         modern = modern || role.1
         document = document || (owner == name && role.0 == "Document")

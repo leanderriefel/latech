@@ -16,23 +16,90 @@ priv fn standard(role: str, modern: bool) -> bool {
         "RP" | "Warichu" | "WT" | "WP" | "Figure" | "Formula" | "Form"
 }
 
-pub fn resolve(r: latech.pdf.pdfmark.structure.namespaces.Registry, ns: str, role: str) -> (str, bool) fails { latech.pdf.Error } {
-    let key = (ns.clone(), role.clone())
-    let visited: Set<(str, str)> = []
-    let domains: Set<str> = []
-    while r.mappings.get_cloned(key) is .Some(next) {
-        let kind = if key.0.is_empty() { "RoleMap" } else { "RoleMapNS" }
-        if !visited.insert(key.clone()) { fail latech.pdf.pdfmark.error("cycle in pdfmark /$kind at /${key.1}") }
-        if !key.0.is_empty() {
-            let id = r.names.get_cloned(key.0) ?? latech.pdf.pdfmark.structure.namespaces.PDF17_NAMESPACE
-            if (r.names.get_cloned(next.0) ?? latech.pdf.pdfmark.structure.namespaces.PDF17_NAMESPACE) == id { fail latech.pdf.pdfmark.error("pdfmark /RoleMapNS /${key.1} maps within its namespace") }
-            if !domains.insert(id) { fail latech.pdf.pdfmark.error("unsupported pdfmark /RoleMapNS chain revisits the namespace of /${key.1}") }
-        }
-        key = next.clone()
-    }
-    let id = r.names.get_cloned(key.0) ?? latech.pdf.pdfmark.structure.namespaces.PDF17_NAMESPACE
+pub fn check_name(name: str) fails { latech.pdf.Error } {
+    if name.is_empty() || name.contains("\0") { fail latech.pdf.pdfmark.error("pdfmark structure role name must be nonempty and contain no NUL") }
+}
+
+priv fn namespace_id(r: latech.pdf.pdfmark.structure.namespaces.Registry, domain: str) -> str {
+    r.names.get_cloned(domain) ?? latech.pdf.pdfmark.structure.namespaces.PDF17_NAMESPACE
+}
+
+priv fn terminal(r: latech.pdf.pdfmark.structure.namespaces.Registry, domain: str, role: str) -> (str, bool) fails { latech.pdf.Error } {
+    let id = namespace_id(r, domain)
     let modern = id == latech.pdf.pdfmark.structure.namespaces.PDF20_NAMESPACE
-    if (modern || id == latech.pdf.pdfmark.structure.namespaces.PDF17_NAMESPACE) && standard(key.1, modern) { return (key.1, modern) }
-    if id == latech.pdf.pdfmark.structure.namespaces.MATHML_NAMESPACE { fail latech.pdf.pdfmark.error("unsupported MathML structure role /${key.1}") }
-    fail latech.pdf.pdfmark.error("unsupported pdfmark /StructElem role /${key.1} without a standard /RoleMap target")
+    if (modern || id == latech.pdf.pdfmark.structure.namespaces.PDF17_NAMESPACE) && standard(role, modern) { return (role.clone(), modern) }
+    if id == latech.pdf.pdfmark.structure.namespaces.MATHML_NAMESPACE { fail latech.pdf.pdfmark.error("unsupported MathML structure role /$role") }
+    fail latech.pdf.pdfmark.error("nonstandard role /$role in namespace \"$id\"")
+}
+
+priv fn map_key(domain: str) -> str { if domain.is_empty() { "/RoleMap" } else { "/RoleMapNS" } }
+
+priv enum Visit { Enter((str, str)), Leave(str) }
+
+// Each role has a single target. Walking the reverse edges from standard
+// roles resolves shared tails once, without recursion on document input.
+pub fn link(mut r: latech.pdf.pdfmark.structure.namespaces.Registry) fails { latech.pdf.Error } {
+    let sources = r.mappings.keys()
+    sources.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    let edges: Map<(str, str), u64> = []
+    let predecessors: Vec<Vec<u64>> = []
+    for i in 0..sources.len() {
+        let source = sources[i]
+        let target = r.mappings.get_cloned(source) ?? fail latech.pdf.pdfmark.error("missing pdfmark role mapping")
+        if !source.0.is_empty() && namespace_id(r, source.0) == namespace_id(r, target.0) {
+            fail latech.pdf.pdfmark.error("pdfmark /RoleMapNS /${source.1} maps within its namespace")
+        }
+        let index = edges.get_cloned(target) ?? predecessors.len()
+        if index == predecessors.len() {
+            edges.insert(target, index)
+            predecessors.push([])
+        }
+        predecessors[index].push(i)
+    }
+    let pending: Vec<Visit> = []
+    let active: Set<str> = []
+    for source in sources {
+        let target = r.mappings.get_cloned(source) ?? continue
+        if r.mappings.contains(target) || r.resolved.contains(target) { continue }
+        let result = terminal(r, target.0, target.1) catch { e =>
+            fail latech.pdf.pdfmark.error("pdfmark ${map_key(source.0)} /${source.1} ends at ${e.message}")
+        }
+        pending.push(.Enter(target))
+        while !pending.is_empty() {
+            let item = pending.pop() ?? break
+            match move item {
+                .Leave(id) => { let _ = active.remove(id) }
+                .Enter(key) => {
+                    if !key.0.is_empty() {
+                        let id = namespace_id(r, key.0)
+                        if !active.insert(id.clone()) {
+                            fail latech.pdf.pdfmark.error("unsupported pdfmark /RoleMapNS chain revisits the namespace of /${key.1}")
+                        }
+                        pending.push(.Leave(id))
+                    }
+                    if edges.get_cloned(key) is .Some(i) {
+                        let j = predecessors[i].len()
+                        while j > 0 {
+                            j -= 1
+                            pending.push(.Enter(sources[predecessors[i][j]].clone()))
+                        }
+                    }
+                    r.resolved.insert(key, result.clone())
+                }
+            }
+        }
+    }
+    for source in sources {
+        if !r.resolved.contains(source) { fail latech.pdf.pdfmark.error("cycle in pdfmark ${map_key(source.0)} at /${source.1}") }
+    }
+}
+
+pub fn resolve(r: latech.pdf.pdfmark.structure.namespaces.Registry, ns: str, role: str) -> (str, bool) fails { latech.pdf.Error } {
+    check_name(role)?
+    if !ns.is_empty() && !r.registered.contains(ns) { fail latech.pdf.pdfmark.error("/NS $ns is missing from /StructTreeRoot /Namespaces") }
+    if r.resolved.get_cloned((ns.clone(), role.clone())) is .Some(result) { return result }
+    terminal(r, ns, role) catch { e => {
+        if ns.is_empty() { fail latech.pdf.pdfmark.error("unsupported pdfmark /StructElem role /$role without a standard /RoleMap target") }
+        fail latech.pdf.pdfmark.error("pdfmark /StructElem has ${e.message}")
+    } }
 }

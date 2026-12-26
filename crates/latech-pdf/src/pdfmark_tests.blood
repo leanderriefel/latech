@@ -371,3 +371,74 @@ test "additional actions validate named references before allocating PDF objects
     let .Err(e) = try finish_marks(move w) else { fail std.NotFound {} }
     assert e.message == "pdfmark action object reference loop forms a chain cycle"
 }
+
+priv fn roles_tree() -> MarkWriter fails { latech.pdf.Error } {
+    let w = structured()?
+    w.structure.objects[0].fields.set("K", .Ref("doc"))
+    w.structure.objects[0].fields.set("Namespaces", .Ref("list"))
+    w.structure.objects[3].fields.set("P", .Ref("doc"))
+    w.structure.objects[5].fields.set("P", .Ref("doc"))
+    w.structure.objects[3].fields.set("NS", .Ref("custom"))
+    w.structure.objects[3].fields.set("S", .Name("Heading"))
+    add_dict(mut w, "doc", [("Type", .Name("StructElem")), ("S", .Name("Root")), ("NS", .Ref("custom")),
+        ("P", .Ref("root")), ("K", .Array([.Ref("a"), .Ref("b")]))])?
+    w.structure.define("list", .Array)?
+    w.structure.append("list", "custom")?
+    add_dict(mut w, "custom", [("NS", .String(b"urn:example")), ("RoleMapNS", .Ref("mapping"))])?
+    add_dict(mut w, "mapping", [("Heading", .Array([.Name("H7"), .Ref("pdf")])),
+        ("Root", .Array([.Name("Document"), .Ref("pdf")]))])?
+    add_dict(mut w, "pdf", [("NS", .String(b"http://iso.org/pdf2/ssn")), ("Type", .Name("Namespace"))])?
+    w
+}
+
+test "role mappings bind untyped namespace dictionaries and indirectly named PDF 2.0 targets" {
+    let w = roles_tree()?
+    let bytes = finish_marks(move w)?
+    let parsed = pdf.parse_doc(bytes)?
+    assert pdf.check_doc(bytes, mut parsed)?.pages == 2
+    let s = std.text.from_utf8_lossy(bytes)
+    assert s.starts_with("%PDF-2.0")
+    assert s.contains("/K [ 14 0 R ] /IDTree 9 0 R /Namespaces 15 0 R")
+    assert s.contains("/Heading [/H7 18 0 R] /Root [/Document 18 0 R]")
+    assert s.contains("/Type /StructElem /S /Root /P 7 0 R /NS 16 0 R /K [ 10 0 R 12 0 R ]")
+    let x = roles_tree()?
+    x.structure.objects[3].fields.set("NS", .Ref("pdf"))
+    let .Err(e) = try finish_marks(move x) else { fail std.NotFound {} }
+    assert e.message == "structure element a: /NS pdf is missing from /StructTreeRoot /Namespaces"
+}
+
+test "role graphs diagnose namespace aliases, default targets, unused cycles and invalid terminals" {
+    let x = roles_tree()?
+    x.structure.objects[11].fields.set("NS", .String(b"urn:example"))
+    let .Err(e) = try finish_marks(move x) else { fail std.NotFound {} }
+    assert e.message == "pdfmark /RoleMapNS /Heading maps within its namespace"
+    let y = roles_tree()?
+    y.structure.objects[9].fields.set("NS", .String(b"http://iso.org/pdf/ssn"))
+    y.structure.objects[11].fields.set("RoleMapNS", .Dict(.{pairs: [("H7", .Name("P"))]}))
+    let .Err(e2) = try finish_marks(move y) else { fail std.NotFound {} }
+    assert e2.message == "unsupported pdfmark /RoleMapNS chain revisits the namespace of /Heading"
+    let w = structured()?
+    w.structure.objects[0].fields.set("RoleMap", .Dict(.{ pairs: [("B", .Name("A")), ("A", .Name("B"))] }))
+    let .Err(e3) = try finish_marks(move w) else { fail std.NotFound {} }
+    assert e3.message == "cycle in pdfmark /RoleMap at /A"
+    let z = roles_tree()?
+    z.structure.objects[10].fields.set("Heading", .Array([.Name("H07"), .Ref("pdf")]))
+    let .Err(e4) = try finish_marks(move z) else { fail std.NotFound {} }
+    assert e4.message == "pdfmark /RoleMapNS /Heading ends at nonstandard role /H07 in namespace \"http://iso.org/pdf2/ssn\""
+}
+
+test "long shared role tails resolve once without recursive descent" {
+    let tree = latech.pdf.pdfmark.structure.StructureTree.new()
+    let map = Fields {}
+    for i in 0..4096 {
+        let target = if i == 4095 { "P" } else { "item${i+1}" }
+        map.pairs.push(("item$i", .Name(target)))
+        map.pairs.push(("other$i", .Name("item$i")))
+    }
+    let root = Fields { pairs: [("RoleMap", .Dict(map))] }
+    let linked = latech.pdf.pdfmark.structure.namespaces.link(tree, root)?
+    for i in 0..4096 {
+        let resolved = latech.pdf.pdfmark.structure.roles.resolve(linked, "", "other$i")?
+        assert resolved.0 == "P" && !resolved.1
+    }
+}

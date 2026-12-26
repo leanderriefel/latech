@@ -4,26 +4,66 @@ pub const PDF17_NAMESPACE: str = "http://iso.org/pdf/ssn"
 pub const PDF20_NAMESPACE: str = "http://iso.org/pdf2/ssn"
 pub const MATHML_NAMESPACE: str = "http://www.w3.org/1998/Math/MathML"
 
+// The empty domain is the legacy /RoleMap. An unqualified /RoleMapNS
+// target enters the default standard directly and bypasses /RoleMap.
+// NUL cannot occur in a pdfmark object name.
+priv const DEFAULT_STANDARD: str = "\0"
+
 pub struct Registry {
     pub registered: Set<str> = []
     pub names: Map<str, str> = []
     pub mappings: Map<(str, str), (str, str)> = []
+    pub resolved: Map<(str, str), (str, bool)> = []
+}
+
+priv fn declarations(t: latech.pdf.pdfmark.structure.StructureTree, v: latech.pdf.pdfmark.Operand) -> Vec<str> fails { latech.pdf.Error } {
+    let names: Vec<str> = []
+    if v is .Array(items) {
+        if items.len() > 65536 { fail latech.pdf.pdfmark.error("pdfmark /Namespaces exceeds 65536 array entries") }
+        for item in items { names.push(item.reference()?) }
+    } else {
+        let n = v.reference()?
+        let o = t.object(n)?
+        if o.kind != .Array { fail latech.pdf.pdfmark.error("/Namespaces reference $n must be an array") }
+        for i in 0..o.slots.len() {
+            if o.slots[i] is .Null { fail latech.pdf.pdfmark.error("pdfmark /Namespaces array $n has an unfilled entry at index $i") }
+            names.push(o.slots[i].reference()?)
+        }
+    }
+    names
+}
+
+priv fn bind(mut r: Registry, mut pending: Vec<str>, domain: str, map: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    for p in map.pairs {
+        latech.pdf.pdfmark.structure.roles.check_name(p.0)?
+        let key = (domain.clone(), p.0.clone())
+        if p.1 is .Array(a) {
+            if a.len() != 2 || !(a[0] is .Name(_)) { fail latech.pdf.pdfmark.error("pdfmark /RoleMapNS tuple requires a literal name and a namespace reference") }
+            if domain.is_empty() { fail latech.pdf.pdfmark.error("pdfmark /RoleMap values must be literal names") }
+            let role = a[0].name()?
+            latech.pdf.pdfmark.structure.roles.check_name(role)?
+            let ns = a[1].reference()?
+            pending.push(ns.clone())
+            r.mappings.insert(key, (ns, role))
+        } else {
+            let role = p.1.name() ?? fail latech.pdf.pdfmark.error("pdfmark role map values must be literal names or namespace tuples")
+            latech.pdf.pdfmark.structure.roles.check_name(role)?
+            let target = if domain.is_empty() { "" } else { DEFAULT_STANDARD }
+            r.mappings.insert(key, (target, role))
+        }
+    }
 }
 
 pub fn link(t: latech.pdf.pdfmark.structure.StructureTree, root: latech.pdf.pdfmark.Fields) -> Registry fails { latech.pdf.Error } {
     let r = Registry {}
     let pending: Vec<str> = []
-    if root.get("RoleMap") is .Some(m) {
-        let map = t.resolve(m)?
-        for p in map.pairs {
-            let name = p.1.name() ?? fail latech.pdf.pdfmark.error("pdfmark /RoleMap values must be literal names")
-            r.mappings.insert(("", p.0.clone()), ("", name))
-        }
-    }
+    if root.get("RoleMap") is .Some(m) { bind(mut r, mut pending, "", t.resolve(m)?)? }
     if root.get("Namespaces") is .Some(v) {
-        for x in t.list(v, "/Namespaces")? {
-            let n = x.reference()?
-            if r.registered.insert(n.clone()) { pending.push(n) }
+        let names = declarations(t, v)?
+        let i = names.len()
+        while i > 0 {
+            i -= 1
+            if r.registered.insert(names[i].clone()) { pending.push(names[i].clone()) }
         }
     }
     let count: u64 = 0
@@ -31,22 +71,20 @@ pub fn link(t: latech.pdf.pdfmark.structure.StructureTree, root: latech.pdf.pdfm
         let n = pending.pop() ?? break
         if r.names.contains(n) { continue }
         let d = t.dictionary(n)?
-        if !d.is_name("Type", "Namespace") { fail latech.pdf.pdfmark.error("/Namespaces or /RoleMapNS reference $n must be a namespace dictionary") }
-        let tag = latech.pdf.pdfmark.text.decode_text_string(d.require("NS")?.string()?, "pdfmark namespace /NS")?
+        if !d.has("NS") || (d.has("Type") && !d.is_name("Type", "Namespace")) {
+            fail latech.pdf.pdfmark.error("/Namespaces or /RoleMapNS reference $n must be a namespace dictionary")
+        }
+        if d.has("Schema") { fail latech.pdf.pdfmark.error("unsupported pdfmark /Namespace /Schema file specification") }
+        let bytes = d.require("NS")?.string() ?? fail latech.pdf.pdfmark.error("pdfmark namespace /NS requires a text string")
+        let tag = latech.pdf.pdfmark.text.decode_text_string(bytes, "pdfmark namespace /NS")?
         r.names.insert(n.clone(), tag)
         if d.get("RoleMapNS") is .Some(m) {
             let map = t.resolve(m)?
             count += map.pairs.len()
             if count > 65536 { fail latech.pdf.pdfmark.error("pdfmark namespace role mappings exceed 65536 entries after binding") }
-            for p in map.pairs {
-                let key = (n.clone(), p.0.clone())
-                if p.1 is .Array(a) && a.len() == 2 {
-                    let ns = a[1].reference()?
-                    pending.push(ns.clone())
-                    r.mappings.insert(key, (ns, a[0].name()?))
-                } else { r.mappings.insert(key, ("\0", p.1.name()?)) }
-            }
+            bind(mut r, mut pending, n, map)?
         }
     }
+    latech.pdf.pdfmark.structure.roles.link(mut r)?
     r
 }
