@@ -167,7 +167,7 @@ pub fn DvipsBackend.render<R>(mut b: DvipsBackend<R>, index: u64, payload: [u8],
         if !b.loaded.contains(header.name) { fail error("dvips header was not executed by document preflight") }
     } else if b.colors.render(payload,origin)? is .Some(program) {
         if program is .Some(p) { color(mut b,p,false,mut content)? }
-    } else if paper_size(payload)? is .None && inline_prolog(payload) is .None {
+    } else if paper_arguments(payload) is .None && inline_prolog(payload) is .None {
         let p = position(b,xy)?
         b.vm.call("a",p)?
         match page_special(payload)? {

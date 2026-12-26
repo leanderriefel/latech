@@ -174,3 +174,83 @@ test "shipped TeX specials drive the VM and produce a valid PDF page" {
     let origin = b.failure_origin() ?? fail std.NotFound {}
     assert job.map.source_slice(origin.span) == .Some(r"\special")
 }
+
+test "the source driver carries setup UUID metadata into the final PDF" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=0
+\shipout\hbox{\special{! << /DocumentUUID (doc-A) /InstanceUUID (instance) >> setpagedevice}
+\vrule width8pt height6pt}\end"
+    let engine = latech.core.tex.TexEngine.new_initialization(source)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let job = latech.pdf.execute_source(mut engine)?
+    let b = DvipsBackend.new(programs())
+    let painted = job.paint_dvips(.{}, mut b)?
+    let data = painted.pdf.view_of()
+    let doc = pdf.parse_doc(data)?
+    assert pdf.check_doc(data, mut doc)?.pages == 1
+    let text = std.text.from_utf8_lossy(data)
+    assert text.contains("/Metadata 5 0 R")
+    assert text.contains("/Type /Metadata /Subtype /XML")
+    assert text.contains("xmpMM:DocumentID=\"uuid:doc-A\"")
+    assert !text.contains("uuid:instance")
+    assert b.take_pdf_marks().document_uuid.is_none()
+}
+
+test "marked content inherits ownership and attributes overlapping paints to the nearest opening" {
+    let marked = MarkedContent {}
+    open_content(mut marked, "P", .Some(0), .Some(at(3)))?
+    open_content(mut marked, "Span", .None, .Some(at(4)))?
+    painted(mut marked, false)
+    assert !marked.coverage.unowned_paint && !marked.coverage.overlapping_paint
+    open_content(mut marked, "Artifact", .None, .Some(at(6)))?
+    open_content(mut marked, "P", .Some(1), .Some(at(7)))?
+    painted(mut marked, true)
+    assert marked.coverage.overlapping_paint && !marked.coverage.ambiguous_text
+    assert marked.coverage.mcids.get_cloned(0) == .Some(false)
+    assert marked.coverage.mcids.get_cloned(1) == .Some(true)
+    assert (try open_content(mut marked, "P", .Some(0), .Some(at(8)))) is .Err(e) && e.message == "duplicate pdfmark /MCID 0 on this page"
+    let b = DvipsBackend.new(programs())
+    b.begin_document(.{})?
+    b.end_preflight()?
+    let output = std.bytes.Bytes.new()
+    b.begin_page(0, 100.0, mut output)?
+    b.marked = marked
+    assert (try b.end_page(0, mut output)) is .Err(e) && e.message.contains("unclosed pdfmark")
+    assert b.failure_origin() == .Some(at(7))
+}
+
+test "property names deduplicate references across pages and never merge inline dictionaries" {
+    let b = DvipsBackend.new(programs())
+    b.begin_document(.{})?
+    b.end_preflight()?
+    let output = std.bytes.Bytes.new()
+    for i in 0..2 {
+        b.begin_page(i, 100.0, mut output)?
+        assert property_name(mut b, .Ref("Layer"))? == "oc1"
+        let name = property_name(mut b, .Dict(.{}))?
+        assert name == "oc${i+2}"
+        b.end_page(i, mut output)?
+    }
+    b.end_document()?
+    b.begin_document(.{})?
+    assert property_name(mut b, .Ref("Other"))? == "oc1"
+}
+
+test "headers and EPS budgets reject distinct resources at their originating special" {
+    let r = programs()
+    for i in 0..64 {
+        r.headers.insert("h$i.pro", [])
+        r.eps_files.insert("image$i.eps", std.bytes.of_str("%!PS-Adobe-3.0 EPSF-3.0\n"))
+    }
+    let b = DvipsBackend.new(move r)
+    b.begin_document(.{})?
+    for i in 0..63 { b.preflight(0, "header=h$i.pro", at(i))? }
+    b.preflight(0, "header=h1.pro", at(64))?
+    assert (try b.preflight(0, "header=h63.pro", at(65))) is .Err(e) && e.message == "dvips backend exceeds 64 distinct header resources"
+    assert b.failure_origin() == .Some(at(65))
+    b.begin_document(.{})?
+    for i in 0..64 { b.preflight(0, "PSfile=image$i.eps", at(i))? }
+    b.preflight(0, "PSfile=image0.eps", at(64))?
+    assert (try b.preflight(0, "PSfile=image64.eps", at(66))) is .Err(e) && e.message == "dvips backend exceeds 64 distinct PSfile resources"
+    assert b.failure_origin() == .Some(at(66))
+}

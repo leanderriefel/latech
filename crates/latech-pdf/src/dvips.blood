@@ -59,11 +59,16 @@ priv fn paper_dimension(input: str) -> i64 fails { latech.pdf.Error } {
     value
 }
 
-pub fn paper_size(payload: [u8]) -> Option<[i64; 2]> fails { latech.pdf.Error } {
+priv fn paper_arguments(payload: [u8]) -> Option<[u8]> {
     let trimmed = payload.trim_ascii_start()
     if !trimmed.starts_with("papersize") { return .None }
     let tail = trimmed[9..]
     if !tail.is_empty() && tail[0] != '=' && !std.text.is_ascii_space(tail[0]) { return .None }
+    .Some(tail)
+}
+
+pub fn paper_size(payload: [u8]) -> Option<[i64; 2]> fails { latech.pdf.Error } {
+    let .Some(tail) = paper_arguments(payload) else { return .None }
     validate_special_bytes(payload)?
     let arguments = tail.trim_ascii_start()
     let body = if arguments.starts_with("=") { arguments[1..] } else { arguments }
@@ -329,7 +334,7 @@ pub fn DvipsBackend.preflight<R: SourceBackendResources>(mut b: DvipsBackend<R>,
     if blank(payload) { b.origin = .None; return }
     if parse_header(payload)? is .Some(h) {
         b.load(h)?
-    } else if !b.colors.preflight(payload,origin)? && paper_size(payload)? is .None {
+    } else if !b.colors.preflight(payload,origin)? && paper_arguments(payload) is .None {
         if inline_prolog(payload) is .Some(code) {
             b.charge("inline prolog","!",code.len()+48)?
             b.prologs.push((origin,code.to_vec()))
