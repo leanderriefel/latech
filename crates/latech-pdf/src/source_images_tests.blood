@@ -85,3 +85,99 @@ test "import version policy honors pdfTeX compatibility and number allocation is
     forms.write(mut auto_version, true)?
     assert auto_version.version() == .V2_0 && auto_version.next_id()? == next
 }
+
+priv fn blue_image() -> latech.core.raster.RasterImage {
+    .Png(.{ width: 1, height: 1, bits_per_component: 8, color: .Rgb, samples: [0, 0, 255],
+        transparency: .Alpha { bits_per_component: 8, samples: [128] }, srgb_intent: .None, icc_profile: .None, pixel_dimensions: .None })
+}
+
+priv fn blue_at(before: u64) -> latech.pdf.source_images.PositionedImage {
+    .{ before, image: .Raster { slot: 0, interpolate: .Some(false) }, point_sp: [1644544, 1644544], size_sp: [1644544, 1644544] }
+}
+
+test "one soft masked raster paints on both sides of a rule and resolves a source reference" {
+    let job = graphics_job()?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.reference_image(23, blue_at(0).image)?
+    objects.set_page(0, .{ attributes: .Some(latech.core.pdf_input.objects.PdfEntries.parse("/Thumb 23 0 R")?) })?
+    let pivot = latech.core.tex.PdfLiteral.new(.Positioned, "0.5 g")?
+    objects.set_graphics(.Page(0), [graphics_at(0, .Literal(pivot))])?
+    objects.set_images(.Page(0), [blue_at(1), blue_at(2)])?
+    let inputs = latech.pdf.source_images.SourceImages.new([blue_image()], [])
+    let painted = job.pages.paint_with_images(square_page(), objects, move inputs)?
+    let data = painted.pdf.view_of()
+    verify_xref(data, 7)
+    assert data.find(0, data.len(), "/XObject << /Im4 4 0 R >>") < data.len()
+    assert data.find(0, data.len(), "/Group << /Type /Group /S /Transparency /CS /DeviceRGB /I true >>") < data.len()
+    assert data.find(0, data.len(), "/Thumb 4 0 R") < data.len()
+    assert data.find(0, data.len(), "/SMask 3 0 R") < data.len()
+    assert data.find(0, data.len(), "/Interpolate false") < data.len()
+    let a = data.find(0, data.len(), "25 0 0 25 0 0 cm\n/Im4 Do")
+    let b = data.find(a, data.len(), "0 90 5 10 re f")
+    let c = data.find(b, data.len(), "25 0 0 25 25 50 cm\n/Im4 Do")
+    assert a < b && b < c && c < data.len()
+    let reader = pdf.parse_doc(data)?
+    assert pdf.check_doc(data, mut reader)?.pages == 1
+}
+
+test "an imported PDF uses its own box offset and natural dimensions under page rounding" {
+    let pdf_in = Pdf.new(.{})?
+    pdf_in.page_tree([3], "")?
+    pdf_in.object(3, "<< /Type /Page /Parent 2 0 R /MediaBox [10 20 110 120] /Resources << >> /Contents 4 0 R >>")?
+    pdf_in.stream(4, "0 0 1 rg 10 20 100 100 re f\n", .None)?
+    let raw = pdf_in.finish()?
+    let budget = latech.core.pdf_input.Budget.new()
+    let input = latech.core.pdf_input.PdfInput.read(raw, mut budget)?
+    let page = input.page(.{ number: 1 }, mut budget)?
+    let job = graphics_job()?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.set_images(.Page(0), [
+        .{ before: 0, image: .Pdf(0), point_sp: [1644544, 1644544], size_sp: [3289088, 1644544] }
+    ])?
+    let output = job.pages.paint_with_images(square_page(), objects, latech.pdf.source_images.SourceImages.new([], [move page]))?
+    let data = output.pdf.view_of()
+    assert data.find(0, data.len(), "0.5 0 0 0.25 20 45 cm\n/Im3 Do") < data.len()
+    assert data.find(0, data.len(), "0 0 1 rg 10 20 100 100 re f") < data.len()
+    let reader = pdf.parse_doc(data)?
+    assert pdf.check_doc(data, mut reader)?.pages == 1
+}
+
+test "a form owns its image resources and a second interpolation choice remains a distinct XObject" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \setbox0=\hbox{\vrule width50bp height50bp}\pdfxform0 \shipout\hbox{\pdfrefxform1}\end")?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.set_images(.Form(0), [blue_at(1)])?
+    objects.set_images(.Page(0), [
+        .{ before: 1, image: .Raster { slot: 0, interpolate: .Some(true) },
+            point_sp: [0, 0], size_sp: [1644544, 1644544] }
+    ])?
+    let output = job.pages.paint_with_images(square_page(), objects, latech.pdf.source_images.SourceImages.new([blue_image()], []))?
+    let data = output.pdf.view_of()
+    verify_xref(data, 10)
+    assert data.find(0, data.len(), "/Interpolate false") < data.len()
+    assert data.find(0, data.len(), "/Interpolate true") < data.len()
+    assert data.find(0, data.len(), "/XObject << /Im4 4 0 R >>") < data.len()
+    assert data.find(0, data.len(), "/XObject << /Im6 6 0 R /Fm9 9 0 R >>") < data.len()
+    let reader = pdf.parse_doc(data)?
+    assert pdf.check_doc(data, mut reader)?.pages == 1
+}
+
+test "bad image offsets, missing slots, incompatible page resources and invalid dimensions fail" {
+    let job = graphics_job()?
+    let unordered = latech.pdf.source_objects.SourceObjects.new()
+    assert (try unordered.set_images(.Page(0), [blue_at(1), blue_at(0)])) is .Err(_)
+    unordered.set_images(.Page(0), [blue_at(0)])?
+    assert (try job.pages.paint_with_objects(square_page(), unordered)) is .Err(e) && e.message.contains("not registered")
+    for option in 0..5 {
+        let objects = latech.pdf.source_objects.SourceObjects.new()
+        let item = blue_at(if option == 0 { 2 } else { 0 })
+        if option == 1 { item.size_sp[0] = 0 }
+        if option == 2 { item.point_sp[1] = std.i64.MAX }
+        if option == 3 { objects.set_page(0, .{ attributes: .Some(latech.core.pdf_input.objects.PdfEntries.parse("/Group << /S /Transparency >>")?) })? }
+        if option == 4 { objects.set_page(0, .{ resources: .Some(latech.core.pdf_input.objects.PdfEntries.parse("/XObject << >>")?) })? }
+        objects.set_images(.Page(0), [item])?
+        let bank = latech.pdf.source_images.SourceImages.new([blue_image()], [])
+        let .Err(error) = try job.pages.paint_with_images(square_page(), objects, move bank) else { fail NotFound {} }
+        let messages: [str; 5] = ["outside the shipped display list", "image dimensions", "coordinate overflow", "/Group conflicts", "/XObject conflicts"]
+        assert error.message.contains(messages[option])
+    }
+}

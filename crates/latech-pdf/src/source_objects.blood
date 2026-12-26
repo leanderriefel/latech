@@ -68,6 +68,8 @@ pub struct SourceObjects {
     priv claimed: Set<u32> = []
     priv page_refs: Vec<(u32, u64)> = []
     priv graphics: Vec<(u32, u64)> = []
+    priv image_refs: Vec<(u32, latech.pdf.source_images.ImageSlot)> = []
+    priv images: Map<SurfaceKey, Vec<latech.pdf.source_images.PositionedImage>> = []
     priv links: Vec<u32> = []
     priv pages: Map<u64, PageEntries> = []
     priv marks: Map<u64, Vec<latech.core.tex.ShippedPdfMark>> = []
@@ -100,6 +102,16 @@ pub fn SourceObjects.reference_graphic(mut objects: SourceObjects, source: u32, 
     objects.graphics.push((source, slot))
 }
 
+pub fn SourceObjects.reference_image(mut objects: SourceObjects, source: u32, image: latech.pdf.source_images.ImageSlot)
+    fails { latech.pdf.Error } {
+    objects.claim(source)?
+    objects.image_refs.push((source, image))
+}
+
+pub fn SourceObjects.image_references(objects: SourceObjects) -> [(u32, latech.pdf.source_images.ImageSlot)] {
+    objects.image_refs.view_of()
+}
+
 pub fn SourceObjects.reserve_link(mut objects: SourceObjects, source: u32) fails { latech.pdf.Error } {
     objects.claim(source)?
     objects.links.push(source)
@@ -118,6 +130,20 @@ pub struct NumberedObjects {
 pub fn SourceObjects.allocate(objects: SourceObjects, mut next_id: u32, page_ids: [u32],
     graphics: Map<u64, u32>) -> NumberedObjects from { objects } fails { latech.pdf.Error } {
     let output = NumberedObjects { ids: ObjectIds.new(), bodies: objects.bodies.view_of() }
+    objects.number(mut output, mut next_id, page_ids, graphics, .None)?
+    output
+}
+
+pub fn SourceObjects.allocate_with_images(objects: SourceObjects, mut next_id: u32, page_ids: [u32],
+    graphics: Map<u64, u32>, images: latech.pdf.source_images.NumberedImages)
+    -> NumberedObjects from { objects } fails { latech.pdf.Error } {
+    let output = NumberedObjects { ids: ObjectIds.new(), bodies: objects.bodies.view_of() }
+    objects.number(mut output, mut next_id, page_ids, graphics, .Some(images))?
+    output
+}
+
+priv fn SourceObjects.number(objects: SourceObjects, mut output: NumberedObjects, mut next_id: u32,
+    page_ids: [u32], graphics: Map<u64, u32>, images: Option<view latech.pdf.source_images.NumberedImages>) fails { latech.pdf.Error } {
     let next = next_id
     for (source, index) in objects.page_refs {
         if index >= page_ids.len() { fail latech.pdf.Error { message: "missing referenced PDF page" } }
@@ -127,6 +153,10 @@ pub fn SourceObjects.allocate(objects: SourceObjects, mut next_id: u32, page_ids
     for (source, slot) in objects.graphics {
         let id = graphics.get_cloned(slot) ?? fail latech.pdf.Error { message: "missing PDF graphic resource" }
         output.ids.bind(source, id)?
+    }
+    for (source, slot) in objects.image_refs {
+        let .Some(bank) = images else { fail latech.pdf.Error { message: "missing PDF image resource" } }
+        output.ids.bind(source, bank.resource(slot)?.id)?
     }
     for i in 0..objects.bodies.len() {
         let source = objects.bodies[i].source
@@ -144,7 +174,6 @@ pub fn SourceObjects.allocate(objects: SourceObjects, mut next_id: u32, page_ids
         for reference in object.body.references() { let _ = output.ids.resolve(reference)? }
     }
     next_id = next
-    output
 }
 
 pub fn NumberedObjects.ids(objects: NumberedObjects) -> view ObjectIds { objects.ids }
@@ -243,6 +272,25 @@ pub fn SourceObjects.operations(objects: SourceObjects, key: SurfaceKey) -> Opti
     .Some(objects.operations.get_view(key)?.view_of())
 }
 
+pub fn SourceObjects.set_images(mut objects: SourceObjects, key: SurfaceKey, move images: Vec<latech.pdf.source_images.PositionedImage>)
+    fails { latech.pdf.Error } {
+    if objects.images.contains(key) { fail latech.pdf.Error { message: "duplicate source PDF image list" } }
+    if images.len() > 2000000 - objects.count { fail latech.pdf.Error { message: "source PDF exceeds the 2000000-item limit" } }
+    let last: u64 = 0
+    for image in images {
+        if image.before < last { fail latech.pdf.Error { message: "PDF images must follow display list order" } }
+        last = image.before
+    }
+    objects.count += images.len()
+    objects.images.insert(key, move images)
+}
+
+pub fn SourceObjects.image_surfaces(objects: SourceObjects) -> [SurfaceKey] { objects.images.keys_view() }
+
+pub fn SourceObjects.images(objects: SourceObjects, key: SurfaceKey) -> Option<[latech.pdf.source_images.PositionedImage]> {
+    .Some(objects.images.get_view(key)?.view_of())
+}
+
 pub fn SourceObjects.validate_surfaces(objects: SourceObjects, pages: u64, forms: Map<u64, u32>) fails { latech.pdf.Error } {
     for index in objects.marks.keys_view() {
         if index >= pages { fail latech.pdf.Error { message: "missing marked PDF page" } }
@@ -250,11 +298,13 @@ pub fn SourceObjects.validate_surfaces(objects: SourceObjects, pages: u64, forms
     for index in objects.pages.keys_view() {
         if index >= pages { fail latech.pdf.Error { message: "missing referenced PDF page" } }
     }
-    for key in objects.operations.keys_view() {
-        match key {
-            .Page(index) if index >= pages => fail latech.pdf.Error { message: "missing referenced PDF page" }
-            .Form(slot) if !forms.contains(slot) => fail latech.pdf.Error { message: "missing PDF form resource" }
-            _ => ()
+    for keys in [objects.operations.keys_view(), objects.image_surfaces()] {
+        for key in keys {
+            match key {
+                .Page(index) if index >= pages => fail latech.pdf.Error { message: "missing referenced PDF page" }
+                .Form(slot) if !forms.contains(slot) => fail latech.pdf.Error { message: "missing PDF form resource" }
+                _ => ()
+            }
         }
     }
 }

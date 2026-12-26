@@ -92,6 +92,7 @@ pub fn execute_source<P: latech.core.project.InputProvider>(mut engine: latech.c
     let diagnostics = engine.diagnostic_count()
     let pages = SourcePdfPages.new(engine.take_shipped_pages())
     let output_mode = engine.fixed_output_mode()
+    pages.pdftex_compatibility = engine.pdftex_compatibility_enabled()
     pages.dvi = output_mode is .Some(lock) && lock.0 == .Dvi
     pages.forms = engine.take_shipped_forms()
     pages.data = prepare_render_data(pages, engine) catch {

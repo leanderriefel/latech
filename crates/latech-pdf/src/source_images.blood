@@ -137,3 +137,73 @@ pub fn PdfForms.write(forms: PdfForms, mut doc: latech.pdf.Pdf, pdftex_compatibi
         }
     }
 }
+
+/// Slots refer to immutable entries in the two input arrays. The interpolation
+/// override belongs to a PDF resource, so a raster may have multiple variants.
+@derive(Copy, Eq)
+pub enum ImageSlot {
+    Raster { slot: u64, interpolate: Option<bool> }
+    Pdf(u64)
+}
+
+@derive(Copy)
+pub struct PositionedImage {
+    /// Count preceding TeX items and positioned graphics, excluding other images.
+    pub before: u64
+    pub image: ImageSlot
+    pub point_sp: [i64; 2]
+    pub size_sp: [i64; 2]
+}
+
+pub struct SourceImages {
+    priv rasters: latech.pdf.raster.RasterImages
+    priv imports: FormImports
+}
+
+pub fn SourceImages.new(move rasters: Vec<latech.core.raster.RasterImage>, move pages: Vec<latech.core.pdf_input.PdfPageImage>)
+    -> SourceImages {
+    SourceImages { rasters: latech.pdf.raster.RasterImages.new(move rasters), imports: FormImports.new(move pages) }
+}
+
+priv fn SourceImages.register(mut inputs: SourceImages, image: ImageSlot, mut next_id: u32, compression: i64)
+    fails { latech.pdf.Error } {
+    match image {
+        .Raster { slot, interpolate } => { let _ = inputs.rasters.register(slot, interpolate, mut next_id, compression)? }
+        .Pdf(slot) => inputs.imports.register(slot)?
+    }
+}
+
+pub struct NumberedImages {
+    priv rasters: latech.pdf.raster.RasterImages
+    priv forms: PdfForms
+}
+
+pub fn SourceImages.allocate(move inputs: SourceImages, definitions: latech.pdf.source_objects.SourceObjects,
+    mut next_id: u32, compression: i64) -> NumberedImages fails { latech.pdf.Error } {
+    let next = next_id
+    for (_, image) in definitions.image_references() { inputs.register(image, mut next, compression)? }
+    for key in definitions.image_surfaces() {
+        let .Some(placements) = definitions.images(key) else { continue }
+        for placement in placements { inputs.register(placement.image, mut next, compression)? }
+    }
+    let forms = inputs.imports.allocate(mut next)?
+    next_id = next
+    NumberedImages { rasters: move inputs.rasters, forms }
+}
+
+pub fn NumberedImages.resource(images: NumberedImages, image: ImageSlot) -> ImageResource fails { latech.pdf.Error } {
+    match image {
+        .Raster { slot, interpolate } => images.rasters.resource(slot, interpolate)?
+        .Pdf(slot) => images.forms.resource(slot)?
+    }
+}
+
+pub fn NumberedImages.geometry(images: NumberedImages, slot: u64) -> latech.core.pdf_input.PageGeometry fails { latech.pdf.Error } {
+    if slot >= images.forms.inputs.pages.len() { fail latech.pdf.Error { message: "source PDF Form was not registered" } }
+    images.forms.inputs.pages[slot].geometry()
+}
+
+pub fn NumberedImages.write(images: NumberedImages, mut doc: latech.pdf.Pdf, pdftex_compatibility: bool) fails { latech.pdf.Error } {
+    images.rasters.write(mut doc)?
+    images.forms.write(mut doc, pdftex_compatibility)?
+}
