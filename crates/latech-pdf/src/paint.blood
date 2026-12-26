@@ -147,6 +147,7 @@ priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex
     }
     let fonts: Vec<PaintedFace> = []
     let embedded = embed_type1_programs(mut doc, data, keys)?
+    let grouped = pages.any({ page => page.pdf_precision.is_some() })
     for i in 0..data.faces.len() {
         if data.faces[i].embedded.is_empty() {
             fonts.push(PaintedFace { id: 0, codes: [], actual_text: false })
@@ -170,7 +171,8 @@ priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex
         if data.faces[i].type1 is .Some(binding) {
             let widths: Option<view latech.core.tfm.Tfm> = if !transport && binding.tfm_widths &&
                 data.faces[i].snapshot.source is .Metric { metrics, .. } { .Some(metrics) } else { .None }
-            let painted = embed_type1_face(mut doc, binding, embedded[binding.program], keys[i], generate, widths)?
+            let first_size: Option<i64> = if grouped { fields.width_sizes.get_cloned(font_id) } else { .None }
+            let painted = embed_type1_face(mut doc, binding, embedded[binding.program], keys[i], generate, widths, first_size)?
             attach_font_entries(fields, font_id, painted.id, mut doc)?
             fonts.push(painted)
             continue

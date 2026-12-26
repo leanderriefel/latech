@@ -18,24 +18,26 @@ priv fn font_identity(face: SourceFace) -> Option<FontIdentity> {
 
 priv struct FontAttributes {
     owners: Map<u16, u16> = []
+    width_sizes: Map<u16, i64> = []
     omit_cmap: Set<u16> = []
     encoded: Map<u16, std.bytes.Bytes> = []
     size: u64 = 0
 }
 
-// The first painted TeX size of a physical font and encoding controls
-// builtin CMaps for the group. Explicit Unicode files always take priority.
-priv fn cmap_policy(mut fields: FontAttributes, data: SourceRenderData) {
-    let excluded: Map<FontIdentity, bool> = []
+// The first painted size of a physical font and encoding controls both
+// its PDF widths and builtin CMaps. Explicit Unicode files take priority.
+priv fn font_policy(mut fields: FontAttributes, data: SourceRenderData) {
+    let groups: Map<FontIdentity, (bool, i64)> = []
     for face in data.faces {
         if face.embedded.is_empty() { continue }
         let .Some(binding) = face.type1 else { continue }
-        let skip = binding.no_builtin
+        let policy = (binding.no_builtin, face.snapshot.size_sp)
         if font_identity(face) is .Some(key) {
-            if excluded.get_cloned(key) is .Some(first) { skip = first }
-            else { excluded.insert(key, skip) }
+            if groups.get_cloned(key) is .Some(first) { policy = first }
+            else { groups.insert(key, policy) }
         }
-        if binding.unicode == .Disabled || (binding.unicode == .Builtin && skip) {
+        fields.width_sizes.insert(face.snapshot.id, policy.1)
+        if binding.unicode == .Disabled || (binding.unicode == .Builtin && policy.0) {
             fields.omit_cmap.insert(face.snapshot.id)
         }
     }
@@ -51,7 +53,7 @@ priv fn font_entries(id: u16, definitions: latech.pdf.source_objects.SourceObjec
 priv fn font_attributes(data: SourceRenderData, definitions: latech.pdf.source_objects.SourceObjects,
     shipped: latech.pdf.source_objects.ShippedObjects, mut notices: Vec<(latech.core.source.Origin, str)>) -> FontAttributes fails { Error } {
     let fields = FontAttributes {}
-    cmap_policy(mut fields, data)
+    font_policy(mut fields, data)
     if definitions.font_attributes.is_empty() && shipped.font_attributes.is_empty() { return fields }
     for id in definitions.font_attributes.keys_view() {
         let .Some(native) = shipped.font_attributes.get_view(id) else { continue }

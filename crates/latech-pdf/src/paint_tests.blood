@@ -398,3 +398,58 @@ test "text corrections carry lost fractions across color but reset at a rule" {
     assert d.find(0, d.len(), "2 2 re f\nBT ") < d.len()
     assert d.find(0, d.len(), "9.9626 Tf\n[<41>] TJ\nET\n") < d.len()
 }
+
+test "the first painted size controls rounded TFM widths across scaled instances" {
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    for (body, width) in [(r"\a A\b B", "443.7"), (r"\b B\a A", "443.8")] {
+        let files = latech.core.project.MemoryFiles.new()
+        // The width of CMBX12's s lies just above the design-unit half step.
+        files.insert_binary("single.tfm", metric_file_with_width(465307))?
+        let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfdecimaldigits=3 \font\a=single at 12pt \font\b=single at 24.88pt \shipout\hbox{"
+        source.push(body)
+        source.push(r"}\end")
+        let engine = latech.core.tex.TexEngine.initialization_with_provider(source, "doc.tex", move files)
+        engine.set_input_mode(.ClassicBytes)?
+        engine.enable_pdftex_compatibility()?
+        let job = execute_source(mut engine)?
+        let fonts = SourceFontResources.new(job.render_data(), .{})?
+        fonts.supply(loaded("pdftex.map", "single CMR10 <cmr10.pfb"))?
+        fonts.supply(loaded("cmr10.pfb", program))?
+        fonts.bind(mut job.pages)?
+        let result = job.pages.render(square_page())?
+        let d = result.view_of()
+        assert d.find(0, d.len(), "/FirstChar 65 /LastChar 65 /Widths [ $width ]") < d.len()
+        assert d.find(0, d.len(), "/FirstChar 66 /LastChar 66 /Widths [ $width ]") < d.len()
+        assert d.find(0, d.len(), "11.9552 Tf") < d.len() && d.find(0, d.len(), "24.7871 Tf") < d.len()
+    }
+}
+
+test "expanded text groups its TJ corrections then restores an absolute identity matrix" {
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file())?
+    let src = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfdecimaldigits=3 \font\a=single at 10pt \shipout\hbox{\a ABCABCA}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(src, "doc.tex", move files)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let job = execute_source(mut engine)?
+    let positions: [i64; 7] = [0, 557056, 1114112, 1448346, 1989018, 2529690, 2854093]
+    for i in 0..positions.len() {
+        let .Glyph { font, character, baseline_sp, size_sp, origin, .. } = job.pages.display_list(0)[i] else { fail NotFound {} }
+        let expansion: i16 = if i < 3 { 20 } else if i < 6 { -10 } else { 0 }
+        let advance_sp: i64 = if i < 3 { 334234 } else if i < 6 { 324403 } else { 327680 }
+        job.pages.shipped[0].items[i] = .Glyph { font, character, x_sp: positions[i], baseline_sp, advance_sp, size_sp,
+            origin, expansion, components: .None }
+    }
+    let fonts = SourceFontResources.new(job.render_data(), .{})?
+    fonts.supply(loaded("pdftex.map", "single CMR10 <cmr10.pfb"))?
+    fonts.supply(loaded("cmr10.pfb", program))?
+    fonts.bind(mut job.pages)?
+    let result = job.pages.render(square_page())?
+    let d = result.view_of()
+    let run = "/F5 9.9626 Tf\n[<41>-333<42>-334<43>] TJ\n"
+    let matrices = "BT 1.02 0 0 1 0 100 Tm\n${run}0.99 0 0 1 22.017 100 Tm\n${run}1 0 0 1 43.387 100 Tm\n"
+    assert d.find(0, d.len(), "$matrices/F5 9.9626 Tf\n[<41>] TJ\nET\n") < d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 1
+}

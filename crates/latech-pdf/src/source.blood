@@ -727,14 +727,14 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
                     used_fonts.insert(face.id)
                     // A text run relies on the encoded byte's TFM width. Keep
                     // absolute placement for other metrics and non-TeX advances.
-                    if g.digits is .Some(digits) && face.tfm_widths && !face.actual_text && expansion == 0 &&
+                    if g.digits is .Some(digits) && face.tfm_widths && !face.actual_text &&
                         advance_sp >= -2147483648 && advance_sp <= 2147483647 {
                         let size = g.length(size_sp)
                         if size <= 0.0 || size > 14400.0 { fail Error { message: "invalid source font size on page ${i + 1}" } }
                         let xy = g.position(x_sp, baseline_sp)?
                         let code = face.codes.get_cloned(key) ?? fail Error { message: "missing source glyph code" }
                         text.show(mut content, face.id, code, key.text is .Absent, g.x_offset + x_sp,
-                            (xy[1] / g.sp_to_bp).round().to_i64(), size_sp, advance_sp, decimal_scale(digits))?
+                            (xy[1] / g.sp_to_bp).round().to_i64(), size_sp, advance_sp, expansion, decimal_scale(digits))?
                     } else {
                         text.finish(mut content)
                         paint_glyph(face, mut content, g, key, x_sp, baseline_sp, size_sp, expansion, i)?
@@ -924,9 +924,8 @@ priv fn simple_cmap(keys: [GlyphKey]) -> Vec<u8> {
     out.into_vec()
 }
 
-// TFM fix_words are multiples of 2^-20 em. Round once, in tenths of a
-// PDF width unit, with pdfTeX's ties away from zero. Do not divide a
-// size-rounded TeX advance back by the font size.
+// Without a PDF text precision, absolute placement uses design metrics.
+// TFM fix_words are multiples of 2^-20 em.
 priv fn tfm_pdf_width(width_fix: i32) -> str {
     let em: i64 = 1 << 20
     let tenths = (width_fix.to_i64().abs() * 10000 + em / 2) / em
@@ -937,7 +936,13 @@ priv fn tfm_pdf_width(width_fix: i32) -> str {
 }
 
 priv fn embed_type1_face(mut doc: Pdf, binding: Type1Binding, program: EmbeddedType1, keys: Set<GlyphKey>, generate: bool,
-    metrics: Option<view latech.core.tfm.Tfm>) -> PaintedFace fails { Error } {
+    metrics: Option<view latech.core.tfm.Tfm>, first_size: Option<i64>) -> PaintedFace fails { Error } {
+    let scaled: Option<latech.core.tfm.ScaledTfm> = .None
+    let font_sp: i64 = 0
+    if metrics is .Some(tfm) && first_size is .Some(size) {
+        font_sp = text_size(size)?[1]
+        scaled = .Some(tfm.scaled(size) catch { e => fail Error { message: e.message } })
+    }
     let all = keys.items()
     // /Widths is indexed by the encoded byte, irrespective of how a
     // ligature's logical text sorts. Keep all histories for a slot adjacent.
@@ -971,7 +976,11 @@ priv fn embed_type1_face(mut doc: Pdf, binding: Type1Binding, program: EmbeddedT
         }
         next += 1
         body.push(" ")
-        if metrics is .Some(tfm) {
+        if scaled is .Some(tfm) {
+            let glyph = tfm.glyph(code.to_u8()) ?? fail Error { message: "missing TFM width for TeX slot $code" }
+            let width = text_ratio(glyph.width_sp, font_sp, 10000)
+            body.push(scaled_decimal(width[0], 10))
+        } else if metrics is .Some(tfm) {
             let glyph = tfm.glyph(code.to_u8()) ?? fail Error { message: "missing TFM width for TeX slot $code" }
             body.push(tfm_pdf_width(glyph.width_fix))
         } else {
@@ -988,6 +997,8 @@ priv fn embed_type1_face(mut doc: Pdf, binding: Type1Binding, program: EmbeddedT
     PaintedFace { id, codes, advances, kind: .Type1, actual_text: unique.len() != all.len(), tfm_widths: metrics.is_some() }
 }
 
+priv const HUNDRED_BP: i64 = 6578176
+
 // pdfTeX's divide_scaled keeps the distance the printed number represents.
 // Truncating the signed residual towards zero matters on both sides of a kern.
 priv fn text_ratio(value: i64, divisor: i64, scale: i64) -> [i64; 2] {
@@ -995,6 +1006,23 @@ priv fn text_ratio(value: i64, divisor: i64, scale: i64) -> [i64; 2] {
     let half = divisor / 2
     let rounded = (numerator + if value < 0 { -half } else { half }) / divisor
     [rounded, value - (numerator - rounded * divisor) / scale]
+}
+
+priv fn text_size(size_sp: i64) -> [i64; 2] fails { Error } {
+    let size = text_ratio(size_sp, HUNDRED_BP, 1000000)
+    if size[0] == 0 || size[1] <= 0 { fail Error { message: "PDF font size rounds to zero at four decimal places" } }
+    size
+}
+
+// TJ adjustments and glyph widths use unexpanded text space. Round the
+// inverse transform, em fraction and forward transform independently.
+priv fn text_distance(distance: i64, font_sp: i64, units: i64, expansion: i16) -> [i64; 2] {
+    if expansion == 0 { return text_ratio(distance, font_sp, units) }
+    let factor = 1000 + expansion.to_i64()
+    let natural = text_ratio(distance, factor, 1000)[0]
+    let em = text_ratio(natural, font_sp, units)[0]
+    let represented = text_ratio(em, units, font_sp)[0]
+    [em, text_ratio(represented, 1000, factor)[0]]
 }
 
 // Td moves the line origin. Glyphs and TJ corrections advance a separate
@@ -1007,6 +1035,7 @@ priv struct NativeTextRun {
     next_sp: i64 = 0
     font_id: u32 = 0
     font_size: i64 = 0
+    expansion: i16 = 0
     suppress: bool = false
 }
 
@@ -1025,27 +1054,38 @@ priv fn NativeTextRun.finish(mut run: NativeTextRun, mut out: std.bytes.Bytes) {
 }
 
 priv fn NativeTextRun.show(mut run: NativeTextRun, mut out: std.bytes.Bytes, id: u32, code: u16, suppress: bool,
-    x: i64, y: i64, size_sp: i64, advance_sp: i64, scale: i64) fails { Error } {
-    let hundred_bp: i64 = 6578176
-    let size = text_ratio(size_sp, hundred_bp, 1000000)
-    if size[0] == 0 || size[1] <= 0 { fail Error { message: "PDF font size rounds to zero at four decimal places" } }
-    let advance = text_ratio(advance_sp, size[1], 10000)
-    let gap = text_ratio(x - run.next_sp, size[1], 1000)
+    x: i64, y: i64, size_sp: i64, advance_sp: i64, expansion: i16, scale: i64) fails { Error } {
+    if expansion <= -1000 { fail Error { message: "invalid horizontal font expansion" } }
+    let size = text_size(size_sp)?
+    let advance = text_distance(advance_sp, size[1], 10000, expansion)
+    let gap = text_distance(x - run.next_sp, size[1], 1000, expansion)
     let adjust = -gap[0]
-    let min_step = (hundred_bp + 50 * scale) / (100 * scale)
+    let min_step = (HUNDRED_BP + 50 * scale) / (100 * scale)
     let dy = y - run.line_y_sp
-    if !run.open || dy.abs() >= min_step || adjust.abs() >= 32768 {
+    if !run.open || dy.abs() >= min_step || adjust.abs() >= 32768 || run.expansion != expansion {
         run.end_string(mut out)
         if !run.open {
             out.push_str("BT ")
             run.open = true
         }
-        let dx = text_ratio(x - run.line_x_sp, hundred_bp, 100 * scale)
-        let vertical: [i64; 2] = if dy.abs() >= min_step { text_ratio(dy, hundred_bp, 100 * scale) } else { [0, 0] }
+        // Td would move in the old scaled coordinate system. Use an
+        // absolute Tm for expanded lines and for returning to identity.
+        let absolute = expansion != 0 || run.expansion != 0
+        if absolute {
+            run.line_x_sp = 0
+            run.line_y_sp = 0
+            out.push_str("${scaled_decimal(1000 + expansion.to_i64(), 1000)} 0 0 1 ")
+        }
+        run.expansion = expansion
+        let dx = text_ratio(x - run.line_x_sp, HUNDRED_BP, 100 * scale)
+        let vertical: [i64; 2] = if absolute || dy.abs() >= min_step {
+            text_ratio(y - run.line_y_sp, HUNDRED_BP, 100 * scale)
+        } else { [0, 0] }
         run.line_x_sp += dx[1]
         run.line_y_sp += vertical[1]
         run.next_sp = run.line_x_sp
-        out.push_str("${scaled_decimal(dx[0], scale)} ${scaled_decimal(vertical[0], scale)} Td\n")
+        out.push_str("${scaled_decimal(dx[0], scale)} ${scaled_decimal(vertical[0], scale)} ")
+        out.push_str(if absolute { "Tm\n" } else { "Td\n" })
         adjust = 0
     } else {
         run.next_sp += gap[1]
