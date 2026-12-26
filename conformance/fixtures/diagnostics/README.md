@@ -14,7 +14,7 @@ blood run latech.scripts.conformance.main -- --manifest conformance/diagnostics.
 ```
 
 The same nine declarations are included in `conformance/cases.json`, so the
-default full suite tracks them too. The Blood CLI at `3f0f6e4d` matched all
+default full suite tracks them too. The Blood CLI at `4b179679` matched all
 nine complete transcripts in the strict focused run. Rerun the manifest to
 check a new revision against the same inputs and expectations.
 
