@@ -582,6 +582,11 @@ but shipped two pages instead of four. Its second page held the remaining
 three columns and the text after `multicols*`. The complete transcript
 differed starting on line 62, so the runner stopped before the second pass.
 
+With the release CLI at `709dba4f`, the two PDF bibliography cases advanced
+past object reservation. Both stopped on the first native pass at
+`\pdfmapfile{pdftex.map}` in `regression-test.tex` line 254. All eight live
+reference passes met their requirements. Neither native job passed.
+
 ### Historical baseline and reviewed cases
 
 The compatibility results in the following catalog history refer to the

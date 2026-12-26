@@ -178,6 +178,13 @@ failure reason. It found `sfrm1000.pfb`, compiled successfully and differed
 from the reference only in its rendered pixels. This raised the number
 of reference comparisons to 51 and left all case statuses unchanged.
 
+A focused rerun at `709dba4f` covered the six cases that had stopped at
+`\pdfobj` or its expl3 alias. The PGFPlots article, Beamer slides,
+standalone TikZ graph and `tcolorbox` stopped during PGF resource setup
+with an assignment error after `\global`. Both LaTeX Lab cases reached
+`\pdfglyphtounicode` in `tagpdf.sty`. All six still failed during
+compilation, before any comparison with the reference.
+
 ## Current coverage and limits
 
 The tracked manifest contains 137 cases:
