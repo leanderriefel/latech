@@ -272,6 +272,7 @@ priv fn read_stream_tokens<P>(mut e: TexEngine<P>, mut stream: ReadStream, at: l
                 fail e.source_map.error(at, "read token budget exceeded")
             }
             charge(mut e, item)?
+            if !raw && is_outer(e, item.kind) { fail forbidden_outer(e, item, .Defining(at)) }
             consumed += 1
             if discarded { continue }
             match item.kind {

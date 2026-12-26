@@ -46,7 +46,12 @@ priv fn extra_delimiter<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, n
 priv fn skipping<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, saved: u64, accept_else: bool, branches: i64) fails { latech.core.source.CompileError } {
     let depth: u64 = 0
     let left = branches
-    while read_raw(mut e)? is .Some(t) {
+    let start = if e.input.is_empty() { 0 } else { e.input[e.input.len() - 1].line_number }
+    while read_raw_normal(mut e)? is .Some(t) {
+        if !e.raw_noexpand && !e.frozen && is_outer(e, t.kind) {
+            incomplete_conditional(mut e, t, start)?
+            return
+        }
         let .Primitive(op) = current_raw_meaning(e, t.kind) else { continue }
         if conditional_code(op) != 0 {
             depth += 1
@@ -136,7 +141,7 @@ priv fn token_kinds_equal(a: [TexToken], b: [TexToken]) -> bool {
 }
 
 priv fn macros_equal(a: Macro, b: Macro) -> bool {
-    if a.long != b.long || a.protected != b.protected || a.parameter_chars != b.parameter_chars || a.prefix != b.prefix || a.delimiters != b.delimiters { return false }
+    if a.long != b.long || a.outer != b.outer || a.protected != b.protected || a.parameter_chars != b.parameter_chars || a.prefix != b.prefix || a.delimiters != b.delimiters { return false }
     if a.default_argument is .Some(first) {
         let .Some(second) = b.default_argument else { return false }
         if !token_kinds_equal(first, second) { return false }
@@ -145,9 +150,9 @@ priv fn macros_equal(a: Macro, b: Macro) -> bool {
 }
 
 priv fn ifx_equal<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> bool fails { latech.core.source.CompileError } {
-    let a = read_raw(mut e)? ?? fail e.source_map.error(at, "missing first token after \\ifx")
+    let a = read_raw_normal(mut e)? ?? fail e.source_map.error(at, "missing first token after \\ifx")
     let first = current_raw_meaning(e, a.kind)
-    let b = read_raw(mut e)? ?? fail e.source_map.error(at, "missing second token after \\ifx")
+    let b = read_raw_normal(mut e)? ?? fail e.source_map.error(at, "missing second token after \\ifx")
     let second = current_raw_meaning(e, b.kind)
     if first == second { return true }
     if first is .Macro(i) && second is .Macro(j) { return macros_equal(e.state.definitions[i], e.state.definitions[j]) }
@@ -175,7 +180,7 @@ priv fn conditional<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
         .Conditional(.Iftrue) => true
         .Conditional(.Iffalse) => false
         .Conditional(.Ifdefined) => {
-            let item = read_raw(mut e)? ?? fail e.source_map.error(at, "missing token after \\ifdefined")
+            let item = read_raw_normal(mut e)? ?? fail e.source_map.error(at, "missing token after \\ifdefined")
             current_raw_meaning(e, item.kind) != .Undefined
         }
         .Conditional(.Ifincsname) => e.scanning_csname

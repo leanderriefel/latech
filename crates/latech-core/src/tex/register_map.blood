@@ -46,6 +46,7 @@ priv struct State {
     packed: Vec<PackedBox> = []
     fonts: Fonts = Fonts {}
     definitions: Vec<Macro> = []
+    outer_definitions: u64 = 0
     free_definitions: Vec<u64> = []
     base: Registers = Registers {}
     groups: Vec<Group> = []

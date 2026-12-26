@@ -252,6 +252,7 @@ priv enum Primitive {
     Xdef
     Global
     Long
+    Outer
     Protected
     Let
     Catcode
@@ -305,6 +306,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "xdef" => .Xdef
         "global" => .Global
         "long" => .Long
+        "outer" => .Outer
         "protected" => .Protected
         "let" => .Let
         "catcode" => .Catcode

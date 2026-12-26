@@ -56,6 +56,7 @@ priv fn release_binding(mut state: State, value: Meaning) {
     state.definitions[id].references -= 1
     if state.definitions[id].references == 0 {
         let definition = state.definitions[id].definition
+        if state.definitions[id].outer { state.outer_definitions -= 1 }
         state.definitions[id] = Macro { definition, long: false, protected: false }
         state.free_definitions.push(id)
     }
@@ -78,6 +79,7 @@ priv fn bind(mut state: State, key: Key, value: Meaning, global: bool) {
 }
 
 priv fn bind_macro(mut state: State, key: Key, move m: Macro, global: bool) -> u64 {
+    if m.outer { state.outer_definitions += 1 }
     let id = if (try state.free_definitions.pop()) is .Ok(index) {
         state.definitions[index] = m
         index

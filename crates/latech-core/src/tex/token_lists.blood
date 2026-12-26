@@ -106,6 +106,9 @@ priv fn collecting_tokens<P>(e: TexEngine<P>) -> bool {
 }
 
 priv fn collect_list<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, expand: bool) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+    let previous = e.scanner
+    e.scanner = .Some(.Absorbing(at))
+    defer { e.scanner = previous }
     collect_body(mut e, at, expand, false)?
 }
 

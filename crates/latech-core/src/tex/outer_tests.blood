@@ -1,0 +1,61 @@
+namespace latech.core.tex
+
+test "outer macro prefixes, aliases and meaning survive a format round trip" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \outer\protected\long\def\o#1{#1}\let\alias\o\protected\long\def\p#1{#1}\dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    assert fmt.to_bytes()? == bytes
+    let job = fmt.start_job(r"\ifx\o\p X\else\alias{K}\fi\message{\meaning\alias}\end", "job.tex")?
+    assert drain(mut job)? == "K"
+    assert job.source_map.warnings[0].message == r"TeX message: \protected\long\outer macro:#1->#1"
+    let bad = fmt.start_job(r"\def\body{\alias}\end", "job.tex")?
+    assert (try bad.next()) is .Err(err) && err.message.contains("forbidden outer control sequence")
+}
+
+test "outer control sequences are forbidden in definitions, macro arguments and balanced text" {
+    let head = r"\outer\def\o{X}\let\alias\o\def\foo#1{}"
+    let cases: Vec<(str, str)> = [
+        (r"\def\body{\alias}", "a macro definition"),
+        (r"\edef\body{\alias}", "a macro definition"),
+        (r"\def\body\alias{}", "a macro definition"),
+        (r"\foo{\alias}", "macro arguments"),
+        (r"\message{\foo\alias}", "macro arguments"),
+        (r"\toks1{\alias}", "a balanced token list"),
+        (r"\message{\alias}", "a balanced token list")
+    ]
+    for (body, label) in cases {
+        let job = TexEngine.new("$head$body")
+        let .Err(err) = try drain(mut job) else { fail NotFound {} }
+        assert err.message == "forbidden outer control sequence \\alias while scanning $label"
+        assert err.notes[0].message == "scanning $label started here"
+        assert job.source_map.source_slice(err.span) == .Some(r"\alias")
+    }
+}
+
+test "inspection and noexpand take unrestricted operands in an expanded definition" {
+    let job = TexEngine.new(r"\outer\def\o{X}\let\alias\o\edef\a{\ifdefined\o D\fi\ifx\alias\o E\fi\string\o\noexpand\o}\a")
+    assert drain(mut job)? == r"DE\oX"
+    let invalid = TexEngine.new(r"\outer\count1=7")
+    assert (try drain(mut invalid)) is .Err(err) && err.message == "macro prefix requires a definition"
+}
+
+test "an outer token in skipped conditional text diagnoses the missing fi and can be replayed" {
+    let source = r"\outer\def\o{OK}\iffalse X\o"
+    let strict = TexEngine.new(source)
+    let .Err(err) = try drain(mut strict) else { fail NotFound {} }
+    assert err.message == r"Incomplete \iffalse; all text was ignored after line 1"
+    let job = TexEngine.new(source)
+    job.enable_error_recovery(.Nonstop)?
+    assert drain(mut job)? == "OK"
+    assert job.diagnostic_count() == 1
+}
+
+test "a shadowed outer meaning is allowed and active outer calls obey the same restriction" {
+    let local = TexEngine.new(r"\outer\def\o{X}\begingroup\def\o{Y}\def\body{\o}\body\endgroup\o")
+    assert drain(mut local)? == "YX"
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \catcode94=7 \catcode12=13 \outer\def^^L{\par}\def\illegal{^^L}\end")
+    assert (try drain(mut job)) is .Err(err) && err.message.contains("while scanning a macro definition")
+}

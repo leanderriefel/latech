@@ -9,12 +9,16 @@ priv struct Macro {
     default_argument: Option<Vec<TexToken>> = .None
     body: Vec<TexToken> = []
     long: bool
+    outer: bool = false
     protected: bool
 }
 
-priv fn define<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, global: bool, long: bool, protected: bool, expand: bool) -> u64 fails { latech.core.source.CompileError } {
+priv fn define<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, global: bool, long: bool, outer: bool, protected: bool, expand: bool) -> u64 fails { latech.core.source.CompileError } {
     let (key, definition) = target(mut e, at)?
-    let m = Macro { definition, long, protected }
+    let m = Macro { definition, long, outer, protected }
+    let prior = e.scanner
+    e.scanner = .Some(.Defining(at))
+    defer { e.scanner = prior }
     let brace: Option<TexToken> = .None
     loop {
         let t = raw_required(mut e, at)?
@@ -109,9 +113,9 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
     e.unproductive += 1
     if e.unproductive > MAX_UNPRODUCTIVE_EXPANSIONS { fail e.source_map.error(at, "macro expansion did not produce output") }
     if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
-    let previous = e.scanning_arguments
-    e.scanning_arguments = .Some(at)
-    defer { e.scanning_arguments = previous }
+    let previous = e.scanner
+    e.scanner = .Some(.Matching(at))
+    defer { e.scanner = previous }
     let prefix = e.state.definitions[id].prefix.clone()
     for kind in prefix {
         let t = read_raw(mut e)? ?? fail argument_eof(e, e.source_map.main_source, at)
@@ -259,17 +263,17 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
             replay_tokens(mut e, string_tokens(text, at), at, false, false)?
         }
         .Expansion(.Meaning) => {
-            let item = read_raw(mut e)? ?? fail e.source_map.error(at, "missing token after meaning")
+            let item = read_raw_normal(mut e)? ?? fail e.source_map.error(at, "missing token after meaning")
             let text = token_meaning(e, item)?
             replay_tokens(mut e, string_tokens(text, at), at, false, false)?
         }
         .Extra(.String) => {
-            let item = raw_required(mut e, at)?
+            let item = read_raw_normal(mut e)? ?? fail e.source_map.error(at, "unexpected end of TeX input")
             let text = token_text(e, [item], false)
             replay_tokens(mut e, string_tokens(text, at), at, false, false)?
         }
         .Noexpand => {
-            let item = read_raw(mut e)? ?? fail e.source_map.error(at, "missing token after \\noexpand")
+            let item = read_raw_normal(mut e)? ?? fail e.source_map.error(at, "missing token after \\noexpand")
             replay_tokens(mut e, [item], at, false, false)?
             e.replay[e.replay.len() - 1].noexpand = true
             return true
@@ -351,7 +355,8 @@ priv fn macro_meaning<P>(e: TexEngine<P>, m: Macro, escape: str) -> str fails { 
     let text = ""
     if m.protected { text.push("${escape}protected") }
     if m.long { text.push("${escape}long") }
-    if m.protected || m.long { text.push(" ") }
+    if m.outer { text.push("${escape}outer") }
+    if m.protected || m.long || m.outer { text.push(" ") }
     text.push("macro:")
     for kind in m.prefix {
         append_token_text(mut text, e, kind, true)

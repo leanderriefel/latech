@@ -1,5 +1,53 @@
 namespace latech.core.tex
 
+@derive(Copy)
+priv enum ScannerContext {
+    Defining(latech.core.source.Origin)
+    Matching(latech.core.source.Origin)
+    Absorbing(latech.core.source.Origin)
+}
+
+priv fn is_outer<P>(e: TexEngine<P>, kind: TexTokenKind) -> bool {
+    e.state.outer_definitions != 0 && meaning(e, kind) is .Macro(index) && e.state.definitions[index].outer
+}
+
+priv fn forbidden_outer<P>(e: TexEngine<P>, token: TexToken, context: ScannerContext) -> latech.core.source.CompileError {
+    let (at, description) = match context {
+        .Defining(origin) => (origin, "a macro definition")
+        .Matching(origin) => (origin, "macro arguments")
+        .Absorbing(origin) => (origin, "a balanced token list")
+    }
+    let text = token_text(e, [token], false)
+    let err = e.source_map.error(token.origin, "forbidden outer control sequence $text while scanning $description")
+    err.notes.push(latech.core.source.TraceNote { span: at.span, message: "scanning $description started here" })
+    err
+}
+
+// Restrictions apply before expansion, including to raw macro parameters.
+// Inspection commands deliberately take their operand with read_raw_normal.
+priv fn read_raw<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { latech.core.source.CompileError } {
+    let .Some(token) = read_raw_normal(mut e)? else { return .None }
+    if e.scanner is .Some(context) && !e.frozen && !e.raw_noexpand && is_outer(e, token.kind) {
+        fail forbidden_outer(e, token, context)
+    }
+    .Some(token)
+}
+
+priv fn incomplete_conditional<P>(mut e: TexEngine<P>, token: TexToken, start: i64) fails { latech.core.source.CompileError } {
+    let n = e.conditionals.len() - 1
+    let top = e.conditionals[n]
+    let name = "if"
+    for label in e.source_map.names.iter() {
+        if primitive(label) is .Some(op) && conditional_code(op) == top.type_code.abs() { name = label.clone(); break }
+    }
+    let prefix = if top.type_code < 0 { "\\unless" } else { "" }
+    let message = "Incomplete $prefix\\$name; all text was ignored after line $start"
+    if !recovery_active(e) { fail e.source_map.error(token.origin, message) }
+    report_error(mut e, token.origin, message)?
+    e.conditionals.truncate(n)
+    unread(mut e, token)
+}
+
 /// A scanner cannot steal its missing argument from the file that requested this input.
 priv fn argument_eof<P>(e: TexEngine<P>, source: u64, call: latech.core.source.Origin) -> latech.core.source.CompileError {
     let end = e.source_map.sources[source].span.end

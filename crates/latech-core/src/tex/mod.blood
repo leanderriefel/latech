@@ -75,7 +75,7 @@ pub struct TexEngine<P> {
     priv notice_bytes: u64 = 0
     priv literal_depth: u64 = 0
     priv defining_tokens: bool = false
-    priv scanning_arguments: Option<latech.core.source.Origin> = .None
+    priv scanner: Option<ScannerContext> = .None
     priv scanning_csname: bool = false
     priv expanding_output: bool = false
     priv number_depth: u64 = 0
@@ -209,11 +209,13 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
     let t = first
     let global = false
     let long = false
+    let outer = false
     let protected = false
     loop {
         match meaning(e, t.kind) {
             .Primitive(.Global) => global = true
             .Primitive(.Long) => long = true
+            .Primitive(.Outer) => outer = true
             .Primitive(.Protected) => protected = true
             _ => break
         }
@@ -222,7 +224,7 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
     let at = t.origin
     let m = meaning(e, t.kind)
     let def = m is .Primitive(.Def | .Edef | .Gdef | .Xdef)
-    if (long || protected) && !def { fail e.source_map.error(at, "macro prefix requires a definition") }
+    if (long || outer || protected) && !def { fail e.source_map.error(at, "macro prefix requires a definition") }
     let globaldefs = number(e.state, .GlobalDefs, 0)
     let force = globaldefs > 0 || (globaldefs == 0 && (global || (m is .Primitive(.Gdef | .Xdef))))
     if scan_slot(mut e, t)? is .Some(key) {
@@ -230,7 +232,7 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
     } else {
         match m {
             .Primitive(.Def | .Edef | .Gdef | .Xdef) => {
-                let _ = define(mut e, at, force, long, protected, m is .Primitive(.Edef | .Xdef))?
+                let _ = define(mut e, at, force, long, outer, protected, m is .Primitive(.Edef | .Xdef))?
             }
             .Primitive(.Let) | .Primitive(.Extra(.Futurelet)) => {
                 let (key, _) = target(mut e, at)?
