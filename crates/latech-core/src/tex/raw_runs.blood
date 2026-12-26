@@ -1,10 +1,21 @@
 namespace latech.core.tex
 
+@derive(Copy)
+priv struct ReplayScan {
+    argument: bool = false
+    long: bool = true
+    check_parameters: bool = false
+    expand: bool = false
+}
+
 // Walk an already tokenized group up to the next scanner action. Leave the
 // closing brace, recovery, cancellation and limit failures to the scalar reader.
 // A span may cross replay frames, but this operation never pops a frame.
 priv fn scan_grouped_replay<P>(mut e: TexEngine<P>, mut output: Vec<TexToken>, depth: u64,
-                               limit: u64, argument: bool, long: bool, check_parameters: bool) -> u64 {
+                               limit: u64, scan: ReplayScan) -> u64 {
+    // Leave every control sequence and active character in an expanded
+    // list to the expansion engine, including protected macros.
+    if scan.expand && e.expansion_depth >= MAX_EXPANSION_DEPTH { return depth }
     if !e.alignment.frames.is_empty() || e.replay.len() <= replay_floor(e) { return depth }
     let last = e.replay.len() - 1
     let start = e.replay[last].pos
@@ -14,33 +25,35 @@ priv fn scan_grouped_replay<P>(mut e: TexEngine<P>, mut output: Vec<TexToken>, d
     if e.tokens == 0 || e.tokens >= budget || output.len() >= limit { return depth }
     let count = std.num.min(available, std.num.min(budget - e.tokens, limit - output.len()))
     let trace = e.replay[last].body_trace
-    let floor: u64 = if argument { 1 } else { 0 }
+    let floor: u64 = if scan.argument { 1 } else { 0 }
     let check_outer = e.state.outer_definitions != 0 && e.scanner.is_some()
     let tokens: [TexToken] = e.replay[last].tokens.view_of()
     let pos = start
     let nesting = depth
     while pos < start + count {
-        let t = tokens[pos]
-        match t.kind {
+        let kind = tokens[pos].kind
+        match kind {
             .Character(_, .BeginGroup) => nesting += 1
             .Character(_, .EndGroup) => {
                 if nesting == floor { break }
                 nesting -= 1
             }
-            .Character(_, .Parameter) => if check_parameters { break }
+            .Character(_, .Parameter) => if scan.check_parameters { break }
             .Control(id) => {
-                if !long && e.name(id) == "par" { break }
-                if check_outer && is_outer(e, t.kind) { break }
+                if scan.expand || (!scan.long && e.name(id) == "par") { break }
+                if check_outer && is_outer(e, kind) { break }
             }
-            .Active(_) => if check_outer && is_outer(e, t.kind) { break }
+            .Active(_) => if scan.expand || (check_outer && is_outer(e, kind)) { break }
             _ => ()
         }
-        if trace.is_some() { t.origin.expansion = trace }
-        output.push(t)
+        let n = output.len()
+        output.push(tokens[pos])
+        if trace.is_some() { output[n].origin.expansion = trace }
         pos += 1
     }
-    // Both callers resume with read_raw, which resets temporary flags before
-    // observing the next token, EOF or error.
+    // The next scalar read resets temporary flags. Each literal result from
+    // expanded also resets the runaway expansion counter.
+    if scan.expand && pos != start { e.expansion.unproductive = 0 }
     e.replay[last].pos = pos
     e.tokens += pos - start
     nesting

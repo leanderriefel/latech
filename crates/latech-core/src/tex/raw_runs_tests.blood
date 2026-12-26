@@ -29,7 +29,7 @@ test "outer checks and paragraph runaways interrupt replay at the first prohibit
 }
 
 test "bounded replay respects cancellation and exact error positions across grouped reads" {
-    for prefix in [r"\def\grab#1{}\def\run{\grab{", r"\def\run{\toks1={"] {
+    for prefix in [r"\def\grab#1{}\def\run{\grab{", r"\def\run{\toks1={", r"\def\run{\edef\name{"] {
         let source = r"\catcode123=1 \catcode125=2 \catcode35=6 "
         source.push(prefix)
         let start = source.len()
@@ -42,7 +42,7 @@ test "bounded replay respects cancellation and exact error positions across grou
         let .Err(err) = try job.next() else { fail NotFound {} }
         assert err.message == "TeX token budget exceeded"
         assert job.execution_token_count() == count + 273
-        let header: u64 = if prefix.starts_with(r"\def\grab") { 3 } else { 5 }
+        let header: u64 = if prefix.starts_with(r"\def\grab") { 3 } else if prefix.ends_with(r"\edef\name{") { 4 } else { 5 }
         assert job.source_map.source_slice(err.span) == .Some(r"\run")
         assert err.notes[0].span.start == start + 272 - header
         let cancelled = TexEngine.new_initialization(source)
@@ -52,4 +52,25 @@ test "bounded replay respects cancellation and exact error positions across grou
         let .Err(stop) = try cancelled.next() else { fail NotFound {} }
         assert stop.message == "TeX execution cancelled" && stop.span == err.span && stop.notes == err.notes
     }
+}
+
+test "expanded replay lists stop before active, protected and suppressed controls" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \catcode126=13 \def~{A}\def\value{B}\protected\def\guard{C}\def\run{\edef\result{alpha{~}\value\noexpand\value\guard omega}}\run\def~{X}\def\value{Y}\def\guard{Z}\result\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "alpha{A}BYZomega"
+}
+
+test "expanded runs keep character origins and physical spans" {
+    let source = r"\catcode123=1 \catcode125=2 \def\run{\edef\result{"
+    let start = source.len()
+    source.push("abc}}")
+    source.push(r"\run\result\end")
+    let job = TexEngine.new_initialization(source)
+    for i in 0..3 {
+        let t = job.next()? ?? fail NotFound {}
+        assert t.kind == .Character('a' + i.to_u32(), .Letter)
+        assert t.origin.span.start == start + i
+        assert t.origin.expansion.is_some()
+    }
+    assert job.next()?.is_none()
 }

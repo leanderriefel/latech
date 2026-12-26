@@ -102,7 +102,7 @@ priv fn scan_macro_argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origi
     let matched: u64 = 0
     loop {
         if depth > 0 {
-            depth = scan_grouped_replay(mut e, mut result, depth, MAX_WHATSIT_TOKENS, true, allow_paragraph, false)
+            depth = scan_grouped_replay(mut e, mut result, depth, MAX_WHATSIT_TOKENS, ReplayScan { argument: true, long: allow_paragraph })
         }
         let t = read_raw(mut e, .Scan)? ?? fail scanner_eof(e, e.source_map.main_source, .Matching(at))
         if delimiter.is_empty() && result.is_empty() && t.kind == .Space { continue }
@@ -266,8 +266,12 @@ priv fn csname_text<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, a
 }
 
 priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) -> bool fails { latech.core.source.CompileError } {
-    let at = t.origin
     let action = meaning(e, t.kind)
+    expand_action(mut e, t, action)?
+}
+
+priv fn expand_action<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken, action: Meaning) -> bool fails { latech.core.source.CompileError } {
+    let at = t.origin
     if action == .Undefined && !e.native_bootstrap && recovery_active(e) {
         report_error(mut e, at, "Undefined control sequence")?
         return true
@@ -424,12 +428,18 @@ priv fn expanded<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) -> O
     }
     e.expansion_depth += 1
     defer { e.expansion_depth -= 1 }
-    while read_raw(mut e, .Scan)? is .Some(t) {
-        if e.frozen || e.raw_noexpand || !expand_once(mut e, t)? {
+    loop {
+        let t = read_plain_replay(mut e, .Scan) ?? (read_raw_slow(mut e, .Scan)? ?? return .None)
+        if e.frozen || e.raw_noexpand || !(t.kind is .Control(_) | .Active(_)) {
+            e.expansion.unproductive = 0
+            return .Some(t)
+        }
+        let action = meaning(e, t.kind)
+        if !expand_action(mut e, t, action)? {
             e.expansion.unproductive = 0
             // A let-alias acts like its character in scanners. Saved lists and
             // backed-up tokens must retain the original control sequence.
-            if !e.frozen && !e.raw_noexpand && !collecting_tokens(e) && key_of(t.kind).is_some() && meaning(e, t.kind) is .Token(kind) &&
+            if !collecting_tokens(e) && action is .Token(kind) &&
                 (kind is .Space | .Character(_, _)) {
                 e.converted_alias = .Some((t, kind))
                 return .Some(TexToken { kind, origin: t.origin })
@@ -437,7 +447,6 @@ priv fn expanded<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) -> O
             return .Some(t)
         }
     }
-    .None
 }
 
 priv fn macro_label(m: Macro, escape: str) -> str {

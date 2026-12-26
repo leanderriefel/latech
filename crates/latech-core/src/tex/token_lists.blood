@@ -185,8 +185,9 @@ priv fn collect_body_context<P: latech.core.project.InputProvider>(mut e: TexEng
     let tokens: Vec<TexToken> = []
     let depth: u64 = 0
     loop {
-        if !expand && context.is_empty() {
-            depth = scan_grouped_replay(mut e, mut tokens, depth, limit, false, true, definition.is_some() && recovery_active(e))
+        if expand || context.is_empty() {
+            let scan = ReplayScan { expand, check_parameters: definition.is_some() && recovery_active(e) }
+            depth = scan_grouped_replay(mut e, mut tokens, depth, limit, scan)
         }
         let next = if expand { expanded(mut e)? } else { read_raw(mut e, .Scan)? }
         let .Some(t) = next else { fail e.source_map.error(at, "unclosed token list") }
