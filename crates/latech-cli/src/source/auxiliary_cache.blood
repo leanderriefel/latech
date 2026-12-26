@@ -3,6 +3,7 @@ namespace latech.cli
 /// A replay candidate and its provider transcript are valid for one build and one job clock.
 priv struct Pass {
     job: latech.pdf.SourceExecution
+    statistics: latech.core.tex.ParagraphStatistics
     observed: Option<latech.core.input_journal.RemainingInputs>
 }
 

@@ -162,13 +162,19 @@ priv fn execute_pass(options: SourceOptions, source: latech.core.project.InputSn
     if options.execution.interaction is .Some(mode) {
         engine.enable_error_recovery(mode) catch { e => fail error(e.message) }
     }
+    engine.enable_source_typesetting() catch {
+        failure => {
+            source_messages(options, engine.source_map, .Some(failure), .None)
+            return .None
+        }
+    }
     let job = latech.pdf.execute_source(mut engine) catch {
         failure => {
             source_messages(options, failure.source_map.view(), .Some(failure.error), .None)
             return .None
         }
     }
-    .Some(Pass { job, observed: engine.provider.journal.remaining() })
+    .Some(Pass { job, statistics: engine.paragraph_statistics(), observed: engine.provider.journal.remaining() })
 }
 
 priv fn source_job(command: str, values: [str]) -> u8

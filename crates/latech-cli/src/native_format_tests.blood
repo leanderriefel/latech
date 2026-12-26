@@ -45,3 +45,32 @@ test "the PDF demo writes a readable single-page file and reports the chosen pat
         assert latech.core.pdf_input.PdfInput.read(bytes, mut budget)?.page_count() == 1
     }
 }
+
+test "source jobs typeset paragraphs before and after restoring a format while run-format exposes tokens" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-paragraph")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let init = tmp.join("init.tex")?
+        let snapshot = tmp.join("init.ltf")?
+        let job = tmp.join("paragraph.tex")?
+        std.sys.Fs.write_atomic(tmp.join("face.ttf")?, latech.core.bundled_font.bytes()?)?
+        std.sys.write_text(init, r"\catcode123=1 \catcode125=2 \def\letter{Z}\dump")?
+        assert run(["make-format", init.clone()]) == 0
+        std.sys.write_text(job, r"\letter\end")?
+        assert run(["run-format", "--format", snapshot.clone(), job.clone()]) == 0
+        assert Recording.take().stdout.contains("Character('Z', Letter)")
+        let text = r"\font\face=face.ttf at 10pt \face\hsize=50pt \baselineskip=14pt \parfillskip=0pt plus1fil A\hfil\penalty-10000 B\par\end"
+        std.sys.write_text(job, text)?
+        let cases: Vec<Vec<str>> = [
+            ["source-pdf", job.clone()],
+            ["source-pdf", job.clone(), "--init", init],
+            ["source-pdf", job.clone(), "--format", snapshot]
+        ]
+        for args in cases {
+            assert run(args) == 0
+            let output = Recording.take().stdout
+            assert output.contains("Compiled 1 executed source page(s)")
+            assert output.contains("1 paragraph(s), 2 line(s), 0 generated file(s)")
+        }
+    }
+}

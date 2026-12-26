@@ -121,7 +121,7 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
         let count = job.pages.pages().len()
         let bytes = data.len()
         let generated = job.map.generated_files.len()
-        std.sys.Stdio.write_out("Compiled $count executed source page(s) to $output ($bytes bytes; ${font_summary}0 paragraph(s), 0 line(s), $generated generated file(s))\n")?
+        std.sys.Stdio.write_out("Compiled $count executed source page(s) to $output ($bytes bytes; ${font_summary}${pass.statistics.paragraphs} paragraph(s), ${pass.statistics.lines} line(s), $generated generated file(s))\n")?
         return if job.diagnostics == 0 { 0 } else { 1 }
     }
 }
