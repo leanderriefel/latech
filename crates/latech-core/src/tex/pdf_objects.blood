@@ -1,0 +1,174 @@
+namespace latech.core.tex
+
+priv const MAX_PDF_REGISTRATIONS: u64 = 4096
+
+/// TeX object numbers are one-based. The PDF writer allocates its own numbers.
+pub struct ShippedPdfObject {
+    pub id: u32
+    pub origin: latech.core.source.Origin
+    pub body: latech.core.pdf_input.objects.PdfObject
+    pub compression: PdfStreamCompression
+}
+
+priv struct ObjectBody {
+    tokens: Vec<TexToken>
+    stream: Option<Vec<TexToken>>
+    file: bool
+    parent: u64
+    origin: latech.core.source.Origin
+}
+
+priv enum PdfRegistration { Form(u64), Reserved, Pending(ObjectBody), Shipped }
+
+priv struct PdfRegistrations {
+    entries: Vec<PdfRegistration> = []
+    forms: Vec<FormSlot> = []
+    emitted: Vec<ShippedPdfObject> = []
+    object_tokens: u64 = 0
+    last_object: u32 = 0
+    last_form: u32 = 0
+}
+
+pub fn TexEngine.take_pdf_objects<P>(mut e: TexEngine<P>) -> Vec<ShippedPdfObject> {
+    std.mem.take(mut e.pdf.emitted)
+}
+
+/// This mapping remains available after take_shipped_forms drains the form bodies.
+pub fn TexEngine.shipped_pdf_forms<P>(e: TexEngine<P>) -> Vec<(u32, u64)> {
+    let output: Vec<(u32, u64)> = []
+    for i in 0..e.pdf.entries.len() {
+        if e.pdf.entries[i] is .Form(slot) && e.pdf.forms[slot].nesting != 0 {
+            output.push(((i + 1).to_u32(), slot))
+        }
+    }
+    output
+}
+
+priv fn registered_form(pdf: PdfRegistrations, id: i64) -> Option<u64> {
+    if id > 0 && id <= pdf.entries.len().to_i64() && pdf.entries[id.to_u64() - 1] is .Form(slot) { return .Some(slot) }
+    .None
+}
+
+priv fn reserve_pdf_object<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
+    if e.pdf.entries.len() >= MAX_PDF_REGISTRATIONS { fail e.source_map.error(at, "PDF object registration limit exceeded") }
+    e.pdf.entries.push(.Reserved)
+    e.pdf.entries.len().to_u32()
+}
+
+priv fn pdf_object_tokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+    let previous = e.scanner
+    e.scanner = .Some(.Absorbing(at))
+    defer { e.scanner = previous }
+    scan_conversion_open(mut e, at)?
+    let limit = std.num.min(MAX_WHATSIT_TOKENS, MAX_TOKEN_BUDGET - e.pdf.object_tokens)
+    let tokens = collect_body_limited(mut e, at, true, .None, limit)?
+    if e.initialization {
+        if at.expansion is .Some(id) { let _ = e.deferred_traces.insert(id) }
+        for t in tokens {
+            if t.origin.expansion is .Some(id) { let _ = e.deferred_traces.insert(id) }
+        }
+    }
+    e.pdf.object_tokens += tokens.len()
+    tokens
+}
+
+priv fn register_pdf_object<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, immediate_mode: bool) fails { latech.core.source.CompileError } {
+    if selected_output(e) is .Some(mode) && mode <= 0 {
+        fail e.source_map.error(at, "\\pdfobj is unavailable in DVI mode (\\pdfoutput <= 0)")
+    }
+    if keyword(mut e, "reserveobjnum")? {
+        if immediate_mode { fail e.source_map.error(at, "\\pdfobj reserveobjnum cannot be used with \\immediate") }
+        optional_space(mut e)?
+        let reserved = reserve_pdf_object(mut e, at)?
+        e.pdf.last_object = reserved
+        return
+    }
+    let id = if keyword(mut e, "useobjnum")? {
+        let n = integer(mut e, at)?
+        if n > 0 && n <= e.pdf.entries.len().to_i64() && e.pdf.entries[n.to_u64() - 1] is .Reserved {
+            n.to_u32()
+        } else {
+            let warning = e.source_map.error(at, "\\pdfobj: invalid object number being ignored ($n)")
+            e.source_map.warnings.push(warning)
+            reserve_pdf_object(mut e, at)?
+        }
+    } else { reserve_pdf_object(mut e, at)? }
+    let parent = physical_input(e)
+    let stream: Option<Vec<TexToken>> = if keyword(mut e, "stream")? {
+        .Some(if keyword(mut e, "attr")? { pdf_object_tokens(mut e, at)? } else { [] })
+    } else { .None }
+    let file = keyword(mut e, "file")?
+    let tokens = pdf_object_tokens(mut e, at)?
+    // Expansion of both operands still sees the previous value of \pdflastobj.
+    e.pdf.entries[id.to_u64() - 1] = .Pending(ObjectBody { tokens, stream, file, parent, origin: at })
+    e.pdf.last_object = id
+    if immediate_mode { ship_pdf_object(mut e, id, at)? }
+}
+
+priv fn ship_pdf_object<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u32, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if selected_output(e) is .Some(mode) && mode <= 0 {
+        fail e.source_map.error(at, "\\pdfrefobj is unavailable in DVI mode (\\pdfoutput <= 0)")
+    }
+    fix_output(mut e, at)?
+    let index = id.to_u64() - 1
+    if e.pdf.entries[index] is .Shipped { return }
+    let .Pending(source) = std.mem.replace(mut e.pdf.entries[index], .Shipped) else {
+        fail e.source_map.error(at, "\\pdfrefobj $id has no defined PDF object at shipout")
+    }
+    let origin = source.origin
+    let data = if source.file {
+        pdf_object_file(mut e, source.tokens, source.parent, origin)?
+    } else { special_bytes(e, source.tokens, origin)? }
+    let compression = e.pdf_stream_compression()
+    let body = if source.stream is .Some(attr) {
+        let attributes = special_bytes(e, attr, origin)?
+        latech.core.pdf_input.objects.PdfObject.stream_with_budget(attributes, data, compression, mut e.pdf_budget) catch {
+            latech.core.pdf_input.Error { message } => fail e.source_map.error(origin, "\\pdfobj $id: $message")
+        }
+    } else {
+        latech.core.pdf_input.objects.PdfObject.parse_with_budget(data, mut e.pdf_budget) catch {
+            latech.core.pdf_input.Error { message } => fail e.source_map.error(origin, "\\pdfobj $id: $message")
+        }
+    }
+    e.pdf.emitted.push(ShippedPdfObject { id, origin, body, compression })
+}
+
+priv fn pdf_object_file<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, tokens: [TexToken], parent: u64, origin: latech.core.source.Origin) -> Vec<u8> fails { latech.core.source.CompileError } {
+    let text = ""
+    for t in tokens {
+        if t.kind is .Character(c, .Parameter) { text.push_scalar(c) }
+        append_token_text(mut text, e, t.kind, true)
+        if text.len() > 4096 { fail e.source_map.error(origin, "\\pdfobj filename exceeds 4096 bytes") }
+    }
+    let name = metadata_name(e, text, origin)?
+    if name.is_empty() { fail e.source_map.error(origin, "\\pdfobj filename must be nonempty and contain no NUL") }
+    let bytes = pdf_input_bytes(mut e, name, parent, origin)? ?? fail e.source_map.error(origin, "\\pdfobj cannot open file \"$name\" for embedding")
+    input_boundary(mut e, origin, "<<$name>>", true)?
+    bytes
+}
+
+priv fn pdf_input_bytes<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, name: str, parent: u64, at: latech.core.source.Origin) -> Option<Vec<u8>> fails { latech.core.source.CompileError } {
+    let root = e.source_map.sources[parent].path.clone()
+    for candidate in latech.core.project.tex_input_candidates(name) {
+        if staged_candidate(mut e, candidate) is .Some(i) {
+            if (e.streams.open.values_view().any { handle => handle == i }) {
+                fail e.source_map.error(at, "input of a still-open output file is unsupported; close its output stream first")
+            }
+            return .Some(std.bytes.of_str(e.source_map.generated_files[i].text))
+        }
+        let file = e.provider.try_load_file_bytes(root, candidate) catch {
+            latech.core.project.InputError { message } => fail e.source_map.error(at, message)
+        }
+        let .Some(binary) = file else { continue }
+        let n = binary.data.len()
+        for i in e.source_map.binary_main..e.source_map.binary_sources.len() {
+            let prior: view latech.core.source.BinarySource = e.source_map.binary_sources[i]
+            if prior.path == binary.path && prior.byte_len == n && !e.source_map.is_binary_query(i) { return .Some(binary.data) }
+        }
+        if n > MAX_INPUT_BYTES - e.input_bytes { fail e.source_map.error(at, "PDF object binary input byte budget exceeded") }
+        e.input_bytes += n
+        track_binary(mut e, binary.path, n, false, at)?
+        return .Some(binary.data)
+    }
+    .None
+}

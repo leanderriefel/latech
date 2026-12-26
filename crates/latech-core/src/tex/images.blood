@@ -1,7 +1,7 @@
 namespace latech.core.tex.images
 
 @derive(Copy, Eq)
-pub enum Command { RegisterForm, ReferenceForm, LastForm }
+pub enum Command { RegisterForm, ReferenceForm, LastForm, RegisterObject, LastObject }
 
 namespace latech.core.tex
 
@@ -22,9 +22,11 @@ priv fn register_form<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
     let resources = if keyword(mut e, "resources")? { group_tokens(mut e, origin, false)? } else { [] }
     let index = register_index(mut e, origin)?
     let id = take_box(mut e.state, index, false) ?? fail e.source_map.error(origin, "\\pdfxform cannot be used with a void box")
-    let slot = e.forms.len()
-    if slot >= 4096 { fail e.source_map.error(origin, "PDF image and form registration limit exceeded") }
-    e.forms.push(FormSlot { id, origin, attributes, resources })
+    let slot = e.pdf.forms.len()
+    if e.pdf.entries.len() >= MAX_PDF_REGISTRATIONS { fail e.source_map.error(origin, "PDF image and form registration limit exceeded") }
+    e.pdf.entries.push(.Form(slot))
+    e.pdf.last_form = e.pdf.entries.len().to_u32()
+    e.pdf.forms.push(FormSlot { id, origin, attributes, resources })
     if immediate_mode { ship_pdf_form(mut e, slot, 0)? }
 }
 
@@ -33,11 +35,8 @@ priv fn reference_form<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
         fail e.source_map.error(origin, "\\pdfrefxform is unavailable in DVI mode (\\pdfoutput <= 0)")
     }
     let id = integer(mut e, origin)?
-    if id <= 0 || id > e.forms.len().to_i64() {
-        fail e.source_map.error(origin, "no form registered for \\pdfrefxform $id")
-    }
-    let slot = id.to_u64() - 1
-    let index = e.forms[slot].id
+    let slot = registered_form(e.pdf, id) ?? fail e.source_map.error(origin, "no form registered for \\pdfrefxform $id")
+    let index = e.pdf.forms[slot].id
     let node = Node { kind: .Form(slot), origin, width: e.state.packed[index].width,
         height: e.state.packed[index].height, depth: e.state.packed[index].depth }
     append_node(mut e, move node)?

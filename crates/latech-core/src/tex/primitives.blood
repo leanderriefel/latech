@@ -639,6 +639,8 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "fontcharht" => .Font(.Fontcharht)
         "fontchardp" => .Font(.Fontchardp)
         "fontcharic" => .Font(.Fontcharic)
+        "pdfobj" => .Image(.RegisterObject)
+        "pdflastobj" => .Image(.LastObject)
         "pdfxform" => .Image(.RegisterForm)
         "pdfrefxform" => .Image(.ReferenceForm)
         "pdflastxform" => .Image(.LastForm)

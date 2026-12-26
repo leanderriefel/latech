@@ -1,0 +1,52 @@
+namespace latech.core.tex
+
+test "PDF objects and forms share TeX ids while the writer consumes sparse form slots" {
+    let e = pdf_job(r"\catcode123=1 \catcode125=2 \pdfoutput=1 \def\SP{ }\pdfobj reserveobjnum \setbox0=\hbox{}\pdfxform0 \pdfobj{not emitted}\setbox0=\hbox{}\immediate\pdfxform0 \immediate\pdfobj useobjnum 1 {<< /Form \the\pdflastxform\SP 0 R /Prev \the\pdflastobj >>}\shipout\hbox{\pdfrefxform4}\end")?
+    let objects = e.take_pdf_objects()
+    assert objects.len() == 1 && objects[0].id == 1
+    assert objects[0].body.encode({ n => .Ok(n + 11) })?.view_of().eq("<< /Form 15 0 R /Prev 3 >>")
+    assert objects[0].origin.span.start > 100
+    assert e.take_pdf_objects().is_empty()
+    assert e.shipped_pdf_forms() == [(4, 1)]
+    let forms = e.take_shipped_forms()
+    assert forms.len() == 1 && forms[0].slot == 1
+    assert e.shipped_pdf_forms() == [(4, 1)]
+}
+
+test "immediate streams expand at registration and relocate only references in the attributes" {
+    let e = pdf_job(r"\catcode123=1 \catcode125=2 \pdfcompresslevel=0 \pdfobj reserveobjnum \immediate\pdfobj stream attr{/X 1 0 R}{1 0 R} \pdfcompresslevel=6 \immediate\pdfobj useobjnum 1 stream {abc}\end")?
+    let objects = e.take_pdf_objects()
+    assert objects.len() == 2 && objects[0].id == 2 && objects[1].id == 1
+    assert objects[0].compression.level == 0 && objects[1].compression.level == 6
+    assert objects[0].body.encode({ n => .Ok(n + 12) })?.view_of().eq("<< /Length 5 /X 13 0 R >>\nstream\n1 0 R\nendstream")
+    assert objects[1].body.is_stream()
+}
+
+test "file-backed streams preserve opaque payloads and protect their inputs against writes" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("doc/raw data.bin", [0, 0xff, 1, 0xfe])?
+    let e = TexEngine.initialization_with_provider(r"\catcode123=1 \catcode125=2 \pdfcompresslevel=0 \immediate\pdfobj stream file {raw data.bin}\end", "doc/main.tex", move files)
+    e.set_input_mode(.ClassicBytes)?
+    e.enable_pdftex_compatibility()?
+    e.run_format_initialization()?
+    let objects = e.take_pdf_objects()
+    assert objects[0].body.encode({ n => .Ok(n) })?.view_of().eq(b"<< /Length 4 >>\nstream\n\0\xff\x01\xfe\nendstream")
+    assert e.source_map.binary_sources.len() == 1
+    assert !e.source_map.is_binary_query(0)
+    assert e.source_map.binary_sources[0].path == "doc/raw data.bin"
+}
+
+test "object registration rejects wrong modes, void identities, malformed data and open output streams" {
+    assert (try pdf_job(r"\immediate\pdfobj reserveobjnum\end")) is .Err(a) && a.message.contains("cannot be used")
+    assert (try pdf_job(r"\pdfoutput=0 \pdfobj reserveobjnum")) is .Err(b) && b.message.contains("DVI mode")
+    assert (try pdf_job(r"\pdfobj reserveobjnum \pdfrefxform1")) is .Err(c) && c.message.contains("no form registered")
+    assert (try pdf_job(r"\catcode123=1 \catcode125=2 \immediate\pdfobj{<<}")) is .Err(d) && d.message.contains("\\pdfobj 1:")
+    assert (try pdf_job(r"\catcode123=1 \catcode125=2 \immediate\openout1=data \immediate\pdfobj stream file{data}")) is .Err(f) && f.message.contains("still-open")
+}
+
+test "invalid useobjnum warns and allocates another identity rather than replacing an emission" {
+    let e = pdf_job(r"\catcode123=1 \catcode125=2 \immediate\pdfobj{17}\immediate\pdfobj useobjnum 1 {33}\end")?
+    let objects = e.take_pdf_objects()
+    assert objects.len() == 2 && objects[0].id == 1 && objects[1].id == 2
+    assert e.source_map.warnings[0].message.contains("invalid object number being ignored (1)")
+}

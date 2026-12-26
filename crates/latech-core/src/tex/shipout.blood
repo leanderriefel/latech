@@ -30,11 +30,18 @@ pub enum ShippedItem {
 }
 
 priv fn special_bytes<P>(e: TexEngine<P>, tokens: [TexToken], at: latech.core.source.Origin) -> Vec<u8> fails { latech.core.source.CompileError } {
-    let text = token_text(e, tokens, true)
+    let text = ""
+    for t in tokens {
+        if t.kind is .Character(c, .Parameter) { text.push_scalar(c) }
+        append_token_text(mut text, e, t.kind, true)
+        let limit: u64 = if e.mode == .ClassicBytes { 2 * 1024 * 1024 } else { 1024 * 1024 }
+        if text.len() > limit { fail e.source_map.error(at, "special payload exceeds 1 MiB") }
+    }
     if e.mode == .Unicode { return std.bytes.of_str(text) }
     let bytes: Vec<u8> = []
     for c in text.chars() {
         if c > 255 { fail e.source_map.error(at, "non-byte character in a classic special") }
+        if bytes.len() == 1024 * 1024 { fail e.source_map.error(at, "special payload exceeds 1 MiB") }
         bytes.push(c.to_u8())
     }
     bytes
@@ -152,8 +159,8 @@ pub struct ShippedForm {
 pub fn ShippedForm.items(form: ShippedForm) -> [ShippedItem] { form.content.view_of() }
 
 pub fn TexEngine.shipped_form<P>(e: TexEngine<P>, slot: u64) -> Option<view ShippedForm> {
-    if slot >= e.forms.len() { return .None }
-    if e.forms[slot].shipped is .Some(form) { return .Some(form) }
+    if slot >= e.pdf.forms.len() { return .None }
+    if e.pdf.forms[slot].shipped is .Some(form) { return .Some(form) }
     .None
 }
 
@@ -166,13 +173,13 @@ priv fn expand_entries<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
 }
 
 priv fn ship_pdf_form<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, slot: u64, depth: u64) fails { latech.core.source.CompileError } {
-    if e.forms[slot].nesting != 0 { return }
-    let origin = e.forms[slot].origin
+    if e.pdf.forms[slot].nesting != 0 { return }
+    let origin = e.pdf.forms[slot].origin
     if depth >= 32 { fail e.source_map.error(origin, "PDF form nesting limit exceeded") }
-    let id = e.forms[slot].id
+    let id = e.pdf.forms[slot].id
     fix_output(mut e, origin)?
-    let attrs = std.mem.take(mut e.forms[slot].attributes)
-    let resources = std.mem.take(mut e.forms[slot].resources)
+    let attrs = std.mem.take(mut e.pdf.forms[slot].attributes)
+    let resources = std.mem.take(mut e.pdf.forms[slot].resources)
     let pdf_attributes = expand_entries(mut e, attrs, origin)?
     let pdf_resources = expand_entries(mut e, resources, origin)?
     let page = render_box(mut e, id, origin, true)?
@@ -180,8 +187,8 @@ priv fn ship_pdf_form<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
     if nesting > 32 { fail e.source_map.error(origin, "PDF form nesting limit exceeded") }
     let height_sp = page.height_sp + page.depth_sp
     if height_sp > MAX_DIMENSION { fail e.source_map.error(origin, "PDF form height is too large") }
-    e.forms[slot].nesting = nesting
-    e.forms[slot].shipped = .Some(ShippedForm {
+    e.pdf.forms[slot].nesting = nesting
+    e.pdf.forms[slot].shipped = .Some(ShippedForm {
         slot, origin, width_sp: page.width_sp, height_sp, pdf_stream_compression: page.pdf_stream_compression,
         pdf_attributes, pdf_resources, graphics: page.graphics, content: page.items
     })
@@ -193,7 +200,7 @@ priv fn ship_references<P: latech.core.project.InputProvider>(mut e: TexEngine<P
     for item in items {
         if item is .Form { slot, .. } {
             ship_pdf_form(mut e, slot, depth)?
-            nesting = std.num.max(nesting, e.forms[slot].nesting)
+            nesting = std.num.max(nesting, e.pdf.forms[slot].nesting)
         }
     }
     nesting
@@ -202,7 +209,7 @@ priv fn ship_references<P: latech.core.project.InputProvider>(mut e: TexEngine<P
 /// Transfer newly shipped forms in registration order. Unused registrations leave gaps in slot numbers.
 pub fn TexEngine.take_shipped_forms<P>(mut e: TexEngine<P>) -> Vec<ShippedForm> {
     let output: Vec<ShippedForm> = []
-    for entry in mut e.forms {
+    for entry in mut e.pdf.forms {
         if std.mem.replace(mut entry.shipped, .None) is .Some(form) { output.push(form) }
     }
     output

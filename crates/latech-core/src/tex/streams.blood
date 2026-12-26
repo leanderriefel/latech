@@ -131,6 +131,10 @@ priv fn emit_output<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, a
 
 priv fn immediate<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     let t = required(mut e, at)?
+    if meaning(e, t.kind) == .Primitive(.Image(.RegisterObject)) {
+        register_pdf_object(mut e, t.origin, true)?
+        return
+    }
     if meaning(e, t.kind) == .Primitive(.Image(.RegisterForm)) {
         register_form(mut e, t.origin, true)?
         return

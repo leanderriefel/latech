@@ -99,7 +99,7 @@ pub struct TexEngine<P> {
     priv page: Page = Page {}
     priv pdftex: bool = false
     priv output_lock: Option<(Option<i64>, latech.core.source.Origin)> = .None
-    priv forms: Vec<FormSlot> = []
+    priv pdf: PdfRegistrations = PdfRegistrations {}
     priv pdf_budget: latech.core.pdf_input.Budget
     priv latex: Latex = Latex {}
     priv random: Random = Random {}
@@ -503,6 +503,10 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
             .Primitive(.Box(op)) => {
                 if (op is .Indent | .Noindent) && !typesets_paragraphs(e) { return .Some(t) }
                 execute_box(mut e, op, at)?
+                continue
+            }
+            .Primitive(.Image(.RegisterObject)) => {
+                register_pdf_object(mut e, at, false)?
                 continue
             }
             .Primitive(.Image(.ReferenceForm)) => {

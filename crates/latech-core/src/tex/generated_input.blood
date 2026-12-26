@@ -3,13 +3,19 @@ namespace latech.core.tex
 // Stream names resolve from the root job, even while scanning an included file.
 priv fn staged_index<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, name: str) -> Option<u64> {
     if e.source_map.generated_files.is_empty() { return .None }
-    let root = e.source_map.sources[e.source_map.main_source].path.clone()
     for candidate in latech.core.project.tex_input_candidates(name) {
-        let .Ok(path) = try e.provider.output_path(root, candidate) else { continue }
-        for i in 0..e.source_map.generated_files.len() {
-            let output_path = e.source_map.generated_files[i].path.clone()
-            if e.provider.same_output_identity(path, output_path) { return .Some(i) }
-        }
+        if staged_candidate(mut e, candidate) is .Some(i) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn staged_candidate<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, candidate: str) -> Option<u64> {
+    if e.source_map.generated_files.is_empty() { return .None }
+    let root = e.source_map.sources[e.source_map.main_source].path.clone()
+    let .Ok(path) = try e.provider.output_path(root, candidate) else { return .None }
+    for i in 0..e.source_map.generated_files.len() {
+        let output_path = e.source_map.generated_files[i].path.clone()
+        if e.provider.same_output_identity(path, output_path) { return .Some(i) }
     }
     .None
 }
