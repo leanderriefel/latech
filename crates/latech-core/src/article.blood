@@ -109,12 +109,23 @@ priv fn text_chunk(content: latech.core.content.Content, start: u64, limit: u64)
     let stop = limit
     let m = math_index(content, start)
     if m < content.math.len() { stop = std.num.min(stop, content.math[m].range.start) }
-    if lo < content.styles.len() {
+    // Numbered headings and joined content can have distinct source runs
+    // with the same final style. Shape through those boundaries, including
+    // default-style gaps, without rounding the pen or losing a kerning pair.
+    let plain = latech.core.content.Style {}
+    let style = if lo < content.styles.len() && content.styles[lo].range.start <= start {
+        content.styles[lo].style
+    } else { plain }
+    let at = start
+    while lo < content.styles.len() && at < stop {
         let run = content.styles[lo]
-        if run.range.start <= start { return (run.style, std.num.min(stop, run.range.end)) }
-        stop = std.num.min(stop, run.range.start)
+        if run.range.start > at && style != plain { return (style, at) }
+        if run.style != style { return (style, std.num.min(stop, run.range.start)) }
+        at = run.range.end
+        lo += 1
     }
-    (latech.core.content.Style {}, stop)
+    if style != plain { stop = std.num.min(stop, at) }
+    (style, stop)
 }
 
 priv fn shape(content: latech.core.content.Content, start: u64, end: u64, font: latech.core.font.Font,

@@ -91,3 +91,42 @@ test "oversized words report the first byte and at most 48 scalar values" {
     assert error.span == span(2, 3)
     assert error.message == "word or mathematical box exceeds line width: \"αααααααααααααααααααααααααααααααααααααααααααααααα\""
 }
+
+test "number and title shape together after heading styles resolve while retaining their separate origins" {
+    let font = latech.core.font.Font.bundled()?
+    let doc = compile(article_source(r"\section{Results}"), font)?
+    let heading: view Line = doc.pages[0].lines[0]
+    assert heading.text == "1  Results" && heading.runs.len() == 1
+    assert heading.runs[0].bold && heading.runs[0].range == span(0, 10)
+    let number = heading.origin_at(0) ?? fail NotFound {}
+    let letter = heading.origin_at(3) ?? fail NotFound {}
+    assert doc.source_map.source_slice(number.span) == .Some(r"\section")
+    assert doc.source_map.source_slice(letter.span) == .Some("R")
+}
+
+test "equal heading styles kern across command boundaries and stop at an italic run" {
+    let font = latech.core.font.Font.bundled()?
+    let joined = compile(article_source(r"\section*{AV\textit{X}}"), font)?
+    let split = compile(article_source(r"\section*{\textbf{A}V\textit{X}}"), font)?
+    let a: view Line = joined.pages[0].lines[0]
+    let b: view Line = split.pages[0].lines[0]
+    assert b.text == "AVX" && b.runs.len() == 3 && a.runs.len() == 3
+    for i in 0..3 {
+        assert a.runs[i].x == b.runs[i].x && b.runs[i].range == span(i, i + 1)
+        assert b.runs[i].bold && b.runs[i].italic == (i == 2)
+    }
+}
+
+test "text chunks span explicit and implicit default style and respect math and the requested limit" {
+    let font = latech.core.font.Font.bundled()?
+    let (content, _) = article_content(r"ABCDEF$x$G", font)?
+    content.styles = [
+        latech.core.content.Styled { range: span(1, 3), style: latech.core.content.Style {} },
+        latech.core.content.Styled { range: span(4, 6), style: latech.core.content.Style {} }
+    ]
+    assert text_chunk(content, 0, content.text.len()).1 == 6
+    assert text_chunk(content, 2, 4).1 == 4
+    content.styles[0].style.bold = true
+    assert text_chunk(content, 0, 6).1 == 1 && text_chunk(content, 1, 6).1 == 3
+    assert text_chunk(content, 3, 6).1 == 6
+}
