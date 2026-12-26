@@ -64,6 +64,7 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                     put_word(mut w, id)?
                     put_flag(mut w, pre)?
                 }
+                .Graphics(op) => { put_byte(mut w, 24)?; encode_graphics(mut w, op)? }
                 .PdfLink(_) => fail bad_format("PDF links in saved format boxes are unsupported")
                 .Object(_) => fail bad_format("cannot store PDF objects in a Blood snapshot")
                 .Form(_) => fail bad_format("cannot store PDF forms in a Blood snapshot")
@@ -235,6 +236,7 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
                     .Mark(read_tokens(mut r)?)
                 }
                 7 => .Special(read_tokens(mut r)?)
+                24 => .Graphics(decode_graphics(mut r)?)
                 18 => {
                     let stack = read_word(mut r)?
                     if stack >= 32_768 { fail bad_format("invalid color stack number") }
@@ -280,5 +282,62 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
                               origin: at, width: w, height: h, depth: d, shift })
         }
         state.packed.push(PackedBox { origin, vertical, nodes, width, height, depth, nesting })
+    }
+}
+
+priv fn encode_literal_mode(mut w: FormatWriter, mode: PdfLiteralMode) fails { FormatError } {
+    put_byte(mut w, match mode { .Positioned => 0, .Direct => 1, .Page => 2 })?
+}
+
+priv fn encode_graphics(mut w: FormatWriter, op: PdfGraphicsOperand) fails { FormatError } {
+    match op {
+        .Scanning => fail bad_format("unfinished PDF graphics operand")
+        .Save => put_byte(mut w, 0)?
+        .Restore => put_byte(mut w, 1)?
+        .SetMatrix(tokens) => { put_byte(mut w, 2)?; put_tokens(mut w, tokens)? }
+        .Literal(literal) => {
+            put_byte(mut w, 3)?
+            encode_literal_mode(mut w, literal.mode)?
+            put_blob(mut w, literal.text())?
+        }
+        .ShipoutLiteral(mode, tokens) => {
+            put_byte(mut w, 4)?
+            encode_literal_mode(mut w, mode)?
+            put_tokens(mut w, tokens)?
+        }
+        .InterwordSpace(enabled) => { put_byte(mut w, 5)?; put_flag(mut w, enabled)? }
+        .FakeSpace => put_byte(mut w, 6)?
+    }
+}
+
+priv fn decode_graphics(mut r: FormatReader) -> PdfGraphicsOperand fails { FormatError } {
+    let code = read_byte(mut r)?
+    match code {
+        0 => .Save
+        1 => .Restore
+        2 => {
+            let tokens = read_tokens(mut r)?
+            if tokens.len() > 256 { fail bad_format("invalid PDF matrix operand length") }
+            .SetMatrix(move tokens)
+        }
+        3 | 4 => {
+            let mode: PdfLiteralMode = match read_byte(mut r)? {
+                0 => .Positioned
+                1 => .Direct
+                2 => .Page
+                _ => fail bad_format("invalid PDF literal mode")
+            }
+            if code == 3 {
+                let literal = PdfLiteral.new(mode, read_text(mut r)?) catch { _ => fail bad_format("invalid PDF literal") }
+                .Literal(move literal)
+            } else {
+                let tokens = read_tokens(mut r)?
+                if tokens.len() > MAX_WHATSIT_TOKENS { fail bad_format("invalid PDF literal operand length") }
+                .ShipoutLiteral(mode, move tokens)
+            }
+        }
+        5 => .InterwordSpace(read_flag(mut r)?)
+        6 => .FakeSpace
+        _ => fail bad_format("invalid PDF graphics operation")
     }
 }

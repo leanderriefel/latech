@@ -166,6 +166,28 @@ priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: 
             let r = value.right_min
             d.text.push("setlanguage$code (hyphenmin $l,$r)")
         }
+        .Graphics(op) => match op {
+            .Scanning => d.text.push("pdfgraphics")
+            .Save => d.text.push("pdfgraphics Ok(Save)")
+            .Restore => d.text.push("pdfgraphics Ok(Restore)")
+            .SetMatrix(_) => d.text.push("pdfsetmatrix")
+            .InterwordSpace(enabled) => d.text.push(if enabled { "pdfinterwordspaceon" } else { "pdfinterwordspaceoff" })
+            .FakeSpace => d.text.push("pdffakespace")
+            .Literal(literal) => {
+                d.text.push("pdfliteral")
+                if literal.mode == .Direct { d.text.push(" direct") }
+                if literal.mode == .Page { d.text.push(" page") }
+                d.text.push("{")
+                d.text.push(literal.text())
+                d.text.push("}")
+            }
+            .ShipoutLiteral(mode, tokens) => {
+                d.text.push("pdfliteral shipout")
+                if mode == .Direct { d.text.push(" direct") }
+                if mode == .Page { d.text.push(" page") }
+                display_list_tokens(e, mut d, tokens)
+            }
+        }
         .PdfLink(_) => d.text.push("pdfdest")
         .Object(id) => {
             d.text.push("pdfrefobj")

@@ -1,0 +1,67 @@
+namespace latech.core.tex
+
+test "PDF matrix state tracks source coordinates across nested boxes and restores destination coordinates" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \shipout\hbox{\kern1pt\pdfsave\pdfsetmatrix{\ifnum\lastnodetype=9 2 0 0 3\else bad\fi}"
+    source.push(r"\hbox{\kern3pt\pdfdest name{in} xyz}\kern-3pt\pdfrestore\kern3pt\pdfdest name{out} xyz}\end")
+    let job = pdf_job(source)?
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert job.source_map.warnings.is_empty() && page.graphics.len() == 3 && page.pdf_marks.len() == 2
+    assert page.graphics[0].operation == .Save && page.graphics[1].point_sp == [UNITY, 0]
+    assert page.graphics[1].operation is .SetMatrix(m) && m.coefficients() == [2.0, 0.0, 0.0, 3.0]
+    assert page.graphics[2].operation == .Restore
+    assert page.pdf_marks[0] is .Destination { point_sp: inner, .. } && inner == [7 * UNITY, 0]
+    assert page.pdf_marks[1] is .Destination { point_sp: outer, .. } && outer == [4 * UNITY, 0]
+}
+
+test "PDF literal expansion distinguishes immediate operands from shipout and preserves ordered item boundaries" {
+    let source = r"\catcode123=1 \catcode125=2 \def\draw{0 g}\setbox1=\hbox{\pdfliteral page{q}\pdfliteral direct{\draw}\vrule height2pt depth0pt width3pt\pdfliteral shipout{\draw}\pdfliteral page{Q}}"
+    source.push(r"\def\draw{1 g}\shipout\copy1\def\draw{.5 g}\shipout\box1\end")
+    let job = pdf_job(source)?
+    let pages = job.shipped_pages()
+    assert pages.len() == 2 && pages[0].graphics.len() == 4 && pages[1].graphics.len() == 4
+    let ops = pages[0].graphics.view_of()
+    assert ops[0].operation is .Literal(a) && a.mode == .Page && a.text() == "q"
+    assert ops[1].before == 0 && ops[1].operation is .Literal(b) && b.mode == .Direct && b.text() == "0 g"
+    assert ops[2].before == 1 && ops[2].operation is .Literal(c) && c.mode == .Positioned && c.text() == "1 g"
+    assert pages[1].graphics[2].operation is .Literal(d) && d.text() == ".5 g"
+}
+
+test "PDF save nesting and marked content are balanced per shipout and matrix parsing is deferred" {
+    let unused = pdf_job(r"\catcode123=1 \catcode125=2 \setbox1=\hbox{\pdfsetmatrix{bad}}\shipout\hbox{}\end")?
+    assert unused.shipped_pages()[0].graphics.is_empty()
+    for (body, expected) in [(r"\pdfsave", "unmatched"), (r"\pdfrestore", "unmatched"),
+        (r"\pdfliteral{q}\pdfrestore", "unmatched"), (r"\pdfsave\pdfliteral{Q}", "unmatched"),
+        (r"\pdfliteral{/Span BMC}", "unclosed marked"), (r"\pdfliteral{EMC}", "unmatched EMC"),
+        (r"\pdfliteral{/P <</MCID 3>> BDC EMC /P <</MCID 3>> BDC EMC}", "duplicate /MCID"),
+        (r"\pdfsetmatrix{invalid}", "four whitespace-separated")] {
+        let source = r"\catcode123=1 \catcode125=2 \shipout\hbox{"
+        source.push(body)
+        source.push(r"}\end")
+        assert (try pdf_job(source)) is .Err(err) && err.message.contains(expected)
+    }
+    assert (try pdf_job(r"\pdfoutput=0 \pdfliteral direct{q}")) is .Err(err) && err.message.contains("DVI mode")
+}
+
+test "format boxes persist graphics, deferred literal tokens, and interword space directives" {
+    let source = r"\catcode123=1 \catcode125=2 \setbox1=\hbox{\pdfsave\pdfsetmatrix{1 0 0 1}\pdfliteral{0 g}\pdfliteral shipout direct{\color}\pdfrestore\pdfinterwordspaceon\pdffakespace}\dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    assert fmt.to_bytes()? == bytes
+    let job = fmt.start_job(r"\def\color{1 g}\shipout\box1\shipout\hbox{\pdfinterwordspaceoff}\end", "restore.tex")?
+    job.run_format_initialization()?
+    let pages = job.shipped_pages()
+    assert pages[0].graphics.len() == 7 && pages[0].graphics[3].operation is .Literal(literal) && literal.text() == "1 g"
+    assert pages[0].graphics[6].operation == .FakeSpace
+    assert pages[1].graphics[0].operation == .InterwordSpace(true)
+    assert pages[1].graphics[1].operation == .InterwordSpace(false)
+}
+
+test "PDF graphics restores report unsigned displacement and cannot span a form boundary" {
+    let job = pdf_job(r"\catcode123=1 \catcode125=2 \shipout\hbox{\pdfsave\kern-1sp\pdfrestore}\end")?
+    assert job.source_map.warnings[0].message.contains("4294967295sp, 0sp")
+    let form = r"\catcode123=1 \catcode125=2 \setbox0=\hbox{\pdfsave}\immediate\pdfxform0 \end"
+    assert (try pdf_job(form)) is .Err(err) && err.message.contains("end of a PDF form")
+}

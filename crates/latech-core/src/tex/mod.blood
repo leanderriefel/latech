@@ -517,8 +517,8 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 execute_pdf_destination(mut e, at)?
                 continue
             }
-            .Primitive(.PdfGraphics(.ColorStack)) => {
-                execute_color_stack(mut e, at)?
+            .Primitive(.PdfGraphics(cmd)) => {
+                execute_graphics(mut e, cmd, at)?
                 continue
             }
             .Primitive(.Image(.ReferenceObject)) => {

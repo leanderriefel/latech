@@ -151,7 +151,7 @@ pub fn PdfColorStacks.apply(mut c: PdfColorStacks, id: u16, action: PdfColorActi
 namespace latech.core.tex.pdf_graphics
 
 @derive(Copy, Eq)
-pub enum Command { ColorStack }
+pub enum Command { Save, SetMatrix, Restore, ColorStack, Literal, InterwordSpace(bool), FakeSpace }
 
 namespace latech.core.tex
 
@@ -214,17 +214,5 @@ priv fn execute_color_stack<P: latech.core.project.InputProvider>(mut e: TexEngi
         }
     }
     let action: ColorStackCommand = if push { .Push(move tokens) } else { .Set(move tokens) }
-    if !(last_node(e) is .Some(tail) && tail.origin == at && tail.kind is .ColorStack(_, .Scanning)) {
-        fail e.source_map.error(at, "PDF graphics operand changed its construction list")
-    }
-    let kind = NodeKind.ColorStack(stack, move action)
-    if math_tail(e) is .Some(.Material(id)) { e.page.math.material[id].kind = move kind }
-    else if e.builders.is_empty() {
-        let n = e.page.pending.nodes.len()
-        e.page.pending.nodes[n - 1].kind = move kind
-    } else {
-        let i = e.builders.len() - 1
-        let n = e.builders[i].nodes.len()
-        e.builders[i].nodes[n - 1].kind = move kind
-    }
+    seal_graphics(mut e, .ColorStack(stack, move action), at)?
 }

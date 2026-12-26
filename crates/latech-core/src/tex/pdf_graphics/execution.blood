@@ -1,0 +1,214 @@
+namespace latech.core.tex
+
+pub enum PdfGraphicsOperand {
+    Scanning
+    Save
+    Restore
+    SetMatrix(Vec<TexToken>)
+    Literal(PdfLiteral)
+    ShipoutLiteral(PdfLiteralMode, Vec<TexToken>)
+    InterwordSpace(bool)
+    FakeSpace
+}
+
+priv fn pdf_graphics_tokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, expand: bool, limit: u64) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+    let previous = e.scanner
+    e.scanner = .Some(.Absorbing(at))
+    defer { e.scanner = previous }
+    scan_conversion_open(mut e, at)?
+    collect_body_limited(mut e, at, expand, .None, limit)?
+}
+
+// Scanners expand their operands while the linked node is visible. A
+// construction placeholder may only be replaced at the original list tail.
+priv fn seal_graphics<P>(mut e: TexEngine<P>, move kind: NodeKind, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if !(last_node(e) is .Some(tail) && tail.origin == at &&
+        (tail.kind is .ColorStack(_, .Scanning) | .Graphics(.Scanning))) {
+        fail e.source_map.error(at, "PDF graphics operand changed its construction list")
+    }
+    if math_tail(e) is .Some(.Material(id)) { e.page.math.material[id].kind = move kind }
+    else if e.builders.is_empty() {
+        let n = e.page.pending.nodes.len()
+        e.page.pending.nodes[n - 1].kind = move kind
+    } else {
+        let i = e.builders.len() - 1
+        let n = e.builders[i].nodes.len()
+        e.builders[i].nodes[n - 1].kind = move kind
+    }
+}
+
+priv fn pdf_literal<P>(e: TexEngine<P>, mode: PdfLiteralMode, tokens: [TexToken], at: latech.core.source.Origin) -> PdfLiteral fails { latech.core.source.CompileError } {
+    for t in tokens {
+        if t.kind == .Space || (t.kind is .Character(ch, _) && ch < 128) { continue }
+        fail e.source_map.error(t.origin, r"unsupported \pdfliteral token")
+    }
+    PdfLiteral.from_tokens(mode, tokens) catch {
+        latech.core.pdf_input.Error { message } => fail e.source_map.error(at, message)
+    }
+}
+
+priv fn execute_graphics<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, cmd: latech.core.tex.pdf_graphics.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if cmd == .ColorStack { execute_color_stack(mut e, at)?; return }
+    if (selected_output(e) ?? 1) <= 0 {
+        let name = match cmd {
+            .Save => "pdfsave"
+            .Restore => "pdfrestore"
+            .SetMatrix => "pdfsetmatrix"
+            .Literal => "pdfliteral"
+            .InterwordSpace(on) => if on { "pdfinterwordspaceon" } else { "pdfinterwordspaceoff" }
+            .FakeSpace => "pdffakespace"
+            .ColorStack => "pdfcolorstack"
+        }
+        fail e.source_map.error(at, "\\$name is unavailable in DVI mode (\\pdfoutput <= 0)")
+    }
+    let operand: PdfGraphicsOperand = match cmd {
+        .Save => .Save
+        .Restore => .Restore
+        .InterwordSpace(enabled) => .InterwordSpace(enabled)
+        .FakeSpace => .FakeSpace
+        .SetMatrix | .Literal | .ColorStack => .Scanning
+    }
+    append_node(mut e, Node { kind: .Graphics(move operand), origin: at })?
+    if cmd == .SetMatrix {
+        let tokens = pdf_graphics_tokens(mut e, at, true, 256)?
+        seal_graphics(mut e, .Graphics(.SetMatrix(move tokens)), at)?
+    } else if cmd == .Literal {
+        let deferred = keyword(mut e, "shipout")?
+        let mode: PdfLiteralMode = if keyword(mut e, "direct")? { .Direct }
+                                 else if keyword(mut e, "page")? { .Page }
+                                 else { .Positioned }
+        let tokens = pdf_graphics_tokens(mut e, at, !deferred, MAX_WHATSIT_TOKENS)?
+        if deferred {
+            if e.initialization {
+                for token in tokens { if token.origin.expansion is .Some(id) { let _ = e.deferred_traces.insert(id) } }
+            }
+            seal_graphics(mut e, .Graphics(.ShipoutLiteral(mode, move tokens)), at)?
+        } else {
+            let literal = pdf_literal(e, mode, tokens, at)?
+            seal_graphics(mut e, .Graphics(.Literal(move literal)), at)?
+        }
+    }
+}
+
+priv struct GraphicsSave {
+    transform: Option<PdfAffine>
+    point: [i64; 2]
+    literal: bool
+    origin: latech.core.source.Origin
+}
+
+priv struct GraphicsState {
+    transform: Option<PdfAffine> = .None
+    saves: Vec<GraphicsSave> = []
+    marked: Vec<latech.core.source.Origin> = []
+    mcids: Set<u32> = []
+}
+
+priv fn GraphicsState.save(mut state: GraphicsState, point: [i64; 2], literal: bool, origin: latech.core.source.Origin) fails { latech.core.pdf_input.Error } {
+    if state.saves.len() >= 64 { fail pdf_graphics_error("PDF graphics save depth exceeds 64") }
+    let transform = state.transform
+    state.saves.push(GraphicsSave { transform, point, literal, origin })
+}
+
+priv fn GraphicsState.literal(mut state: GraphicsState, literal: PdfLiteral, point: [i64; 2], at: latech.core.source.Origin) fails { latech.core.pdf_input.Error } {
+    let cursor = literal.cursor()
+    while cursor.next()? is .Some(op) {
+        match op {
+            .BeginMarkedContent(_) | .BeginMarkedContentProperty(_) | .BeginMarkedContentOcDictionary(_) => {
+                if state.marked.len() >= 256 { fail pdf_graphics_error("PDF marked content nesting exceeds 256 levels") }
+                if op is .BeginMarkedContent(.Some(id)) {
+                    if !state.mcids.insert(id) { fail pdf_graphics_error("duplicate /MCID in PDF content stream") }
+                }
+                state.marked.push(at)
+            }
+            .EndMarkedContent => { let _ = state.marked.pop() ?? fail pdf_graphics_error(r"unmatched EMC in \pdfliteral") }
+            .Save => state.save(point, true, at)?
+            .Restore => {
+                let saved = state.saves.pop() ?? fail pdf_graphics_error(r"unmatched Q in \pdfliteral")
+                if !saved.literal { fail pdf_graphics_error(r"unmatched Q in \pdfliteral") }
+            }
+            _ => ()
+        }
+    }
+}
+
+priv fn finish_graphics(state: GraphicsState, sources: latech.core.source.SourceMap, form: bool) fails { latech.core.source.CompileError } {
+    if !state.marked.is_empty() { fail sources.error(state.marked[state.marked.len() - 1], r"unclosed marked content in \pdfliteral") }
+    if !state.saves.is_empty() {
+        let saved: view GraphicsSave = state.saves[state.saves.len() - 1]
+        let what = if saved.literal { r"q in \pdfliteral" } else { r"\pdfsave" }
+        let place = if form { "a PDF form" } else { "the shipped page" }
+        fail sources.error(saved.origin, "unmatched $what at the end of $place")
+    }
+}
+
+priv fn charge_special<P>(mut e: TexEngine<P>, bytes: u64, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if bytes > 16 * 1024 * 1024 - e.page.special_bytes {
+        fail e.source_map.error(origin, "shipped special and PDF literal byte budget exceeded (16 MiB)")
+    }
+    e.page.special_bytes += bytes
+}
+
+priv fn resolve_graphics<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move operand: PdfGraphicsOperand, origin: latech.core.source.Origin) -> PdfGraphicsOperation fails { latech.core.source.CompileError } {
+    match operand {
+        .Scanning => fail e.source_map.error(origin, "unfinished PDF graphics operand")
+        .Save => .Save
+        .Restore => .Restore
+        .SetMatrix(tokens) => {
+            let matrix = PdfTransform.from_tokens(tokens) catch {
+                latech.core.pdf_input.Error { message } => fail e.source_map.error(origin, message)
+            }
+            .SetMatrix(matrix)
+        }
+        .Literal(literal) => .Literal(move literal)
+        .ShipoutLiteral(mode, tokens) => {
+            let expanded = expand_deferred(mut e, tokens, origin, r"unbalanced \pdfliteral shipout expansion")?
+            .Literal(pdf_literal(e, mode, expanded, origin)?)
+        }
+        .InterwordSpace(enabled) => .InterwordSpace(enabled)
+        .FakeSpace => .FakeSpace
+    }
+}
+
+priv fn ship_graphics<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move operand: PdfGraphicsOperand, point_sp: [i64; 2], origin: latech.core.source.Origin,
+                       form: bool, mut state: GraphicsState, mut page: ShippedPage) fails { latech.core.source.CompileError } {
+    let operation = resolve_graphics(mut e, move operand, origin)?
+    match operation {
+        .Save => state.save(point_sp, false, origin) catch {
+            latech.core.pdf_input.Error { message } => fail e.source_map.error(origin, message)
+        }
+        .Restore => {
+            let saved = state.saves.pop() ?? fail e.source_map.error(origin, r"unmatched \pdfrestore on the shipped page")
+            if saved.literal { fail e.source_map.error(origin, r"unmatched \pdfrestore on the shipped page") }
+            state.transform = saved.transform
+            let dx = point_sp[0] - saved.point[0]
+            let dy = point_sp[1] - saved.point[1]
+            if dx != 0 || dy != 0 {
+                // Both displacements are printed as unsigned 32-bit scaled points.
+                let x = dx & 0xffff_ffff
+                let y = dy & 0xffff_ffff
+                transcript(mut e, origin, "warning", "Misplaced \\pdfrestore by (${x}sp, ${y}sp)")?
+            }
+        }
+        .SetMatrix(matrix) => {
+            if !form {
+                let local = PdfAffine.from_pdf_matrix(matrix.coefficients(), point_sp)
+                state.transform = .Some(if state.transform is .Some(outer) { outer.then_local(local) } else { local })
+            }
+        }
+        .Literal(literal) => {
+            if e.fixed_output_mode() is .Some((.Dvi, _)) { fail e.source_map.error(origin, "PDF literal reached DVI shipout") }
+            charge_special(mut e, literal.text().len(), origin)?
+            state.literal(literal, point_sp, origin) catch {
+                latech.core.pdf_input.Error { message } => fail e.source_map.error(origin, message)
+            }
+        }
+        .InterwordSpace(_) | .FakeSpace => {
+            if e.fixed_output_mode() is .Some((.Dvi, _)) { fail e.source_map.error(origin, "PDF space command reached DVI shipout") }
+            if operation is .InterwordSpace(enabled) { e.page.interword = enabled }
+        }
+        .Color(_) => ()
+    }
+    let before = page.items.len()
+    page.graphics.push(ShippedGraphics { origin, before, point_sp, operation })
+}

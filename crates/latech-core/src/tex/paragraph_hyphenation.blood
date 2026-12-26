@@ -109,7 +109,7 @@ priv fn hyphenate_word<P>(mut e: TexEngine<P>, nodes: [Node], start: u64, initia
                     break
                 }
             }
-            .Special(_) | .Object(_) | .PdfLink(_) | .ColorStack(_, _) | .Deferred(_) | .Form(_) | .FontKern => ()
+            .Special(_) | .Object(_) | .PdfLink(_) | .Graphics(_) | .ColorStack(_, _) | .Deferred(_) | .Form(_) | .FontKern => ()
             _ => return
         }
         i += 1

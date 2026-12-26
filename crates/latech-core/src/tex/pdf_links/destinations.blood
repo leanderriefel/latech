@@ -124,7 +124,7 @@ priv fn finish_pdf_destinations<P>(mut e: TexEngine<P>) fails { latech.core.sour
 }
 
 priv fn ship_pdf_destination<P>(mut e: TexEngine<P>, slot: u64, point: [i64; 2], defaults: [i64; 3],
-                               origin: latech.core.source.Origin, mut page: ShippedPage) fails { latech.core.source.CompileError } {
+                               origin: latech.core.source.Origin, matrix: Option<PdfAffine>, mut page: ShippedPage) fails { latech.core.source.CompileError } {
     let .Destination { key, structure, spec } = e.pdf.links.operations[slot].clone() else {
         fail e.source_map.error(origin, "unfinished PDF link operand")
     }
@@ -136,7 +136,7 @@ priv fn ship_pdf_destination<P>(mut e: TexEngine<P>, slot: u64, point: [i64; 2],
         return
     }
     let margin = slot_value(e, .Dimen(PDF_DEST_MARGIN))
-    let (point_sp, target) = spec.resolve(defaults).transform(point, .None, margin) catch {
+    let (point_sp, target) = spec.resolve(defaults).transform(point, matrix, margin) catch {
         latech.core.pdf_input.Error { message } => fail e.source_map.error(origin, message)
     }
     let len = match key { .Named(name) => name.len(), .Numeric(n) => "num$n".len() }

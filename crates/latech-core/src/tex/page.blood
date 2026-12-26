@@ -14,6 +14,8 @@ priv struct Page {
     pending: Builder = Builder {}
     last_badness: i64 = 0
     colors: PdfColorStacks = PdfColorStacks {}
+    interword: bool = false
+    special_bytes: u64 = 0
     shipped: Vec<ShippedPage> = []
     marks: Map<u32, PageMarks> = []
     split_marks: Map<u32, PageMarks> = []
