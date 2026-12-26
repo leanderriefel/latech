@@ -31,7 +31,7 @@ priv fn font_attributes(data: SourceRenderData, definitions: latech.pdf.source_o
     if definitions.font_attributes.is_empty() { return fields }
     let groups: Map<FontIdentity, u16> = []
     for face in data.faces {
-        if face.local || face.painted.is_empty() { continue }
+        if face.local || face.embedded.is_empty() { continue }
         let id = face.snapshot.id
         let .Some(entries) = definitions.font_attributes.get_view(id) else { continue }
         if font_identity(face) is .Some(key) {
@@ -53,7 +53,7 @@ priv fn font_attributes(data: SourceRenderData, definitions: latech.pdf.source_o
         }
     }
     for face in data.faces {
-        if face.painted.is_empty() { continue }
+        if face.embedded.is_empty() { continue }
         let id = face.snapshot.id
         let owner = if font_identity(face) is .Some(key) { groups.get_cloned(key) ?? id } else { id }
         // A VF local can reuse the ID of an unused TeX font.

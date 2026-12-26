@@ -120,7 +120,8 @@ priv struct SourceFace {
     local: bool = false
     minimum_space_sp: Option<i64> = .None
     bitmap: Option<latech.pdf.source.bitmap.PreparedBitmap> = .None
-    painted: Set<u32> = []
+    embedded: Set<u32> = []
+    included: Set<u32> = []
     type1: Option<Type1Binding> = .None
     snapshot: latech.core.tex.TexFontSnapshot
     needed: Set<NeededGlyph> = []
@@ -158,6 +159,55 @@ priv fn SourceFace.include<P>(mut face: SourceFace, engine: latech.core.tex.TexE
     if engine.font_unicode_scalar(id, character) is .Some(scalar) { face.unicode.insert(character, scalar) }
 }
 
+priv fn source_face<P>(engine: latech.core.tex.TexEngine<P>, font: u16) -> Option<SourceFace> {
+    let snapshot = engine.font_snapshot(font)?
+    let minimum_space_sp = minimum_space(engine.source_font_parameter(font, 2) ?? 0,
+        engine.source_font_parameter(font, 4) ?? 0)
+    .Some(SourceFace { snapshot, minimum_space_sp })
+}
+
+priv fn has_inclusions(data: SourceRenderData) -> bool {
+    for face in data.faces { if !face.included.is_empty() { return true } }
+    false
+}
+
+priv fn include_slots<P>(mut face: SourceFace, engine: latech.core.tex.TexEngine<P>, bytes: [u8]) {
+    for byte in bytes {
+        let c = byte.to_u32()
+        if face.included.contains(c) { continue }
+        let present = match face.snapshot.source {
+            .Metric { metrics, .. } => metrics.glyph(byte).is_some()
+            .TrueType { .. } => engine.font_glyph_id(face.snapshot.id, c).is_some()
+            .Null => false
+        }
+        if !present { continue }
+        face.include(engine, c, 0)
+        face.included.insert(c)
+        face.embedded.insert(c)
+    }
+}
+
+/// Register byte slots before resource resolution. Even an unpainted font
+/// contributes a subset, without adding a reference to any page dictionary.
+pub fn SourcePdfPages.include_chars<P>(mut pages: SourcePdfPages, engine: latech.core.tex.TexEngine<P>,
+    font: u16, bytes: [u8]) fails { Error } {
+    if pages.dvi { fail Error { message: "\\pdfincludechars is unavailable in DVI mode" } }
+    if font == 0 { fail Error { message: "\\pdfincludechars: invalid font identifier" } }
+    if pages.physical.is_some() { fail Error { message: "include characters before binding source font resources" } }
+    if pages.data.index.get_cloned(font) is .Some(i) {
+        if pages.data.faces[i].type1.is_some() || pages.data.faces[i].bitmap.is_some() {
+            fail Error { message: "include characters before binding source font resources" }
+        }
+        include_slots(mut pages.data.faces[i], engine, bytes)
+        return
+    }
+    let face = source_face(engine, font) ?? fail Error { message: "\\pdfincludechars: invalid font identifier" }
+    include_slots(mut face, engine, bytes)
+    if face.included.is_empty() { return }
+    pages.data.index.insert(font, pages.data.faces.len())
+    pages.data.faces.push(move face)
+}
+
 /// Capture the glyph and Unicode identities before the caller reuses the engine.
 /// Only referenced forms contribute font programs and component text.
 pub fn prepare_render_data<P>(pages: SourcePdfPages, engine: latech.core.tex.TexEngine<P>) -> SourceRenderData
@@ -171,15 +221,13 @@ pub fn prepare_render_data<P>(pages: SourcePdfPages, engine: latech.core.tex.Tex
         for item in surface_items(surface, pages.pages(), pages.forms()) {
             if item is .Glyph { font, character, expansion, components, origin, .. } {
                 let index = data.index.get_cloned(font) ?? {
-                    let snapshot = engine.font_snapshot(font) ?? fail engine.source_map().error(origin, "shipout references unknown font ID $font")
+                    let face = source_face(engine, font) ?? fail engine.source_map().error(origin, "shipout references unknown font ID $font")
                     let i = data.faces.len()
-                    let minimum_space_sp = minimum_space(engine.source_font_parameter(font, 2) ?? 0,
-                        engine.source_font_parameter(font, 4) ?? 0)
-                    data.faces.push(SourceFace { snapshot, minimum_space_sp })
+                    data.faces.push(move face)
                     data.index.insert(font, i)
                     i
                 }
-                data.faces[index].painted.insert(character)
+                data.faces[index].embedded.insert(character)
                 data.faces[index].include(engine, character, expansion)
                 if components is .Some(parts) {
                     for part in parts { data.faces[index].include(engine, part.character, 0) }
@@ -202,6 +250,7 @@ pub fn SourceExecution.render_dvi(job: SourceExecution) -> Vec<u8> fails { latec
         fail job.map.error(form.origin, "classic DVI cannot encode shipped PDF forms")
     }
     let data = job.render_data()
+    if has_inclusions(data) { fail job.map.error(job.map.main_origin(), "\\pdfincludechars is unavailable in DVI mode") }
     latech.core.dvi.serialize_dvi(job.pages.pages(), { id =>
         if data.font(id) is .Some(snapshot) { .Some(snapshot.to_owned()) } else { .None }
     }) catch { error => fail job.map.error(error.origin, error.message) }

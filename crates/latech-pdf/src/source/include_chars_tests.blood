@@ -1,0 +1,125 @@
+namespace latech.pdf
+
+test "includechars can embed an otherwise unused Type 1 subset with no page reference or visible glyph" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file())?
+    let src = r"\catcode123=1 \catcode125=2 \font\a=single at 10pt \a\shipout\hbox{\vrule width1pt height2pt}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(src, "doc.tex", move files)
+    let job = execute_source(mut engine)?
+    let id = engine.selected_font_identity()
+    assert id != 0 && job.render_data().font(id).is_none()
+    for bad in [0u16, 999u16] {
+        assert (try job.pages.include_chars(engine, bad, "AB")) is .Err(e) && e.message.contains("invalid font")
+    }
+    job.pages.include_chars(engine, id, "X")?
+    assert job.render_data().font(id).is_none()
+    job.pages.include_chars(engine, id, "ABBA")?
+    job.pages.include_chars(engine, id, "BBB")?
+    let needed = job.render_data().needed(id) ?? fail NotFound {}
+    assert needed.len() == 2
+    let snapshot = job.render_data().font(id) ?? fail NotFound {}
+    assert snapshot.size_sp == 655360 && snapshot.name == "single"
+    let options = SourcePaintOptions {}
+    options.font_map.insert("single", "face.pfb")
+    let fonts = SourceFontResources.new(job.render_data(), options)?
+    assert fonts.next() == .Some(.Explicit("face.pfb"))
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    fonts.supply(loaded("face.pfb", program))?
+    fonts.bind(mut job.pages)?
+    assert (try job.pages.include_chars(engine, id, "C")) is .Err(e) && e.message.contains("before binding")
+    let pdf_bytes = job.pages.render(.{})?
+    let d = pdf_bytes.view_of()
+    verify_xref(d, 9)
+    assert d.find(0, d.len(), "/Differences [65 /A /B]") < d.len()
+    assert d.find(0, d.len(), "/Font <<") == d.len()
+    assert d.find(0, d.len(), " Tj") == d.len()
+    assert d.find(0, d.len(), " re f") < d.len()
+    let doc = pdf.parse_doc(d)?
+    assert pdf.collect_pages_strict(d, mut doc)?.len() == 1
+}
+
+test "includechars merges painted and explicitly selected slots without duplicating text or leaking into DVI" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file())?
+    let src = r"\catcode123=1 \catcode125=2 \font\a=single at 10pt \a\shipout\hbox{A}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(src, "doc.tex", move files)
+    let job = execute_source(mut engine)?
+    let .Glyph { font, .. } = job.pages.display_list(0)[0] else { fail NotFound {} }
+    job.pages.include_chars(engine, font, "ABC")?
+    assert job.pages.display_list(0).len() == 1
+    assert (try job.render_dvi()) is .Err(e) && e.message.contains("DVI mode")
+    assert (try job.check_backend(.Dvips { headers: [], eps: [] })) is .Err(e) && e.message.contains("native PDF backend")
+    let opts = SourcePaintOptions { backend: .Dvips { headers: [], eps: [] } }
+    assert (try SourceFontResources.new(job.render_data(), opts)) is .Err(e) && e.message.contains("native PDF backend")
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    job.pages.bind_type1([font], latech.core.type1.Type1Font.parse_pfb(program)?, .{})?
+    let result = job.pages.render(.{})?
+    let d = result.view_of()
+    verify_xref(d, 9)
+    assert d.find(0, d.len(), "/Differences [65 /A /B /C]") < d.len()
+    assert d.find(0, d.len(), "Tm <41> Tj ET") < d.len()
+    assert d.find(0, d.len(), "Tm <42> Tj ET") == d.len()
+    assert d.find(0, d.len(), "Tm <43> Tj ET") == d.len()
+}
+
+test "DVI mode rejects font inclusion before modifying resource requests" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file())?
+    let src = r"\catcode123=1 \catcode125=2 \pdfoutput=0 \font\a=single at 10pt \a\shipout\hbox{A}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(src, "doc.tex", move files)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let job = execute_source(mut engine)?
+    let id = engine.selected_font_identity()
+    let dvi = job.render_dvi()?
+    assert (try job.pages.include_chars(engine, id, "AB")) is .Err(e) && e.message.contains("DVI mode")
+    assert dvi == job.render_dvi()?
+}
+
+test "unpainted SFNT character inclusions still carry CID widths and Unicode" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("face.ttf", latech.core.bundled_font.bytes()?)?
+    let src = r"\catcode123=1 \catcode125=2 \font\face=face.ttf at 12pt \face\shipout\hbox{}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(src, "doc.tex", move files)
+    let job = execute_source(mut engine)?
+    job.pages.include_chars(engine, engine.selected_font_identity(), "BA")?
+    let result = job.pages.render(.{})?
+    let d = result.view_of()
+    verify_xref(d, 11)
+    assert d.find(0, d.len(), "/Subtype /CIDFontType2") < d.len()
+    assert d.find(0, d.len(), "<0001> <0041>\n<0002> <0042>") < d.len()
+    assert d.find(0, d.len(), "/Font <<") == d.len()
+}
+
+test "a virtual font cannot silently discard included physical character slots" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file())?
+    let src = r"\catcode123=1 \catcode125=2 \font\a=single at 10pt \a\shipout\hbox{A}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(src, "doc.tex", move files)
+    let job = execute_source(mut engine)?
+    job.pages.include_chars(engine, engine.selected_font_identity(), "B")?
+    let fonts = virtual_loader(job)?
+    fonts.supply(loaded("single.vf", vf_bytes("", [[], []])))?
+    assert fonts.next().is_none()
+    assert (try fonts.bind(mut job.pages)) is .Err(e) && e.message.contains("included source font")
+    assert job.pages.physical.is_none()
+}
+
+test "unused PK glyphs are prepared at the job resolution without creating page font resources" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file())?
+    let src = r"\catcode123=1 \catcode125=2 \pdfpkresolution=600 \font\a=single at 10pt \a\shipout\hbox{}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(src, "doc.tex", move files)
+    let job = execute_source(mut engine)?
+    job.pages.include_chars(engine, engine.selected_font_identity(), "A")?
+    let options = SourcePaintOptions {}
+    options.font_map.insert("single", "face.600pk")
+    let fonts = SourceFontResources.new(job.render_data(), options)?
+    fonts.supply(loaded("face.600pk", bitmap_file()))?
+    fonts.bind(mut job.pages)?
+    let result = job.pages.render(.{})?
+    let d = result.view_of()
+    verify_xref(d, 7)
+    assert d.find(0, d.len(), "/CharProcs << /a65 3 0 R") < d.len()
+    assert d.find(0, d.len(), "/Font <<") == d.len() && d.find(0, d.len(), " Tj") == d.len()
+}

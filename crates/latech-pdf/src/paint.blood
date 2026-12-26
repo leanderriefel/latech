@@ -44,6 +44,9 @@ pub fn SourceExecution.check_backend(job: SourceExecution, backend: SourceBacken
     if job.pages.pages().is_empty() {
         fail job.map.error(job.map.main_origin(), "source execution produced no shipped pages")
     }
+    if backend is .Dvips { .. } && has_inclusions(job.render_data()) {
+        fail job.map.error(job.map.main_origin(), "pdfTeX objects require the native PDF backend")
+    }
     if job.output_mode is .Some(mode) {
         if mode.0 == .Dvi && backend is .Native {
             fail job.map.error(mode.1, "nonpositive \\pdfoutput requires the dvips backend")
@@ -83,6 +86,13 @@ priv fn glyph_key(face: SourceFace, character: u32, components: Option<Vec<latec
     GlyphKey { glyph_id, text }
 }
 
+priv fn register_mapping(mut keys: Set<GlyphKey>, move key: GlyphKey, mut bytes: u64) fails { Error } {
+    if keys.contains(key) { return }
+    bytes += if key.text is .Ligature(text) { text.len() } else { 4 }
+    if bytes > 16777216 { fail Error { message: "source PDF font mappings exceed 16 MiB" } }
+    let _ = keys.insert(move key)
+}
+
 priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex.ShippedPage],
     forms: [latech.core.tex.ShippedForm], data: SourceRenderData, fields: FontAttributes, transport: bool) -> Vec<PaintedFace> fails { Error } {
     let keys: Vec<Set<GlyphKey>> = []
@@ -103,18 +113,20 @@ priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex
             if item is .Glyph { font, character, components, .. } {
                 let index = data.index.get_cloned(font) ?? fail Error { message: "no explicit PDF font binding for source font $font on page ${surface_page_index(surface) + 1}" }
                 let key = glyph_key(data.faces[index], character, components, expanded.logical.get_cloned(item_index))?
-                if !keys[index].contains(key) {
-                    mapping_bytes += if key.text is .Ligature(text) { text.len() } else { 4 }
-                    if mapping_bytes > 16777216 { fail Error { message: "source PDF font mappings exceed 16 MiB" } }
-                    keys[index].insert(key)
-                }
+                register_mapping(mut keys[index], move key, mut mapping_bytes)?
             }
+        }
+    }
+    for i in 0..data.faces.len() {
+        for character in data.faces[i].included.items_view() {
+            let key = glyph_key(data.faces[i], character, .None, .None)?
+            register_mapping(mut keys[i], move key, mut mapping_bytes)?
         }
     }
     let fonts: Vec<PaintedFace> = []
     let embedded = embed_type1_programs(mut doc, data, keys)?
     for i in 0..data.faces.len() {
-        if data.faces[i].painted.is_empty() {
+        if data.faces[i].embedded.is_empty() {
             fonts.push(PaintedFace { id: 0, codes: [], actual_text: false })
             continue
         }
@@ -397,7 +409,7 @@ priv fn type1_key(binding: Type1Binding, character: u32, components: Option<Vec<
 priv fn first_page_id(data: SourceRenderData, fields: FontAttributes) -> u32 fails { Error } {
     let count = 3 + data.programs.len() * 2
     for face in data.faces {
-        if face.painted.is_empty() { continue }
+        if face.embedded.is_empty() { continue }
         let generate = !fields.external.contains(face.snapshot.id)
         if face.bitmap is .Some(bitmap) { count += bitmap.objects_with_cmap(generate) }
         else if face.type1.is_some() { count += if generate { 2 } else { 1 } }
@@ -475,6 +487,9 @@ pub struct SourceFontResources {
 
 pub fn SourceFontResources.new(data: SourceRenderData, options: SourcePaintOptions)
     -> SourceFontResources fails { Error } {
+    if options.backend is .Dvips { .. } && has_inclusions(data) {
+        fail Error { message: "pdfTeX objects require the native PDF backend" }
+    }
     if options.dvips_maps.len() > 16 { fail Error { message: "at most 16 dvips map files may be supplied" } }
     let pending = SourceFontResources {
         native: options.backend is .Native, maps: latech.pdf.paint.font_map.FontMaps.new(),
@@ -485,7 +500,7 @@ pub fn SourceFontResources.new(data: SourceRenderData, options: SourcePaintOptio
         pending.requests.push(Request { resource: .Explicit(path.clone()), purpose: .UserMap })
     }
     for face in data.faces {
-        pending.resolver.root(face.snapshot, face.needed.items_view(), face.painted, face.type1.is_some() || face.bitmap.is_some())
+        pending.resolver.root(face.snapshot, face.needed.items_view(), face.embedded, face.type1.is_some() || face.bitmap.is_some())
     }
     if pending.requests.is_empty() { after_user_maps(mut pending)? }
     pending
@@ -697,7 +712,12 @@ priv fn physical_faces(resolver: latech.pdf.paint.virtual_fonts.Resolver, roots:
     let virtual: Set<u16> = []
     for instance in resolver.instances() { if instance.virtual { virtual.insert(instance.snapshot.id) } }
     for face in roots.faces {
-        if virtual.contains(face.snapshot.id) { continue }
+        if virtual.contains(face.snapshot.id) {
+            if !face.included.is_empty() {
+                fail Error { message: "no explicit PDF font binding for included source font ${face.snapshot.id}" }
+            }
+            continue
+        }
         physical.index.insert(face.snapshot.id, physical.faces.len())
         physical.faces.push(face.clone())
     }
@@ -705,7 +725,7 @@ priv fn physical_faces(resolver: latech.pdf.paint.virtual_fonts.Resolver, roots:
         if !instance.local || instance.virtual { continue }
         physical.index.insert(instance.snapshot.id, physical.faces.len())
         physical.faces.push(SourceFace { local: true, snapshot: instance.snapshot.clone(), needed: instance.needed.clone(),
-            painted: instance.painted.clone(), minimum_space_sp: minimum_space(instance.fontdimen(2) ?? 0, instance.fontdimen(4) ?? 0) })
+            embedded: instance.painted.clone(), minimum_space_sp: minimum_space(instance.fontdimen(2) ?? 0, instance.fontdimen(4) ?? 0) })
     }
     physical
 }
@@ -727,7 +747,7 @@ priv fn bind_physical(pending: SourceFontResources, mut data: SourceRenderData, 
             let font: view latech.pdf.paint.pk.PkFont = pending.bitmaps[bitmap]
             latech.pdf.paint.bitmap.validate(font, metrics, request.dpi)?
             let scaled = metrics.scaled(face.snapshot.size_sp) catch { e => fail Error { message: e.message } }
-            bitmaps.push((index, latech.pdf.source.bitmap.prepare(font, scaled, face.painted.items_view(),
+            bitmaps.push((index, latech.pdf.source.bitmap.prepare(font, scaled, face.embedded.items_view(),
                 data.pk_resolution, digits, request.mapping.overrides, mut total)?))
             continue
         }
