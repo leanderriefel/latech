@@ -57,7 +57,7 @@ priv fn initial_meaning<P>(e: TexEngine<P>, name: str) -> Meaning {
             .EscapeString | .EscapeName | .EscapeHex | .UnescapeHex) | .Parameter(.Toks(PDF_PAGE_RESOURCES | PDF_PAGE_ATTR | PDF_PAGES_ATTR) | .Count(PDF_GEN_TO_UNICODE | PDF_ADJUST_SPACING | PDF_PROTRUDE_CHARS |
                 PDF_PAGEBOX | PDF_FORCE_PAGEBOX | PDF_OPTION_ALWAYS_USE_PDFPAGEBOX | PDF_INCLUSION_ERRORLEVEL | PDF_OPTION_PDF_INCLUSION_ERRORLEVEL) |
             .Dimen(PDF_LINK_MARGIN | PDF_DEST_MARGIN | PDF_THREAD_MARGIN | PDF_PX_DIMEN)) | .Image(_) | .Conditional(.Ifpdfabsnum | .Ifpdfabsdim) | .PdfSavePos(_) | .Runtime(.PdfLastXPos | .PdfLastYPos | .Pdftexversion | .Pdftexrevision | .Pdftexbanner |
-                .PdfMapFile | .PdfGlyphToUnicode | .PdfNoBuiltinToUnicode | .PdfFontAttr)) {
+                .PdfMapFile | .PdfGlyphToUnicode | .PdfNoBuiltinToUnicode | .PdfFontAttr | .PdfFontSize)) {
             return .Undefined
         }
         return .Primitive(op)

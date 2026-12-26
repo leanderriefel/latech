@@ -185,3 +185,34 @@ test "font snapshots preserve the unrounded TFM width across sizes and format ca
         assert glyph.width_fix == 554267 && metrics.glyph(66).is_none()
     }
 }
+
+test "pdfTeX font sizes expand in DVI and PDF mode using the live font identity and TeX point rounding" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=0 \font\f=single at 10pt \font\g=single at 12.345pt \font\tiny=single at 27sp \f \textfont4=\g \message{A=\pdffontsize\f,\pdffontsize\g,\pdffontsize\tiny}\dimen0=\pdffontsize\textfont4 \message{B=\the\dimen0,\pdffontsize\font}\pdfoutput=1 \edef\early{\pdffontsize\f}\edef\late{\noexpand\pdffontsize\noexpand\f}{\let\f=\g\message{C=\early,\late}}\message{D=\late}\end"
+    let job = TexEngine.initialization_with_provider(source, "size.tex", single_metric_files()?)
+    job.set_input_mode(.ClassicBytes)?
+    job.enable_pdftex_compatibility()?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: A=10.0pt,12.345pt,0.00041pt"
+    assert job.source_map.warnings[1].message == "TeX message: B=12.345pt,10.0pt"
+    assert job.source_map.warnings[2].message == "TeX message: C=10.0pt,12.345pt"
+    assert job.source_map.warnings[3].message == "TeX message: D=10.0pt"
+}
+
+test "pdfTeX font size aliases remain expandable after capture and reject nullfont" {
+    let source = r"\catcode123=1 \catcode125=2 \font\f=single scaled 1200 \let\size=\pdffontsize \let\pdffontsize=\relax \dump"
+    let init = TexEngine.initialization_with_provider(source, "init.tex", single_metric_files()?)
+    init.set_input_mode(.ClassicBytes)?
+    init.enable_pdftex_compatibility()?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\message{SIZE=\size\f}\message{BAD=\size\nullfont}\end", "job.tex")?
+    assert (try job.next()) is .Err(err) && err.message == r"\pdffontsize: invalid font identifier"
+    assert job.source_map.warnings[0].message == "TeX message: SIZE=12.0pt"
+}
+
+test "pdfTeX font size is absent without compatibility mode" {
+    let plain = TexEngine.new_initialization(r"\ifdefined\pdffontsize A\else B\fi\end")
+    plain.set_input_mode(.ClassicBytes)?
+    assert drain(mut plain)? == "B"
+}

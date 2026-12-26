@@ -9,7 +9,7 @@ priv fn token_command_expandable<P>(e: TexEngine<P>, kind: TexTokenKind) -> bool
             .Noexpand | .Expandafter | .Csname | .The | .Number | .Input | .Scantokens | .Endinput |
             .Conditional(_) | .Utility(_) | .Extra(.String | .Romannumeral | .Value | .Arabic | .Roman | .RomanUpper | .Alph | .AlphUpper) |
             .Expansion(.Meaning | .Expanded | .Unexpanded | .Detokenize) |
-            .Runtime(.Jobname | .Creationdate | .Uniformdeviate | .Pdftexbanner | .Pdftexrevision | .Etexrevision) |
+            .Runtime(.Jobname | .Creationdate | .Uniformdeviate | .PdfFontSize | .Pdftexbanner | .Pdftexrevision | .Etexrevision) |
             .Font(.Fontname) => true
             .Mark(cmd) => !(cmd is .Mark | .Marks)
             _ => conditional_code(op) != 0
