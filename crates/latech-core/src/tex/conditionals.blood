@@ -47,7 +47,7 @@ priv fn skipping<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, save
     let depth: u64 = 0
     let left = branches
     while read_raw(mut e)? is .Some(t) {
-        let .Primitive(op) = meaning(e, t.kind) else { continue }
+        let .Primitive(op) = current_raw_meaning(e, t.kind) else { continue }
         if conditional_code(op) != 0 {
             depth += 1
             continue
@@ -146,12 +146,9 @@ priv fn macros_equal(a: Macro, b: Macro) -> bool {
 
 priv fn ifx_equal<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> bool fails { latech.core.source.CompileError } {
     let a = read_raw(mut e)? ?? fail e.source_map.error(at, "missing first token after \\ifx")
-    let first = meaning(e, a.kind)
-    let frozen = e.frozen && key_of(a.kind).is_some()
+    let first = current_raw_meaning(e, a.kind)
     let b = read_raw(mut e)? ?? fail e.source_map.error(at, "missing second token after \\ifx")
-    let second = meaning(e, b.kind)
-    let other_frozen = e.frozen && key_of(b.kind).is_some()
-    if frozen || other_frozen { return frozen && other_frozen }
+    let second = current_raw_meaning(e, b.kind)
     if first == second { return true }
     if first is .Macro(i) && second is .Macro(j) { return macros_equal(e.state.definitions[i], e.state.definitions[j]) }
     false
@@ -179,7 +176,7 @@ priv fn conditional<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
         .Conditional(.Iffalse) => false
         .Conditional(.Ifdefined) => {
             let item = read_raw(mut e)? ?? fail e.source_map.error(at, "missing token after \\ifdefined")
-            e.frozen || meaning(e, item.kind) != .Undefined
+            current_raw_meaning(e, item.kind) != .Undefined
         }
         .Conditional(.Ifincsname) => e.scanning_csname
         .Conditional(.Ifcsname) => {
@@ -197,10 +194,10 @@ priv fn conditional<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
         .Stream(.Ifeof) => stream_eof(mut e, at)?
         .Conditional(.If | .Ifcat) => {
             let a = expanded(mut e)? ?? fail e.source_map.error(at, "missing first conditional token")
-            let frozen = e.frozen
+            let frozen = e.raw_noexpand
             let b = expanded(mut e)? ?? fail e.source_map.error(at, "missing second conditional token")
             let x = comparable(e, a, frozen)?
-            let y = comparable(e, b, e.frozen)?
+            let y = comparable(e, b, e.raw_noexpand)?
             if op == .Conditional(.If) { x.0 == y.0 } else { x.1 == y.1 }
         }
         .Conditional(.Iffontchar) => {

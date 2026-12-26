@@ -77,6 +77,7 @@ priv fn encode_bindings(mut w: FormatWriter, fmt: TexFormat) fails { FormatError
             .Undefined => put_byte(mut w, 0)?
             // csname and newif can create these without ever scanning the primitive name.
             .Primitive(.Relax) => put_byte(mut w, 7)?
+            .Primitive(.NoexpandRelax) => put_byte(mut w, 10)?
             .Primitive(.Conditional(.Iftrue)) => put_byte(mut w, 8)?
             .Primitive(.Conditional(.Iffalse)) => put_byte(mut w, 9)?
             .Primitive(op) => {
@@ -167,6 +168,7 @@ priv fn decode_bindings(mut r: FormatReader, map: latech.core.source.SourceMap, 
                 .SetIf(id, read_flag(mut r)?)
             }
             7 => .Primitive(.Relax)
+            10 => .Primitive(.NoexpandRelax)
             8 => .Primitive(.Conditional(.Iftrue))
             9 => .Primitive(.Conditional(.Iffalse))
             _ => fail bad_format("unknown binding in Blood snapshot")

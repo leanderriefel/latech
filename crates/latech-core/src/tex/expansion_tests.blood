@@ -74,3 +74,31 @@ test "numeric lookahead restores a character alias before afterassignment reads 
     let e = TexEngine.new(r"\let\letter=X\afterassignment\string\count1=12\letter")
     assert drain(mut e)? == r"\letter"
 }
+
+test "noexpand leaves character registers readable when a stream number is saved for reuse" {
+    let source = r"\chardef\stream=1 \def\readvalue#1{\expandafter\ifx\noexpand#1#1\the#1\else#1\fi}\edef\saved{\readvalue\stream}\chardef\stream=16 \saved:\readvalue\stream\noexpand\count2=5 \the\count2"
+    let job = TexEngine.new(source)
+    assert drain(mut job)? == "1:165"
+}
+
+test "a let snapshot of a noexpanded macro is distinct from ordinary relax and the original macro" {
+    let source = r"\catcode123=1 \catcode125=2 \def\a{A}\def\save{\let\saved}\expandafter\save\noexpand\a\dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\ifx\saved\relax X\fi\ifx\saved\a X\fi\expandafter\ifx\noexpand\a\saved Y\fi\saved\meaning\saved\a\end", "job.tex")?
+    assert drain(mut job)? == r"Y\relaxA"
+}
+
+test "a consumed noexpand marker is absent when a token is backed up or saved in a definition" {
+    let job = TexEngine.new(r"\def\a{A}\count0=1\noexpand\a\edef\b{\noexpand\a}\def\a{B}\b\noexpand\a")
+    assert drain(mut job)? == "AB"
+}
+
+test "ignorespaces consumes a noexpanded macro but executes a noexpanded special" {
+    let source = r"\catcode123=1 \catcode125=2 \def\bad{BAD}\ignorespaces\noexpand\bad Y\shipout\hbox{\ignorespaces\noexpand\special{kept}}\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "Y"
+    assert job.shipped_pages()[0].items[0] is .Special { payload, .. } && payload == b"kept"
+}

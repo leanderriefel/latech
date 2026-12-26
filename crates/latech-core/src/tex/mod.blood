@@ -68,6 +68,7 @@ pub struct TexEngine<P> {
     priv input_bytes: u64
     priv replay: Vec<Replay> = []
     priv frozen: bool = false
+    priv raw_noexpand: bool = false
     priv converted_alias: Option<(TexToken, TexTokenKind)> = .None
     priv expansion_depth: u64 = 0
     priv notice_bytes: u64 = 0
@@ -235,10 +236,10 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
                         rhs = raw_required(mut e, at)?
                         if rhs.kind == .Space { rhs = raw_required(mut e, at)? }
                     }
-                    value = meaning(e, rhs.kind)
+                    value = current_raw_meaning(e, rhs.kind)
                 } else {
                     let second = raw_required(mut e, at)?
-                    value = meaning(e, second.kind)
+                    value = current_raw_meaning(e, second.kind)
                     unread(mut e, second)
                     unread(mut e, rhs)
                 }
@@ -334,7 +335,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
         }
         let t = item
         let at = t.origin
-        if e.frozen && key_of(t.kind).is_some() { continue }
+        if (e.frozen || e.raw_noexpand) && key_of(t.kind).is_some() { continue }
         if key_of(t.kind).is_some() && execute_assignment(mut e, t)? { continue }
         match meaning(e, t.kind) {
             .Primitive(.Begingroup | .Endgroup) => {
@@ -352,7 +353,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 bind(mut e.state, .Control(id), .Primitive(.Conditional(cmd)), false)
                 continue
             }
-            .Primitive(.Relax) => continue
+            .Primitive(.Relax | .NoexpandRelax) => continue
             .Primitive(.Par) => {
                 e.errors_since_paragraph = 0
                 t.kind = .Control(intern(mut e, "par"))
@@ -369,7 +370,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 continue
             }
             .Primitive(.Extra(.Ignorespaces)) => {
-                if next_nonspace(mut e)? is .Some(next) { unread(mut e, next) }
+                if next_nonspace(mut e)? is .Some(next) && !e.raw_noexpand { unread(mut e, next) }
                 continue
             }
             .Primitive(.Character(.Mathchar)) => t.kind = .MathCharacter(math_character(mut e, at)?)

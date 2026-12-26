@@ -268,8 +268,9 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
             replay_tokens(mut e, string_tokens(text, at), at, false, false)?
         }
         .Noexpand => {
-            let item = raw_required(mut e, at)?
-            replay_tokens(mut e, [item], at, true, false)?
+            let item = read_raw(mut e)? ?? fail e.source_map.error(at, "missing token after \\noexpand")
+            replay_tokens(mut e, [item], at, false, false)?
+            e.replay[e.replay.len() - 1].noexpand = true
             return true
         }
         .Expandafter => {
@@ -278,7 +279,7 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
             defer { e.expansion_depth -= 1 }
             let first = raw_required(mut e, at)?
             let second = raw_required(mut e, at)?
-            if !expand_once(mut e, second)? { unread(mut e, second) }
+            if e.raw_noexpand || !expand_once(mut e, second)? { unread(mut e, second) }
             unread(mut e, first)
             return true
         }
@@ -296,7 +297,7 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
         }
         .Conditional(.Unless) => {
             let item = read_raw(mut e)? ?? fail e.source_map.error(at, "missing boolean conditional after \\unless")
-            if !e.frozen && meaning(e, item.kind) is .Primitive(predicate) && conditional_code(predicate) != 0 && predicate != .Conditional(.Ifcase) {
+            if !e.raw_noexpand && meaning(e, item.kind) is .Primitive(predicate) && conditional_code(predicate) != 0 && predicate != .Conditional(.Ifcase) {
                 conditional(mut e, predicate, item.origin, true)?
                 return true
             }
@@ -330,11 +331,11 @@ priv fn expanded<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) -> O
     e.expansion_depth += 1
     defer { e.expansion_depth -= 1 }
     while read_raw(mut e)? is .Some(t) {
-        if e.frozen || !expand_once(mut e, t)? {
+        if e.frozen || e.raw_noexpand || !expand_once(mut e, t)? {
             e.unproductive = 0
             // A let-alias acts like its character in scanners. Saved lists and
             // backed-up tokens must retain the original control sequence.
-            if !e.frozen && !collecting_tokens(e) && key_of(t.kind).is_some() && meaning(e, t.kind) is .Token(kind) &&
+            if !e.frozen && !e.raw_noexpand && !collecting_tokens(e) && key_of(t.kind).is_some() && meaning(e, t.kind) is .Token(kind) &&
                 (kind is .Space | .Character(_, _)) {
                 e.converted_alias = .Some((t, kind))
                 return .Some(TexToken { kind, origin: t.origin })
@@ -374,11 +375,10 @@ priv fn macro_meaning<P>(e: TexEngine<P>, m: Macro, escape: str) -> str fails { 
 priv fn token_meaning<P>(e: TexEngine<P>, token: TexToken) -> str fails { latech.core.source.CompileError } {
     let n = number(e.state, .EscapeChar, 92)
     let escape = if n >= 0 && n <= 255 { std.text.from_scalar(n.to_u32()) } else { "" }
-    if e.frozen { return "${escape}relax" }
-    match meaning(e, token.kind) {
+    match current_raw_meaning(e, token.kind) {
         .Undefined => "undefined"
         .Primitive(op) => {
-            if op == .Relax { return "${escape}relax" }
+            if op is .Relax | .NoexpandRelax { return "${escape}relax" }
             for name in e.source_map.names.iter() {
                 if primitive(name) == .Some(op) { return "$escape$name" }
             }

@@ -7,7 +7,7 @@ namespace latech.core.tex
 
 priv fn utility_string<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
     let first = required(mut e, at)?
-    while meaning(e, first.kind) == .Primitive(.Relax) { first = required(mut e, at)? }
+    while current_raw_meaning(e, first.kind) is .Primitive(.Relax | .NoexpandRelax) { first = required(mut e, at)? }
     if !(first.kind is .Character(_, .BeginGroup)) { insert_left_brace(mut e, first)? }
     let tokens = collect_list(mut e, at, true)?
     let text = ""

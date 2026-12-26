@@ -163,6 +163,7 @@ priv fn scan_file<P>(mut e: TexEngine<P>, mut frame: InputFrame) -> Option<TexTo
 priv fn read_raw<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { latech.core.source.CompileError } {
     if e.tokens == 0 { validate_input(e, e.source_map.main_origin())? }
     e.frozen = false
+    e.raw_noexpand = false
     e.converted_alias = .None
     loop {
         let floor = replay_floor(e)
@@ -183,6 +184,7 @@ priv fn read_raw<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { latech.core
             let token = e.replay[last].tokens[pos]
             e.replay[last].pos += 1
             e.frozen = e.replay[last].frozen
+            e.raw_noexpand = e.replay[last].noexpand && token_command_expandable(e, token.kind)
             if !e.replay[last].unread { charge(mut e, token)? }
             return .Some(token)
         }

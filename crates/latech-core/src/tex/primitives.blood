@@ -227,6 +227,7 @@ priv enum Primitive {
     Begingroup
     Endgroup
     Relax
+    NoexpandRelax
     Aftergroup
     Afterassignment
     Noexpand
