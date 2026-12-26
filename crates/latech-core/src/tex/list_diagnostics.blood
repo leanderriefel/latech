@@ -14,6 +14,8 @@ priv fn skip_name(key: u32) -> Option<str> {
     match key {
         40_010 => .Some("baselineskip")
         40_011 => .Some("lineskip")
+        40_014 => .Some("spaceskip")
+        40_015 => .Some("xspaceskip")
         43_000 => .Some("parskip")
         43_005 => .Some("leftskip")
         43_006 => .Some("rightskip")

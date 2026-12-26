@@ -70,15 +70,20 @@ priv fn initial_mathcode(ch: u32) -> i64 {
 }
 
 priv fn convert_case<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, upper: bool) fails { latech.core.source.CompileError } {
-    let list = group_tokens(mut e, at, false)?
+    let list = conversion_list(mut e, at, false)?
     for token in mut list {
         let c = match token.kind {
             .Character(ch, _) | .Active(ch) => ch
+            .Space => 32
             _ => continue
         }
         let code = slot_value(e, if upper { .UcCode(c) } else { .LcCode(c) })
         if code == 0 { continue }
-        token.kind = if token.kind is .Character(_, cat) { .Character(code.to_u32(), cat) } else { .Active(code.to_u32()) }
+        token.kind = match token.kind {
+            .Character(_, cat) => .Character(code.to_u32(), cat)
+            .Space => .Character(code.to_u32(), .Space)
+            _ => .Active(code.to_u32())
+        }
     }
     replay_tokens(mut e, move list, at, false, false)?
 }

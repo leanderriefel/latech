@@ -455,14 +455,15 @@ priv fn nonzero_glue(glue: Glue) -> bool {
     glue.width != 0 || glue.stretch.value != 0 || glue.shrink.value != 0
 }
 
-priv fn box_space<P>(e: TexEngine<P>, font: u16, factor: i64, at: latech.core.source.Origin) -> Glue fails { latech.core.source.CompileError } {
+priv fn box_space<P>(e: TexEngine<P>, font: u16, factor: i64, at: latech.core.source.Origin) -> Node fails { latech.core.source.CompileError } {
     if factor >= 2000 {
         let extra = glue_value(e.state, .Skip(EXTRA_SPACE_SKIP))
-        if nonzero_glue(extra) { return extra }
+        if nonzero_glue(extra) { return glue_node(extra, at, EXTRA_SPACE_SKIP) }
     }
     let spec = glue_value(e.state, .Skip(SPACE_SKIP))
+    let custom = nonzero_glue(spec)
     let dims: [i64] = e.state.fonts.parameters[font.to_u64()].dimensions.view_of()
-    if !nonzero_glue(spec) {
+    if !custom {
         spec = Glue { width: dims[1], stretch: Flex { value: dims[2] }, shrink: Flex { value: dims[3] } }
     }
     if factor >= 2000 { spec.width += dims[6] }
@@ -471,7 +472,8 @@ priv fn box_space<P>(e: TexEngine<P>, font: u16, factor: i64, at: latech.core.so
     for value in [spec.width, spec.stretch.value, spec.shrink.value] {
         if value < -MAX_DIMENSION || value > MAX_DIMENSION { fail e.source_map.error(at, "spacefactor glue overflow") }
     }
-    spec
+    if custom && factor == 1000 { return glue_node(spec, at, SPACE_SKIP) }
+    Node { kind: .Glue(spec.stretch, spec.shrink), width: spec.width, origin: at }
 }
 
 priv fn split_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Option<u64> fails { latech.core.source.CompileError } {

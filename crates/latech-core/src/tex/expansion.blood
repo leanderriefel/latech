@@ -230,6 +230,10 @@ priv fn csname_text<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, a
 priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) -> bool fails { latech.core.source.CompileError } {
     let at = t.origin
     let action = meaning(e, t.kind)
+    if action == .Undefined && !e.native_bootstrap && recovery_active(e) {
+        report_error(mut e, at, "Undefined control sequence")?
+        return true
+    }
     if action is .Macro(id) {
         if collecting_tokens(e) && e.state.definitions[id].protected { return false }
         expand_macro(mut e, t, id)?
@@ -420,9 +424,10 @@ priv fn token_meaning<P>(e: TexEngine<P>, token: TexToken) -> str fails { latech
     let n = number(e.state, .EscapeChar, 92)
     let escape = if n >= 0 && n <= 255 { std.text.from_scalar(n.to_u32()) } else { "" }
     match current_raw_meaning(e, token.kind) {
-        .Undefined => if token.kind is .Control(id) && e.name(id) == " " { "$escape " } else { "undefined" }
+        .Undefined => "undefined"
         .Primitive(op) => {
             if op is .Relax | .NoexpandRelax { return "${escape}relax" }
+            if op is .ExplicitSpace { return "$escape " }
             if op is .Font(.Nullfont) { return "select font nullfont" }
             if op is .Mark(cmd) && !(cmd is .Mark | .Marks) && !plural_mark(cmd) {
                 let name = singular_mark_name(cmd)

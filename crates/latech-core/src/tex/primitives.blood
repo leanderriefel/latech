@@ -264,6 +264,7 @@ namespace latech.core.tex
 
 @derive(Copy, Eq)
 priv enum Primitive {
+    ExplicitSpace
     Def
     Gdef
     Edef
@@ -319,6 +320,7 @@ priv enum Primitive {
 
 priv fn primitive(name: str) -> Option<Primitive> {
     let op: Primitive = match name {
+        " " => .ExplicitSpace
         "def" => .Def
         "gdef" => .Gdef
         "edef" => .Edef

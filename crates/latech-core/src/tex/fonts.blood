@@ -320,8 +320,7 @@ priv fn append_text<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
     let font = e.selected_font_identity()
     let index = horizontal_builder(e, origin)?
     if t.kind == .Space {
-        let value = box_space(e, font, e.builders[index].spacefactor, origin)?
-        let node = Node { kind: .Glue(value.stretch, value.shrink), origin, width: value.width }
+        let node = box_space(e, font, e.builders[index].spacefactor, origin)?
         append_node(mut e, move node)?
     } else if t.kind is .Character(character, _) {
         fix_source_language(mut e, index, origin)?

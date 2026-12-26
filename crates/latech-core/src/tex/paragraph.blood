@@ -111,7 +111,7 @@ priv fn prepare_paragraph_token<P: latech.core.project.InputProvider>(mut e: Tex
     }
     if count > 0 && !e.builders[count - 1].vertical { return false }
     if t.kind == .Space { return true }
-    if m is .Character(_) | .Token(.Character(_, .Letter | .Other)) | .Primitive(.Extra(.Char) |
+    if m is .Character(_) | .Token(.Character(_, .Letter | .Other)) | .Primitive(.ExplicitSpace | .Extra(.Char) |
         .Box(.Hskip | .Hfil | .Hfill | .Hfilneg | .Hss | .Vrule | .Unhbox | .Unhcopy | .Noboundary)) {
         unread(mut e, t)
         paragraph_indent(mut e, true, t.origin)?

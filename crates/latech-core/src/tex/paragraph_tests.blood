@@ -162,3 +162,20 @@ test "language nodes are invisible and have no advance in the native box rendere
     assert with_language.pieces.len() == 2 && count == 5
     assert with_language.width == bare.width && with_language.pieces[1].x == bare.pieces[1].x
 }
+
+test "the control space and its let alias use unscaled interword glue in restricted horizontal mode" {
+    let source = r"\catcode123=1 \catcode125=2 \spaceskip=3pt \xspaceskip=7pt \let\gap=\ \setbox0=\hbox{\spacefactor=3000 \ \gap}\the\wd0\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "6.0pt"
+}
+
+test "control space starts a source paragraph and survives a stored alias" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \let\gap=\ \spaceskip=4pt \hsize=10pt \dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\gap\kern3pt\par\end", "job.tex")?
+    job.enable_source_typesetting()?
+    assert drain(mut job)? == ""
+    assert job.paragraph_statistics().paragraphs == 1
+}

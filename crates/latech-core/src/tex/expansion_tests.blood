@@ -152,3 +152,22 @@ test "overlapping delimiters match only at the top level and strip exactly one w
     let e = TexEngine.new(r"\def\take#1aab{[#1]}\take aaaab\take{aab}aab\take{aab}{x}aab")
     assert drain(mut e)? == "[aa][aab][{aab}{x}]"
 }
+
+test "undefined controls are recovered during edef, write and expandafter, with noexpand honored" {
+    let source = r"\catcode123=1 \catcode125=2 \edef\demo{a\missing b}\immediate\write16{x\absent y}\expandafter A\undef\demo\edef\safe{\noexpand\nonexistent}\end"
+    let job = TexEngine.new_initialization(source)
+    job.enable_error_recovery(.Nonstop)?
+    assert drain(mut job)? == "Aab"
+    assert job.source_map.recovered_errors.len() == 3
+    assert job.source_map.warnings[0].message == "TeX write: xy"
+    assert job.source_map.recovered_errors[1].after_notices == 0
+    assert job.source_map.recovered_errors[2].after_notices == 1
+}
+
+test "case conversion preserves category ten on non-space character codes" {
+    let source = r"\catcode123=1 \catcode125=2 \lccode32=97 \lowercase\relax{\def\ab{ }}\ab\end"
+    let job = TexEngine.new_initialization(source)
+    let t = job.next()? ?? fail NotFound {}
+    assert t.kind == .Character('a', .Space)
+    assert job.next()?.is_none()
+}

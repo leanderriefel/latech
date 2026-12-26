@@ -439,6 +439,14 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 convert_case(mut e, at, upper)?
                 continue
             }
+            .Primitive(.ExplicitSpace) => {
+                if !e.builders.is_empty() && !e.builders[e.builders.len() - 1].vertical {
+                    let space = box_space(e, e.selected_font_identity(), 1000, at)?
+                    append_node(mut e, move space)?
+                    continue
+                }
+                t.kind = .Control(intern(mut e, " "))
+            }
             .Primitive(.Extra(.Char)) => t.kind = .Character(character_code(mut e, at)?, .Other)
             .Primitive(.Extra(.Showbox)) => {
                 let index = register_index(mut e, at)?
@@ -521,10 +529,6 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
             }
             .Token(kind) => t.kind = kind
             .Character(ch) => t.kind = .Character(ch, .Other)
-            .Undefined if e.recovery_enabled && e.interaction != .ErrorStop && !e.native_bootstrap => {
-                report_error(mut e, at, "Undefined control sequence")?
-                continue
-            }
             .Undefined if e.native_bootstrap => {
                 if t.kind is .Control(id) && e.name(id).starts_with("if") {
                     let name = e.name(id)
