@@ -55,8 +55,8 @@ test "allocation job removes cache, timing and implicit TeX settings" {
 
 test "memory defaults cover Linux RSS, Windows working set and private commit" {
     let mib: u64 = 1048576
-    assert memory_limits("linux", false, .None, .None)?.get("peakRssBytes")? == 12 * mib
-    assert memory_limits("linux", true, .None, .None)?.get("peakRssBytes")? == 101 * mib
+    assert memory_limits("linux", false, .None, .None)?.get("peakRssBytes")? == 18 * mib
+    assert memory_limits("linux", true, .None, .None)?.get("peakRssBytes")? == 138 * mib
     assert memory_limits("linux", true, .Some(7), .None)?.get("peakRssBytes")? == 7 * mib
     let win = memory_limits("win32", false, .None, .None)?
     assert win.get("peakWorkingSetBytes")? == 13 * mib
@@ -134,6 +134,7 @@ priv enum Probe {
     Timeout
     LogLimit
     NewBinary
+    AboveLegacyRss
 }
 
 priv layer TrialProcess(probe: Probe): BudgetProcess needs { std.sys.Fs } {
@@ -149,7 +150,10 @@ priv layer TrialProcess(probe: Probe): BudgetProcess needs { std.sys.Fs } {
                 std.sys.write_text(report, body)?
             }
         } else {
-            std.sys.write_text(std.path.join(dir, "rss-kib.txt"), "5120\n")?
+            let kib: u64 = if probe == .AboveLegacyRss {
+                if command.contains("--format") { 102 * 1024 } else { 13 * 1024 }
+            } else { 5120 }
+            std.sys.write_text(std.path.join(dir, "rss-kib.txt"), "$kib\n")?
             std.sys.write_text(std.path.join(dir, "stderr.log"), " 5242880 maximum resident set size\n")?
         }
         let status = if work.ends_with("-main") { "Wrote result.pdf (1 page, 2 passes)." }
@@ -269,6 +273,19 @@ test "memory checker reports each peak and rejects over-budget or changed output
     let changed = provide { TrialHost, TrialProcess(Probe.NewPdf) } { trial(false, [])? }
     assert changed.complete && !changed.passed
     assert changed.samples[7].errors == ["input or PDF differs from the first run"]
+}
+
+test "Linux memory overrides still enforce the previous compilation and restore limits" {
+    for (restored, limit, message) in [(false, "12", "peakRssBytes=13631488 outside 1..12582912"),
+            (true, "101", "peakRssBytes=106954752 outside 1..105906176")] {
+        let args: Vec<str> = if restored { ["--format", "stock.ltf", "--texlive-root", "texlive"] } else { [] }
+        let current = provide { TrialHost, TrialProcess(Probe.AboveLegacyRss) } { trial(false, args)? }
+        assert current.complete && current.passed
+        args.append_cloned(["--rss-mib", limit.clone()])
+        let prior = provide { TrialHost, TrialProcess(Probe.AboveLegacyRss) } { trial(false, args)? }
+        assert prior.complete && !prior.passed && prior.samples.len() == current.samples.len()
+        for sample in prior.samples { assert sample.errors == [message.clone()] }
+    }
 }
 
 test "memory and allocation reports retain the last sample on timeout or output limit" {

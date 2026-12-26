@@ -3607,8 +3607,8 @@ one document. Single-pass execution and other compilers were outside its scope.
 ## Native CLI memory and allocation budgets
 
 Run the [Blood budget checks](../scripts/src/conformance/budgets.blood) from
-the repository root. Windows memory limits use a measured Blood release.
-Linux RSS and allocation limits retain their historical calibration.
+the repository root. Windows and Linux memory limits use measured Blood
+releases. The allocation limits retain their historical calibration.
 Each run keeps its report, projects, logs and outputs under `target/memory`
 or `target/allocations`.
 
@@ -3641,6 +3641,41 @@ A failed job, missing counter, output mismatch or budget overrun fails the
 run. A timeout or log overflow stops it and preserves the incomplete report.
 Use `--binary` to select a frozen executable, `--timeout` to change the
 30-second per-process limit and `--output` to change the report directory.
+
+Set `--rss-mib` to override the resident limit and `--commit-mib` to override
+the Windows private commit limit. Linux and macOS reject `--commit-mib`.
+Defaults are fixed in the checker. Recalibrate them when the saved format
+or measured corpus changes materially.
+
+### Linux Blood memory budgets
+
+On 2026-12-26 the release CLI at `e38c5e32` ran five serial rounds per
+profile on Linux x86_64 (kernel 7.0.0-38-generic, glibc 2.43). The build
+used Blood 0.0.23 and one compiler thread. GNU time measured peak RSS with
+the checker and its children pinned to one logical CPU. Each default
+allows 25% above the calibration maximum, rounded up to a whole MiB.
+
+| Calibration profile | Median bytes | Range in bytes | Default |
+| --- | ---: | ---: | ---: |
+| 35 bundled compilations | 14,249,984 | 14,024,704 to 14,446,592 | 18 MiB |
+| 10 restored builds | 114,497,536 | 113,737,728 to 115,159,040 | 138 MiB |
+
+The CLI had SHA-256
+`9cceadd698841268b955c648777414af964c23fdc1deff4a5fd717f92ce61a9f`.
+It captured a fresh 27,423,940-byte format using `--input-mode classic-bytes`
+and the same TeX Live 2025 indexes as the [December 17 run](#linux-measurements-on-2026-12-17).
+The saved format had SHA-256
+`0daf1b52860a7eb14101a97dc3b3504b1d033c458241b37e373e678934821371`.
+
+A second five-round run passed all 45 samples at the new defaults.
+Peak RSS reached 14,356,480 bytes for compilation and 115,200,000 bytes for
+restored builds. Two more rounds with the earlier `--rss-mib 12` and
+`--rss-mib 101` limits rejected all 14 compilation and four restored samples
+respectively, returning status 1 solely for RSS. All 108 compiler processes
+exited successfully, with one input and PDF hash set per project across
+the three runs. Restored builds used `--timeout 120`. The release checker
+for the repeat and controls had SHA-256
+`ae0071dce2f587fa7d99b47031fc8ee37198ceed31f8f73f0ffc0e5e2b155d84`.
 
 ### Linux checker verification on 2026-12-26
 
@@ -3712,11 +3747,11 @@ The saved format's SHA-256 was
 
 ### Linux measurements on 2026-12-17
 
-The release executable with SHA-256
+The historical Rust executable with SHA-256
 `069e9f2fa1ea538cda4204af76e056d05afdfdd836f826859eaae6b366088a82`
 passed all 45 default-budget jobs on Linux x86_64 (kernel
 7.0.0-38-generic, glibc 2.43). Linux reports peak resident memory through GNU
-`/usr/bin/time`. The fixed Linux defaults allow 25% above the measured maxima,
+`/usr/bin/time`. The Linux defaults then allowed 25% above the measured maxima,
 rounded up to whole MiB, matching the Windows rule.
 
 | Profile | Counter | Median bytes | Range in bytes | Limit |
@@ -3735,15 +3770,6 @@ generated streams. Two-run checks with `--rss-mib 8` for compilation and
 `--rss-mib 64` for restored builds failed every sample with an `outside 1..`
 error and exit status 1. `scripts/test_check_memory.py` passed its eight
 contract tests.
-
-Set `--rss-mib` to override the resident limit and `--commit-mib` to override
-the Windows private commit limit. Linux requires GNU `/usr/bin/time`; macOS
-uses its system `/usr/bin/time`. Both report only peak resident memory, and
-`--commit-mib` is rejected outside Windows. Linux defaults are the calibrated
-limits above. macOS still requires an explicit `--rss-mib` and has no
-calibrated default for this workload. The defaults are fixed constants in the
-script, not values sampled from the active host. Recalibrate them when the
-saved format or measured corpus changes materially.
 
 ### Native CLI allocation budgets
 

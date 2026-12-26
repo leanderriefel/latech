@@ -66,15 +66,15 @@ priv fn memory_limits(os: str, restore: bool, rss: Option<i64>, commit: Option<i
         if n <= 0 || n > 17592186044415 { fail Problem { message: "budgets must be positive MiB" } }
     }
     let limits: Map<str, u64> = []
+    // Five release rounds per host, plus 25% rounded up. See docs/PERFORMANCE.md.
     if os == "win32" {
-        // Five Windows release rounds, plus 25% rounded up. See docs/PERFORMANCE.md.
         limits.insert("peakWorkingSetBytes", (rss ?? (if restore { 398 } else { 13 })).to_u64() * 1048576)
         limits.insert("peakPrivateCommitBytes", (commit ?? (if restore { 464 } else { 12 })).to_u64() * 1048576)
     } else {
         if commit.is_some() || (os != "linux" && rss.is_none()) {
             fail Problem { message: "supply --rss-mib only, private commit is unavailable on this OS" }
         }
-        limits.insert("peakRssBytes", (rss ?? (if restore { 101 } else { 12 })).to_u64() * 1048576)
+        limits.insert("peakRssBytes", (rss ?? (if restore { 138 } else { 18 })).to_u64() * 1048576)
     }
     limits
 }
