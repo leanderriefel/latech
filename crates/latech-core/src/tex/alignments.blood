@@ -290,8 +290,13 @@ priv fn alignment_hook<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) fa
 }
 
 priv fn execute_alignment<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, vertical: bool) fails { latech.core.source.CompileError } {
+    let display = in_source_math(e)
+    if display {
+        if vertical { fail e.source_map.error(at, "valign is not allowed in TeX math mode") }
+        check_alignment_display(mut e, at)?
+    }
     if !vertical && in_paragraph(e) { finish_paragraph(mut e, at)? }
-    let horizontal = !e.builders.is_empty() && !e.builders[e.builders.len() - 1].vertical
+    let horizontal = !display && !e.builders.is_empty() && !e.builders[e.builders.len() - 1].vertical
     if vertical != horizontal {
         fail e.source_map.error(at, if vertical { "valign requires horizontal TeX mode" } else { "halign requires vertical mode or an outer display" })
     }
@@ -334,8 +339,16 @@ priv fn execute_alignment<P: latech.core.project.InputProvider>(mut e: TexEngine
         }
     }
     let result = e.builders.pop() ?? fail e.source_map.error(at, "TeX alignment lost its outer list")
-    resolve_alignment(mut e, mut a, mut result)?
+    let indent = if display { slot_value(e, .Dimen(42_011)) } else { 0 }
+    resolve_alignment(mut e, mut a, mut result, indent)?
     e.alignment.frames.truncate(e.alignment.frames.len() - 1)
+    if display {
+        // Keep the math frame active while assignments after fin_align run.
+        // Display skips are read only when the closing shifts are consumed.
+        let i = e.page.math.frames.len() - 1
+        e.page.math.frames[i].alignment = .Some(DisplayAlignment { nodes: move result.nodes, previous_depth: result.prev_depth })
+        return
+    }
     for node in move result.nodes { append_node(mut e, move node)? }
     if vertical { e.builders[e.builders.len() - 1].spacefactor = result.spacefactor }
     else { set_prev_depth(mut e, result.prev_depth) }
@@ -373,7 +386,7 @@ priv fn alignment_prototype<P>(mut e: TexEngine<P>, mut a: Alignment) -> u64 fai
     pack(mut e, move list, a.target, MAX_DIMENSION, a.origin)?
 }
 
-priv fn resolve_alignment<P>(mut e: TexEngine<P>, mut a: Alignment, mut result: Builder) fails { latech.core.source.CompileError } {
+priv fn resolve_alignment<P>(mut e: TexEngine<P>, mut a: Alignment, mut result: Builder, indent: i64) fails { latech.core.source.CompileError } {
     let model = alignment_prototype(mut e, mut a)?
     let width = e.state.packed[model].width
     let height = e.state.packed[model].height
@@ -417,13 +430,22 @@ priv fn resolve_alignment<P>(mut e: TexEngine<P>, mut a: Alignment, mut result: 
         // blank cells inserted by a span after the provisional row was built.
         let value = e.state.packed.len()
         e.state.packed.push(PackedBox { origin, vertical: a.vertical, nodes, width: row_width, height: row_height, depth: row_depth, nesting })
-        result.nodes[row.position] = Node { kind: .Box(value), width: row_width, height: row_height, depth: row_depth, origin }
+        result.nodes[row.position] = Node { kind: .Box(value), width: row_width, height: row_height, depth: row_depth, shift: indent, origin }
     }
     for node in mut result.nodes {
         if node.kind is .Rule {
             if node.width == RUNNING { node.width = width }
             if node.height == RUNNING { node.height = height }
             if node.depth == RUNNING { node.depth = depth }
+            if indent != 0 {
+                // Rule nodes have no shift field in TeX. Wrap the resolved
+                // rule in an hbox to apply the display displacement.
+                let origin = node.origin
+                let rule = std.mem.replace(mut node, Node { kind: .Kern, origin })
+                let id = pack(mut e, Builder { vertical: false, nodes: [move rule] }, .None, MAX_DIMENSION, origin)?
+                node = math_box_node(e, id, origin)
+                node.shift = indent
+            }
         }
     }
 }

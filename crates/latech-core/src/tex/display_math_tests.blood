@@ -63,3 +63,42 @@ test "a missing second display shift in nonstop mode leaves following text avail
     assert job.diagnostic_count() == 1 && job.source_map.recovered_errors[0].diagnostic.message.contains(r"Display math should end with $$")
     assert job.shipped_pages()[0].items.len() == 2
 }
+
+test "display alignments honor indentation, noalign rules and assignments before the closing shifts" {
+    let source = r"\catcode35=6 \catcode38=4 \f\hsize=50pt \baselineskip=0pt \lineskip=0pt \parfillskip=0pt plus1fil "
+    source.push(r"\shipout\vbox{\noindent$$\displayindent=4pt \halign{#&#\cr A&$A$\cr\noalign{\hrule height1pt}A&A\cr}")
+    source.push(r"\relax\abovedisplayskip=2pt \belowdisplayskip=3pt \global\count1=7 $$\ifhmode\message{\the\prevgraf:\the\count1}\fi\par}\end")
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 3:7"
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.items.len() == 5 && page.height_sp == 6 * UNITY
+    assert page.items[0] is .Glyph { x_sp: x, baseline_sp: y, .. } && x == 4 * UNITY && y == 2 * UNITY
+    assert page.items[1] is .Glyph { x_sp: x, .. } && x == 9 * UNITY
+    assert page.items[2] is .Rule { x_sp: x, y_sp: y, width_sp: w, .. } && x == 4 * UNITY && y == 2 * UNITY && w == 10 * UNITY
+    assert page.items[3] is .Glyph { x_sp: x, baseline_sp: y, .. } && x == 4 * UNITY && y == 3 * UNITY
+}
+
+test "display alignment requires an empty display and accepts only assignments before its end" {
+    for (body, expected) in [(r"$$A\halign{#\cr A\cr}$$", "otherwise empty"),
+        (r"$$\halign{#\cr A\cr}A$$", "must be followed by assignments"),
+        (r"$$\halign{#\cr A\cr}\setbox1=\hbox{}$$", "Improper"),
+        (r"$$\valign{#\cr A\cr}$$", "valign is not allowed")] {
+        let source = r"\catcode35=6 \f \shipout\vbox{\noindent"
+        source.push(body)
+        source.push(r"\par}\end")
+        let job = inline_job(source)?
+        assert (try job.run_format_initialization()) is .Err(err) && err.message.contains(expected)
+    }
+}
+
+test "nonstop display alignment drops an earlier formula and inserts missing shifts without losing text" {
+    let source = r"\catcode35=6 \f\hsize=50pt \parfillskip=0pt plus1fil \shipout\vbox{\noindent$$A\over A\halign{#\cr A\cr}A\par}\end"
+    let job = inline_job(source)?
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 2
+    assert job.source_map.recovered_errors[0].diagnostic.message.contains(r"Improper \halign inside $$'s")
+    assert job.source_map.recovered_errors[1].diagnostic.message.contains(r"Missing $$ inserted")
+    assert job.shipped_pages()[0].items.len() == 2
+}

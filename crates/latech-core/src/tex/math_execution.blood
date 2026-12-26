@@ -67,6 +67,7 @@ priv struct SourceMath {
 }
 
 priv struct MathFrame {
+    alignment: Option<DisplayAlignment> = .None
     prefix: Vec<MathAtom> = []
     fraction: Option<IncompleteFraction> = .None
     choice_branch: Option<u64> = .None

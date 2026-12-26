@@ -206,3 +206,56 @@ priv fn finish_display<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
     end_group(mut e, at, .InlineMath)?
     resume_display_paragraph(mut e, at)?
 }
+
+priv struct DisplayAlignment {
+    nodes: Vec<Node>
+    previous_depth: i64
+}
+
+priv fn check_alignment_display<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let bad = "halign requires an otherwise empty outer display math list"
+    if !outer_display(e) || e.group_depth() != e.builders[e.builders.len() - 1].body_depth {
+        fail e.source_map.error(at, bad)
+    }
+    let i = e.page.math.frames.len() - 1
+    if e.page.math.frames[i].prefix.is_empty() && e.page.math.frames[i].atoms.is_empty() && e.page.math.frames[i].fraction.is_none() { return }
+    if !recovery_active(e) { fail e.source_map.error(at, bad) }
+    report_diagnostic(mut e, at, r"Improper \halign inside $$'s", .None, false,
+        "Displays can use special alignments (like \\eqalignno)\nonly if nothing but the alignment itself is between $$'s.\nSo I've deleted the formulas that preceded this alignment.")?
+    e.page.math.frames[i].prefix.clear()
+    e.page.math.frames[i].atoms.clear()
+    e.page.math.frames[i].fraction = .None
+}
+
+priv fn alignment_display_waiting<P>(e: TexEngine<P>) -> bool {
+    in_source_math(e) && e.page.math.frames[e.page.math.frames.len() - 1].alignment.is_some()
+}
+
+priv fn finish_alignment_display<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) fails { latech.core.source.CompileError } {
+    if t.kind == .Space || current_raw_meaning(e, t.kind) is .Primitive(.Relax | .NoexpandRelax) { return }
+    let at = t.origin
+    if (key_of(t.kind).is_some() || t.kind is .Font(_)) && execute_assignment(mut e, t)? { return }
+    if t.kind is .Character(_, .MathShift) { require_display_shift(mut e, at)? }
+    else {
+        if !recovery_active(e) { fail e.source_map.error(at, "display alignment must be followed by assignments and two math shifts") }
+        unread(mut e, t)
+        report_diagnostic(mut e, at, r"Missing $$ inserted", .None, false,
+            "Displays can use special alignments (like \\eqalignno)\nonly if nothing but the alignment itself is between $$'s.")?
+    }
+    let frame = e.page.math.frames.pop() ?? fail e.source_map.error(at, "missing outer display math list")
+    let .Some(display) = frame.alignment else { fail e.source_map.error(at, "missing display alignment") }
+    e.builders.truncate(e.builders.len() - 1)
+    e.page.math.count = frame.saved_count
+    e.page.math.lists.truncate(frame.list_start)
+    e.page.math.material.truncate(frame.node_start)
+    let pre = slot_value(e, .Count(41_011))
+    display_penalty(mut e, pre, at)?
+    display_skip(mut e, 43_001, at)?
+    for node in move display.nodes { append_node(mut e, move node)? }
+    let post = slot_value(e, .Count(41_012))
+    display_penalty(mut e, post, at)?
+    display_skip(mut e, 43_002, at)?
+    set_prev_depth(mut e, display.previous_depth)
+    end_group(mut e, at, .InlineMath)?
+    resume_display_paragraph(mut e, at)?
+}

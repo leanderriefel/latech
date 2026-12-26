@@ -321,6 +321,12 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
                 e.builders[index].spacefactor = factor
             }
             .Primitive(.Box(.Setbox)) => {
+                if alignment_display_waiting(e) {
+                    if !recovery_active(e) { fail e.source_map.error(at, r"Improper \setbox") }
+                    report_diagnostic(mut e, at, r"Improper \setbox", .None, false,
+                        "Sorry, \\setbox is not allowed after \\halign in a display,\nor between \\accent and an accented character.")?
+                    return true
+                }
                 let index = register_index(mut e, at)?
                 optional_equals(mut e)?
                 // A constructed box receives the callback inside its group, before
@@ -396,6 +402,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
         let at = t.origin
         before_word_command(mut e, t)?
         if (e.frozen || e.raw_noexpand) && key_of(t.kind).is_some() { continue }
+        if alignment_display_waiting(e) { finish_alignment_display(mut e, t)?; continue }
         if prepare_paragraph_token(mut e, t)? { continue }
         if source_math_token(mut e, t)? { continue }
         if (key_of(t.kind).is_some() || t.kind is .Font(_)) && execute_assignment(mut e, t)? { continue }
