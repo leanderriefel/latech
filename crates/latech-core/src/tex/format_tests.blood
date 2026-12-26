@@ -38,3 +38,45 @@ test "end of file hooks execute once and forced end suppresses the hook" {
     let forced = TexEngine.new("\\everyeof{A}\\endinput B\nC")
     assert drain(mut forced)? == "B"
 }
+
+test "one-shot format jobs move saved definitions and start the same hooks and clock as reusable jobs" {
+    let source = r"\catcode123=1 \catcode125=2 \def\banner{Saved}\let\original\banner\count20=41 \everyjob{\advance\count20 by1 }\dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let file = latech.core.project.InputSnapshot {
+        path: "one.tex",
+        text: latech.core.source.SourceText.utf8(r"\def\banner{X}\original\banner\the\count20:\the\time\end")
+    }
+    let clock = latech.core.project.JobClock.new(2024, 8, 2, 101)?
+    let a = latech.core.project.MemoryFiles.new()
+    a.set_job_clock(clock)
+    let reused = fmt.start_job_with_source(file.clone(), move a)?
+    let b = latech.core.project.MemoryFiles.new()
+    b.set_job_clock(clock)
+    let once = fmt.into_job_with_source(move file, move b)?
+    assert drain(mut reused)? == "SavedX42:101"
+    assert drain(mut once)? == "SavedX42:101"
+    assert reused.execution_token_count() == once.execution_token_count()
+    assert once.source_map.main_source == 1
+    assert once.source_map.sources[1].path == "one.tex"
+    assert once.source_map.sources[1].span == reused.source_map.sources[1].span
+    assert once.source_map.expansions.len() == reused.source_map.expansions.len()
+    for i in 0..once.source_map.expansions.len() {
+        assert once.source_map.expansions.get(i) == reused.source_map.expansions.get(i)
+    }
+}
+
+test "one-shot job startup failures retain the snapshot source map and dump location" {
+    let init = TexEngine.new_initialization(r"\count1=9 \dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = init.capture_format()?
+    let bad = latech.core.project.InputSnapshot { path: "bad.tex", text: latech.core.source.SourceText.from_bytes(b"\xff")? }
+    let .Err(expected) = try fmt.start_job_from_source(bad.clone()) else { fail NotFound {} }
+    let result = try fmt.into_job_with_source(move bad, latech.core.project.MemoryFiles.new())
+    let .Err(actual) = result else { fail NotFound {} }
+    assert actual.error.message == expected.message && actual.error.span == expected.span
+    assert actual.source_map.view().source_slice(actual.error.span) == .Some(r"\dump")
+}

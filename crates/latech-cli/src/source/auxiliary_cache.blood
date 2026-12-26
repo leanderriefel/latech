@@ -7,13 +7,14 @@ priv struct Pass {
     observed: Option<latech.core.input_journal.RemainingInputs>
 }
 
-priv fn run_pass(options: SourceOptions, source: latech.core.project.InputSnapshot, captured: Option<view Captured>,
+priv fn run_pass(options: SourceOptions, source: latech.core.project.InputSnapshot,
+    mut format: Option<latech.core.tex.TexFormat>, reusable: bool,
     mut files: latech.host.LocalFiles, record: bool) -> Option<Pass>
     needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Error } {
     let result: Result<Option<Pass>, Error> = files.with_provider { mut provider =>
         let client = provider.record()
         if !record { let _ = client.journal.finish() }
-        try execute_pass(options, source, captured, move client)
+        try execute_pass(options, source, mut format, reusable, move client)
     }
     result?
 }

@@ -95,6 +95,23 @@ pub fn TexFormat.start_job_with_provider<P: latech.core.project.InputProvider>(f
 }
 
 pub fn TexFormat.start_job_with_source<P: latech.core.project.InputProvider>(fmt: TexFormat, move source: latech.core.project.InputSnapshot, move provider: P) -> TexEngine<P> fails { latech.core.source.CompileError } {
+    validate_format_input(fmt, source)?
+    job_from_format(fmt.clone(), move source, move provider) catch {
+        latech.core.project.ProjectError { error, .. } => fail error
+    }
+}
+
+// One-shot jobs can take the name table, macro definitions and provenance
+// directly. Keep the snapshot's source map with any startup diagnostic.
+pub fn TexFormat.into_job_with_source<P: latech.core.project.InputProvider>(move fmt: TexFormat,
+    move source: latech.core.project.InputSnapshot, move provider: P) -> TexEngine<P> fails { latech.core.project.ProjectError } {
+    validate_format_input(fmt, source) catch {
+        error => fail latech.core.project.ProjectError { error, source_map: Box.new(move fmt.map) }
+    }
+    job_from_format(move fmt, move source, move provider)?
+}
+
+priv fn validate_format_input(fmt: TexFormat, source: latech.core.project.InputSnapshot) fails { latech.core.source.CompileError } {
     if fmt.mode == .Unicode && !source.text.is_utf8() {
         fail fmt.map.error(fmt.dump, "Unicode format requires a valid UTF-8 job snapshot")
     }
@@ -104,7 +121,11 @@ pub fn TexFormat.start_job_with_source<P: latech.core.project.InputProvider>(fmt
     if physical_input_count(fmt.map) >= MAX_INPUT_FILES {
         fail fmt.map.error(fmt.dump, "format source count leaves no room for a new job")
     }
-    let source_map = fmt.map.clone()
+}
+
+priv fn job_from_format<P: latech.core.project.InputProvider>(move fmt: TexFormat,
+    move source: latech.core.project.InputSnapshot, move provider: P) -> TexEngine<P> fails { latech.core.project.ProjectError } {
+    let source_map = move fmt.map
     let start = source_map.next_base()
     let span = latech.core.source.Span { start, end: start + source.text.len() }
     let input_bytes = fmt.input_bytes + source.text.len()
@@ -114,17 +135,22 @@ pub fn TexFormat.start_job_with_source<P: latech.core.project.InputProvider>(fmt
     let files = provider
     let clock = files.job_clock()
     let frame = InputFrame { index }
-    let bytes = source_map.source_bytes(span) ?? fail source_map.error(fmt.dump, "missing job snapshot")
+    let .Some(bytes) = source_map.source_bytes(span) else {
+        let error = source_map.error(fmt.dump, "missing job snapshot")
+        fail latech.core.project.ProjectError { error, source_map: Box.new(move source_map) }
+    }
     let _ = prepare_line(mut frame, bytes, number(fmt.state, .EndLineChar, 13))
     let e = TexEngine {
         provider: files, clock, source_map, input_bytes, input: [frame], locked: true,
-        native_bootstrap: false, state: fmt.state.clone(), names: fmt.names.clone(),
+        native_bootstrap: false, state: fmt.state, names: fmt.names,
         mode: fmt.mode, limits: fmt.limits, interaction: fmt.interaction,
         pdftex: fmt.pdftex, pdf_budget: latech.core.pdf_input.Budget.new(),
         definition_index: latech.core.source.DefinitionIndex.new(), em: fmt.em, ex: fmt.ex
     }
     install_clock(mut e)
     let hook = token_list(e.state, .EveryJob)
-    replay_tokens(mut e, move hook, fmt.dump, false, false)?
+    replay_tokens(mut e, move hook, fmt.dump, false, false) catch {
+        error => fail latech.core.project.ProjectError { error, source_map: Box.new(e.take_source_map()) }
+    }
     e
 }

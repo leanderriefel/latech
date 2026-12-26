@@ -1,7 +1,12 @@
 namespace latech.cli
 
+priv struct PassInitialization {
+    map: latech.core.source.SourceMap
+    diagnostics: u64
+}
+
 priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnapshot, output: str,
-    captured: Option<view Captured>, mut base: latech.host.LocalFiles, move cache: Option<BuildResult>) -> u8
+    move saved: Option<Captured>, mut base: latech.host.LocalFiles, move cache: Option<BuildResult>) -> u8
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { Error, std.sys.IoError, latech.core.project.InputError, latech.host.PublicationError } {
     let bibliography = options.bibtex || options.biber
@@ -16,7 +21,16 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
     let notices: Vec<str> = []
     let messages: Vec<Vec<u8>> = []
     if options.format is .Some(snapshot) { inputs.protect(snapshot)? }
-    if captured is .Some(init) && init.cache is .Some(path) { inputs.protect(path)? }
+    let format: Option<latech.core.tex.TexFormat> = .None
+    let reusable = multiple || options.build || cache.is_some()
+    let captured: Option<PassInitialization> = match move saved {
+        .Some(init) => {
+            if init.cache is .Some(path) { inputs.protect(path)?; reusable = true }
+            format = .Some(init.format)
+            .Some(PassInitialization { map: init.map, diagnostics: init.diagnostics })
+        }
+        .None => .None
+    }
     for tree in options.trees.paths { inputs.protect(std.path.join(tree, "ls-R"))? }
     let passes = latech.pdf.SourcePasses.new(options.limit) catch { e => fail error(e.message) }
     let files = base.for_pass([])?
@@ -27,7 +41,7 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
         number += 1
         let started = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
         let record = number == 1 && options.build && captured.is_some() && options.execution.interaction.is_none()
-        let .Some(pass) = run_pass(options, source, captured, mut files, record)? else { return 1 }
+        let .Some(pass) = run_pass(options, source, mut format, reusable, mut files, record)? else { return 1 }
         let job = pass.job
         if options.started.is_some() { std.sys.Stdio.eprintln("Pass $number execution in ${phase_time(started)} ms") }
         if captured is .Some(init) {

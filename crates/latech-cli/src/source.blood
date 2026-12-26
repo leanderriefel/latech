@@ -145,13 +145,24 @@ priv fn mapping(mut assignments: Map<str, str>, value: str) fails { Error } {
 }
 
 priv fn execute_pass(options: SourceOptions, source: latech.core.project.InputSnapshot,
-    captured: Option<view Captured>, move provider: latech.core.input_journal.Recording<latech.host.Provider>) -> Option<Pass>
+    mut format: Option<latech.core.tex.TexFormat>, reusable: bool,
+    move provider: latech.core.input_journal.Recording<latech.host.Provider>) -> Option<Pass>
     needs { std.sys.Stdio } fails { Error } {
-    let engine = if captured is .Some(init) {
-        let job = init.format.start_job_with_source(source.clone(), move provider) catch {
-            failure => {
-                report(init.format.source_map(), .Some(failure))
-                return .None
+    let engine = if format.is_some() {
+        let job = if reusable && format is .Some(fmt) {
+            fmt.start_job_with_source(source.clone(), move provider) catch {
+                failure => {
+                    report(fmt.source_map(), .Some(failure))
+                    return .None
+                }
+            }
+        } else {
+            let fmt = std.mem.replace(mut format, .None) ?? fail error("missing source format")
+            fmt.into_job_with_source(source.clone(), move provider) catch {
+                failure => {
+                    report(failure.source_map.view(), .Some(failure.error))
+                    return .None
+                }
             }
         }
         configure(mut job, options.execution, false)?
@@ -216,7 +227,7 @@ priv fn source_job(command: str, values: [str]) -> u8
     let init: Option<view Captured> = if captured is .Some(saved_state) { .Some(saved_state) } else { .None }
     let cache = open_result(options, values, source, output, init, files, before)
     if cache is .Some(candidate) && reuse_result(candidate, output, started)? { return 0 }
-    run_passes(options, source, output, init, mut files, move cache)?
+    run_passes(options, source, output, move captured, mut files, move cache)?
 }
 
 priv fn hidden_notice(message: str) -> bool {
