@@ -1,0 +1,1367 @@
+{
+  "revision": "6fb2159e39d240263a9f4826b0d236350044da88",
+  "tree": "ed63cbc7e24bdadababcc86a7e8f9b0534db346d",
+  "competitor": "texlab 5.25.1",
+  "latech_sha256": "927f32939c1fbaaafca2b7499bed1aa652b1f2fc147e9c89a0df613ee8c07274",
+  "reference_sha256": "9d648d49b8b14bc9db23e6355795e2b8a3118ded4369a40662f3a54d84debf0b",
+  "profile": "installed-defaults",
+  "started_utc": "2026-12-26T13:13:02.468526125Z",
+  "finished_utc": "2026-12-26T13:13:54.805448553Z",
+  "affinity": "3",
+  "warmup_pairs": 2,
+  "measured_pairs": 6,
+  "first_in_pair": [
+    "latech",
+    "reference",
+    "latech",
+    "reference",
+    "latech",
+    "reference"
+  ],
+  "load1_before_pair": {
+    "lost-sample": [
+      2.67,
+      2.67,
+      2.67,
+      2.67,
+      2.54,
+      2.54
+    ],
+    "thermal-ring": [
+      2.49,
+      2.49,
+      2.49,
+      2.49,
+      2.45,
+      2.45
+    ],
+    "charging-curve": [
+      2.34,
+      2.34,
+      2.34,
+      2.34,
+      2.31,
+      2.31
+    ],
+    "research-paper": [
+      2.2,
+      2.2,
+      2.2,
+      2.19,
+      2.19,
+      2.19
+    ],
+    "charging-slides": [
+      2.17,
+      2.17,
+      2.17,
+      2.16,
+      2.16,
+      2.16
+    ]
+  },
+  "rows": [
+    {
+      "benchmark": "lost-sample · Launch and initialize",
+      "reference_ms": [
+        1.817651,
+        2.067008,
+        2.023657,
+        1.828902,
+        1.838801,
+        1.901308
+      ],
+      "latech_ms": [
+        2.219587,
+        2.350301,
+        2.297141,
+        2.454246,
+        2.723672,
+        2.515621
+      ]
+    },
+    {
+      "benchmark": "lost-sample · Open diagnostics",
+      "reference_ms": [
+        367.209167,
+        371.058392,
+        365.743927,
+        367.195393,
+        361.333941,
+        375.467914
+      ],
+      "latech_ms": [
+        0.674757,
+        0.751631,
+        0.796655,
+        0.87925,
+        0.851949,
+        0.83163
+      ]
+    },
+    {
+      "benchmark": "lost-sample · Incremental edit diagnostics",
+      "reference_ms": [
+        300.10609,
+        300.141085,
+        300.062878,
+        300.43168,
+        300.193092,
+        300.087233
+      ],
+      "latech_ms": [
+        0.369114,
+        0.349986,
+        0.379452,
+        0.465442,
+        0.479881,
+        0.527911
+      ]
+    },
+    {
+      "benchmark": "lost-sample · textDocument/hover",
+      "reference_ms": [
+        300.168406,
+        300.26563,
+        300.245491,
+        300.607379,
+        300.258676,
+        300.329619
+      ],
+      "latech_ms": [
+        0.089478,
+        0.102833,
+        0.088988,
+        0.14921,
+        0.11236,
+        0.101409
+      ]
+    },
+    {
+      "benchmark": "lost-sample · textDocument/definition",
+      "reference_ms": [
+        0.16509,
+        0.182413,
+        0.114655,
+        0.199234,
+        0.152415,
+        0.137047
+      ],
+      "latech_ms": [
+        0.054763,
+        0.059352,
+        0.054402,
+        0.088987,
+        0.108243,
+        0.061155
+      ]
+    },
+    {
+      "benchmark": "lost-sample · textDocument/documentSymbol",
+      "reference_ms": [
+        0.393367,
+        0.267032,
+        0.310643,
+        0.333316,
+        0.376436,
+        0.371768
+      ],
+      "latech_ms": [
+        0.44742,
+        0.441467,
+        0.470402,
+        0.554882,
+        0.474862,
+        0.48431
+      ]
+    },
+    {
+      "benchmark": "lost-sample · workspace/symbol",
+      "reference_ms": [
+        0.189075,
+        0.17034,
+        0.152316,
+        0.240261,
+        0.202751,
+        0.149891
+      ],
+      "latech_ms": [
+        0.172123,
+        0.193043,
+        0.196028,
+        0.262011,
+        0.187261,
+        0.252494
+      ]
+    },
+    {
+      "benchmark": "lost-sample · textDocument/completion",
+      "reference_ms": [
+        0.208321,
+        0.213431,
+        0.166182,
+        0.246893,
+        0.287709,
+        0.207479
+      ],
+      "latech_ms": [
+        0.077967,
+        0.094688,
+        0.077155,
+        0.099587,
+        0.095349,
+        0.082224
+      ]
+    },
+    {
+      "benchmark": "thermal-ring · Launch and initialize",
+      "reference_ms": [
+        1.821558,
+        2.356573,
+        3.305592,
+        2.585161,
+        2.65905,
+        2.726296
+      ],
+      "latech_ms": [
+        2.325663,
+        2.825022,
+        3.270046,
+        3.058611,
+        2.880365,
+        3.621947
+      ]
+    },
+    {
+      "benchmark": "thermal-ring · Open diagnostics",
+      "reference_ms": [
+        373.046779,
+        370.622851,
+        374.734797,
+        373.907373,
+        373.087666,
+        378.506815
+      ],
+      "latech_ms": [
+        0.876846,
+        1.002941,
+        1.199261,
+        1.339663,
+        1.106378,
+        0.874742
+      ]
+    },
+    {
+      "benchmark": "thermal-ring · Incremental edit diagnostics",
+      "reference_ms": [
+        300.107981,
+        300.09657,
+        300.122227,
+        300.157554,
+        300.063447,
+        300.099053
+      ],
+      "latech_ms": [
+        0.735159,
+        0.949933,
+        0.962867,
+        0.796415,
+        0.572363,
+        0.778402
+      ]
+    },
+    {
+      "benchmark": "thermal-ring · textDocument/hover",
+      "reference_ms": [
+        300.29423,
+        300.919664,
+        300.430006,
+        300.316381,
+        300.636601,
+        300.193309
+      ],
+      "latech_ms": [
+        0.086793,
+        0.174477,
+        0.130043,
+        0.128421,
+        0.129974,
+        0.077114
+      ]
+    },
+    {
+      "benchmark": "thermal-ring · textDocument/definition",
+      "reference_ms": [
+        0.172634,
+        0.219922,
+        0.206327,
+        0.170881,
+        0.203712,
+        0.11217
+      ],
+      "latech_ms": [
+        0.056416,
+        0.106369,
+        0.088266,
+        0.084478,
+        0.081232,
+        0.056405
+      ]
+    },
+    {
+      "benchmark": "thermal-ring · textDocument/documentSymbol",
+      "reference_ms": [
+        0.505219,
+        0.44219,
+        0.409668,
+        0.514055,
+        0.512362,
+        0.308499
+      ],
+      "latech_ms": [
+        0.62339,
+        0.636765,
+        0.913164,
+        0.763624,
+        0.662684,
+        0.646453
+      ]
+    },
+    {
+      "benchmark": "thermal-ring · workspace/symbol",
+      "reference_ms": [
+        0.273142,
+        0.268453,
+        0.296647,
+        0.23991,
+        0.250259,
+        0.229611
+      ],
+      "latech_ms": [
+        0.211517,
+        0.32008,
+        0.358582,
+        0.301775,
+        0.272872,
+        0.224401
+      ]
+    },
+    {
+      "benchmark": "thermal-ring · textDocument/completion",
+      "reference_ms": [
+        0.345739,
+        0.208691,
+        0.27171,
+        0.344737,
+        0.299834,
+        0.164749
+      ],
+      "latech_ms": [
+        0.070862,
+        0.116709,
+        0.114797,
+        0.094277,
+        0.118121,
+        0.072657
+      ]
+    },
+    {
+      "benchmark": "charging-curve · Launch and initialize",
+      "reference_ms": [
+        2.109979,
+        1.666468,
+        1.751316,
+        2.378805,
+        2.276282,
+        2.301769
+      ],
+      "latech_ms": [
+        2.63725,
+        2.383703,
+        2.153751,
+        2.910251,
+        2.782092,
+        2.913198
+      ]
+    },
+    {
+      "benchmark": "charging-curve · Open diagnostics",
+      "reference_ms": [
+        384.010793,
+        378.418687,
+        367.194884,
+        368.260133,
+        373.553166,
+        388.920254
+      ],
+      "latech_ms": [
+        0.690376,
+        0.640712,
+        0.531558,
+        0.782258,
+        0.417002,
+        0.677001
+      ]
+    },
+    {
+      "benchmark": "charging-curve · Incremental edit diagnostics",
+      "reference_ms": [
+        300.144548,
+        301.06803,
+        301.217742,
+        300.100705,
+        300.07239,
+        300.075827
+      ],
+      "latech_ms": [
+        0.28289,
+        0.304341,
+        0.312075,
+        0.381304,
+        0.432432,
+        0.347411
+      ]
+    },
+    {
+      "benchmark": "charging-curve · textDocument/hover",
+      "reference_ms": [
+        303.450361,
+        300.532516,
+        300.531592,
+        300.284238,
+        300.376351,
+        300.189271
+      ],
+      "latech_ms": [
+        0.121429,
+        0.081903,
+        0.118402,
+        0.089629,
+        0.107963,
+        0.168437
+      ]
+    },
+    {
+      "benchmark": "charging-curve · textDocument/definition",
+      "reference_ms": [
+        0.102684,
+        0.170951,
+        0.230163,
+        0.241472,
+        0.33045,
+        0.231695
+      ],
+      "latech_ms": [
+        0.065103,
+        0.057628,
+        0.06949,
+        0.063479,
+        0.072846,
+        0.089157
+      ]
+    },
+    {
+      "benchmark": "charging-curve · textDocument/documentSymbol",
+      "reference_ms": [
+        0.139672,
+        0.188744,
+        0.243718,
+        0.20787,
+        0.19726,
+        0.190758
+      ],
+      "latech_ms": [
+        0.228829,
+        0.270198,
+        0.23451,
+        0.25602,
+        0.233959,
+        0.236644
+      ]
+    },
+    {
+      "benchmark": "charging-curve · workspace/symbol",
+      "reference_ms": [
+        0.082434,
+        0.194847,
+        0.172493,
+        0.158799,
+        0.180348,
+        0.135664
+      ],
+      "latech_ms": [
+        0.230342,
+        0.179627,
+        0.237506,
+        0.233678,
+        0.258686,
+        0.190247
+      ]
+    },
+    {
+      "benchmark": "charging-curve · textDocument/completion",
+      "reference_ms": [
+        0.17606,
+        0.244979,
+        0.230352,
+        0.199154,
+        0.2024,
+        0.298331
+      ],
+      "latech_ms": [
+        0.067307,
+        0.091091,
+        0.091063,
+        0.067366,
+        0.073618,
+        0.073137
+      ]
+    },
+    {
+      "benchmark": "research-paper · Launch and initialize",
+      "reference_ms": [
+        2.828878,
+        2.339128,
+        2.302522,
+        1.672388,
+        2.360541,
+        1.797464
+      ],
+      "latech_ms": [
+        3.914245,
+        2.625837,
+        2.524396,
+        2.700868,
+        2.433216,
+        2.322258
+      ]
+    },
+    {
+      "benchmark": "research-paper · Open diagnostics",
+      "reference_ms": [
+        367.500326,
+        378.615505,
+        371.222479,
+        367.163351,
+        379.494793,
+        378.769552
+      ],
+      "latech_ms": [
+        1.546322,
+        1.313444,
+        1.269543,
+        1.432469,
+        1.139778,
+        1.243493
+      ]
+    },
+    {
+      "benchmark": "research-paper · Incremental edit diagnostics",
+      "reference_ms": [
+        300.250213,
+        300.092196,
+        300.121411,
+        300.107133,
+        333.254398,
+        300.066086
+      ],
+      "latech_ms": [
+        1.308957,
+        0.963047,
+        0.946987,
+        0.887815,
+        0.813327,
+        0.866266
+      ]
+    },
+    {
+      "benchmark": "research-paper · textDocument/hover",
+      "reference_ms": [
+        300.128966,
+        300.255202,
+        303.198416,
+        300.168279,
+        300.404421,
+        300.59052
+      ],
+      "latech_ms": [
+        0.143931,
+        0.098665,
+        0.105047,
+        0.147787,
+        0.105387,
+        0.094678
+      ]
+    },
+    {
+      "benchmark": "research-paper · textDocument/definition",
+      "reference_ms": [
+        0.313077,
+        0.253505,
+        0.150943,
+        0.238408,
+        0.19681,
+        0.228689
+      ],
+      "latech_ms": [
+        0.087584,
+        0.066736,
+        0.066164,
+        0.072355,
+        0.05851,
+        0.061325
+      ]
+    },
+    {
+      "benchmark": "research-paper · textDocument/documentSymbol",
+      "reference_ms": [
+        0.158207,
+        0.157295,
+        0.137418,
+        0.252524,
+        0.148778,
+        0.199625
+      ],
+      "latech_ms": [
+        0.340991,
+        0.288803,
+        0.290495,
+        0.306946,
+        0.292789,
+        0.28178
+      ]
+    },
+    {
+      "benchmark": "research-paper · workspace/symbol",
+      "reference_ms": [
+        0.273234,
+        0.179357,
+        0.156814,
+        0.183195,
+        0.14362,
+        0.159539
+      ],
+      "latech_ms": [
+        0.550583,
+        0.431419,
+        0.438403,
+        0.499559,
+        0.450044,
+        0.425157
+      ]
+    },
+    {
+      "benchmark": "research-paper · textDocument/completion",
+      "reference_ms": [
+        0.226334,
+        0.235802,
+        0.157435,
+        0.220504,
+        0.20255,
+        0.243798
+      ],
+      "latech_ms": [
+        0.108073,
+        0.077485,
+        0.077365,
+        0.104306,
+        0.07517,
+        0.092533
+      ]
+    },
+    {
+      "benchmark": "charging-slides · Launch and initialize",
+      "reference_ms": [
+        2.466198,
+        2.087087,
+        3.039554,
+        2.651976,
+        2.096122,
+        2.150236
+      ],
+      "latech_ms": [
+        2.902116,
+        2.783924,
+        2.444017,
+        2.777472,
+        2.454036,
+        2.356653
+      ]
+    },
+    {
+      "benchmark": "charging-slides · Open diagnostics",
+      "reference_ms": [
+        374.20795,
+        363.776365,
+        374.874871,
+        387.071218,
+        385.80409,
+        366.964686
+      ],
+      "latech_ms": [
+        0.340328,
+        0.65502,
+        0.479411,
+        0.702799,
+        0.586481,
+        0.636495
+      ]
+    },
+    {
+      "benchmark": "charging-slides · Incremental edit diagnostics",
+      "reference_ms": [
+        302.874856,
+        301.17263,
+        300.150965,
+        300.142247,
+        300.002776,
+        300.218981
+      ],
+      "latech_ms": [
+        0.235922,
+        0.284203,
+        0.439565,
+        0.306325,
+        0.289734,
+        0.279855
+      ]
+    }
+  ],
+  "resources": [
+    {
+      "benchmark": "lost-sample · editor session",
+      "reference": [
+        {
+          "wall_ms": 1273.020596,
+          "user_ms": 32.325,
+          "sys_ms": 42.446,
+          "max_rss_kib": 10788,
+          "major_faults": 0,
+          "minor_faults": 2431,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1276.65757,
+          "user_ms": 29.049,
+          "sys_ms": 50.253,
+          "max_rss_kib": 10724,
+          "major_faults": 0,
+          "minor_faults": 2427,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1273.229186,
+          "user_ms": 24.401,
+          "sys_ms": 47.695,
+          "max_rss_kib": 10740,
+          "major_faults": 0,
+          "minor_faults": 2432,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1273.955959,
+          "user_ms": 31.355,
+          "sys_ms": 44.271,
+          "max_rss_kib": 10832,
+          "major_faults": 0,
+          "minor_faults": 2427,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1266.624799,
+          "user_ms": 27.219,
+          "sys_ms": 41.633,
+          "max_rss_kib": 10788,
+          "major_faults": 0,
+          "minor_faults": 2429,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1282.050135,
+          "user_ms": 39.618,
+          "sys_ms": 44.346,
+          "max_rss_kib": 10692,
+          "major_faults": 0,
+          "minor_faults": 2425,
+          "read_bytes": 0,
+          "write_bytes": 0
+        }
+      ],
+      "latech": [
+        {
+          "wall_ms": 5.46707,
+          "user_ms": 1.551,
+          "sys_ms": 3.103,
+          "max_rss_kib": 8332,
+          "major_faults": 0,
+          "minor_faults": 377,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 5.63182,
+          "user_ms": 1.927,
+          "sys_ms": 2.891,
+          "max_rss_kib": 8348,
+          "major_faults": 0,
+          "minor_faults": 376,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 5.517874,
+          "user_ms": 1.194,
+          "sys_ms": 3.582,
+          "max_rss_kib": 8316,
+          "major_faults": 0,
+          "minor_faults": 373,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 6.559539,
+          "user_ms": 1.823,
+          "sys_ms": 3.646,
+          "max_rss_kib": 8332,
+          "major_faults": 0,
+          "minor_faults": 377,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 6.424697,
+          "user_ms": 3.676,
+          "sys_ms": 1.838,
+          "max_rss_kib": 8348,
+          "major_faults": 0,
+          "minor_faults": 377,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 6.196098,
+          "user_ms": 1.796,
+          "sys_ms": 3.593,
+          "max_rss_kib": 8208,
+          "major_faults": 0,
+          "minor_faults": 377,
+          "read_bytes": 0,
+          "write_bytes": 0
+        }
+      ]
+    },
+    {
+      "benchmark": "thermal-ring · editor session",
+      "reference": [
+        {
+          "wall_ms": 1278.833535,
+          "user_ms": 34.442,
+          "sys_ms": 47.745,
+          "max_rss_kib": 10876,
+          "major_faults": 0,
+          "minor_faults": 2458,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1279.75282,
+          "user_ms": 39.584,
+          "sys_ms": 41.432,
+          "max_rss_kib": 10972,
+          "major_faults": 0,
+          "minor_faults": 2466,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1282.225016,
+          "user_ms": 44.64,
+          "sys_ms": 40.135,
+          "max_rss_kib": 10944,
+          "major_faults": 0,
+          "minor_faults": 2473,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1280.732323,
+          "user_ms": 39.247,
+          "sys_ms": 46.416,
+          "max_rss_kib": 10816,
+          "major_faults": 0,
+          "minor_faults": 2460,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1281.148925,
+          "user_ms": 34.725,
+          "sys_ms": 48.534,
+          "max_rss_kib": 10996,
+          "major_faults": 0,
+          "minor_faults": 2463,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1284.343017,
+          "user_ms": 41.362,
+          "sys_ms": 46.075,
+          "max_rss_kib": 10956,
+          "major_faults": 0,
+          "minor_faults": 2459,
+          "read_bytes": 0,
+          "write_bytes": 0
+        }
+      ],
+      "latech": [
+        {
+          "wall_ms": 6.492794,
+          "user_ms": 2.234,
+          "sys_ms": 3.352,
+          "max_rss_kib": 8800,
+          "major_faults": 0,
+          "minor_faults": 443,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 8.349168,
+          "user_ms": 5.41,
+          "sys_ms": 1.803,
+          "max_rss_kib": 8572,
+          "major_faults": 0,
+          "minor_faults": 442,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 9.094727,
+          "user_ms": 5.324,
+          "sys_ms": 2.662,
+          "max_rss_kib": 8592,
+          "major_faults": 0,
+          "minor_faults": 440,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 8.361683,
+          "user_ms": 1.044,
+          "sys_ms": 6.267,
+          "max_rss_kib": 8780,
+          "major_faults": 0,
+          "minor_faults": 442,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 7.489404,
+          "user_ms": 3.73,
+          "sys_ms": 2.798,
+          "max_rss_kib": 8712,
+          "major_faults": 0,
+          "minor_faults": 440,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 8.161255,
+          "user_ms": 3.165,
+          "sys_ms": 4.22,
+          "max_rss_kib": 8764,
+          "major_faults": 0,
+          "minor_faults": 442,
+          "read_bytes": 0,
+          "write_bytes": 0
+        }
+      ]
+    },
+    {
+      "benchmark": "charging-curve · editor session",
+      "reference": [
+        {
+          "wall_ms": 1293.562094,
+          "user_ms": 35.239,
+          "sys_ms": 55.322,
+          "max_rss_kib": 10724,
+          "major_faults": 0,
+          "minor_faults": 2415,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1284.600356,
+          "user_ms": 31.009,
+          "sys_ms": 54.143,
+          "max_rss_kib": 10632,
+          "major_faults": 0,
+          "minor_faults": 2414,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1274.542799,
+          "user_ms": 36.708,
+          "sys_ms": 38.039,
+          "max_rss_kib": 10724,
+          "major_faults": 0,
+          "minor_faults": 2417,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1274.951826,
+          "user_ms": 32.132,
+          "sys_ms": 44.661,
+          "max_rss_kib": 10828,
+          "major_faults": 0,
+          "minor_faults": 2416,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1281.446132,
+          "user_ms": 35.039,
+          "sys_ms": 45.76,
+          "max_rss_kib": 10828,
+          "major_faults": 0,
+          "minor_faults": 2416,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1295.580295,
+          "user_ms": 46.452,
+          "sys_ms": 50.466,
+          "max_rss_kib": 10740,
+          "major_faults": 0,
+          "minor_faults": 2420,
+          "read_bytes": 0,
+          "write_bytes": 0
+        }
+      ],
+      "latech": [
+        {
+          "wall_ms": 5.679528,
+          "user_ms": 0.965,
+          "sys_ms": 3.861,
+          "max_rss_kib": 8172,
+          "major_faults": 0,
+          "minor_faults": 327,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 5.161406,
+          "user_ms": 0.884,
+          "sys_ms": 3.536,
+          "max_rss_kib": 8268,
+          "major_faults": 0,
+          "minor_faults": 328,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 5.007787,
+          "user_ms": 1.694,
+          "sys_ms": 2.541,
+          "max_rss_kib": 8220,
+          "major_faults": 0,
+          "minor_faults": 331,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 5.718641,
+          "user_ms": 3.435,
+          "sys_ms": 1.717,
+          "max_rss_kib": 8172,
+          "major_faults": 0,
+          "minor_faults": 335,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 5.37636,
+          "user_ms": 0.95,
+          "sys_ms": 3.802,
+          "max_rss_kib": 8284,
+          "major_faults": 0,
+          "minor_faults": 331,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 5.736155,
+          "user_ms": 0.0,
+          "sys_ms": 5.014,
+          "max_rss_kib": 8188,
+          "major_faults": 0,
+          "minor_faults": 324,
+          "read_bytes": 0,
+          "write_bytes": 0
+        }
+      ]
+    },
+    {
+      "benchmark": "research-paper · editor session",
+      "reference": [
+        {
+          "wall_ms": 1273.803595,
+          "user_ms": 37.636,
+          "sys_ms": 39.462,
+          "max_rss_kib": 10952,
+          "major_faults": 0,
+          "minor_faults": 2444,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1283.822293,
+          "user_ms": 39.932,
+          "sys_ms": 48.225,
+          "max_rss_kib": 10852,
+          "major_faults": 0,
+          "minor_faults": 2446,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1279.620779,
+          "user_ms": 37.899,
+          "sys_ms": 41.246,
+          "max_rss_kib": 10956,
+          "major_faults": 0,
+          "minor_faults": 2447,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1271.866255,
+          "user_ms": 36.556,
+          "sys_ms": 39.126,
+          "max_rss_kib": 10996,
+          "major_faults": 0,
+          "minor_faults": 2449,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1288.079772,
+          "user_ms": 32.638,
+          "sys_ms": 54.486,
+          "max_rss_kib": 11020,
+          "major_faults": 0,
+          "minor_faults": 2445,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1284.059977,
+          "user_ms": 42.574,
+          "sys_ms": 45.945,
+          "max_rss_kib": 10848,
+          "major_faults": 0,
+          "minor_faults": 2443,
+          "read_bytes": 0,
+          "write_bytes": 0
+        }
+      ],
+      "latech": [
+        {
+          "wall_ms": 10.50304,
+          "user_ms": 0.925,
+          "sys_ms": 8.33,
+          "max_rss_kib": 8460,
+          "major_faults": 0,
+          "minor_faults": 383,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 7.37001,
+          "user_ms": 1.944,
+          "sys_ms": 4.861,
+          "max_rss_kib": 8540,
+          "major_faults": 0,
+          "minor_faults": 384,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 7.283078,
+          "user_ms": 1.68,
+          "sys_ms": 5.041,
+          "max_rss_kib": 8336,
+          "major_faults": 0,
+          "minor_faults": 379,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 7.871792,
+          "user_ms": 1.762,
+          "sys_ms": 5.288,
+          "max_rss_kib": 8552,
+          "major_faults": 0,
+          "minor_faults": 383,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 6.859453,
+          "user_ms": 2.72,
+          "sys_ms": 3.627,
+          "max_rss_kib": 8540,
+          "major_faults": 0,
+          "minor_faults": 387,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 7.171988,
+          "user_ms": 2.76,
+          "sys_ms": 3.68,
+          "max_rss_kib": 8380,
+          "major_faults": 0,
+          "minor_faults": 383,
+          "read_bytes": 0,
+          "write_bytes": 0
+        }
+      ]
+    },
+    {
+      "benchmark": "charging-slides · editor session",
+      "reference": [
+        {
+          "wall_ms": 1281.30423,
+          "user_ms": 26.113,
+          "sys_ms": 54.074,
+          "max_rss_kib": 10692,
+          "major_faults": 0,
+          "minor_faults": 2415,
+          "read_bytes": 12288,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1268.998506,
+          "user_ms": 29.653,
+          "sys_ms": 40.524,
+          "max_rss_kib": 10820,
+          "major_faults": 0,
+          "minor_faults": 2417,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1279.874927,
+          "user_ms": 38.463,
+          "sys_ms": 43.577,
+          "max_rss_kib": 10872,
+          "major_faults": 0,
+          "minor_faults": 2414,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1291.4947,
+          "user_ms": 37.092,
+          "sys_ms": 57.793,
+          "max_rss_kib": 10868,
+          "major_faults": 0,
+          "minor_faults": 2412,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1290.387871,
+          "user_ms": 49.869,
+          "sys_ms": 41.35,
+          "max_rss_kib": 10696,
+          "major_faults": 0,
+          "minor_faults": 2416,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 1281.141138,
+          "user_ms": 31.259,
+          "sys_ms": 42.234,
+          "max_rss_kib": 10692,
+          "major_faults": 0,
+          "minor_faults": 2415,
+          "read_bytes": 0,
+          "write_bytes": 0
+        }
+      ],
+      "latech": [
+        {
+          "wall_ms": 4.639456,
+          "user_ms": 1.025,
+          "sys_ms": 3.076,
+          "max_rss_kib": 7984,
+          "major_faults": 0,
+          "minor_faults": 293,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 4.69526,
+          "user_ms": 0.835,
+          "sys_ms": 3.342,
+          "max_rss_kib": 7928,
+          "major_faults": 0,
+          "minor_faults": 297,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 4.907611,
+          "user_ms": 2.476,
+          "sys_ms": 1.65,
+          "max_rss_kib": 8172,
+          "major_faults": 0,
+          "minor_faults": 296,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 5.058151,
+          "user_ms": 3.243,
+          "sys_ms": 1.081,
+          "max_rss_kib": 7924,
+          "major_faults": 0,
+          "minor_faults": 292,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 4.507379,
+          "user_ms": 2.581,
+          "sys_ms": 1.29,
+          "max_rss_kib": 7964,
+          "major_faults": 0,
+          "minor_faults": 295,
+          "read_bytes": 0,
+          "write_bytes": 0
+        },
+        {
+          "wall_ms": 4.245727,
+          "user_ms": 0.943,
+          "sys_ms": 2.829,
+          "max_rss_kib": 8112,
+          "major_faults": 0,
+          "minor_faults": 297,
+          "read_bytes": 0,
+          "write_bytes": 0
+        }
+      ]
+    }
+  ]
+}
