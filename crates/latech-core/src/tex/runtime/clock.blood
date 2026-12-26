@@ -1,0 +1,120 @@
+namespace latech.core.tex
+
+// A control can be inspected without expanding it (for example by \ifx
+// or \meaning). Each pass owns its own observation mask, including after
+// a preamble resume. The binding lookup itself only has a view of the engine.
+priv const TIME_READ: u8 = 8
+priv const DATE_READ: u8 = 16
+
+priv struct ClockReads {
+    registers: u8 = 0
+    dates: u8 = 0
+    startup: bool = false
+    watch: bool = false
+    stamp: u32 = std.u32.MAX
+    minute: u32 = std.u32.MAX
+    hour: u32 = std.u32.MAX
+    used: std.cell.Cell<u8> = std.cell.Cell.new(0u8)
+}
+
+priv fn fork_clock(r: ClockReads) -> ClockReads {
+    ClockReads {
+        registers: r.registers, dates: r.dates, startup: r.startup, watch: r.watch,
+        stamp: r.stamp, minute: r.minute, hour: r.hour, used: std.cell.Cell.new(r.used.get())
+    }
+}
+
+priv fn observe_clock(mut r: ClockReads, index: u32) {
+    r.registers |= 1u8 << (index - YEAR).to_u8()
+}
+
+priv fn observe_creation_date<P>(mut e: TexEngine<P>) {
+    if e.observed.dates < 2 { e.observed.dates += 1 }
+}
+
+@inline
+priv fn observe_startup_control(r: ClockReads, id: u32) {
+    if id == r.stamp { r.used.set(r.used.get() | DATE_READ) }
+    if id == r.minute || id == r.hour { r.used.set(r.used.get() | TIME_READ) }
+}
+
+/// Initial values required by the job, in year, month, day, minute order.
+/// Accesses via aliases and assignments conservatively count as reads.
+pub fn TexEngine.observed_clock_registers<P>(e: TexEngine<P>) -> [Option<i64>; 4] {
+    let mask = e.observed.registers | e.observed.used.get()
+    let clock: [i64; 4] = if e.clock is .Some(c) { [c.year(), c.month(), c.day(), c.time()] }
+        else { [1970, 1, 1, 0] }
+    let result: [Option<i64>; 4] = [.None; 4]
+    for i in 0..4 {
+        if mask & (1u8 << i.to_u8()) != 0 { result[i] = .Some(clock[i]) }
+    }
+    result
+}
+
+/// Only the stock LaTeX startup may treat its timestamp declaration as
+/// storage. A custom format can branch on its clock in the everyjob hook.
+pub fn TexEngine.watch_startup_date<P>(mut e: TexEngine<P>) {
+    if e.tokens == 0 && !e.replay.is_empty() && e.clock.is_some() { e.observed.startup = true }
+}
+
+/// A second date expansion or consulting the cached timestamp makes the
+/// full date observable again.
+pub fn TexEngine.unobserved_startup_date<P>(e: TexEngine<P>) -> Option<str> {
+    if !e.observed.watch || e.observed.stamp == std.u32.MAX || e.observed.dates != 1 ||
+        e.observed.used.get() & DATE_READ != 0 { return .None }
+    .Some(e.clock?.pdf_date())
+}
+
+priv fn startup_timestamp<P>(e: TexEngine<P>, date: str) -> Option<u32> {
+    let id = e.names.lookup("c_sys_timestamp_str")?
+    let .Some(.Macro(index)) = e.state.base.bindings.lookup(.Control(id)) else { return .None }
+    let m = e.state.definitions[index]
+    if !m.delimiters.is_empty() || !m.prefix.is_empty() || m.body.len() != date.len() { return .None }
+    for i in 0..m.body.len() {
+        if m.body[i].kind != .Character(date.byte(i).to_u32(), .Other) { return .None }
+    }
+    .Some(id)
+}
+
+priv fn startup_integer<P>(e: TexEngine<P>, name: str, expected: i64) -> Option<u32> {
+    let id = e.names.lookup(name)?
+    if e.state.base.bindings.lookup(.Control(id)) != .Some(.Token(.MathCharacter(expected.to_u16()))) { return .None }
+    .Some(id)
+}
+
+priv fn finish_clock_startup<P>(mut e: TexEngine<P>) {
+    if e.input.len() != 1 || e.input[0].cursor != 0 {
+        e.observed.startup = false
+        return
+    }
+    let .Some(clock) = e.clock else { return }
+    // Watch each constant as soon as its declaration has executed. Another
+    // command in everyjob can consume it before the main file is opened.
+    if e.observed.dates != 0 {
+        e.observed.startup = false
+        if e.observed.dates != 1 || !e.state.groups.is_empty() { return }
+        let .Some(id) = startup_timestamp(e, clock.pdf_date()) else { return }
+        e.observed.stamp = id
+        e.observed.watch = true
+        return
+    }
+    if e.observed.registers & TIME_READ != 0 {
+        if number(e.state, .Count(TIME), 0) != clock.time() {
+            e.observed.startup = false
+            return
+        }
+        if e.observed.minute == std.u32.MAX &&
+            startup_integer(e, "c_sys_minute_int", clock.time() % 60) is .Some(minute) {
+            e.observed.minute = minute
+        } else if e.observed.hour == std.u32.MAX &&
+            startup_integer(e, "c_sys_hour_int", clock.time() / 60) is .Some(hour) {
+            e.observed.hour = hour
+        } else {
+            e.observed.used.set(e.observed.used.get() | TIME_READ)
+        }
+        e.observed.watch = true
+        e.observed.registers ^= TIME_READ
+    }
+    for frame in e.replay { if frame.pos < frame.tokens.len() { return } }
+    e.observed.startup = false
+}

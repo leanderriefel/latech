@@ -11,7 +11,7 @@ pub struct TexPreamble {
 priv fn fork_preamble<P, Q>(e: TexEngine<P>, move provider: Q) -> TexEngine<Q> {
     TexEngine {
         provider: move provider, source_map: e.source_map.clone(), clock: e.clock,
-        creation_date_read: e.creation_date_read, input: e.input.clone(), names: e.names.clone(),
+        observed: fork_clock(e.observed), input: e.input.clone(), names: e.names.clone(),
         mode: e.mode, limits: e.limits, interaction: e.interaction, recovery_enabled: e.recovery_enabled,
         diagnostic_reports: e.diagnostic_reports, errors_since_paragraph: e.errors_since_paragraph,
         long_help_seen: e.long_help_seen, max_print_line: e.max_print_line, next_cancel_check: e.next_cancel_check,

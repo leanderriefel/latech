@@ -20,6 +20,7 @@ priv struct SourceOptions {
     build: bool = false
     relative: Option<str> = .None
     started: Option<u64> = .None
+    watch_startup: bool = false
     fresh: bool = false
     verbose: bool = false
     typeset: bool = false
@@ -167,6 +168,7 @@ priv fn start_pass(options: SourceOptions, source: latech.core.project.InputSnap
             }
         }
         configure(mut job, options.execution, false)?
+        if options.watch_startup { job.watch_startup_date() }
         job
     } else {
         initial_engine(source, options, move provider)?
@@ -191,7 +193,15 @@ priv fn execute_pass(options: SourceOptions, source: latech.core.project.InputSn
         let resumed = saved.state.resume(move provider)
         return finish_pass(options, mut resumed)
     }
-    let .Some(engine) = start_pass(options, source, mut format, reusable, move provider)? else { return .None }
+    if move start_pass(options, source, mut format, reusable, move provider)? is .Some(engine) {
+        return execute_first_pass(options, source, mut engine, mut preamble)
+    }
+    .None
+}
+
+priv fn execute_first_pass(options: SourceOptions, source: latech.core.project.InputSnapshot,
+    mut engine: latech.core.tex.TexEngine<latech.core.input_journal.Recording<latech.host.Provider>>,
+    mut preamble: Option<PassPreamble>) -> Option<Pass> needs { std.sys.Stdio } {
     if engine.provider.journal.is_active() && preamble_offset(source.text.as_bytes()) is .Some(offset) {
         latech.pdf.execute_preamble(mut engine, offset) catch {
             failure => {
@@ -199,7 +209,7 @@ priv fn execute_pass(options: SourceOptions, source: latech.core.project.InputSn
                 return .None
             }
         }
-        if engine.provider.journal.is_active() && engine.capture_preamble() is .Some(state)
+        if engine.provider.journal.is_active() && move engine.capture_preamble() is .Some(state)
             && engine.provider.journal.checkpoint() is .Some(inputs) {
             preamble = .Some(PassPreamble { state, inputs })
         }
@@ -216,7 +226,11 @@ priv fn finish_pass(options: SourceOptions,
             return .None
         }
     }
-    .Some(Pass { job, statistics: engine.paragraph_statistics(), observed: engine.provider.journal.remaining() })
+    .Some(Pass {
+        job, statistics: engine.paragraph_statistics(), observed: engine.provider.journal.remaining(),
+        registers: engine.observed_clock_registers(),
+        exact_date: engine.read_creation_date() && engine.unobserved_startup_date().is_none()
+    })
 }
 
 priv fn source_job(command: str, values: [str]) -> u8
@@ -255,10 +269,16 @@ priv fn source_job(command: str, values: [str]) -> u8
         }
     }
     for managed in options.execution.managed { files.manage_output(std.path.join(parent, managed))? }
-    let captured = if saved.is_some() { saved } else { initialize_source(options, mut files)? }
-    let init: Option<view Captured> = if captured is .Some(saved_state) { .Some(saved_state) } else { .None }
-    let cache = open_result(options, values, source, output, init, files, before)
+    let cache = open_result(options, values, source, output, files, before)
     if cache is .Some(candidate) && reuse_result(candidate, output, started)? { return 0 }
+    let captured = if saved.is_some() { saved } else { initialize_source(options, mut files)? }
+    if options.build && options.init.is_some() {
+        if captured is .Some(init) && init.cache.is_some() {
+            // A new capture replaced the snapshot used for the lookup.
+            if init.fallback.is_none() { cache = open_result(options, values, source, output, files, before) }
+        } else { cache = .None }
+    }
+    options.watch_startup = cache.is_some() && options.init.is_some()
     run_passes(options, source, output, move captured, mut files, move cache)?
 }
 

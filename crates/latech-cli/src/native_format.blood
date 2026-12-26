@@ -6,7 +6,7 @@ priv struct Captured {
     format: latech.core.tex.TexFormat
     map: latech.core.source.SourceMap
     diagnostics: u64
-    cache: Option<str> = .None
+    cache: Option<StockInputs> = .None
     // The verified snapshot, without any stock installation fingerprint.
     fallback: Option<Vec<u8>> = .None
 }
@@ -183,11 +183,12 @@ priv fn initialize_source(options: SourceOptions, mut files: latech.host.LocalFi
             report(saved.map, .None)
             fail error("LaTeX initialization failed")
         }
-        let stored: Option<str> = if cache is .Some(path) {
-            if save_stock(path, options.trees, init, saved.format, started) { .Some(path.clone()) } else {
+        let stored: Option<StockInputs> = if cache is .Some(path) {
+            let inputs = save_stock(path, options.trees, init, saved.format, started)
+            if inputs.is_none() {
                 std.sys.Stdio.eprintln("latech: could not cache the format (snapshot or dependency validation failed). Continuing in memory.")
-                .None
             }
+            inputs
         } else { .None }
         return .Some(Captured { format: saved.format, map: latech.core.source.SourceMap.new(), diagnostics: 0, cache: stored })
     }

@@ -91,6 +91,7 @@ priv fn scan_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: 
         .Primitive(.Expansion(.Escapechar)) => .EscapeChar
         _ => return .None
     }
+    if key is .Count(index) && index >= YEAR && index <= TIME { observe_clock(mut e.observed, index) }
     .Some(key)
 }
 

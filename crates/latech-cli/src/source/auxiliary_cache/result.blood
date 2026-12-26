@@ -7,17 +7,17 @@ priv struct BuildResult {
     output: str
     key: [u8; 32]
     before: std.time.Timestamp
+    registers: [i64; 4]
 }
 
 priv fn open_result(options: SourceOptions, args: [str], source: latech.core.project.InputSnapshot, output: str,
-    captured: Option<view Captured>, files: latech.host.LocalFiles, before: std.time.Timestamp) -> Option<BuildResult>
-    needs { std.sys.Fs, std.sys.Env } {
+    files: latech.host.LocalFiles, before: std.time.Timestamp) -> Option<BuildResult>
+    needs { StockCache, std.sys.Fs, std.sys.Env } {
     if !options.build || options.fresh || options.verbose || options.paint.backend is .Dvips { .. } ||
         options.execution.interaction.is_some() ||
         options.bibtex || options.biber || std.sys.Env.var("LATECH_BUILD_CACHE") != .Some("1") { return .None }
-    let .Some(init) = captured else { return .None }
-    let format = options.format.clone() ?? init.cache.clone()?
     let root = private_cache(options.trees, "results")?
+    let format = options.format.clone() ?? stock_path(options.trees)?
     let cwd = options.relative.clone()?
     let destination = std.path.resolve(output) ?? return .None
     let executable = std.sys.Fs.read_link("/proc/self/exe") ?? return .None
@@ -35,10 +35,11 @@ priv fn open_result(options: SourceOptions, args: [str], source: latech.core.pro
     key_field(mut key, destination)
     key_field(mut key, output)
     key_field(mut key, format)
+    key_field(mut key, options.init.clone() ?? "")
     key_field(mut key, installation_key(options.trees))
     key_field(mut key, std.sys.Env.var("max_print_line") ?? "")
-    // The engine has no per-register read mask yet. Pin the entire job clock.
-    key_field(mut key, files.job_clock()?.pdf_date())
+    let clock = files.job_clock()?
+    key_field(mut key, "observed-clock-v1")
     for arg in args { key_field(mut key, arg) }
     let budget = MAX_STOCK_INPUT_BYTES
     let (.Present, stamp) = observation(format, mut budget, .None)? else { return .None }
@@ -48,16 +49,20 @@ priv fn open_result(options: SourceOptions, args: [str], source: latech.core.pro
         key_field(mut key, database)
     }
     let index = std.text.fmt_hex_u64(std.bytes.load_u64_le(std.crypto.sha256(source.path), 0), 16)
-    .Some(BuildResult { path: std.path.join(root, "$index.cache"), output: destination, key: key.digest.finish(), before })
+    .Some(BuildResult {
+        path: std.path.join(root, "$index.cache"), output: destination, key: key.digest.finish(), before,
+        registers: [clock.year(), clock.month(), clock.day(), clock.time()]
+    })
 }
 
 priv fn save_result(cache: BuildResult, mut files: latech.host.LocalFiles, map: latech.core.source.SourceMap,
-    stdout: str, stderr: str, pdf: [u8]) -> bool needs { std.sys.Fs } {
+    required: [Option<i64>; 4], stdout: str, stderr: str, pdf: [u8]) -> bool needs { std.sys.Fs } {
     let .Some(watched) = files.finish_watching() else { return false }
     if watched.paths.contains(cache.path) || (try latech.host.validate_outputs(map, .Some(cache.path.clone()))).is_err() { return false }
     if pdf.len() > MAX_RESULT_BYTES || stdout.len() + stderr.len() > MAX_RECORD_BYTES { return false }
     let data = std.bytes.Bytes.new()
     data.push_bytes(cache.key)
+    for value in required { data.push_u64_le(if value is .Some(n) { n.to_u64() } else { std.u64.MAX }) }
     if !record_inputs(mut watched, map, cache.output, cache.before, mut data) { return false }
     data.push_u64_le(stdout.len())
     data.push_str(stdout)
@@ -79,6 +84,10 @@ priv fn reuse_result(cache: BuildResult, output: str, started: Option<u64>) -> b
     let end = bytes.len() - 32
     if !data[..32].eq(cache.key) || !data[end..].eq(std.crypto.sha256(data[..end])) { return false }
     let reader = std.bytes.Reader.new(data[32..end])
+    for current in cache.registers {
+        let expected = reader.u64_le() ?? return false
+        if expected != std.u64.MAX && expected != current.to_u64() { return false }
+    }
     let count = check_inputs(mut reader) ?? return false
     let out_size = reader.u64_le() ?? return false
     let out_at = 32 + reader.pos()

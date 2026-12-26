@@ -22,7 +22,7 @@ priv fn runtime_integer<P>(e: TexEngine<P>, op: latech.core.tex.runtime.Command,
     }
 }
 
-pub fn TexEngine.read_creation_date<P>(e: TexEngine<P>) -> bool { e.creation_date_read }
+pub fn TexEngine.read_creation_date<P>(e: TexEngine<P>) -> bool { e.observed.dates != 0 }
 
 priv const YEAR: u32 = 40_020
 priv const MONTH: u32 = 40_021
@@ -38,6 +38,7 @@ priv fn install_clock<P>(mut e: TexEngine<P>) {
 }
 
 pub fn TexEngine.set_job_clock<P>(mut e: TexEngine<P>, clock: latech.core.project.JobClock) {
+    e.observed.watch = false
     e.clock = .Some(clock)
     install_clock(mut e)
 }

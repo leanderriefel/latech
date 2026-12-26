@@ -24,9 +24,15 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
     let format: Option<latech.core.tex.TexFormat> = .None
     let fallback: Option<Vec<u8>> = .None
     let reusable = multiple || options.build || cache.is_some()
+    let files = base.for_pass([])?
+    if cache.is_some() { files.start_watching() }
     let captured: Option<PassInitialization> = match move saved {
         .Some(init) => {
-            if init.cache is .Some(path) { inputs.protect(path)?; reusable = true }
+            if move init.cache is .Some(stock) {
+                inputs.protect(stock.path)?
+                if cache.is_some() { files.join_watched(.Some(move stock.files)) }
+                reusable = true
+            }
             if init.fallback.is_some() && options.execution.interaction.is_none() && preamble_offset(source.text.as_bytes()).is_some() {
                 fallback = move init.fallback
             }
@@ -37,11 +43,10 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
     }
     for tree in options.trees.paths { inputs.protect(std.path.join(tree, "ls-R"))? }
     let passes = latech.pdf.SourcePasses.new(options.limit) catch { e => fail error(e.message) }
-    let files = base.for_pass([])?
-    if cache.is_some() { files.start_watching() }
     if options.started is .Some(start) { std.sys.Stdio.eprintln("Build setup in ${phase_time(start)} ms") }
     let number: u64 = 0
     let preamble: Option<PassPreamble> = .None
+    let required: [Option<i64>; 4] = [.None; 4]
     loop {
         number += 1
         let started = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
@@ -55,6 +60,11 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
         let .Some(pass) = run_pass(options, source, mut format, reusable && fallback.is_none(),
             mut files, record, mut preamble)? else { return 1 }
         let job = pass.job
+        // An earlier pass can steer later passes via generated files.
+        if pass.exact_date { cache = .None }
+        for i in 0..4 {
+            if pass.registers[i].is_some() { required[i] = pass.registers[i] }
+        }
         if options.started.is_some() { std.sys.Stdio.eprintln("Pass $number execution in ${phase_time(started)} ms") }
         if captured is .Some(init) {
             job.diagnostics += init.diagnostics
@@ -142,7 +152,7 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
             std.sys.Stdio.write_out(summary)?
             if cache is .Some(entry) && transcript is .Some(log) && job.diagnostics == 0 {
                 let start = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
-                if save_result(entry, mut files, job.map, summary, log, data) && options.started.is_some() {
+                if save_result(entry, mut files, job.map, required, summary, log, data) && options.started.is_some() {
                     std.sys.Stdio.eprintln("Build result saved in ${phase_time(start)} ms")
                 }
             }

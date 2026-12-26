@@ -47,7 +47,7 @@ pub struct TexEngine<P> {
     pub provider: P
     pub source_map: latech.core.source.SourceMap
     priv clock: Option<latech.core.project.JobClock>
-    priv creation_date_read: bool = false
+    priv observed: ClockReads = ClockReads {}
     priv input: Vec<InputFrame>
     priv names: Map<str, u32> = []
     priv mode: TexInputMode = .Unicode
@@ -411,6 +411,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
 /// with the same scanner and pending tokens, even if the offset was in a macro.
 pub fn TexEngine.next_until<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, keep_groups: bool, stop: Option<u64>) -> Option<TexToken> fails { latech.core.source.CompileError } {
     while !e.finished {
+        if e.observed.startup { finish_clock_startup(mut e) }
         if stop is .Some(offset) && e.input.len() == 1 && e.input[0].cursor >= offset { break }
         let .Some(item) = expanded(mut e)? else {
             finish(mut e)?

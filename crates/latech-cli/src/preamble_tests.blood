@@ -74,7 +74,7 @@ test "a changed preamble can restart from the verified stock bytes after cache e
         let init = SourceOptions { input: driver.clone(), trees: trees.clone(), pdftex: true }
         let captured = capture_file(driver, init, .None)?
         let later = std.time.Timestamp { ns: std.sys.Clock.wall().ns + 1000000000 }
-        assert save_stock(cache, trees, driver, captured.format, later)
+        assert save_stock(cache, trees, driver, captured.format, later).is_some()
         let hit = restore_stock(cache, trees, driver) ?? fail NotFound {}
         assert hit.fallback.is_some()
         std.sys.Fs.remove(cache)?

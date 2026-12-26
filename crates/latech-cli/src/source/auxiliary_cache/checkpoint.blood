@@ -5,9 +5,16 @@ priv const MAX_STOCK_INPUT_BYTES: u64 = 128 * 1024 * 1024
 
 priv struct Installation {
     digest: std.hash.Blake3 = std.hash.Blake3.new()
-    seen: Set<str> = []
+    seen: latech.host.Watched = latech.host.Watched {}
     remaining: u64 = MAX_STOCK_INPUT_BYTES
     started: Option<std.time.Timestamp> = .None
+}
+
+// A finished PDF can skip decoding the format only if its validator covers
+// the same installation files as the format fingerprint.
+priv struct StockInputs {
+    path: str
+    files: latech.host.Watched
 }
 
 priv fn installation_key(trees: TreePaths) -> [u8; 32] {
@@ -26,7 +33,7 @@ priv fn Installation.add(mut state: Installation, trees: TreePaths, path: str, e
     if !std.path.is_abs_in(std.path.host_flavor(), path) || !trees.paths.any({ root => std.path.is_under_in(std.path.host_flavor(), path, root) }) {
         return false
     }
-    if state.seen.contains(path) { return true }
+    if state.seen.paths.contains(path) { return true }
     if (std.path.resolve(path) ?? return false) != path { return false }
     let file = std.sys.Fs.lstat(path) ?? return false
     if file.kind != .File || file.len > state.remaining || (expected is .Some(size) && size != file.len) { return false }
@@ -41,12 +48,12 @@ priv fn Installation.add(mut state: Installation, trees: TreePaths, path: str, e
     state.digest.update(record)
     state.digest.update(bytes)
     state.remaining -= bytes.len()
-    state.seen.insert(path.clone())
+    state.seen.paths.insert(path.clone(), .Present)
     true
 }
 
 priv fn fingerprint(trees: TreePaths, driver: str, format: latech.core.tex.TexFormat,
-    started: Option<std.time.Timestamp>) -> Option<[u8; 32]> needs { std.sys.Fs } {
+    started: Option<std.time.Timestamp>) -> Option<([u8; 32], latech.host.Watched)> needs { std.sys.Fs } {
     let map: view latech.core.source.SourceMap = format.source_map()
     let main_file = map.main_source()?
     if main_file.path != driver || format.input_mode() != .ClassicBytes { return .None }
@@ -66,7 +73,7 @@ priv fn fingerprint(trees: TreePaths, driver: str, format: latech.core.tex.TexFo
         if file.path == "latech:device/windows/null" || file.path == "latech:device/unix/null" { continue }
         if !state.add(trees, file.path, .Some(file.byte_len), .None) { return .None }
     }
-    .Some(state.digest.finish())
+    .Some((state.digest.finish(), move state.seen))
 }
 
 priv fn stock_path(trees: TreePaths) -> Option<str> needs { StockCache } {
@@ -75,29 +82,31 @@ priv fn stock_path(trees: TreePaths) -> Option<str> needs { StockCache } {
     .Some(std.path.join_in(std.path.host_flavor(), base, "pdflatex-$key.cache"))
 }
 
-priv fn stock_bytes(bytes: [u8], trees: TreePaths, driver: str) -> Option<latech.core.tex.TexFormat> needs { std.sys.Fs } {
+priv fn stock_bytes(bytes: [u8], trees: TreePaths, driver: str)
+    -> Option<(latech.core.tex.TexFormat, latech.host.Watched)> needs { std.sys.Fs } {
     if bytes.len() < 32 { return .None }
     let end = bytes.len() - 32
     let format = latech.core.tex.TexFormat.from_bytes(bytes[..end]) ?? return .None
-    let digest = fingerprint(trees, driver, format, .None)?
-    if bytes[end..].eq(digest) { .Some(format) } else { .None }
+    let (digest, files) = fingerprint(trees, driver, format, .None)?
+    if bytes[end..].eq(digest) { .Some((move format, move files)) } else { .None }
 }
 
 priv fn restore_stock(path: str, trees: TreePaths, driver: str) -> Option<Captured> needs { StockCache, std.sys.Fs } {
     let bound = latech.core.tex.MAX_NATIVE_FORMAT_BYTES + 32
     let bytes = StockCache.read(path, bound)?
-    let format = stock_bytes(bytes, trees, driver)?
+    let (format, files) = stock_bytes(bytes, trees, driver)?
     bytes.truncate(bytes.len() - 32)
     .Some(Captured {
-        format, diagnostics: 0, map: latech.core.source.SourceMap.new(), cache: .Some(path.clone()),
+        format, diagnostics: 0, map: latech.core.source.SourceMap.new(), cache: .Some(StockInputs { path: path.clone(), files }),
         fallback: .Some(bytes.into_vec())
     })
 }
 
 priv fn save_stock(path: str, trees: TreePaths, driver: str, format: latech.core.tex.TexFormat,
-    started: std.time.Timestamp) -> bool needs { StockCache, std.sys.Fs } {
-    let digest = fingerprint(trees, driver, format, .Some(started)) ?? return false
-    let payload = format.to_bytes() ?? return false
+    started: std.time.Timestamp) -> Option<StockInputs> needs { StockCache, std.sys.Fs } {
+    let (digest, files) = fingerprint(trees, driver, format, .Some(started))?
+    let payload = format.to_bytes() ?? return .None
     payload.push_bytes(digest)
-    StockCache.write(path, payload)
+    if !StockCache.write(path, payload) { return .None }
+    .Some(StockInputs { path: path.clone(), files })
 }

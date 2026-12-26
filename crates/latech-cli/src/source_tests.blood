@@ -226,7 +226,8 @@ test "stock format cache invalidates corrupt snapshots and changed installation 
         let options = SourceOptions { input: driver.clone(), trees: trees.clone(), pdftex: true }
         let captured = capture_file(driver, options, .None)?
         let later = std.time.Timestamp { ns: std.sys.Clock.wall().ns + 1000000000 }
-        assert save_stock(cache, trees, driver, captured.format, later)
+        let stored = save_stock(cache, trees, driver, captured.format, later) ?? fail NotFound {}
+        assert stored.files.paths.lookup(driver) == .Some(.Present)
         let bytes = std.sys.Fs.read(cache)?
         assert stock_bytes(bytes, trees, driver).is_some()
         if std.os.target() is .Linux {
@@ -243,7 +244,7 @@ test "stock format cache invalidates corrupt snapshots and changed installation 
         assert stock_bytes(bytes, trees, driver).is_some()
         std.sys.write_text(source, r"\catcode123=1 \catcode125=2 \pdfoutput=0 ")?
         assert stock_bytes(bytes, trees, driver).is_none()
-        assert !save_stock(cache, trees, driver, captured.format, later)
+        assert save_stock(cache, trees, driver, captured.format, later).is_none()
         assert std.sys.Fs.read(cache)? == bytes
     }
 }
@@ -330,15 +331,22 @@ test "completed result reuse rechecks input bytes and missing candidates before 
         assert files.try_load(main_file, "missing.tex")?.is_none()
         let entry = BuildResult {
             path: path.clone(), output: output.clone(), key: std.crypto.sha256("job"),
+            registers: [2026, 12, 26, 13],
             before: std.time.Timestamp { ns: std.sys.Clock.wall().ns + 1000000000 }
         }
         let pdf = latech.pdf.demo_pdf()?
-        assert save_result(entry, mut files, latech.core.source.SourceMap.new(), "Wrote PDF\n", "a warning\n", pdf)
+        assert save_result(entry, mut files, latech.core.source.SourceMap.new(),
+            [.Some(2026), .None, .None, .None], "Wrote PDF\n", "a warning\n", pdf)
+        entry.registers[3] = 14
         assert reuse_result(entry, output, .None)?
         let log = Recording.take()
         assert log.stdout == "Wrote PDF\n" && log.stderr == "a warning\n"
         assert std.sys.Fs.read(output)? == pdf
         std.sys.write_text(output, "previous")?
+        entry.registers[0] = 2027
+        assert !reuse_result(entry, output, .None)?
+        assert std.sys.Fs.read_text(output)? == "previous"
+        entry.registers[0] = 2026
         std.sys.write_text(new_file, "shadow")?
         assert !reuse_result(entry, output, .None)?
         std.sys.Fs.remove(new_file)?

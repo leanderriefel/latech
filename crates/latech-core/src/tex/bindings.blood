@@ -70,6 +70,7 @@ priv fn meaning<P>(e: TexEngine<P>, kind: TexTokenKind) -> Meaning {
         .Active(ch) => .Active(ch)
         _ => return .Token(kind)
     }
+    if e.observed.watch && key is .Control(id) { observe_startup_control(e.observed, id) }
     if !e.alignment.frames.is_empty() {
         let n = e.alignment.frames.len() - 1
         if e.alignment.frames[n].ending && kind == e.alignment.frames[n].terminator { return .Primitive(.Alignment(.EndTemplate)) }
