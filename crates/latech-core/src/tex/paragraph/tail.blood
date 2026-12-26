@@ -1,0 +1,44 @@
+namespace latech.core.tex
+
+priv fn last_node<P>(e: TexEngine<P>) -> Option<view Node> {
+    let list: view Builder = if e.builders.is_empty() { e.page.pending } else { e.builders[e.builders.len() - 1] }
+    if list.nodes.is_empty() { return .None }
+    list.nodes.get_view(list.nodes.len() - 1)
+}
+
+priv fn last_skip<P>(e: TexEngine<P>) -> Glue {
+    if last_node(e) is .Some(node) && node.kind is .Glue(stretch, shrink) {
+        return Glue { width: node.width, stretch, shrink }
+    }
+    Glue {}
+}
+
+priv fn last_kern<P>(e: TexEngine<P>) -> i64 {
+    if last_node(e) is .Some(node) && node.kind is .Kern { return node.width }
+    0
+}
+
+priv fn last_penalty<P>(e: TexEngine<P>) -> i64 {
+    if last_node(e) is .Some(node) && node.kind is .Penalty(n) { return n }
+    0
+}
+
+priv fn remove_last_node<P>(mut e: TexEngine<P>, cmd: latech.core.tex.boxes.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let target: i64 = match cmd { .Unskip => 11, .Unkern => 12, _ => 13 }
+    if last_node_type(e) != target { return }
+    if e.builders.is_empty() { fail e.source_map.error(at, "cannot remove material from the current page") }
+    let i = e.builders.len() - 1
+    let n = e.builders[i].nodes.len()
+    e.builders[i].nodes.truncate(n - 1)
+}
+
+priv fn remove_last_box<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Option<u64> fails { latech.core.source.CompileError } {
+    if e.builders.is_empty() { fail e.source_map.error(at, r"You can't use `\lastbox' in vertical mode") }
+    let i = e.builders.len() - 1
+    let n = e.builders[i].nodes.len()
+    if n > 0 && e.builders[i].nodes[n - 1].kind is .Box(id) {
+        e.builders[i].nodes.truncate(n - 1)
+        return .Some(id)
+    }
+    .None
+}

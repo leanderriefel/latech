@@ -53,6 +53,7 @@ priv fn format_parameter(name: str) -> Option<Slot> {
         "everymath" => .Toks(45_004)
         "everydisplay" => .Toks(45_005)
         "everycr" => .Toks(45_006)
+        "lastlinefit" => .Count(41_060)
         "pretolerance" => .Count(41_000)
         "tolerance" => .Count(TOLERANCE)
         "linepenalty" => .Count(41_002)

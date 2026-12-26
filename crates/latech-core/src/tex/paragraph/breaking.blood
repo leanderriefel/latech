@@ -1,0 +1,144 @@
+namespace latech.core.tex
+
+priv fn paragraph_widths(glue: Glue) -> latech.core.tex.line_break.Widths {
+    let m = latech.core.tex.line_break.Widths { width: glue.width, shrink: glue.shrink.value }
+    m.stretch[glue.stretch.order] = glue.stretch.value
+    m
+}
+
+priv fn finite_shrink<P>(mut e: TexEngine<P>, mut shrink: Flex, mut reported: bool, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if shrink.order == 0 || shrink.value == 0 { return }
+    if !reported {
+        if !recovery_active(e) { fail e.source_map.error(at, "infinite glue shrinkage in paragraph; interactive TeX recovery is unavailable") }
+        report_error(mut e, at, "Infinite glue shrinkage found in a paragraph")?
+        reported = true
+    }
+    shrink.order = 0
+}
+
+priv fn discard_at_break(n: Node) -> bool { n.kind is .Glue(_, _) | .Kern | .Penalty(_) }
+
+priv fn paragraph_candidates<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, mut reported: bool,
+                                mut widths: Vec<latech.core.tex.line_break.Widths>, mut breaks: Vec<latech.core.tex.line_break.Breakpoint>) fails { latech.core.source.CompileError } {
+    let next: u64 = 0
+    for i in 0..nodes.len() {
+        let w = latech.core.tex.line_break.Widths { width: nodes[i].width }
+        if nodes[i].kind is .Glue(plus, minus) {
+            let finite = minus
+            finite_shrink(mut e, mut finite, mut reported, nodes[i].origin)?
+            if finite.order != minus.order { nodes[i].kind = .Glue(plus, finite) }
+            w.stretch[plus.order] = plus.value
+            w.shrink = finite.value
+        }
+        widths.push(w)
+        let penalty: i64 = match nodes[i].kind {
+            .Glue(_, _) if i > 0 && !discard_at_break(nodes[i - 1]) => 0
+            .Kern if i + 1 < nodes.len() && nodes[i + 1].kind is .Glue(_, _) => 0
+            .Penalty(n) if n < 10000 => n
+            _ => continue
+        }
+        // A run of adjacent penalties can share its surviving suffix.
+        next = std.num.max(next, i + 1)
+        while next < nodes.len() && discard_at_break(nodes[next]) { next += 1 }
+        breaks.push(latech.core.tex.line_break.Breakpoint { at: i, next, penalty })
+    }
+    breaks.push(latech.core.tex.line_break.Breakpoint.end(nodes.len()))
+}
+
+priv fn solve_paragraph<P>(e: TexEngine<P>, widths: [latech.core.tex.line_break.Widths],
+                           breaks: [latech.core.tex.line_break.Breakpoint], move p: latech.core.tex.line_break.Parameters,
+                           at: latech.core.source.Origin) -> latech.core.tex.line_break.ParagraphBreaks fails { latech.core.source.CompileError } {
+    let solver = latech.core.tex.line_break.SolverScratch.new()
+    let check = e.cancelled
+    let emergency = slot_value(e, .Dimen(42_015))
+    for pass in 0..3 {
+        if pass == 0 && p.threshold < 0 { continue }
+        if pass == 1 { p.threshold = slot_value(e, .Count(TOLERANCE)); p.final_pass = emergency <= 0 }
+        if pass == 2 { p.emergency_stretch = emergency; p.final_pass = true }
+        let result = solver.solve(widths, breaks, p) { if check is .Some(f) { f() } else { false } } catch {
+            err => if err == .NoFeasibleSolution && !p.final_pass { continue }
+                else if err == .Cancelled { fail e.source_map.error(at, "TeX execution cancelled") }
+                else { fail e.source_map.error(at, "paragraph line breaking failed: $err") }
+        }
+        if p.final_pass || p.looseness == 0 || p.looseness == result.actual_looseness { return result }
+    }
+    fail e.source_map.error(at, "no feasible paragraph line breaks")
+}
+
+priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move list: Builder, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let nodes = list.nodes
+    if nodes[nodes.len() - 1].kind is .Glue(_, _) { nodes.truncate(nodes.len() - 1) }
+    nodes.push(Node { kind: .Penalty(10_000), origin: at })
+    nodes.push(glue_node(glue_value(e.state, .Skip(43_010)), at))
+    let reported = false
+    let left = glue_value(e.state, .Skip(43_005))
+    let right = glue_value(e.state, .Skip(43_006))
+    finite_shrink(mut e, mut left.shrink, mut reported, at)?
+    finite_shrink(mut e, mut right.shrink, mut reported, at)?
+    let background = paragraph_widths(left).checked_add(paragraph_widths(right)) catch { _ =>
+        fail e.source_map.error(at, "paragraph margin overflow")
+    }
+    let previous = prev_graf(e)
+    let widths: Vec<latech.core.tex.line_break.Widths> = []
+    let breaks: Vec<latech.core.tex.line_break.Breakpoint> = []
+    paragraph_candidates(mut e, mut nodes, mut reported, mut widths, mut breaks)?
+    let width = slot_value(e, .Dimen(HSIZE))
+    let indent = slot_value(e, .Dimen(42_012))
+    let after = slot_value(e, .Count(HANG_AFTER))
+    let params = latech.core.tex.line_break.Parameters {
+        shape: .Hanging { width, indent, after }, background,
+        initial_line: previous.to_u64() + 1, threshold: slot_value(e, .Count(41_000)), final_pass: false,
+        line_penalty: slot_value(e, .Count(41_002)), double_hyphen_demerits: slot_value(e, .Count(41_014)),
+        final_hyphen_demerits: slot_value(e, .Count(41_015)), adjacent_fitness_demerits: slot_value(e, .Count(41_016)),
+        last_line_fit: slot_value(e, .Count(41_060)), looseness: slot_value(e, .Count(41_019))
+    }
+    let result = solve_paragraph(e, widths, breaks, move params, at)?
+    if result.par_fill_adjustment is .Some(delta) {
+        let n = nodes.len() - 1
+        nodes[n].width += delta
+        if nodes[n].kind is .Glue(_, shrink) { nodes[n].kind = .Glue(Flex {}, shrink) }
+    }
+    record_paragraph(mut e.paragraph_stats, result)
+    let start: u64 = 0
+    let count = result.lines.len()
+    for i in 0..count {
+        let line = result.lines[i]
+        let b = breaks[line.breakpoint]
+        let content = Builder { vertical: false }
+        let marks: Vec<Node> = []
+        if left.width != 0 || left.stretch.value != 0 || left.shrink.value != 0 { content.nodes.push(glue_node(left, at)) }
+        let stop = if b.at < nodes.len() && nodes[b.at].kind is .Penalty(_) { b.at + 1 } else { b.at }
+        for j in start..stop {
+            let n = std.mem.replace(mut nodes[j], Node { kind: .Kern, origin: at })
+            if n.kind is .Mark(_) { marks.push(n) } else { content.nodes.push(n) }
+        }
+        content.nodes.push(glue_node(right, at))
+        let id = pack(mut e, move content, .Some(line.geometry.width), 0, at)?
+        emit_box(mut e, id, line.geometry.indent, at)?
+        for mark in move marks { append_node(mut e, move mark)? }
+        if i + 1 < count {
+            start = std.num.min(b.next, breaks[result.lines[i + 1].breakpoint].at)
+            let penalty = slot_value(e, .Count(41_013))
+            if i == 0 { penalty += slot_value(e, .Count(41_005)) }
+            if i + 2 == count { penalty += slot_value(e, .Count(41_006)) }
+            if b.hyphenated { penalty += slot_value(e, .Count(41_008)) }
+            if penalty != 0 { append_node(mut e, Node { kind: .Penalty(penalty), origin: at })? }
+        }
+    }
+    set_prev_graf(mut e, previous + count.to_i64())
+}
+
+priv fn record_paragraph(mut stats: ParagraphStatistics, result: latech.core.tex.line_break.ParagraphBreaks) {
+    stats.paragraphs += 1
+    stats.lines += result.lines.len()
+    stats.evaluations += result.statistics.evaluations
+    stats.passive_states += result.statistics.passive_states
+    stats.peak_active = std.num.max(stats.peak_active, result.statistics.peak_active)
+    stats.total_demerits += result.total_demerits
+    for line in result.lines {
+        if line.artificial { stats.artificial_lines += 1 }
+        stats.maximum_badness = std.num.max(stats.maximum_badness, line.badness)
+        stats.maximum_shortfall_sp = std.num.max(stats.maximum_shortfall_sp, line.shortfall.unsigned_abs())
+        stats.last_line_demerits = line.demerits
+    }
+}

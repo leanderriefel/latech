@@ -1,0 +1,152 @@
+namespace latech.core.tex
+
+priv const IGNORE_DEPTH: i64 = -65_536_000
+
+@derive(Eq, Show)
+pub struct ParagraphStatistics {
+    pub paragraphs: u64 = 0
+    pub lines: u64 = 0
+    pub evaluations: u64 = 0
+    pub peak_active: u64 = 0
+    pub passive_states: u64 = 0
+    pub artificial_lines: u64 = 0
+    pub maximum_badness: u16 = 0
+    pub maximum_shortfall_sp: u64 = 0
+    pub total_demerits: i64 = 0
+    pub last_line_demerits: i64 = 0
+}
+
+pub fn TexEngine.paragraph_statistics<P>(e: TexEngine<P>) -> ParagraphStatistics { e.paragraph_stats.clone() }
+
+pub fn TexEngine.enable_source_typesetting<P>(mut e: TexEngine<P>) fails { latech.core.source.CompileError } {
+    if e.native_bootstrap || !e.builders.is_empty() || e.finished || e.tokens != 0 {
+        fail e.source_map.error(e.source_map.main_origin(), "source typesetting must be enabled before source document execution")
+    }
+    e.typeset = true
+}
+
+priv fn in_paragraph<P>(e: TexEngine<P>) -> bool {
+    !e.builders.is_empty() && e.builders[e.builders.len() - 1].paragraph
+}
+
+priv fn vertical_parent<P>(e: TexEngine<P>) -> Option<u64> {
+    for n in 0..e.builders.len() {
+        let i = e.builders.len() - 1 - n
+        if e.builders[i].vertical { return .Some(i) }
+    }
+    .None
+}
+
+priv fn prev_graf<P>(e: TexEngine<P>) -> i64 {
+    if e.expanding_output { return 0 }
+    if vertical_parent(e) is .Some(i) { e.builders[i].prev_graf } else { e.page.pending.prev_graf }
+}
+
+priv fn set_prev_graf<P>(mut e: TexEngine<P>, n: i64) {
+    if vertical_parent(e) is .Some(i) { e.builders[i].prev_graf = n } else { e.page.pending.prev_graf = n }
+}
+
+priv fn prev_depth<P>(e: TexEngine<P>) -> i64 {
+    if vertical_parent(e) is .Some(i) { e.builders[i].prev_depth } else { e.page.pending.prev_depth }
+}
+
+priv fn set_prev_depth<P>(mut e: TexEngine<P>, depth: i64) {
+    if vertical_parent(e) is .Some(i) { e.builders[i].prev_depth = depth } else { e.page.pending.prev_depth = depth }
+}
+
+priv fn glue_node(glue: Glue, origin: latech.core.source.Origin) -> Node {
+    Node { kind: .Glue(glue.stretch, glue.shrink), width: glue.width, origin }
+}
+
+priv fn paragraph_indent<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, indent: bool, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let vertical = e.builders.is_empty() || e.builders[e.builders.len() - 1].vertical
+    if vertical {
+        if e.builders.len() >= MAX_BOX_DEPTH { fail e.source_map.error(at, "paragraph/box nesting limit exceeded") }
+        set_prev_graf(mut e, 0)
+        let top = if e.builders.is_empty() { e.page.in_output && e.page.pending.nodes.is_empty() }
+            else { e.builders[e.builders.len() - 1].nodes.is_empty() }
+        if !top {
+            let skip = glue_value(e.state, .Skip(43_000))
+            append_node(mut e, glue_node(skip, at))?
+        }
+        let language = latech.core.tex.hyphenation.language(slot_value(e, .Count(LANGUAGE)))
+        let left_min = std.num.clamp(slot_value(e, .Count(41_032)), 1, 63).to_u64()
+        let right_min = std.num.clamp(slot_value(e, .Count(41_033)), 1, 63).to_u64()
+        let body_depth = e.group_depth()
+        e.builders.push(Builder { vertical: false, paragraph: true, language, left_min, right_min, body_depth })
+    }
+    if indent {
+        let width = slot_value(e, .Dimen(42_000))
+        let id = pack(mut e, Builder { vertical: false }, .Some(width), 0, at)?
+        append_node(mut e, Node { kind: .Box(id), width, origin: at })?
+        let i = e.builders.len() - 1
+        e.builders[i].spacefactor = 1000
+    }
+    if vertical {
+        let hook = token_list(e.state, .Toks(45_003))
+        replay_tokens(mut e, move hook, at, false, false)?
+    }
+}
+
+priv fn typesets_paragraphs<P>(e: TexEngine<P>) -> bool {
+    e.typeset || (!e.native_bootstrap && !e.builders.is_empty() &&
+        (in_paragraph(e) || e.builders[e.builders.len() - 1].vertical))
+}
+
+priv fn prepare_paragraph_token<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) -> bool fails { latech.core.source.CompileError } {
+    if !typesets_paragraphs(e) { return false }
+    let m = meaning(e, t.kind)
+    let count = e.builders.len()
+    if in_paragraph(e) {
+        let closes = t.kind is .Character(_, .EndGroup) &&
+            ((count > 1 && e.builders[count - 2].vertical && e.builders[count - 2].body_depth == e.group_depth()) ||
+             (count == 1 && e.group_depth() > 0 && e.state.groups[e.group_depth() - 1].entry == .Output))
+        if closes { finish_paragraph(mut e, t.origin)? }
+        else if m is .Primitive(.Runtime(.End | .Dump) | .Box(.Vskip | .Vfil | .Vfill | .Vfilneg | .Vss | .Hrule | .Unvbox | .Unvcopy | .Splitdiscards)) {
+            // The paragraph macro may take the backed-up command as an argument.
+            unread(mut e, t)
+            let par = intern(mut e, "par")
+            replay_tokens(mut e, [TexToken { kind: .Control(par), origin: t.origin }], t.origin, false, false)?
+            return true
+        }
+        return false
+    }
+    if count > 0 && !e.builders[count - 1].vertical { return false }
+    if t.kind == .Space { return true }
+    if m is .Character(_) | .Token(.Character(_, .Letter | .Other)) | .Primitive(.Extra(.Char) |
+        .Box(.Hskip | .Hfil | .Hfill | .Hfilneg | .Hss | .Vrule | .Unhbox | .Unhcopy)) {
+        unread(mut e, t)
+        paragraph_indent(mut e, true, t.origin)?
+        return true
+    }
+    false
+}
+
+priv fn finish_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let list = e.builders.pop() ?? fail e.source_map.error(at, "missing paragraph builder")
+    if !list.nodes.is_empty() { break_paragraph(mut e, move list, at)? }
+    e.errors_since_paragraph = 0
+    normal_paragraph(mut e)
+}
+
+priv fn normal_paragraph<P>(mut e: TexEngine<P>) {
+    if slot_value(e, .Count(41_019)) != 0 { set_number(mut e.state, .Count(41_019), 0, false) }
+    if slot_value(e, .Dimen(42_012)) != 0 { set_number(mut e.state, .Dimen(42_012), 0, false) }
+    if slot_value(e, .Count(HANG_AFTER)) != 1 { set_number(mut e.state, .Count(HANG_AFTER), 1, false) }
+}
+
+priv fn emit_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u64, shift: i64, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let node = Node { kind: .Box(id), shift, origin: at, width: e.state.packed[id].width,
+                      height: e.state.packed[id].height, depth: e.state.packed[id].depth }
+    if e.builders.is_empty() || e.builders[e.builders.len() - 1].vertical {
+        let previous = prev_depth(e)
+        if previous > IGNORE_DEPTH {
+            let skip = glue_value(e.state, .Skip(40_010))
+            skip.width -= previous + node.height
+            if skip.width < slot_value(e, .Dimen(40_012)) { skip = glue_value(e.state, .Skip(40_011)) }
+            append_node(mut e, glue_node(skip, at))?
+        }
+        set_prev_depth(mut e, node.depth)
+    }
+    append_node(mut e, move node)?
+}

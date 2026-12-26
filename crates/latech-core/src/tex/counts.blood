@@ -69,7 +69,6 @@ priv fn scan_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: 
         .Primitive(.Page(.Topskip)) => .Skip(TOP_SKIP)
         .Primitive(.Page(.Hoffset)) => .Dimen(H_OFFSET)
         .Primitive(.Page(.Voffset)) => .Dimen(V_OFFSET)
-        .Primitive(.Box(.Prevdepth)) => .Dimen(PREV_DEPTH)
         .Primitive(.Box(.Everyhbox)) => .Toks(EVERY_HBOX)
         .Primitive(.Box(.Everyvbox)) => .Toks(EVERY_VBOX)
         .Primitive(.Everyjob) => .EveryJob
@@ -145,6 +144,10 @@ priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
         }
         .Primitive(.Box(.Spacefactor)) => e.builders[horizontal_builder(e, t.origin)?].spacefactor
         .Primitive(.Box(.Lastnodetype)) => last_node_type(e)
+        .Primitive(.Box(.Prevgraf)) => prev_graf(e)
+        .Primitive(.Box(.Prevdepth)) => return (prev_depth(e), true)
+        .Primitive(.Box(.Lastpenalty)) => last_penalty(e)
+        .Primitive(.Box(.Lastkern)) => return (last_kern(e), true)
         .Primitive(.Box(op)) if op is .Wd | .Ht | .Dp => {
             let index = register_index(mut e, t.origin)?
             return (box_measurement(e.state, index, op), true)

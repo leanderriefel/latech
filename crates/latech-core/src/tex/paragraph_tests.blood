@@ -1,0 +1,82 @@
+namespace latech.core.tex
+
+test "source paragraphs are opt in and raw jobs expose text" {
+    let native = TexEngine.new("X")
+    assert (try native.enable_source_typesetting()) is .Err(err) && err.message.contains("before source document")
+    let raw = TexEngine.new_initialization(r"A\par\end")
+    assert raw.next()? is .Some(t) && t.kind == .Character('A', .Letter)
+    assert (try raw.enable_source_typesetting()).is_err()
+    assert raw.next()? is .Some(t) && raw.is_paragraph_end_primitive(t.kind)
+    assert raw.next()?.is_none()
+    assert raw.paragraph_statistics().paragraphs == 0
+}
+
+test "outer paragraphs pack source glyphs with indentation, hanging widths and baselines" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("face.ttf", latech.core.bundled_font.bytes()?)?
+    let source = r"\catcode123=1 \catcode125=2 \font\face=face.ttf at 10pt \face\hsize=50pt \baselineskip=14pt \parindent=3pt \hangindent=5pt \hangafter=1 \parfillskip=0pt plus1fil A\hfil\penalty-10000 B\par\message{\the\prevgraf:\the\hangindent}\end"
+    let job = TexEngine.initialization_with_provider(source, "source.tex", move files)
+    job.enable_source_typesetting()?
+    assert job.next()?.is_none()
+    let stats = job.paragraph_statistics()
+    assert stats.paragraphs == 1 && stats.lines == 2 && stats.evaluations > 0 && stats.artificial_lines == 0
+    assert job.source_map.warnings[0].message == "TeX message: 2:0.0pt"
+    let p: view ShippedPage = job.shipped_pages()[0]
+    assert p.width_sp == 50 * UNITY && p.items.len() == 2
+    let .Glyph { character, x_sp, baseline_sp, origin, .. } = p.items[0] else { fail NotFound {} }
+    assert x_sp == 3 * UNITY && character == 'A' && job.source_map.source_slice(origin.span) == .Some("A")
+    assert p.items[1] is .Glyph { x_sp: x, character: ch, baseline_sp: y, .. } && ch == 'B' && x == 5 * UNITY && y == baseline_sp + 14 * UNITY
+}
+
+test "vertical boxes implicitly finish paragraphs and everypar sees the indent box" {
+    let source = r"\catcode123=1 \catcode125=2 \hsize=9pt \parindent=3pt \everypar{\ifhmode\ifinner\errmessage{inner}\fi\setbox7=\lastbox\message{\the\wd7}\fi}\shipout\vbox{\indent\special{a}\kern9pt\hskip1pt \special{b}\kern9pt}\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 3.0pt"
+    assert job.paragraph_statistics().lines == 2
+    assert job.shipped_pages()[0].items[0] is .Special { x_sp, .. } && x_sp == 0
+}
+
+test "source paragraph tail queries and explicit removals preserve order" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \hsize=4pt \noindent\kern4pt\penalty50 \hskip2pt plus1fil \message{\the\lastskip}\unskip\message{\the\lastpenalty}\unpenalty\message{\the\lastkern}\unkern\special{here}\end")
+    job.enable_source_typesetting()?
+    assert job.next()?.is_none()
+    assert job.source_map.warnings[0].message == "TeX message: 2.0pt plus 1.0fil"
+    assert job.source_map.warnings[1].message == "TeX message: 50"
+    assert job.source_map.warnings[2].message == "TeX message: 4.0pt"
+    assert job.shipped_pages()[0].items[0] is .Special { x_sp, .. } && x_sp == 0
+}
+
+test "infinite shrink and unfinished source paragraphs report the original input" {
+    let job = TexEngine.new_initialization(r"\hsize=1pt \noindent\hss\kern1pt\par\end")
+    job.enable_source_typesetting()?
+    assert (try job.next()) is .Err(err) && err.message.contains("infinite glue shrinkage in paragraph")
+    let unfinished = TexEngine.new_initialization(r"\noindent\kern1pt")
+    unfinished.enable_source_typesetting()?
+    assert (try unfinished.next()) is .Err(err) && err.message.contains("ended during a paragraph")
+}
+
+test "consecutive forced breaks discard the following skip only once" {
+    let source = r"\hsize=10pt \vsize=100pt \parfillskip=0pt plus1fil \noindent\vrule width10pt height1pt\penalty-10000\penalty-10000\hskip12pt\vrule width5pt height1pt\par\end"
+    let job = TexEngine.new_initialization(source)
+    job.enable_source_typesetting()?
+    assert job.next()?.is_none()
+    assert job.paragraph_statistics().lines == 3 && job.paragraph_statistics().maximum_badness == 10_000
+    let pages = job.shipped_pages()
+    assert pages.len() == 1 && pages[0].items.len() == 2
+    for item in pages[0].items { assert item is .Rule { x_sp, .. } && x_sp == 0 }
+}
+
+test "implicit paragraph endings expand the current par macro before vertical commands" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \let\primitivepar\par\def\par{\message{ending}\primitivepar}\noindent\kern3pt\vskip5pt\end")
+    job.enable_source_typesetting()?
+    assert job.next()?.is_none()
+    assert job.source_map.warnings[0].message == "TeX message: ending"
+    assert job.paragraph_statistics().paragraphs == 1
+}
+
+test "box dimension assignments preserve defining levels and separate copies" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \setbox1=\hbox{\kern6pt}\setbox2=\copy1{\wd1=2pt \dp1=5pt}{\setbox1=\hbox{}\ht1=7pt}\wd3=1pt \message{\the\wd1:\the\dp1:\the\ht1:\the\wd2:\the\wd3}\end")
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 2.0pt:5.0pt:0.0pt:6.0pt:0.0pt"
+}

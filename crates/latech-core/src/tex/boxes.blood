@@ -40,6 +40,12 @@ pub struct Node {
 
 priv struct Builder {
     vertical: bool = true
+    paragraph: bool = false
+    prev_depth: i64 = IGNORE_DEPTH
+    prev_graf: i64 = 0
+    language: u8 = 0
+    left_min: u64 = 1
+    right_min: u64 = 1
     body_depth: u64 = 0
     spacefactor: i64 = 1000
     max_depth: i64 = MAX_DIMENSION
@@ -243,6 +249,11 @@ priv fn read_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: 
     match meaning(e, t.kind) {
         .Primitive(.Box(.Hbox)) => .Some(build_box(mut e, if adjusted { .AdjustedHbox } else { .Hbox }, t.origin, callback)?)
         .Primitive(.Box(.Vbox)) => .Some(build_box(mut e, .Vbox, t.origin, callback)?)
+        .Primitive(.Box(.Lastbox)) => {
+            let id = remove_last_box(mut e, t.origin)?
+            if callback is .Some(item) { unread(mut e, item) }
+            id
+        }
         .Primitive(.Box(.Vsplit)) => {
             let id = split_box(mut e, t.origin)?
             if callback is .Some(item) { unread(mut e, item) }
@@ -276,6 +287,7 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
         .Hrule | .Vrule => {
             if vertical != (op == .Hrule) { fail e.source_map.error(origin, "rule used in the wrong list mode") }
             let node = scan_rule(mut e, vertical, origin)?
+            if vertical { set_prev_depth(mut e, IGNORE_DEPTH) }
             append_node(mut e, move node)?
         }
         .Hfil | .Hfill | .Hss | .Hfilneg | .Vfil | .Vfill | .Vss | .Vfilneg => {
@@ -303,6 +315,8 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
             let p = integer(mut e, origin)?
             append_node(mut e, Node { kind: .Penalty(p), origin })?
         }
+        .Indent | .Noindent => paragraph_indent(mut e, op == .Indent, origin)?
+        .Unskip | .Unkern | .Unpenalty => remove_last_node(mut e, op, origin)?
         .Splitdiscards => {
             if !vertical { fail e.source_map.error(origin, "incompatible box mode") }
             let saved = std.mem.take(mut e.page.split_discards)
@@ -320,13 +334,14 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
                 append_node(mut e, move node)?
             }
         }
-        .Hbox | .Vbox | .Vsplit | .Box | .Copy | .Raise | .Lower | .Moveleft | .Moveright => {
+        .Hbox | .Vbox | .Vsplit | .Lastbox | .Box | .Copy | .Raise | .Lower | .Moveleft | .Moveright => {
             let shift: i64 = 0
             let id: Option<u64> = .None
             if op is .Hbox | .Vbox {
                 let entry: GroupEntry = if op == .Vbox { .Vbox } else if vertical { .AdjustedHbox } else { .Hbox }
                 id = .Some(build_box(mut e, entry, origin, .None)?)
-            } else if op == .Vsplit { id = split_box(mut e, origin)? }
+            } else if op == .Lastbox { id = remove_last_box(mut e, origin)? }
+            else if op == .Vsplit { id = split_box(mut e, origin)? }
             else if op is .Box | .Copy {
                 let index = register_index(mut e, origin)?
                 id = take_box(mut e.state, index, op == .Copy)
@@ -343,9 +358,7 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
                     e.queue_frontend_token("latech@boxoutput", origin)?
                     return
                 }
-                let node = Node { kind: .Box(i), origin, shift, width: e.state.packed[i].width,
-                    height: e.state.packed[i].height, depth: e.state.packed[i].depth }
-                append_node(mut e, move node)?
+                emit_box(mut e, i, shift, origin)?
             }
         }
         _ => fail e.source_map.error(origin, "unsupported box command in execution")
@@ -373,7 +386,7 @@ priv fn box_condition<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
     match cmd {
         .Ifvmode => vertical
         .Ifhmode => !vertical
-        .Ifinner => inner || e.page.in_output
+        .Ifinner => !in_paragraph(e) && (inner || e.page.in_output)
         .Ifmmode => false // Source math lists are not executable in the current set of builders.
         _ => fail e.source_map.error(at, "expected box conditional")
     }
@@ -478,4 +491,25 @@ priv fn split_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at:
     let result = pack(mut e, move prefix, .Some(target), max_depth, at)?
     replace_box(mut e.state, index, remainder)
     .Some(result)
+}
+
+priv fn assign_box_measurement<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: latech.core.tex.boxes.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let index = register_index(mut e, at)?
+    optional_equals(mut e)?
+    let value = dimension(mut e, at)?
+    let .Some(id) = box_id(e.state, index) else { return }
+    // Packed lists can be shared by copies and by previously built boxes.
+    // Replace just the selected register at its existing assignment level.
+    let work = e.state.packed[id].nodes.len() + 1
+    if work > MAX_NODE_WORK - e.page.node_work { fail e.source_map.error(at, "box list node budget exceeded") }
+    e.page.node_work += work
+    let box = e.state.packed[id].clone()
+    match op {
+        .Wd => box.width = value
+        .Ht => box.height = value
+        _ => box.depth = value
+    }
+    let next = e.state.packed.len()
+    e.state.packed.push(move box)
+    replace_box(mut e.state, index, .Some(next))
 }

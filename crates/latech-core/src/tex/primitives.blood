@@ -190,6 +190,16 @@ pub enum Command {
     Unvbox
     Unvcopy
     Lastnodetype
+    Lastbox
+    Lastskip
+    Lastkern
+    Lastpenalty
+    Unskip
+    Unkern
+    Unpenalty
+    Indent
+    Noindent
+    Prevgraf
     Prevdepth
     Sfcode
     Spacefactor
@@ -482,6 +492,16 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "unvbox" => .Box(.Unvbox)
         "unvcopy" => .Box(.Unvcopy)
         "lastnodetype" => .Box(.Lastnodetype)
+        "lastbox" => .Box(.Lastbox)
+        "lastskip" => .Box(.Lastskip)
+        "lastkern" => .Box(.Lastkern)
+        "lastpenalty" => .Box(.Lastpenalty)
+        "unskip" => .Box(.Unskip)
+        "unkern" => .Box(.Unkern)
+        "unpenalty" => .Box(.Unpenalty)
+        "indent" => .Box(.Indent)
+        "noindent" => .Box(.Noindent)
+        "prevgraf" => .Box(.Prevgraf)
         "prevdepth" => .Box(.Prevdepth)
         "shipout" => .Page(.Shipout)
         "special" => .Page(.Special)

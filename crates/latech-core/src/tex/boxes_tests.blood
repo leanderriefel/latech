@@ -32,8 +32,8 @@ test "signed glue rounds cumulatively and snapshots preserve natural widths for 
     for item in pages[1].items { assert item is .Special { x_sp, .. } && x_sp == 0 }
 }
 
-test "fixed skip aliases reject the wrong builder axis" {
-    let e = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \let\fill\hfill\setbox0=\vbox{\fill}")
+test "fixed vertical skip aliases reject restricted horizontal mode" {
+    let e = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \let\fill\vfill\setbox0=\hbox{\fill}")
     assert (try e.next()) is .Err(err) && err.message == "glue used in the wrong list mode"
 }
 

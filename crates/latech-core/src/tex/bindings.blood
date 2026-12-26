@@ -34,7 +34,7 @@ priv fn meaning<P>(e: TexEngine<P>, kind: TexTokenKind) -> Meaning {
 }
 
 priv fn initial_meaning<P>(e: TexEngine<P>, name: str) -> Meaning {
-    if e.native_bootstrap && (name == "end" || (e.builders.is_empty() && (name is "kern" | "hskip" | "vskip" | "hfil" | "hfill" | "hss" | "hfilneg" | "vfil" | "vfill" | "vss" | "vfilneg")) ||
+    if e.native_bootstrap && (name == "end" || (e.builders.is_empty() && (name is "indent" | "noindent" | "kern" | "hskip" | "vskip" | "hfil" | "hfill" | "hss" | "hfilneg" | "vfil" | "vfill" | "vss" | "vfilneg")) ||
         (e.state.fonts.resident.is_none() && (name is "hbox" | "vbox"))) {
         return .Undefined
     }
