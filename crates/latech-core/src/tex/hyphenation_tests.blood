@@ -1,0 +1,139 @@
+namespace latech.core.tex.hyphenation
+
+priv fn source(start: u64) -> latech.core.source.Origin {
+    latech.core.source.Origin { span: latech.core.source.Span { start, end: start + 1 } }
+}
+
+priv fn ascii(ch: u32) -> u32 {
+    if ch <= 127 && std.text.is_ascii_alpha(ch.to_u8()) { ch | 32 } else { 0 }
+}
+
+priv fn patterns() -> State fails { Error } {
+    let s = State.new()
+    let offset: u64 = 0
+    for item in "a3b 3b 5baa. b1a. b4a 1c 1d 1e 1f 1g 1h 1i 1j 1k 1l".split(" ") {
+        let _ = s.add_pattern(0, item, source(offset), ascii)?
+        offset += item.len() + 1
+    }
+    s
+}
+
+test "suffix matches at the last allowed start preserve ties and winning origins" {
+    let s = patterns()?
+    for pass in 0..2 {
+        if pass == 1 { s.freeze_patterns() }
+        let allowed = s.points(0, "aabaa", 2, 3, ascii)?
+        assert allowed.len() == 1 && allowed[0].offset == 2
+        assert s.points(0, "aabaa", 2, 4, ascii)?.is_empty()
+        let wide = s.points(0, "azabc", 0, 0, ascii)?
+        assert wide.len() == 2 && wide[0].offset == 3 && wide[1].offset == 4
+        assert s.points(0, "ab", 1, 1, ascii)?[0].origin == source(0)
+        assert s.points(0, "abaa", 1, 3, ascii)?[0].origin == source(7)
+        assert s.points(0, "ba", 1, 1, ascii)?.is_empty()
+    }
+}
+
+test "all eight-letter binary words and minima agree with the suffix oracle" {
+    let s = patterns()?
+    s.freeze_patterns()
+    for mask in 0..256 {
+        let word = ""
+        for bit in 0..8 { word.push(if mask & (1 << bit) == 0 { "a" } else { "b" }) }
+        for left in 0..=8 {
+            for right in 0..=8 {
+                let found = s.points(0, word, left, right, ascii)?
+                let count: u64 = 0
+                for i in 1..8 {
+                    if i >= left && 8 - i >= right && word.byte(i) == 'b' {
+                        assert count < found.len() && found[count].offset == i
+                        count += 1
+                    }
+                }
+                assert count == found.len()
+            }
+        }
+    }
+}
+
+test "saved codes preserve UTF-8 byte offsets and isolate language-specific exceptions" {
+    let s = State.new()
+    let langs: [u8; 2] = [0, 7]
+    for lang in langs {
+        let _ = s.add_pattern(lang, "a1b", source(1), ascii)?
+        let codes: Map<u32, u32> = []
+        codes.insert('A', 'a')
+        codes.insert('a', 'a')
+        codes.insert('b', 'b')
+        codes.insert('Ω', 'a')
+        codes.insert('🙂', 'b')
+        s.save_codes(lang, move codes)?
+    }
+    s.add_exception(0, "ab-ab", source(2), ascii)?
+    s.add_exception(7, "a-bab", source(3), ascii)?
+    let word = "Ω🙂Ab"
+    assert (try s.points(0, word, 1, 1, ascii)) is .Err(.Nonletter('Ω'))
+    s.freeze_patterns()
+    let defaults: [i64; 3] = [-1, 0, 256]
+    for lang in defaults {
+        let found = s.points(lang, word, 1, 1, ascii)?
+        assert found.len() == 1 && found[0].offset == 6 && found[0].origin == source(2)
+    }
+    assert s.points(7, word, 1, 1, ascii)?[0].offset == 2
+    assert s.points(7, word, 2, 1, ascii)?.is_empty()
+    assert (try s.points(8, word, 1, 1, ascii)) is .Err(.Nonletter('Ω'))
+    let job = s.clone()
+    job.add_exception(7, "aba-b", source(4), ascii)?
+    let found = job.points(7, word, 1, 1, ascii)?
+    assert found.len() == 1 && found[0].offset == 7 && found[0].origin == source(4)
+    assert s.points(7, word, 1, 1, ascii)?[0].offset == 2
+}
+
+test "definitions truncate after 63 characters and queries reject longer words" {
+    let s = State.new()
+    let prefix = ""
+    for _ in 0..62 { prefix.push("a") }
+    let _ = s.add_pattern(0, "${prefix}1baaa", source(0), ascii)?
+    s.add_exception(0, "$prefix-aaaa", source(1), ascii)?
+    for last in ["a", "b"] {
+        let word = "$prefix$last"
+        let found = s.points(0, word, 62, 1, ascii)?
+        assert found.len() == 1 && found[0].offset == 62
+        assert s.points(0, word, 1, 2, ascii)?.is_empty()
+        assert s.points(0, word, 1, std.u64.MAX, ascii)?.is_empty()
+        assert (try s.points(0, "${word}a", 1, 1, ascii)) is .Err(.WordTooLong)
+    }
+}
+
+test "pattern replacement, removal and freezing keep definition counts accurate" {
+    let s = State.with_limits(Limits { max_nodes: 4, max_exceptions: 1 })?
+    assert s.add_pattern(0, "a1b", source(0), ascii)?.is_none()
+    assert (try s.add_pattern(0, "bc1d", source(1), ascii)) is .Err(.NodeLimit)
+    assert s.statistics() == Statistics { nodes: 4, patterns: 1, exceptions: 0 }
+    assert s.add_pattern(0, "a2b", source(2), ascii)? == .Some(source(0))
+    assert s.points(0, "ab", 1, 1, ascii)?.is_empty()
+    assert s.add_pattern(0, "ab", source(3), ascii)? == .Some(source(2))
+    assert s.statistics().patterns == 0
+    let _ = s.add_pattern(0, "a1b", source(4), ascii)?
+    s.freeze_patterns()
+    assert (try s.add_pattern(0, "a2b", source(5), ascii)) is .Err(.Frozen)
+    s.add_exception(0, "ab", source(6), ascii)?
+    assert s.points(0, "ab", 1, 1, ascii)?.is_empty()
+    assert (try s.add_exception(1, "ab", source(7), ascii)) is .Err(.ExceptionLimit)
+    s.add_exception(0, "-a--b-", source(8), ascii)?
+    assert s.points(0, "ab", 1, 1, ascii)?[0].origin == source(8)
+}
+
+test "anchored patterns suppress outside weights and validate normalized input" {
+    let s = State.new()
+    let _ = s.add_pattern(0, "9.ab1c.7", source(1), ascii)?
+    let hit = s.match_letters(0, ['a', 'b', 'c'], 2, 1)?
+    assert hit.len() == 1 && hit[0].offset == 2
+    assert s.points(0, "abcd", 1, 1, ascii)?.is_empty()
+    assert s.points(0, "aabc", 1, 1, ascii)?.is_empty()
+    assert (try s.insert_pattern(0, ['a'], [0, 10], source(2))) is .Err(.InvalidPattern)
+    assert (try s.insert_pattern(0, ['a'], [0], source(2))) is .Err(.InvalidPattern)
+    assert (try s.insert_exception(0, ['a', 'b'], 8, source(3))) is .Err(.InvalidException)
+    assert (try s.match_letters(0, [0, 'b'], 1, 1)) is .Err(.Nonletter(0))
+    assert (try s.add_pattern(0, "a12b", source(4), ascii)) is .Err(.Nonletter('2'))
+    assert (try State.with_limits(Limits { max_nodes: 0 })) is .Err(.NodeLimit)
+}

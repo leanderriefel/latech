@@ -1,0 +1,313 @@
+namespace latech.core.tex.hyphenation
+
+// The engine expands tokens and checks categories. Supply one item and the
+// current lccode lookup, or insert normalized symbols directly. Freeze after
+// INITEX. Exceptions can still change in a job. Paragraph reconstitution uses
+// match_letters (character boundaries), source queries use points (UTF-8 bytes).
+pub const MAX_WORD: u64 = 63
+pub const MAX_TRIE_NODES: u64 = 1_000_000
+pub const MAX_EXCEPTIONS: u64 = 100_000
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Frozen
+    NodeLimit
+    ExceptionLimit
+    CodeLimit
+    InvalidPattern
+    InvalidException
+    Nonletter(u32)
+    WordTooLong
+}
+
+@derive(Copy, Eq, Show)
+pub struct HyphenationPoint {
+    pub offset: u64
+    pub origin: latech.core.source.Origin
+}
+
+@derive(Copy, Eq, Show)
+pub struct Statistics {
+    pub patterns: u64
+    pub nodes: u64
+    pub exceptions: u64
+}
+
+@derive(Copy)
+pub struct Limits {
+    pub max_nodes: u64 = MAX_TRIE_NODES
+    pub max_exceptions: u64 = MAX_EXCEPTIONS
+}
+
+@derive(Copy)
+priv struct Edge {
+    code: u32
+    child: u32
+}
+
+priv struct Node {
+    edges: Vec<Edge> = []
+    digits: Vec<u8> = []
+    origin: Option<latech.core.source.Origin> = .None
+}
+
+@derive(Copy)
+priv struct Exception {
+    positions: u64
+    origin: latech.core.source.Origin
+}
+
+pub struct State {
+    priv nodes: Vec<Node>
+    priv patterns: u64 = 0
+    priv exceptions: Map<str, Exception> = []
+    priv saved: Map<u8, Map<u32, u32>> = []
+    priv saved_entries: u64 = 0
+    priv frozen: bool = false
+    priv limits: Limits
+}
+
+pub fn State.new() -> State {
+    State { nodes: [Node {}], limits: Limits {} }
+}
+
+pub fn State.with_limits(limits: Limits) -> State fails { Error } {
+    if limits.max_nodes == 0 { fail .NodeLimit }
+    State { nodes: [Node {}], limits: Limits {
+        max_nodes: std.num.min(limits.max_nodes, MAX_TRIE_NODES),
+        max_exceptions: std.num.min(limits.max_exceptions, MAX_EXCEPTIONS)
+    } }
+}
+
+pub fn State.statistics(s: State) -> Statistics {
+    Statistics { patterns: s.patterns, nodes: s.nodes.len(), exceptions: s.exceptions.len() }
+}
+
+pub fn language(value: i64) -> u8 {
+    if value >= 1 && value <= 255 { value.to_u8() } else { 0 }
+}
+
+pub fn State.freeze_patterns(mut s: State) {
+    s.frozen = true
+}
+
+// A snapshot contains every nonzero mapping, including byte codes. Missing
+// keys have zero lccode. Only frozen patterns use the saved mappings.
+pub fn State.save_codes(mut s: State, lang: u8, move codes: Map<u32, u32>) fails { Error } {
+    if s.frozen { fail .Frozen }
+    let old = if s.saved.get_view(lang) is .Some(previous) { previous.len() } else { 0 }
+    let count = s.saved_entries - old + codes.len()
+    if count > 256 * 1024 * 1024 / 8 { fail .CodeLimit }
+    for ch in codes.keys_view() {
+        let code = codes.get(ch) ?? 0
+        if std.text.Char.check(ch).is_none() || std.text.Char.check(code).is_none() { fail .Nonletter(ch) }
+    }
+    s.saved_entries = count
+    s.saved.insert(lang, move codes)
+}
+
+pub fn State.lowercase(s: State, lang: u8, ch: u32, current: u32 -> u32) -> u32 fails { Error } {
+    let code = if s.frozen && s.saved.get_view(lang) is .Some(codes) {
+        codes.get(ch) ?? 0
+    } else { current(ch) }
+    if code == 0 || std.text.Char.check(code).is_none() { fail .Nonletter(ch) }
+    code
+}
+
+priv fn edge_slot(edges: [Edge], code: u32) -> u64 {
+    let lo: u64 = 0
+    let hi = edges.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if edges[mid].code < code { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn child(edges: [Edge], code: u32) -> Option<u64> {
+    let i = edge_slot(edges, code)
+    if i < edges.len() && edges[i].code == code { .Some(edges[i].child.to_u64()) } else { .None }
+}
+
+// Zero denotes a word boundary. Replacement returns the previous definition
+// so the scanner can report TeX's duplicate-pattern diagnostic at its delimiter.
+pub fn State.insert_pattern(mut s: State, lang: u8, letters: [u32], digits: [u8],
+                            origin: latech.core.source.Origin) -> Option<latech.core.source.Origin> fails { Error } {
+    if s.frozen { fail .Frozen }
+    let n = letters.len()
+    if n == 0 || n > MAX_WORD || digits.len() != n + 1 { fail .InvalidPattern }
+    for ch in letters { if std.text.Char.check(ch).is_none() { fail .InvalidPattern } }
+    let weights: Vec<u8> = []
+    let positive = false
+    for i in 0..=n {
+        if digits[i] > 9 { fail .InvalidPattern }
+        let boundary = (i == 0 && letters[0] == 0) || (i == n && letters[n - 1] == 0)
+        let weight = if boundary { 0 } else { digits[i] }
+        if weight > 0 { positive = true }
+        weights.push(weight)
+    }
+
+    let node: u64 = 0
+    for i in 0..=n {
+        let code = if i == 0 { lang.to_u32() } else { letters[i - 1] }
+        let slot = edge_slot(s.nodes[node].edges, code)
+        if slot < s.nodes[node].edges.len() && s.nodes[node].edges[slot].code == code {
+            node = s.nodes[node].edges[slot].child.to_u64()
+            continue
+        }
+        // The entire suffix is new. Reject it before changing the trie.
+        if s.nodes.len() + n + 1 - i > s.limits.max_nodes { fail .NodeLimit }
+        let index = s.nodes.len()
+        s.nodes[node].edges.insert(slot, Edge { code, child: index.to_u32() }) ?? fail .InvalidPattern
+        s.nodes.push(Node {})
+        node = index
+    }
+    let prior = s.nodes[node].origin
+    if prior.is_some() { s.patterns -= 1 }
+    if positive {
+        s.patterns += 1
+        s.nodes[node].digits = move weights
+        s.nodes[node].origin = .Some(origin)
+    } else {
+        s.nodes[node].digits.clear()
+        s.nodes[node].origin = .None
+    }
+    prior
+}
+
+pub fn State.add_pattern(mut s: State, lang: u8, item: str, origin: latech.core.source.Origin,
+                         current: u32 -> u32) -> Option<latech.core.source.Origin> fails { Error } {
+    if s.frozen { fail .Frozen }
+    let letters: [u32; 63] = [0; 63]
+    let digits: [u8; 64] = [0; 64]
+    let n: u64 = 0
+    let digit = false
+    for ch in item.chars() {
+        if !digit && ch >= '0' && ch <= '9' {
+            if n < MAX_WORD {
+                digits[n] = (ch - '0').to_u8()
+                digit = true
+            }
+            continue
+        }
+        let symbol = if ch == '.' { 0 } else { s.lowercase(lang, ch, current)? }
+        if n < MAX_WORD {
+            letters[n] = symbol
+            n += 1
+            digit = false
+        }
+    }
+    if n == 0 { return .None }
+    s.insert_pattern(lang, letters[0..n], digits[0..n + 1], origin)?
+}
+
+priv fn exception_key(lang: u8, letters: [u32]) -> str {
+    let key = ""
+    key.push_scalar(lang.to_u32())
+    for ch in letters { key.push_scalar(ch) }
+    key
+}
+
+// Bit i denotes a hyphen after i letters. Leading and trailing markers are
+// harmless because both minima are clamped to at least one.
+pub fn State.insert_exception(mut s: State, lang: u8, letters: [u32], positions: u64,
+                              origin: latech.core.source.Origin) fails { Error } {
+    let n = letters.len()
+    if n < 2 || n > MAX_WORD || positions >> std.num.min(n + 1, MAX_WORD) != 0 { fail .InvalidException }
+    for ch in letters {
+        if ch == 0 || std.text.Char.check(ch).is_none() { fail .Nonletter(ch) }
+    }
+    let key = exception_key(lang, letters)
+    if s.exceptions.len() >= s.limits.max_exceptions && !s.exceptions.contains(key) { fail .ExceptionLimit }
+    s.exceptions.insert(move key, Exception { positions, origin })
+}
+
+pub fn State.add_exception(mut s: State, lang: u8, item: str, origin: latech.core.source.Origin,
+                           current: u32 -> u32) fails { Error } {
+    let letters: [u32; 63] = [0; 63]
+    let n: u64 = 0
+    let positions: u64 = 0
+    for ch in item.chars() {
+        if ch == '-' {
+            if n < MAX_WORD { positions |= 1 << n }
+        } else {
+            let code = s.lowercase(lang, ch, current)?
+            if n < MAX_WORD {
+                letters[n] = code
+                n += 1
+            }
+        }
+    }
+    if n > 1 { s.insert_exception(lang, letters[0..n], positions, origin)? }
+}
+
+pub fn State.match_letters(s: State, lang: u8, letters: [u32], left: u64,
+                           right: u64) -> Vec<HyphenationPoint> fails { Error } {
+    let n = letters.len()
+    if n > MAX_WORD { fail .WordTooLong }
+    for ch in letters {
+        if ch == 0 || std.text.Char.check(ch).is_none() { fail .Nonletter(ch) }
+    }
+    let points: Vec<HyphenationPoint> = []
+    let first = std.num.clamp(left, 1, MAX_WORD)
+    let tail = std.num.clamp(right, 1, MAX_WORD)
+    if n < first + tail { return points }
+    let last = n - tail
+    if !s.exceptions.is_empty() && s.exceptions.get_view(exception_key(lang, letters)) is .Some(entry) {
+        for offset in first..=last {
+            if (entry.positions >> offset) & 1 != 0 {
+                points.push(HyphenationPoint { offset, origin: entry.origin })
+            }
+        }
+        return points
+    }
+
+    let .Some(root) = child(s.nodes[0].edges, lang.to_u32()) else { return points }
+    let padded: [u32; 65] = [0; 65]
+    for i in 0..n { padded[i + 1] = letters[i] }
+    let scores: [u8; 66] = [0; 66]
+    let winners: [u64; 66] = [0; 66]
+    for start in 0..=last + 1 {
+        let node = root
+        for i in start..n + 2 {
+            let .Some(next) = child(s.nodes[node].edges, padded[i]) else { break }
+            node = next
+            let digits = s.nodes[node].digits
+            for k in 0..digits.len() {
+                let pos = start + k
+                // Earlier matches retain the origin when two weights tie.
+                if digits[k] > scores[pos] {
+                    scores[pos] = digits[k]
+                    winners[pos] = node
+                }
+            }
+        }
+    }
+    for offset in first..=last {
+        if scores[offset + 1] % 2 == 1 {
+            let origin = s.nodes[winners[offset + 1]].origin ?? fail .InvalidPattern
+            points.push(HyphenationPoint { offset, origin })
+        }
+    }
+    points
+}
+
+pub fn State.points(s: State, language_value: i64, word: str, left: u64, right: u64,
+                    current: u32 -> u32) -> Vec<HyphenationPoint> fails { Error } {
+    let lang = language(language_value)
+    let letters: [u32; 63] = [0; 63]
+    let boundaries: [u64; 63] = [0; 63]
+    let n: u64 = 0
+    let offset: u64 = 0
+    while offset < word.len() {
+        if n == MAX_WORD { fail .WordTooLong }
+        let scalar = std.text.decode_char(word, offset)
+        boundaries[n] = offset
+        letters[n] = s.lowercase(lang, scalar.c, current)?
+        offset += scalar.len
+        n += 1
+    }
+    let result = s.match_letters(lang, letters[0..n], left, right)?
+    for point in mut result { point.offset = boundaries[point.offset] }
+    result
+}
