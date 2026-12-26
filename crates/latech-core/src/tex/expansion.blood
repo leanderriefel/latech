@@ -103,6 +103,8 @@ priv fn argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, delimite
             while matched > 0 && t.kind != delimiter[matched] { matched = prefixes[matched - 1] }
             if t.kind == delimiter[matched] {
                 if matched + 1 == delimiter.len() {
+                    // A macro ending in #{ replays the opening brace at the end of its body.
+                    if !e.alignment.frames.is_empty() && t.kind is .Character(_, .BeginGroup) { alignment_back(mut e, t.kind) }
                     result.truncate(result.len() - matched)
                     break
                 }
@@ -149,6 +151,7 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
                 "If you say, e.g., `\\def\\a1{...}', then you must always\nput `1' after `\\a', since control sequence names are\nmade up of letters only. The macro here has not been\nfollowed by the required stuff, so I'm ignoring it.")?
             return
         }
+        if !e.alignment.frames.is_empty() && t.kind is .Character(_, .BeginGroup) { alignment_back(mut e, t.kind) }
     }
     let args: Vec<Vec<TexToken>> = []
     let delimiters = e.state.definitions[id].delimiters.clone()
@@ -235,7 +238,7 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
         return true
     }
     if action is .Macro(id) {
-        if collecting_tokens(e) && e.state.definitions[id].protected { return false }
+        if (collecting_tokens(e) || e.alignment.peek == .Some(e.expansion_depth)) && e.state.definitions[id].protected { return false }
         expand_macro(mut e, t, id)?
         return true
     }
@@ -310,6 +313,7 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
         }
         .Noexpand => {
             let item = read_raw_normal(mut e)? ?? fail e.source_map.error(at, "missing token after \\noexpand")
+            if !e.alignment.frames.is_empty() { alignment_back(mut e, item.kind) }
             replay_tokens(mut e, [item], at, false, false)?
             e.replay[e.replay.len() - 1].noexpand = true
             return true

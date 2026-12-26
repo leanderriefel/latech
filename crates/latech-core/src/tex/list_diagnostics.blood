@@ -21,6 +21,7 @@ priv fn skip_name(key: u32) -> Option<str> {
         43_006 => .Some("rightskip")
         43_007 => .Some("topskip")
         43_008 => .Some("splittopskip")
+        43_009 => .Some("tabskip")
         43_010 => .Some("parfillskip")
         _ => .None
     }
@@ -256,6 +257,7 @@ priv fn report_packing_problem<P>(mut e: TexEngine<P>, id: u64, problem: Packing
     let line = input_line_number(e)
     if e.page.in_output { preview.push(" has occurred while \\output is active") }
     else if context is .Paragraph(start) { preview.push(" in paragraph at lines $start--$line") }
+    else if context is .Alignment(start) { preview.push(" in alignment at lines $start--$line") }
     else { preview.push(" detected at line $line") }
     if !vertical {
         preview.push("\n")

@@ -1,0 +1,425 @@
+namespace latech.core.tex.alignments
+
+@derive(Copy, Eq)
+pub enum Command { Halign, Valign, Span, Cr, Crcr, Omit, Noalign, EndTemplate }
+
+namespace latech.core.tex
+
+priv const MAX_ALIGNMENT_COLUMNS: u64 = 32_768
+priv const MAX_ALIGNMENT_SPAN: u64 = 256
+priv const MAX_ALIGNMENT_WORK: u64 = 2_000_000
+priv const TAB_SKIP: u32 = 43_009
+priv const EVERY_CR: u32 = 45_006
+
+@derive(Copy, Eq)
+priv enum AlignmentDelimiter { Tab, Span, Row }
+
+@derive(Copy)
+priv enum AlignmentReplay { Prefix(u64), Suffix(u64) }
+
+priv struct AlignmentState {
+    peek: Option<u64> = .None
+    frames: Vec<AlignmentScan> = []
+    work: u64 = 0
+}
+
+// Alignment boundaries are part of the raw input stream. A delimiter can
+// terminate a dimension, a macro argument, or input inside a template box.
+priv struct AlignmentScan {
+    terminator: TexTokenKind
+    active: bool = false
+    ending: bool = false
+    balance: i64 = 0
+    delimiter: Option<AlignmentDelimiter> = .None
+    suffix: Vec<TexToken> = []
+    traces: Set<u32> = []
+}
+
+priv struct AlignmentTemplate {
+    prefix: Vec<TexToken> = []
+    suffix: Vec<TexToken> = []
+    origin: latech.core.source.Origin
+    after: Glue
+}
+
+priv struct AlignmentColumn {
+    template: u64
+    width: Option<i64> = .None
+    spans: Vec<(u64, i64)> = []
+}
+
+@derive(Copy)
+priv struct AlignmentCell { start: u64, count: u64, id: u64 }
+priv struct AlignmentRow { position: u64, provisional: u64, cells: Vec<AlignmentCell> }
+priv struct Alignment {
+    origin: latech.core.source.Origin
+    vertical: bool
+    target: Option<i64> = .None
+    spread: i64 = 0
+    line: i64
+    initial: Glue
+    templates: Vec<AlignmentTemplate> = []
+    repeat_from: Option<u64> = .None
+    columns: Vec<AlignmentColumn> = []
+    rows: Vec<AlignmentRow> = []
+}
+
+priv fn alignment_charge<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, amount: u64) fails { latech.core.source.CompileError } {
+    if amount > MAX_ALIGNMENT_WORK - e.alignment.work { fail e.source_map.error(at, "TeX alignment work budget exceeded") }
+    e.alignment.work += amount
+}
+
+priv fn alignment_nodes<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, amount: u64) fails { latech.core.source.CompileError } {
+    if amount > MAX_NODE_WORK - e.page.node_work { fail e.source_map.error(at, "box node work limit exceeded") }
+    e.page.node_work += amount
+}
+
+priv fn brace_change(kind: TexTokenKind) -> i64 {
+    match kind { .Character(_, .BeginGroup) => 1, .Character(_, .EndGroup) => -1, _ => 0 }
+}
+
+priv fn alignment_open<P>(mut e: TexEngine<P>) {
+    if e.alignment.frames.is_empty() { return }
+    let n = e.alignment.frames.len() - 1
+    if e.alignment.frames[n].active { e.alignment.frames[n].balance += 1 }
+}
+
+priv fn alignment_back<P>(mut e: TexEngine<P>, kind: TexTokenKind) {
+    let n = e.alignment.frames.len() - 1
+    if e.alignment.frames[n].active { e.alignment.frames[n].balance -= brace_change(kind) }
+}
+
+priv fn alignment_delimiter(m: Meaning) -> Option<AlignmentDelimiter> {
+    match m {
+        .Token(.Character(_, .AlignmentTab)) => .Some(.Tab)
+        .Primitive(.Alignment(.Span)) => .Some(.Span)
+        .Primitive(.Alignment(.Cr | .Crcr)) => .Some(.Row)
+        _ => .None
+    }
+}
+
+priv fn start_cell_scan<P>(mut e: TexEngine<P>, n: u64) fails { latech.core.source.CompileError } {
+    if e.alignment.frames.len() != n + 1 { fail e.source_map.error(e.source_map.main_origin(), "interwoven TeX alignment templates") }
+    e.alignment.frames[n].active = true
+    e.alignment.frames[n].balance = 0
+}
+
+priv fn alignment_raw<P>(mut e: TexEngine<P>, token: TexToken) -> bool fails { latech.core.source.CompileError } {
+    let n = e.alignment.frames.len() - 1
+    if !e.alignment.frames[n].active { return false }
+    e.alignment.frames[n].balance += brace_change(token.kind)
+    if e.alignment.frames[n].balance != 0 || e.raw_noexpand { return false }
+    let .Some(end) = alignment_delimiter(meaning(e, token.kind)) else { return false }
+    e.alignment.frames[n].active = false
+    e.alignment.frames[n].delimiter = .Some(end)
+    let suffix = std.mem.take(mut e.alignment.frames[n].suffix)
+    suffix.push(TexToken { kind: e.alignment.frames[n].terminator, origin: token.origin })
+    replay_tokens(mut e, move suffix, token.origin, false, false)?
+    e.replay[e.replay.len() - 1].alignment = .Some(.Suffix(n))
+    true
+}
+
+priv fn preamble_token<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> TexToken fails { latech.core.source.CompileError } {
+    loop {
+        let t = read_raw(mut e)? ?? fail e.source_map.error(at, "unfinished TeX alignment preamble")
+        while !e.raw_noexpand && meaning(e, t.kind) == .Primitive(.Alignment(.Span)) {
+            t = raw_required(mut e, at)?
+            if !e.raw_noexpand && expand_once(mut e, t)? { t = raw_required(mut e, at)? }
+        }
+        let m = meaning(e, t.kind)
+        if e.raw_noexpand || !(m is .Primitive(.Parameter(.Skip(TAB_SKIP))) | .Register(.Skip(TAB_SKIP))) { return t }
+        optional_equals(mut e)?
+        let skip = scan_glue(mut e, t.origin, false)?
+        let global = number(e.state, .GlobalDefs, 0) > 0
+        set_glue_register(mut e.state, .Skip(TAB_SKIP), skip, global)
+    }
+}
+
+priv fn scan_preamble<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, mut a: Alignment) fails { latech.core.source.CompileError } {
+    let saved = e.scanner
+    e.scanner = .Some(.Aligning(a.origin))
+    defer { e.scanner = saved }
+    let n = e.alignment.frames.len() - 1
+    let balance: i64 = 0
+    loop {
+        let prefix: Vec<TexToken> = []
+        let suffix: Vec<TexToken> = []
+        let parameter = false
+        loop {
+            let t = preamble_token(mut e, a.origin)?
+            alignment_charge(mut e, t.origin, 1)?
+            if t.origin.expansion is .Some(trace) { let _ = e.alignment.frames[n].traces.insert(trace) }
+            balance += brace_change(t.kind)
+            if balance < 0 { fail e.source_map.error(t.origin, "missing \\cr in alignment preamble") }
+            let m = meaning(e, t.kind)
+            if m is .Token(.Character(_, .Parameter)) {
+                if parameter { fail e.source_map.error(t.origin, "only one # is allowed per alignment tab") }
+                parameter = true
+                continue
+            }
+            if balance == 0 && alignment_delimiter(m) is .Some(end) {
+                if !parameter {
+                    if end == .Tab && prefix.is_empty() && a.repeat_from.is_none() {
+                        a.repeat_from = .Some(a.templates.len())
+                        continue
+                    }
+                    fail e.source_map.error(t.origin, "missing # in alignment preamble")
+                }
+                let index = a.templates.len()
+                if index >= MAX_ALIGNMENT_COLUMNS { fail e.source_map.error(t.origin, "TeX alignment column limit exceeded") }
+                let after = glue_value(e.state, .Skip(TAB_SKIP))
+                a.templates.push(AlignmentTemplate { prefix, suffix, origin: t.origin, after })
+                a.columns.push(AlignmentColumn { template: index })
+                if end == .Row { return }
+                break
+            }
+            if prefix.len() + suffix.len() >= MAX_WHATSIT_TOKENS { fail e.source_map.error(t.origin, "alignment template token limit exceeded") }
+            if parameter { suffix.push(t) }
+            else if !prefix.is_empty() || t.kind != .Space { prefix.push(t) }
+        }
+    }
+}
+
+priv fn alignment_first<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> TexToken fails { latech.core.source.CompileError } {
+    let saved = e.alignment.peek
+    e.alignment.peek = .Some(e.expansion_depth + 1)
+    defer { e.alignment.peek = saved }
+    next_nonspace(mut e)? ?? fail e.source_map.error(at, "unfinished TeX alignment")
+}
+
+priv fn scan_alignment_entry<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, template: AlignmentTemplate, first: TexToken) -> AlignmentDelimiter fails { latech.core.source.CompileError } {
+    let n = e.alignment.frames.len() - 1
+    let level = e.group_depth()
+    let omitted = meaning(e, first.kind) == .Primitive(.Alignment(.Omit))
+    let origin = first.origin
+    e.alignment.frames[n].delimiter = .None
+    if !omitted {
+        alignment_charge(mut e, origin, template.prefix.len() + template.suffix.len())?
+        e.alignment.frames[n].suffix = template.suffix.clone()
+        unread(mut e, first)
+    }
+    if omitted || template.prefix.is_empty() { start_cell_scan(mut e, n)? }
+    else {
+        replay_tokens(mut e, template.prefix.clone(), template.origin, false, false)?
+        e.replay[e.replay.len() - 1].alignment = .Some(.Prefix(n))
+    }
+    loop {
+        let t = e.next()? ?? fail e.source_map.error(origin, "unfinished TeX alignment entry")
+        if e.group_depth() < level { fail e.source_map.error(t.origin, "missing \\cr in TeX alignment") }
+        if e.alignment.frames[n].ending && t.kind == e.alignment.frames[n].terminator {
+            e.alignment.frames[n].ending = false
+            if e.group_depth() != level { fail e.source_map.error(t.origin, "unfinished group in TeX alignment entry") }
+            if in_paragraph(e) { finish_paragraph(mut e, t.origin)? }
+            return e.alignment.frames[n].delimiter ?? fail e.source_map.error(t.origin, "interwoven TeX alignment templates")
+        }
+        if !e.builders.is_empty() && !e.builders[e.builders.len() - 1].vertical &&
+            (t.kind is .Space | .Character(_, .Letter | .Other)) {
+            append_text(mut e, t)?
+        } else if !e.initialization_output_allowed(t.kind) {
+            fail e.source_map.error(t.origin, "unsupported material in a TeX alignment entry")
+        }
+    }
+}
+
+priv fn alignment_extent(box: PackedBox) -> i64 { if box.vertical { box.height } else { box.width } }
+
+priv fn record_alignment_cell(mut col: AlignmentColumn, count: u64, extent: i64) {
+    if count == 1 { col.width = .Some(std.num.max(extent, col.width ?? extent)) }
+    else { col.spans.push((count, extent)) }
+}
+
+priv fn read_alignment_row<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, mut a: Alignment, initial_token: TexToken) fails { latech.core.source.CompileError } {
+    let first = initial_token
+    let initial = first.origin
+    let cells: Vec<AlignmentCell> = []
+    let column: u64 = 0
+    let start: u64 = 0
+    let list = Builder { vertical: a.vertical }
+    alignment_nodes(mut e, initial, 1)?
+    list.nodes.push(glue_node(a.initial, initial, TAB_SKIP))
+    loop {
+        if column >= MAX_ALIGNMENT_COLUMNS { fail e.source_map.error(first.origin, "TeX alignment column limit exceeded") }
+        if column - start >= MAX_ALIGNMENT_SPAN { fail e.source_map.error(first.origin, "TeX alignment span exceeds 256 columns") }
+        alignment_charge(mut e, first.origin, 1)?
+        if column == a.columns.len() {
+            let from = a.repeat_from ?? fail e.source_map.error(first.origin, "extra alignment tab in TeX alignment")
+            let template = from + (column - from) % (a.templates.len() - from)
+            a.columns.push(AlignmentColumn { template })
+        }
+        if start == column {
+            let body_depth = e.group_depth()
+            if e.builders.len() >= MAX_BOX_DEPTH { fail e.source_map.error(first.origin, "alignment/box nesting depth exceeded") }
+            e.builders.push(Builder { vertical: a.vertical, body_depth })
+            if a.vertical { normal_paragraph(mut e) }
+        }
+        let index = a.columns[column].template
+        let end = scan_alignment_entry(mut e, a.templates[index], first)?
+        let pos = first.origin
+        column += 1
+        if end != .Span {
+            end_group(mut e, pos, .Brace)?
+            begin_group(mut e, pos, .AlignEntry)
+            let entry = e.builders.pop() ?? fail e.source_map.error(pos, "alignment entry lost its list")
+            if entry.vertical != a.vertical { fail e.source_map.error(pos, "unfinished TeX alignment entry") }
+            let id = pack(mut e, move entry, .None, if a.vertical { 0 } else { MAX_DIMENSION }, pos)?
+            let count = column - start
+            record_alignment_cell(mut a.columns[start], count, alignment_extent(e.state.packed[id]))
+            cells.push(AlignmentCell { start, count, id })
+            alignment_nodes(mut e, pos, 2)?
+            let box: view PackedBox = e.state.packed[id]
+            list.nodes.push(Node { kind: .Box(id), width: box.width, height: box.height, depth: box.depth, origin: pos })
+            list.nodes.push(glue_node(a.templates[index].after, pos, TAB_SKIP))
+            start = column
+        }
+        if end == .Row { break }
+        first = alignment_first(mut e, pos)?
+    }
+    let id = pack(mut e, move list, .None, MAX_DIMENSION, initial)?
+    emit_box(mut e, id, 0, initial)?
+    let position = e.builders[e.builders.len() - 1].nodes.len() - 1
+    a.rows.push(AlignmentRow { position, provisional: id, cells })
+}
+
+priv fn alignment_hook<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let hook = token_list(e.state, .Toks(EVERY_CR))
+    replay_tokens(mut e, move hook, at, false, false)?
+}
+
+priv fn execute_alignment<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, vertical: bool) fails { latech.core.source.CompileError } {
+    if !vertical && in_paragraph(e) { finish_paragraph(mut e, at)? }
+    let horizontal = !e.builders.is_empty() && !e.builders[e.builders.len() - 1].vertical
+    if vertical != horizontal {
+        fail e.source_map.error(at, if vertical { "valign requires horizontal TeX mode" } else { "halign requires vertical mode or an outer display" })
+    }
+    if e.builders.len() + 3 > MAX_BOX_DEPTH { fail e.source_map.error(at, "alignment/box nesting depth exceeded") }
+    let terminator = TexTokenKind.Control(intern(mut e, "<alignment template end>"))
+    let scan = AlignmentScan { terminator }
+    if at.expansion is .Some(trace) { let _ = scan.traces.insert(trace) }
+    e.alignment.frames.push(move scan)
+    let a = Alignment { origin: at, vertical, line: input_line_number(e), initial: glue_value(e.state, .Skip(TAB_SKIP)) }
+    let previous = prev_depth(e)
+    let factor = if horizontal { e.builders[e.builders.len() - 1].spacefactor } else { 1000 }
+    let body_depth = e.group_depth() + 1
+    e.builders.push(Builder { vertical: !vertical, body_depth, prev_depth: previous, spacefactor: factor })
+    if keyword(mut e, "to")? { a.target = .Some(dimension(mut e, at)?) }
+    else if keyword(mut e, "spread")? { a.spread = dimension(mut e, at)? }
+    begin_group(mut e, at, .Alignment)
+    scan_conversion_open(mut e, at)?
+    scan_preamble(mut e, mut a)?
+    begin_group(mut e, at, .AlignEntry)
+    alignment_hook(mut e, at)?
+    loop {
+        let t = alignment_first(mut e, at)?
+        match meaning(e, t.kind) {
+            .Primitive(.Alignment(.Crcr)) => continue
+            .Primitive(.Alignment(.Noalign)) => {
+                scan_conversion_open(mut e, t.origin)?
+                begin_group(mut e, t.origin, .NoAlign)
+                if !vertical { normal_paragraph(mut e) }
+                consume_group(mut e, t.origin)?
+            }
+            .Token(.Character(_, .EndGroup)) => {
+                end_group(mut e, t.origin, .Brace)?
+                end_group(mut e, t.origin, .Brace)?
+                break
+            }
+            _ => {
+                read_alignment_row(mut e, mut a, t)?
+                alignment_hook(mut e, t.origin)?
+            }
+        }
+    }
+    let result = e.builders.pop() ?? fail e.source_map.error(at, "TeX alignment lost its outer list")
+    resolve_alignment(mut e, mut a, mut result)?
+    e.alignment.frames.truncate(e.alignment.frames.len() - 1)
+    for node in move result.nodes { append_node(mut e, move node)? }
+    if vertical { e.builders[e.builders.len() - 1].spacefactor = result.spacefactor }
+    else { set_prev_depth(mut e, result.prev_depth) }
+}
+
+// Resolve each span as a residual constraint on the columns to its right.
+// Unused columns have zero width and suppress their following tabskip.
+priv fn alignment_prototype<P>(mut e: TexEngine<P>, mut a: Alignment) -> u64 fails { latech.core.source.CompileError } {
+    let list = Builder { vertical: a.vertical, context: .Alignment(a.line), spread: a.spread }
+    alignment_nodes(mut e, a.origin, 1 + 2 * a.columns.len())?
+    list.nodes.push(glue_node(a.initial, a.origin, TAB_SKIP))
+    for i in 0..a.columns.len() {
+        let template = a.columns[i].template
+        let gap = if a.columns[i].width.is_none() { Glue {} } else { a.templates[template].after }
+        let extent = a.columns[i].width ?? 0
+        if extent < -MAX_DIMENSION || extent > MAX_DIMENSION {
+            fail e.source_map.error(a.origin, "TeX alignment column dimension overflow")
+        }
+        let spans = std.mem.take(mut a.columns[i].spans)
+        alignment_charge(mut e, a.origin, 1 + spans.len())?
+        for (count, value) in spans {
+            if count < 2 || count > MAX_ALIGNMENT_SPAN || i + count > a.columns.len() {
+                fail e.source_map.error(a.origin, "invalid TeX alignment span extent")
+            }
+            record_alignment_cell(mut a.columns[i + 1], count - 1, value - extent - gap.width)
+        }
+        let origin = a.templates[template].origin
+        let width = if a.vertical { 0 } else { extent }
+        let height = if a.vertical { extent } else { 0 }
+        let id = e.state.packed.len()
+        e.state.packed.push(PackedBox { origin, vertical: a.vertical, nodes: [], width, height, depth: 0, nesting: 1 })
+        list.nodes.push(Node { kind: .Box(id), width, height, origin })
+        list.nodes.push(glue_node(gap, origin, TAB_SKIP))
+    }
+    pack(mut e, move list, a.target, MAX_DIMENSION, a.origin)?
+}
+
+priv fn resolve_alignment<P>(mut e: TexEngine<P>, mut a: Alignment, mut result: Builder) fails { latech.core.source.CompileError } {
+    let model = alignment_prototype(mut e, mut a)?
+    let width = e.state.packed[model].width
+    let height = e.state.packed[model].height
+    let depth = e.state.packed[model].depth
+    for row in a.rows {
+        if row.position >= result.nodes.len() { fail e.source_map.error(a.origin, "lost unset TeX alignment row") }
+        let .Box(provisional) = result.nodes[row.position].kind else { fail e.source_map.error(a.origin, "lost unset TeX alignment row") }
+        if provisional != row.provisional { fail e.source_map.error(a.origin, "lost unset TeX alignment row") }
+        let row_width = if a.vertical { e.state.packed[provisional].width } else { width }
+        let row_height = if a.vertical { height } else { e.state.packed[provisional].height }
+        let row_depth = if a.vertical { depth } else { e.state.packed[provisional].depth }
+        let nesting = e.state.packed[provisional].nesting
+        let origin = e.state.packed[provisional].origin
+        alignment_nodes(mut e, origin, 1)?
+        let nodes: Vec<Node> = [e.state.packed[model].nodes[0].clone()]
+        for cell in row.cells {
+            alignment_charge(mut e, origin, cell.count)?
+            alignment_nodes(mut e, origin, 2 * cell.count)?
+            let i = cell.start * 2 + 1
+            let end = i + cell.count * 2
+            let first = if a.vertical { e.state.packed[model].nodes[i].height } else { e.state.packed[model].nodes[i].width }
+            let target = first
+            for j in (i + 1)..(end - 1) {
+                let item: view Node = e.state.packed[model].nodes[j]
+                target += if a.vertical && item.kind is .Box(_) { item.height } else { item.width }
+            }
+            if target < -MAX_DIMENSION || target > MAX_DIMENSION { fail e.source_map.error(origin, "TeX alignment dimension overflow") }
+            let id = cell.id
+            let delta = target - alignment_extent(e.state.packed[id])
+            let _ = set_glue(mut e.state.packed[id].nodes, delta)
+            let w = if a.vertical { row_width } else { first }
+            let h = if a.vertical { first } else { row_height }
+            let d = if a.vertical { 0 } else { row_depth }
+            e.state.packed[id].width = w
+            e.state.packed[id].height = h
+            e.state.packed[id].depth = d
+            nodes.push(Node { kind: .Box(id), origin: e.state.packed[id].origin, width: w, height: h, depth: d })
+            for j in (i + 1)..end { nodes.push(e.state.packed[model].nodes[j].clone()) }
+        }
+        // Keep arena edges backward for durable format snapshots, including
+        // blank cells inserted by a span after the provisional row was built.
+        let value = e.state.packed.len()
+        e.state.packed.push(PackedBox { origin, vertical: a.vertical, nodes, width: row_width, height: row_height, depth: row_depth, nesting })
+        result.nodes[row.position] = Node { kind: .Box(value), width: row_width, height: row_height, depth: row_depth, origin }
+    }
+    for node in mut result.nodes {
+        if node.kind is .Rule {
+            if node.width == RUNNING { node.width = width }
+            if node.height == RUNNING { node.height = height }
+            if node.depth == RUNNING { node.depth = depth }
+        }
+    }
+}

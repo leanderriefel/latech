@@ -27,7 +27,7 @@ priv fn plain_tokens(source: str) -> Option<latech.core.tex.plain_math.PlainMath
                 if name.starts_with("if") { return .None }
                 if primitive(name) is .Some(op) {
                     if op is .Math(.Nonscript | .Eqno(_)) { return .None }
-                    if !(op is .Math(_) | .ExplicitSpace) { return .None }
+                    if !(op is .Math(_) | .ExplicitSpace | .Alignment(_)) { return .None }
                 }
             }
             .Character(_, .BeginGroup) => {

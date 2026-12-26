@@ -13,6 +13,7 @@ priv struct Replay {
     // runs. Parameterless bodies can still be displayed from this replay.
     simple_call: Option<TexTokenKind> = .None
     argument_lengths: [u32; 9] = [0; 9]
+    alignment: Option<AlignmentReplay> = .None
     unread: bool = false
     close_frontend: Option<(latech.core.source.Origin, u64)> = .None
 }
@@ -26,7 +27,7 @@ priv fn trim_replay<P>(mut e: TexEngine<P>) {
     let floor = replay_floor(e)
     while e.replay.len() > floor {
         let n = e.replay.len() - 1
-        if e.replay[n].stop || e.replay[n].close_frontend.is_some() || e.replay[n].pos < e.replay[n].tokens.len() { break }
+        if e.replay[n].stop || e.replay[n].alignment.is_some() || e.replay[n].close_frontend.is_some() || e.replay[n].pos < e.replay[n].tokens.len() { break }
         e.replay.truncate(n)
     }
 }
@@ -49,6 +50,7 @@ priv fn restore_alias<P>(mut e: TexEngine<P>, t: TexToken) -> TexToken {
 priv fn unread<P>(mut e: TexEngine<P>, token: TexToken) {
     trim_replay(mut e)
     let original = restore_alias(mut e, token)
+    if !e.alignment.frames.is_empty() { alignment_back(mut e, original.kind) }
     e.replay.push(Replay { tokens: [original], unread: true, frozen: e.frozen })
 }
 
@@ -232,6 +234,8 @@ priv fn expand_deferred<P: latech.core.project.InputProvider>(mut e: TexEngine<P
 }
 
 priv fn expand_captured<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move body: Vec<TexToken>, at: latech.core.source.Origin, error_message: str) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+    // The synthetic closing brace balances an implicit opening brace.
+    alignment_open(mut e)
     body.push(TexToken { kind: .Character('}', .EndGroup), origin: at })
     replay_tokens(mut e, move body, at, false, true)?
     let depth = e.replay.len()

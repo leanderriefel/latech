@@ -24,6 +24,10 @@ priv fn key_of(kind: TexTokenKind) -> Option<Key> {
 
 priv fn meaning<P>(e: TexEngine<P>, kind: TexTokenKind) -> Meaning {
     let .Some(key) = key_of(kind) else { return .Token(kind) }
+    if !e.alignment.frames.is_empty() {
+        let n = e.alignment.frames.len() - 1
+        if e.alignment.frames[n].ending && kind == e.alignment.frames[n].terminator { return .Primitive(.Alignment(.EndTemplate)) }
+    }
     for i in 0..e.state.groups.len() {
         let n = e.state.groups.len() - 1 - i
         if e.state.groups[n].saved.bindings.lookup(key) is .Some(value) { return value }
@@ -44,6 +48,7 @@ priv fn initial_meaning<P>(e: TexEngine<P>, name: str) -> Meaning {
         if counter_command(name) is .Some(cmd) { return .Primitive(.Extra(cmd)) }
     }
     if primitive(name) is .Some(op) {
+        if e.native_bootstrap && op is .Alignment(_) { return .Undefined }
         if e.native_bootstrap && op is .Utility(.ColorStackInit) { return .Undefined }
         if e.native_bootstrap && op is .Parameter(slot) && format_parameter(name).is_some() &&
             !(slot is .Skip(40_010 | 40_011 | 40_014 | 40_015) | .Dimen(40_012)) { return .Undefined }

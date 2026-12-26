@@ -1,0 +1,114 @@
+namespace latech.core.tex
+
+priv const ALIGN_CATCODES: str = r"\catcode123=1 \catcode125=2 \catcode35=6 \catcode38=4 "
+
+test "halign scans raw cell delimiters and executes before and after templates" {
+    let source = ALIGN_CATCODES.clone()
+    source.push(r"\let\row=\cr\def\pair{\kern3pt&\kern4pt\row}\setbox0=\vbox{\halign{\message{before}#\message{middle}&#\message{after}\cr\pair}}\the\wd0\end")
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "7.0pt"
+    assert job.source_map.warnings.len() == 3
+    assert job.source_map.warnings[0].message == "TeX message: before"
+    assert job.source_map.warnings[1].message == "TeX message: middle"
+    assert job.source_map.warnings[2].message == "TeX message: after"
+}
+
+test "assignments and balanced arguments containing row tokens stay in the entry" {
+    let source = ALIGN_CATCODES.clone()
+    source.push(r"\def\ignore#1{}\everycr{\noalign{\global\advance\count0 by1 }}\setbox0=\vbox{\halign{\message{in:\the\currentgrouptype}#\cr\def\test{&\cr}\ignore{X&\cr}\kern5pt\cr\omit\kern4pt\crcr}}\the\wd0:\the\count0\ifdefined\test X\fi\end")
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "5.0pt:3"
+    assert job.source_map.warnings.len() == 1
+    assert job.source_map.warnings[0].message == "TeX message: in:6"
+}
+
+test "resolved column maxima and tabskip determine rule coordinates in folded rows" {
+    let source = ALIGN_CATCODES.clone()
+    source.push(r"\tabskip=1pt \setbox0=\vbox{\halign{#\hfil&#\hfil\cr\vrule width3pt height2pt depth0pt&\vrule width2pt height2pt depth0pt\cr\noalign{\kern1pt}\vrule width5pt height2pt depth0pt&\vrule width1pt height2pt depth0pt\cr}}\the\wd0\shipout\box0 \end")
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "10.0pt"
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.items.len() == 4
+    assert page.items[0] is .Rule { x_sp, .. } && x_sp == UNITY
+    assert page.items[1] is .Rule { x_sp, .. } && x_sp == 7 * UNITY
+    assert page.items[3] is .Rule { x_sp, y_sp, .. } && x_sp == 7 * UNITY && y_sp == 3 * UNITY
+}
+
+test "span constraints, repeating preambles, and template boxes survive format restore" {
+    let source = ALIGN_CATCODES.clone()
+    source.push(r"\let\table=\halign\setbox0=\vbox{\table{#\hfil&&\hbox{#}\hfil\cr\kern1pt&\kern2pt&\kern3pt\cr\kern4pt\span\kern5pt&\kern1pt\cr}}\dump")
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\the\wd0\shipout\box0\end", "job.tex")?
+    assert drain(mut job)? == "12.0pt"
+    assert job.shipped_pages()[0].width_sp == 12 * UNITY
+}
+
+test "valign transposes dimensions and expands omit before entering a cell" {
+    let source = ALIGN_CATCODES.clone()
+    source.push(r"\def\ignore{\omit}\setbox0=\hbox{\valign{\kern2pt#&#\cr\ignore\kern4pt&\kern2pt\cr\kern1pt&\kern3pt\cr}}\the\ht0:\the\dp0\end")
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "7.0pt:0.0pt"
+}
+
+test "malformed and misplaced alignments give explicit errors" {
+    for (body, reason) in [(r"\halign{abc\cr}", "missing #"), (r"\halign{##\cr}", "only one #"), (r"\halign{#\cr\kern1pt&\cr}", "extra alignment tab"), (r"\valign{#\cr}", "horizontal TeX mode"), (r"\cr", "misplaced alignment")] {
+        let source = ALIGN_CATCODES.clone()
+        source.push(body)
+        let job = TexEngine.new_initialization(source)
+        assert (try drain(mut job)) is .Err(err) && err.message.contains(reason)
+    }
+}
+
+test "hash brace arguments and backed up braces do not hide the next alignment tab" {
+    let source = ALIGN_CATCODES.clone()
+    source.push(r"\def\a#{\kern1pt}\def\b#1#{#1}\setbox0=\vbox{\halign{#\hfil&#\hfil\cr\a{\kern2pt}&\kern1pt\cr\b\kern1pt{\kern1pt}&\kern4pt\cr\noexpand{\kern2pt}&\kern3pt\cr}}\the\wd0\end")
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "7.0pt"
+}
+
+test "nested alignment frames preserve the parent cell and restore tabskip" {
+    let source = ALIGN_CATCODES.clone()
+    source.push(r"\setbox0=\vbox{\halign{#\tabskip=1pt&#\tabskip=0pt\cr\vbox{\halign{#\hfil&#\cr\kern1pt&\kern2pt\cr}}&\kern4pt\cr}}\the\wd0:\the\tabskip\end")
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "8.0pt:0.0pt"
+}
+
+test "stretchable tabskip places a running noalign rule across the requested width" {
+    let source = ALIGN_CATCODES.clone()
+    source.push(r"\setbox0=\vbox{\halign to 10pt{#\tabskip=0pt plus 1fil&#\tabskip=0pt\cr\kern2pt&\vrule width1pt height2pt depth0pt\cr\noalign{\hrule height1pt}}}\shipout\box0 \end")
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == ""
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.width_sp == 10 * UNITY
+    assert page.items.len() == 2
+    assert page.items[0] is .Rule { x_sp, .. } && x_sp == 9 * UNITY
+    assert page.items[1] is .Rule { width_sp, .. } && width_sp == 10 * UNITY
+}
+
+test "alignment span limit applies even to periodic empty templates" {
+    let source = ALIGN_CATCODES.clone()
+    source.push(r"\setbox0=\vbox{\halign{&#\cr")
+    for _ in 0..256 { source.push(r"\span") }
+    source.push(r"\cr}}")
+    let job = TexEngine.new_initialization(source)
+    assert (try drain(mut job)) is .Err(err) && err.message.contains("exceeds 256 columns")
+}
+
+test "a captured write protects its contents and restores the current cell depth" {
+    let source = ALIGN_CATCODES.clone()
+    source.push(r"\def\banner{A&B}\setbox0=\vbox{\halign{#&#\cr\kern1pt\immediate\write16{\banner}&\kern2pt\cr}}\the\wd0\end")
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "3.0pt"
+    assert job.source_map.warnings.len() == 1
+    assert job.source_map.warnings[0].message == "TeX write: A&B"
+}
+
+test "a character constant does not consume the brace shielding a macro delimiter" {
+    let source = ALIGN_CATCODES.clone()
+    source.push(r"\catcode94=7 \catcode0=2 \def\protect{\romannumeral\iffalse{\fi`^^@ }\catcode0=1 \def\unprotect{\romannumeral`^^@\iffalse}\fi }\setbox0=\vbox{\halign{#&#\cr\relax\protect\def\test#1&{\kern#1pt}\test3&\unprotect&\kern2pt\cr}}\the\wd0\end")
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "5.0pt"
+}

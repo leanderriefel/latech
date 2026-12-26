@@ -46,7 +46,7 @@ pub struct Node {
 }
 
 @derive(Copy, Eq)
-priv enum PackingContext { Explicit, Page, Paragraph(i64) }
+priv enum PackingContext { Explicit, Page, Paragraph(i64), Alignment(i64) }
 
 priv struct Builder {
     context: PackingContext = .Explicit
@@ -587,7 +587,7 @@ priv fn packing_problem<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, vertical: 
         let rule = slot_value(e, .Dimen(40_018))
         // TeX appends this rule after measuring the box. Its height and depth
         // continue to follow the box if either is changed after packing.
-        if !vertical && excess > fuzz && rule > 0 {
+        if !vertical && !(context is .Alignment(_)) && excess > fuzz && rule > 0 {
             if nodes.len() >= MAX_LIST_NODES || e.page.node_work >= MAX_NODE_WORK {
                 fail e.source_map.error(at, "box list node budget exceeded")
             }

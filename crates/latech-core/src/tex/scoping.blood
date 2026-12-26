@@ -63,6 +63,8 @@ priv fn current_group_type<P>(e: TexEngine<P>) -> i64 {
         .AdjustedHbox => 3
         .Vbox => 4
         .Vtop => 5
+        .Alignment | .AlignEntry => 6
+        .NoAlign => 7
         .Output => 8
         .Explicit => 14
     }

@@ -31,6 +31,9 @@ priv fn pending_trace<P>(e: TexEngine<P>, trace: u32) -> bool {
             if frame.tokens[i].origin.expansion == .Some(trace) { return true }
         }
     }
+    for frame in e.alignment.frames {
+        if frame.traces.contains(trace) { return true }
+    }
     for g in e.state.groups {
         if g.origin.expansion == .Some(trace) { return true }
         for t in g.after {

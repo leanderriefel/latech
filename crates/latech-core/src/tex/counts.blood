@@ -13,6 +13,7 @@ priv fn keyword<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, word:
             if t.kind is .Character(ch, _) && (ch == c || (ch >= 'A' && ch <= 'Z' && ch + 32 == c)) { continue }
         }
         if !saved.is_empty() {
+            if !e.alignment.frames.is_empty() { for t in saved { alignment_back(mut e, t.kind) } }
             trim_replay(mut e)
             e.replay.push(Replay { tokens: saved, unread: true })
         }
@@ -213,6 +214,8 @@ priv fn integer<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: l
             }
             _ => fail e.source_map.error(t.origin, "improper alphabetic constant")
         }
+        // A brace read as an alphabetic constant is a number, not a group boundary.
+        if !e.alignment.frames.is_empty() { alignment_back(mut e, t.kind) }
         optional_space(mut e)?
         return sign * ch.to_i64()
     }

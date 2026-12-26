@@ -75,6 +75,7 @@ priv fn insert_left_brace<P>(mut e: TexEngine<P>, t: TexToken) fails { latech.co
     if !recovery_active(e) { fail e.source_map.error(t.origin, "Missing { inserted") }
     report_error(mut e, t.origin, "Missing { inserted")?
     unread(mut e, t)
+    alignment_open(mut e)
 }
 
 priv const MAX_DIAGNOSTIC_BYTES: u64 = 1_048_576

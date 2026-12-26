@@ -2,6 +2,7 @@ namespace latech.core.tex
 
 @derive(Copy)
 priv enum ScannerContext {
+    Aligning(latech.core.source.Origin)
     Defining(latech.core.source.Origin)
     Matching(latech.core.source.Origin)
     Absorbing(latech.core.source.Origin)
@@ -13,6 +14,7 @@ priv fn is_outer<P>(e: TexEngine<P>, kind: TexTokenKind) -> bool {
 
 priv fn forbidden_outer<P>(e: TexEngine<P>, token: TexToken, context: ScannerContext) -> latech.core.source.CompileError {
     let (at, description) = match context {
+        .Aligning(origin) => (origin, "an alignment preamble")
         .Defining(origin) => (origin, "a macro definition")
         .Matching(origin) => (origin, "macro arguments")
         .Absorbing(origin) => (origin, "a balanced token list")
