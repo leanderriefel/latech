@@ -144,6 +144,15 @@ priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
         }
         .Primitive(.Box(.Spacefactor)) => e.builders[horizontal_builder(e, t.origin)?].spacefactor
         .Primitive(.Box(.Lastnodetype)) => last_node_type(e)
+        .Primitive(.Box(.Parshape)) => paragraph_count(e.state, .Shape).to_i64()
+        .Primitive(.Box(.ParshapeQuery(query))) => {
+            let index = integer(mut e, t.origin)?
+            return (shape_dimension(e.state, query, index), true)
+        }
+        .Primitive(.Box(.Penalties(kind))) => {
+            let index = integer(mut e, t.origin)?
+            penalty_query(e.state, kind, index)
+        }
         .Primitive(.Box(.Prevgraf)) => prev_graf(e)
         .Primitive(.Box(.Prevdepth)) => return (prev_depth(e), true)
         .Primitive(.Box(.Lastpenalty)) => last_penalty(e)

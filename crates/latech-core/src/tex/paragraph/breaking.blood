@@ -88,11 +88,8 @@ priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P
     let widths: Vec<latech.core.tex.line_break.Widths> = []
     let breaks: Vec<latech.core.tex.line_break.Breakpoint> = []
     paragraph_candidates(mut e, mut nodes, mut reported, mut widths, mut breaks)?
-    let width = slot_value(e, .Dimen(HSIZE))
-    let indent = slot_value(e, .Dimen(42_012))
-    let after = slot_value(e, .Count(HANG_AFTER))
     let params = latech.core.tex.line_break.Parameters {
-        shape: .Hanging { width, indent, after }, background,
+        shape: paragraph_shape(e), background,
         initial_line: previous.to_u64() + 1, threshold: slot_value(e, .Count(41_000)), final_pass: false,
         line_penalty: slot_value(e, .Count(41_002)), double_hyphen_demerits: slot_value(e, .Count(41_014)),
         final_hyphen_demerits: slot_value(e, .Count(41_015)), adjacent_fitness_demerits: slot_value(e, .Count(41_016)),
@@ -132,9 +129,9 @@ priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P
         for mark in move marks { append_node(mut e, move mark)? }
         if i + 1 < count {
             start = std.num.min(b.next, breaks[result.lines[i + 1].breakpoint].at)
-            let penalty = slot_value(e, .Count(41_013))
-            if i == 0 { penalty += slot_value(e, .Count(41_005)) }
-            if i + 2 == count { penalty += slot_value(e, .Count(41_006)) }
+            let penalty = paragraph_penalty(e, .Interline, line.line_number)
+            penalty += paragraph_penalty(e, .Club, i + 1)
+            penalty += paragraph_penalty(e, .Widow, count - i - 1)
             if b.hyphenated { penalty += slot_value(e, .Count(41_008)) }
             if penalty != 0 { append_node(mut e, Node { kind: .Penalty(penalty), origin: at })? }
         }

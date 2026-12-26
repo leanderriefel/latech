@@ -1,0 +1,61 @@
+namespace latech.core.tex
+
+test "parshape queries repeat the last row while preserving each column" {
+    let source = r"\catcode123=1 \catcode125=2 \parshape=2 -1pt 10pt 3pt 8pt \count2=1 \dimen3=\parshapeindent\count2 \message{\the\parshape:\the\dimen3:\the\parshapelength0:\the\parshapelength20:\the\parshapedimen3:\the\parshapedimen4:\the\parshapedimen5}\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 2:-1.0pt:0.0pt:8.0pt:3.0pt:8.0pt:3.0pt"
+}
+
+test "paragraph arrays are scoped, retained after global assignments and traced" {
+    let source = r"\catcode123=1 \catcode125=2 \parshape1 0pt 4pt \clubpenalties2 10 5 \tracingrestores=1 \begingroup\parshape0 \clubpenalties-1 \message{\the\parshape:\the\clubpenalties0}\endgroup\begingroup\clubpenalties1 12 \global\clubpenalties2 20 30 \endgroup\message{\the\parshape:\the\clubpenalties0:\the\clubpenalties-1:\the\clubpenalties9}\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 0:0"
+    assert job.source_map.warnings[1].message == "TeX message: 1:2:0:30"
+    let log = job.source_map.log_messages.view_of()
+    assert log[0].diagnostic.message == r"TeX diagnostic (log): {restoring \clubpenalties=2 10\ETC.}"
+    assert log[1].diagnostic.message == r"TeX diagnostic (log): {restoring \parshape=1}"
+    assert log[2].diagnostic.message == r"TeX diagnostic (log): {retaining \clubpenalties=2 20\ETC.}"
+}
+
+test "explicit shape overrides hanging indent and line penalties combine with reverse widow indices" {
+    let source = r"\catcode123=1 \catcode125=2 \parshape1 1pt 20pt \setbox1=\vbox{\message{\the\parshape}\parshape2 2pt 5pt 4pt 7pt \hangindent=3pt \hangafter=0 \interlinepenalties2 30 40 \clubpenalties2 1 2 \widowpenalties2 8 6 \noindent\kern5pt\penalty-10000 \kern7pt\penalty-10000 \kern7pt\par\message{\the\parshape:\the\hangafter:\the\interlinepenalties0:\the\clubpenalties0:\the\widowpenalties0}}\message{\the\parshape}\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 0"
+    assert job.source_map.warnings[1].message == "TeX message: 0:1:0:2:2"
+    assert job.source_map.warnings[2].message == "TeX message: 1"
+    let id = box_id(job.state, 1) ?? fail NotFound {}
+    let nodes = job.state.packed[id].nodes.view_of()
+    let widths: Vec<i64> = []
+    let shifts: Vec<i64> = []
+    let penalties: Vec<i64> = []
+    for n in nodes {
+        if n.kind is .Box(_) { widths.push(n.width); shifts.push(n.shift) }
+        if n.kind is .Penalty(p) { penalties.push(p) }
+    }
+    assert widths == [5 * UNITY, 7 * UNITY, 7 * UNITY]
+    assert shifts == [2 * UNITY, 4 * UNITY, 4 * UNITY]
+    assert penalties == [37, 50]
+}
+
+test "saved shapes and penalties survive a snapshot together with hyphenation patterns" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \patterns{a1b} \let\query\parshapelength \parshape=1 2pt 12pt \displaywidowpenalties2 10 -30 \dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    assert bytes == fmt.to_bytes()?
+    let job = fmt.start_job(r"\message{\the\query2:\the\displaywidowpenalties0:\the\displaywidowpenalties2}\end", "job.tex")?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 12.0pt:2:-30"
+    assert job.hyphenation_points(0, "abc", 1, 1)?.len() == 1
+}
+
+test "paragraph array limits reject excessive counts before scanning rows" {
+    let shape = TexEngine.new_initialization(r"\parshape32768 \end")
+    assert (try shape.next()) is .Err(err) && err.message == "paragraph shape exceeds 32767 lines"
+    let penalties = TexEngine.new_initialization(r"\widowpenalties32768 \end")
+    assert (try penalties.next()) is .Err(err) && err.message == "paragraph penalty array exceeds 32767 entries"
+}

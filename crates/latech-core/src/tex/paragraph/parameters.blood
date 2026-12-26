@@ -1,0 +1,126 @@
+namespace latech.core.tex.paragraph
+
+@derive(Copy, Eq)
+pub enum ShapeQuery { Length, Indent, Dimension }
+
+@derive(Copy, Eq, Hash)
+pub enum PenaltyKind { Interline, Club, Widow, DisplayWidow }
+
+namespace latech.core.tex
+
+priv const MAX_PARAGRAPH_ROWS: u64 = 32_767
+
+// TeX stores shape rows as pairs, and penalties as one integer per row.
+// An empty local assignment shadows any list inherited from an outer group.
+@derive(Copy, Eq, Hash)
+priv enum ParagraphArray { Shape, Penalties(latech.core.tex.paragraph.PenaltyKind) }
+
+priv fn paragraph_values(state: State, key: ParagraphArray) -> Option<view Vec<i64>> from { state } {
+    for i in 0..state.groups.len() {
+        let n = state.groups.len() - 1 - i
+        if state.groups[n].saved.paragraph.get_view(key) is .Some(values) { return .Some(values) }
+    }
+    state.base.paragraph.get_view(key)
+}
+
+priv fn paragraph_count(state: State, key: ParagraphArray) -> u64 {
+    let .Some(values) = paragraph_values(state, key) else { return 0 }
+    if key == .Shape { values.len() / 2 } else { values.len() }
+}
+
+priv fn set_paragraph_array(mut state: State, key: ParagraphArray, move values: Vec<i64>, global: bool) {
+    if global || state.groups.is_empty() {
+        for g in mut state.groups { let _ = g.saved.paragraph.remove(key) }
+        if values.is_empty() { let _ = state.base.paragraph.remove(key) }
+        else { state.base.paragraph.insert(key, move values) }
+    } else {
+        if values.is_empty() && paragraph_count(state, key) == 0 { return }
+        let n = state.groups.len() - 1
+        if !state.groups[n].saved.paragraph.contains(key) { record_save(mut state, n, .Paragraph(key)) }
+        state.groups[n].saved.paragraph.insert(key, move values)
+    }
+}
+
+priv fn assign_paragraph_array<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, key: ParagraphArray, at: latech.core.source.Origin, global: bool) fails { latech.core.source.CompileError } {
+    optional_equals(mut e)?
+    let rows = std.num.max(integer(mut e, at)?, 0).to_u64()
+    if rows > MAX_PARAGRAPH_ROWS {
+        if key == .Shape { fail e.source_map.error(at, "paragraph shape exceeds 32767 lines") }
+        fail e.source_map.error(at, "paragraph penalty array exceeds 32767 entries")
+    }
+    let values: Vec<i64> = []
+    for _ in 0..rows {
+        if key == .Shape {
+            values.push(dimension(mut e, at)?)
+            values.push(dimension(mut e, at)?)
+        } else { values.push(integer(mut e, at)?) }
+    }
+    set_paragraph_array(mut e.state, key, move values, global)
+}
+
+priv fn shape_dimension(state: State, query: latech.core.tex.paragraph.ShapeQuery, index: i64) -> i64 {
+    if index <= 0 { return 0 }
+    let .Some(values) = paragraph_values(state, .Shape) else { return 0 }
+    if values.is_empty() { return 0 }
+    let offset = index.to_u64() - 1
+    let (row, column): (u64, u64) = match query {
+        .Length => (offset, 1)
+        .Indent => (offset, 0)
+        .Dimension => (offset / 2, offset % 2)
+    }
+    values[std.num.min(row, values.len() / 2 - 1) * 2 + column]
+}
+
+priv fn paragraph_shape<P>(e: TexEngine<P>) -> latech.core.tex.line_break.LineShape {
+    if paragraph_values(e.state, .Shape) is .Some(values) && !values.is_empty() {
+        let lines: Vec<latech.core.tex.line_break.LineGeometry> = Vec.with_capacity(values.len() / 2)
+        for i in 0..(values.len() / 2) {
+            lines.push(latech.core.tex.line_break.LineGeometry { indent: values[i * 2], width: values[i * 2 + 1] })
+        }
+        return .Explicit(move lines)
+    }
+    .Hanging { width: slot_value(e, .Dimen(HSIZE)), indent: slot_value(e, .Dimen(42_012)), after: slot_value(e, .Count(HANG_AFTER)) }
+}
+
+priv fn penalty_at(state: State, kind: latech.core.tex.paragraph.PenaltyKind, line: u64) -> Option<i64> {
+    let values = paragraph_values(state, .Penalties(kind))?
+    if values.is_empty() { return .None }
+    .Some(values[std.num.min(line, values.len()) - 1])
+}
+
+priv fn penalty_query(state: State, kind: latech.core.tex.paragraph.PenaltyKind, index: i64) -> i64 {
+    if index < 0 { return 0 }
+    if index == 0 { return paragraph_count(state, .Penalties(kind)).to_i64() }
+    penalty_at(state, kind, index.to_u64()) ?? 0
+}
+
+priv fn paragraph_penalty<P>(e: TexEngine<P>, kind: latech.core.tex.paragraph.PenaltyKind, line: u64) -> i64 {
+    if penalty_at(e.state, kind, line) is .Some(value) { return value }
+    let n: u32 = match kind {
+        .Interline => 41_013
+        .Club if line == 1 => 41_005
+        .Widow if line == 1 => 41_006
+        .DisplayWidow if line == 1 => 41_007
+        _ => return 0
+    }
+    slot_value(e, .Count(n))
+}
+
+priv fn restore_paragraph_array<P>(e: TexEngine<P>, key: ParagraphArray) -> str {
+    let escape = diagnostic_escape(e)
+    let count = paragraph_count(e.state, key)
+    let name = match key {
+        .Shape => "parshape"
+        .Penalties(.Interline) => "interlinepenalties"
+        .Penalties(.Club) => "clubpenalties"
+        .Penalties(.Widow) => "widowpenalties"
+        .Penalties(.DisplayWidow) => "displaywidowpenalties"
+    }
+    let text = "$escape$name=$count"
+    if key is .Penalties(kind) && count > 0 {
+        let first = penalty_query(e.state, kind, 1)
+        text.push(" $first")
+        if count > 1 { text.push("$escape"); text.push("ETC.") }
+    }
+    text
+}

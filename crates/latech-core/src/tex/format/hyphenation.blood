@@ -110,8 +110,8 @@ priv fn decode_branch(mut r: FormatReader, mut s: latech.core.tex.hyphenation.St
     }
 }
 
-priv fn decode_hyphenation(mut r: FormatReader, mut s: latech.core.tex.hyphenation.State) fails { FormatError } {
-    if read_word(mut r)? != 0x48505948 { fail bad_format("unknown Blood snapshot extension") }
+priv fn decode_hyphenation(mut r: FormatReader, mut s: latech.core.tex.hyphenation.State, tag: u64) fails { FormatError } {
+    if tag != 0x48505948 { fail bad_format("unknown Blood snapshot extension") }
     let path: [u32; 64] = [0; 64]
     let remaining = latech.core.tex.hyphenation.MAX_TRIE_NODES - 1
     decode_branch(mut r, mut s, mut path, 0, mut remaining)?

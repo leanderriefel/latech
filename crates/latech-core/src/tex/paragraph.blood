@@ -131,6 +131,9 @@ priv fn normal_paragraph<P>(mut e: TexEngine<P>) {
     if slot_value(e, .Count(41_019)) != 0 { set_number(mut e.state, .Count(41_019), 0, false) }
     if slot_value(e, .Dimen(42_012)) != 0 { set_number(mut e.state, .Dimen(42_012), 0, false) }
     if slot_value(e, .Count(HANG_AFTER)) != 1 { set_number(mut e.state, .Count(HANG_AFTER), 1, false) }
+    for key in [ParagraphArray.Shape, ParagraphArray.Penalties(.Interline)] {
+        if paragraph_count(e.state, key) > 0 { set_paragraph_array(mut e.state, key, [], false) }
+    }
 }
 
 priv fn emit_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u64, shift: i64, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {

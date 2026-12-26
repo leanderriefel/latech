@@ -285,6 +285,8 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
                 e.page.deadcycles = n
             }
             .Primitive(.Box(op)) if op is .Wd | .Ht | .Dp => assign_box_measurement(mut e, op, at)?
+            .Primitive(.Box(.Parshape)) => assign_paragraph_array(mut e, .Shape, at, force)?
+            .Primitive(.Box(.Penalties(kind))) => assign_paragraph_array(mut e, .Penalties(kind), at, force)?
             .Primitive(.Box(.Prevgraf)) => {
                 optional_equals(mut e)?
                 let n = integer(mut e, at)?

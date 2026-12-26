@@ -241,6 +241,7 @@ priv fn build_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, ent
     while current_raw_meaning(e, open.kind) is .Primitive(.Relax | .NoexpandRelax) { open = required(mut e, at)? }
     if !(open.kind is .Character(_, .BeginGroup)) { fail e.source_map.error(open.origin, "expected box contents in braces") }
     let body_depth = e.group_depth()
+    if vertical && !e.native_bootstrap { normal_paragraph(mut e) }
     e.builders.push(Builder { vertical, body_depth })
     let hook = token_list(e.state, .Toks(if vertical { EVERY_VBOX } else { EVERY_HBOX }))
     replay_tokens(mut e, move hook, at, false, false)?

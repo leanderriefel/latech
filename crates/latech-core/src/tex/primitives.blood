@@ -205,6 +205,9 @@ pub enum Command {
     Unpenalty
     Indent
     Noindent
+    Parshape
+    ParshapeQuery(latech.core.tex.paragraph.ShapeQuery)
+    Penalties(latech.core.tex.paragraph.PenaltyKind)
     Prevgraf
     Prevdepth
     Sfcode
@@ -515,6 +518,14 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "unpenalty" => .Box(.Unpenalty)
         "indent" => .Box(.Indent)
         "noindent" => .Box(.Noindent)
+        "parshape" => .Box(.Parshape)
+        "parshapeindent" => .Box(.ParshapeQuery(.Indent))
+        "parshapelength" => .Box(.ParshapeQuery(.Length))
+        "parshapedimen" => .Box(.ParshapeQuery(.Dimension))
+        "clubpenalties" => .Box(.Penalties(.Club))
+        "widowpenalties" => .Box(.Penalties(.Widow))
+        "displaywidowpenalties" => .Box(.Penalties(.DisplayWidow))
+        "interlinepenalties" => .Box(.Penalties(.Interline))
         "prevgraf" => .Box(.Prevgraf)
         "prevdepth" => .Box(.Prevdepth)
         "shipout" => .Page(.Shipout)

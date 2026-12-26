@@ -1,7 +1,7 @@
 namespace latech.core.tex
 
 @derive(Copy, Eq)
-priv enum RestoreKey { Binding(Key), Number(Slot), List(Slot), Glue(Slot) }
+priv enum RestoreKey { Binding(Key), Number(Slot), List(Slot), Glue(Slot), Paragraph(ParagraphArray) }
 
 // The separate assignment tables lose the order in which TeX saves values.
 // Keep each first local assignment, even if a later global removes its entry.
@@ -157,11 +157,13 @@ priv fn trace_restores<P>(mut e: TexEngine<P>, n: u64, at: latech.core.source.Or
             .Number(slot) => e.state.groups[n].saved.numbers.remove(slot).is_some()
             .List(slot) => e.state.groups[n].saved.lists.remove(slot).is_some()
             .Glue(slot) => e.state.groups[n].saved.glues.remove(slot).is_some()
+            .Paragraph(array) => e.state.groups[n].saved.paragraph.remove(array).is_some()
         }
         if number(e.state, .Count(TRACING_RESTORES), 0) <= 0 { continue }
         let action = if restored { "restoring" } else { "retaining" }
         let value = match key {
             .Binding(name) => restore_binding(e, name, at)?
+            .Paragraph(array) => restore_paragraph_array(e, array)
             .Number(slot) | .List(slot) | .Glue(slot) => restore_slot(e, slot)
         }
         report_trace(mut e, at, "{$action $value}", key is .Number(.BoxIndex(_)))?

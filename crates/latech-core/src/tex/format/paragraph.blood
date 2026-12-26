@@ -1,0 +1,37 @@
+namespace latech.core.tex
+
+// Optional PARS section precedes the existing optional HYPH section.
+priv const PARAGRAPH_TAG: u64 = 0x53524150
+
+priv fn paragraph_arrays() -> [ParagraphArray; 5] {
+    [.Shape, .Penalties(.Interline), .Penalties(.Club), .Penalties(.Widow), .Penalties(.DisplayWidow)]
+}
+
+priv fn encode_paragraph(mut w: FormatWriter, state: State) fails { FormatError } {
+    if state.base.paragraph.is_empty() { return }
+    put_word(mut w, PARAGRAPH_TAG)?
+    for key in paragraph_arrays() {
+        let rows = paragraph_count(state, key)
+        put_word(mut w, rows)?
+        if paragraph_values(state, key) is .Some(values) {
+            for value in values.view_of() { put_signed(mut w, value)? }
+        }
+    }
+}
+
+priv fn decode_paragraph(mut r: FormatReader, mut state: State) fails { FormatError } {
+    for key in paragraph_arrays() {
+        let stride: u64 = if key == .Shape { 2 } else { 1 }
+        let count = read_count(mut r, MAX_PARAGRAPH_ROWS, stride * 8)? * stride
+        if count == 0 { continue }
+        let values: Vec<i64> = Vec.with_capacity(count)
+        for _ in 0..count {
+            let value = read_signed(mut r)?
+            if key == .Shape && (value < -MAX_DIMENSION || value > MAX_DIMENSION) {
+                fail bad_format("invalid Blood snapshot paragraph shape dimension")
+            }
+            values.push(value)
+        }
+        set_paragraph_array(mut state, key, move values, true)
+    }
+}

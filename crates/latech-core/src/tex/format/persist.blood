@@ -58,6 +58,7 @@ priv fn encode_format(mut w: FormatWriter, fmt: TexFormat) fails { FormatError }
     encode_definitions(mut w, fmt.state.definitions)?
     encode_boxes(mut w, fmt.state.packed)?
     encode_bindings(mut w, fmt)?
+    encode_paragraph(mut w, fmt.state)?
     encode_hyphenation(mut w, fmt.state.hyphenation)?
 }
 
@@ -160,7 +161,16 @@ priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
     decode_definitions(mut r, mut state)?
     decode_boxes(mut r, mut state)?
     decode_bindings(mut r, map, mut state)?
-    if r.input.remaining() > 0 { decode_hyphenation(mut r, mut state.hyphenation)? }
+    if r.input.remaining() > 0 {
+        let tag = read_word(mut r)?
+        if tag == PARAGRAPH_TAG {
+            decode_paragraph(mut r, mut state)?
+            if r.input.remaining() > 0 {
+                let next = read_word(mut r)?
+                decode_hyphenation(mut r, mut state.hyphenation, next)?
+            }
+        } else { decode_hyphenation(mut r, mut state.hyphenation, tag)? }
+    }
     state.hyphenation.freeze_patterns()
     TexFormat { map, names, state, dump, tokens, input_bytes, mode, limits, pdftex, interaction, em, ex }
 }

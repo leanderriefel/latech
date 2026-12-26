@@ -30,6 +30,7 @@ priv struct Registers {
     numbers: Map<Slot, i64> = []
     lists: Map<Slot, Vec<TexToken>> = []
     glues: Map<Slot, Glue> = []
+    paragraph: Map<ParagraphArray, Vec<i64>> = []
 }
 
 @derive(Copy, Eq)
