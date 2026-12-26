@@ -125,3 +125,45 @@ test "a valid checksum does not authorize cyclic boxes, invalid origins or illeg
     fmt.dump.expansion = .Some(0)
     assert (try TexFormat.from_bytes(fmt.to_bytes()?)) is .Err(err) && err.message.contains("origin")
 }
+
+test "stored origins validate source bounds across forward and backward file switches" {
+    let bytes: Vec<u8> = []
+    let spans: Vec<(u32, u32, u32)> = [
+        (0, 3, 0), (3, 3, 1), (4, 4, 0), (5, 9, 0), (6, 8, 1), (0, 1, 0), (10, 10, 1)
+    ]
+    for (start, end, parent) in spans {
+        bytes.push_u32_le(start)
+        bytes.push_u32_le(end)
+        bytes.push_u32_le(parent)
+    }
+    let input = FormatReader { input: std.bytes.Reader.new(bytes), budget: 0, traces: 1, file_ends: [3, 4, 9, 10] }
+    for (start, end, parent) in spans {
+        let origin = read_origin(mut input)?
+        assert origin.span.start == start.to_u64() && origin.span.end == end.to_u64()
+        assert origin.expansion == (if parent == 1 { .Some(0) } else { .None })
+    }
+    assert input.input.is_empty()
+}
+
+test "a repeated source cannot hide invalid snapshot origins or partial records" {
+    let cases: Vec<(u32, u32, u32)> = [
+        (3, 4, 0), (2, 7, 0), (5, 8, 0), (7, 5, 0), (9, 9, 0), (4, 6, 2)
+    ]
+    for (start, end, parent) in cases {
+        let bytes: Vec<u8> = []
+        bytes.push_u32_le(4)
+        bytes.push_u32_le(7)
+        bytes.push_u32_le(1)
+        bytes.push_u32_le(start)
+        bytes.push_u32_le(end)
+        bytes.push_u32_le(parent)
+        let input = FormatReader { input: std.bytes.Reader.new(bytes), budget: 0, traces: 1, file_ends: [3, 7, 8] }
+        let _ = read_origin(mut input)?
+        assert (try read_origin(mut input)) is .Err(err) && err.message == "invalid Blood snapshot origin"
+    }
+    let data: Vec<u8> = Vec.filled(12, 0)
+    for n in 0..12 {
+        let input = FormatReader { input: std.bytes.Reader.new(data[..n]), budget: 0, file_ends: [0] }
+        assert (try read_origin(mut input)) is .Err(err) && err.message == "truncated Blood snapshot"
+    }
+}

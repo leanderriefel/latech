@@ -20,6 +20,7 @@ priv struct FormatReader {
     fonts: u64 = 0
     traces: u64 = 0
     file_ends: Vec<u64> = []
+    cached_file: Option<latech.core.source.Span> = .None
 }
 
 priv fn put_reserve(w: FormatWriter, n: u64) fails { FormatError } {
@@ -88,12 +89,18 @@ priv fn read_text(mut r: FormatReader) -> str fails { FormatError } {
 }
 
 priv fn read_origin(mut r: FormatReader) -> latech.core.source.Origin fails { FormatError } {
-    let start = read_word(mut r)?
-    let end = read_word(mut r)?
-    let id = read_word(mut r)?
-    let file = r.file_ends.view_of().partition_point { boundary => boundary < start }
-    if start > end || file >= r.file_ends.len() || end > r.file_ends[file] || id > r.traces {
-        fail bad_format("invalid Blood snapshot origin")
+    let bytes = r.input.take(12) ?? fail bad_format("truncated Blood snapshot")
+    let start = bytes.load_u32_le(0).to_u64()
+    let end = bytes.load_u32_le(4).to_u64()
+    let id = bytes.load_u32_le(8).to_u64()
+    if start > end || id > r.traces { fail bad_format("invalid Blood snapshot origin") }
+    // Adjacent tokens usually come from the same file. Check both ends, including
+    // empty spans at EOF. The next source starts one byte past this file's end.
+    if !(r.cached_file is .Some(range) && start >= range.start && end <= range.end) {
+        let file = r.file_ends.view_of().partition_point { boundary => boundary < start }
+        if file >= r.file_ends.len() || end > r.file_ends[file] { fail bad_format("invalid Blood snapshot origin") }
+        let base = if file == 0 { 0 } else { r.file_ends[file - 1] + 1 }
+        r.cached_file = .Some(latech.core.source.Span { start: base, end: r.file_ends[file] })
     }
     let expansion: Option<u32> = if id == 0 { .None } else { .Some((id - 1).to_u32()) }
     latech.core.source.Origin { span: latech.core.source.Span { start, end }, expansion }
