@@ -8,7 +8,6 @@ priv struct PseudoInput {
     classic: bool
     physical: u64
     traced: bool
-    origin: latech.core.source.Origin
 }
 
 priv fn physical_input_count(map: latech.core.source.SourceMap) -> u64 { map.sources.len() - map.pseudo_sources.len() }
@@ -117,7 +116,7 @@ priv fn scan_pseudo_text<P: latech.core.project.InputProvider>(mut e: TexEngine<
 priv fn expand_scantokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     let text = scan_pseudo_text(mut e, origin)?
     let input = PseudoInput {
-        newline: number(e.state, .NewLineChar, 0), classic: e.mode == .ClassicBytes, origin,
+        newline: number(e.state, .NewLineChar, 0), classic: e.mode == .ClassicBytes,
         physical: physical_input(e), traced: slot_value(e, .Count(TRACING_SCAN_TOKENS)) > 0
     }
     let prefix = latech.core.source.SCANTOKENS_SOURCE_PREFIX
@@ -129,5 +128,5 @@ priv fn expand_scantokens<P: latech.core.project.InputProvider>(mut e: TexEngine
     e.source_map.pseudo_sources.push(index)
     if e.initialization && origin.expansion is .Some(trace) { let _ = e.deferred_traces.insert(trace) }
     e.input.push(InputFrame { index, replay_depth: e.replay.len(), pseudo: .Some(input) })
-    if input.traced { report_trace(mut e, origin, "( ", false)? }
+    if input.traced { input_boundary(mut e, origin, "( ", true)? }
 }

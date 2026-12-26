@@ -1,0 +1,35 @@
+namespace latech.core.tex
+
+test "nested inputs share a transcript line and retain their place between writes" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("sub/a.tex", r"\input b.tex \message{middle}")?
+    files.insert("sub/b.tex", r"\relax")?
+    let job = TexEngine.initialization_with_provider(r"\catcode123=1 \catcode125=2 \message{start}\input a.tex \message{end}\end", "sub/main.tex", move files)
+    job.run_format_initialization()?
+    assert job.source_map.warnings.len() == 5
+    assert job.source_map.warnings[0].message == "TeX message: start"
+    assert job.source_map.warnings[1].message == "TeX input: (./a.tex (./b.tex)"
+    assert job.source_map.warnings[2].message == "TeX message: middle"
+    assert job.source_map.warnings[3].message == "TeX input: )"
+    assert job.source_map.warnings[4].message == "TeX message: end"
+}
+
+test "batch input traces cannot be combined across a recovered error or an end-job boundary" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("a.tex", r"\undefined\input b.tex ")?
+    files.insert("b.tex", r"\end")?
+    let job = TexEngine.initialization_with_provider(r"\input a.tex ", "main.tex", move files)
+    job.enable_error_recovery(.Batch)?
+    job.run_format_initialization()?
+    assert job.source_map.log_messages.len() == 2 && job.source_map.warnings.is_empty()
+    assert job.source_map.log_messages[0].diagnostic.message == "TeX input (log): (./a.tex"
+    assert job.source_map.recovered_errors[0].after_notices == 1
+    assert job.source_map.log_messages[1].diagnostic.message == "TeX input (log): (./b.tex ) )"
+}
+
+test "scantokens boundary tracing is captured on entry and excludes untraced pseudo-files" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \scantokens{\tracingscantokens=1 }\scantokens{\tracingscantokens=0 }\scantokens{}\end")
+    job.run_format_initialization()?
+    assert job.source_map.warnings.len() == 1
+    assert job.source_map.warnings[0].message == "TeX input: ( )"
+}

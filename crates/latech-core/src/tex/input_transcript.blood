@@ -1,0 +1,84 @@
+namespace latech.core.tex
+
+// Adjacent input events share a printed line. An intervening write, diagnostic
+// or recovered error always starts a new event, even in batch mode.
+priv fn append_boundary(mut message: str, prefix: str, marker: str, opening: bool, width: u64) -> u64 {
+    if !message.starts_with(prefix) { return 0 }
+    let start = if (try message.rfind("\n")) is .Ok(i) { i + 1 } else { prefix.len() }
+    let column = message[start..].char_count()
+    let space = opening && column != 0
+    let extra: u64 = if space { 1 } else { 0 }
+    if column + marker.char_count() + extra > width { return 0 }
+    if space { message.push(" ") }
+    message.push(marker)
+    marker.len() + extra
+}
+
+priv fn input_boundary<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, marker: str, opening: bool) fails { latech.core.source.CompileError } {
+    let log = e.interaction == .Batch
+    let prefix = if log { "TeX input (log): " } else { "TeX input: " }
+    let logs = e.source_map.log_messages.len()
+    let warnings = e.source_map.warnings.len()
+    let count = logs + warnings
+    let errors = e.source_map.recovered_errors.len()
+    let last_log = logs > 0 && e.source_map.log_messages[logs - 1].notice_index + 1 == count
+    let width = e.max_print_line
+    if count > 0 && log == last_log && (errors == 0 || e.source_map.recovered_errors[errors - 1].after_notices != count) {
+        let added = if log {
+            append_boundary(mut e.source_map.log_messages[logs - 1].diagnostic.message, prefix, marker, opening, width)
+        } else {
+            append_boundary(mut e.source_map.warnings[warnings - 1].message, prefix, marker, opening, width)
+        }
+        if added != 0 {
+            e.notice_bytes += added
+            if e.notice_bytes > 16 * 1024 * 1024 { fail e.source_map.error(at, "TeX diagnostic byte budget exceeded") }
+            return
+        }
+    }
+    let text = prefix
+    let column: u64 = 0
+    for ch in marker.chars() {
+        if column == width { text.push("\n"); column = 0 }
+        text.push_scalar(ch)
+        column += 1
+    }
+    e.notice_bytes += text.len()
+    if e.notice_bytes > 16 * 1024 * 1024 { fail e.source_map.error(at, "TeX diagnostic byte budget exceeded") }
+    let notice = e.source_map.error(at, text)
+    if log { e.source_map.push_log_message(move notice) } else { e.source_map.warnings.push(move notice) }
+}
+
+priv fn trace_input_open<P>(mut e: TexEngine<P>, index: u64, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if e.native_bootstrap { return }
+    let path: view str = e.source_map.sources[index].path
+    if path.len() > MAX_DIAGNOSTIC_BYTES / 4 { fail e.source_map.error(origin, "TeX input filename exceeds the transcript limit") }
+    let root: view str = e.source_map.sources[e.source_map.main_source].path
+    let dir = if (try root.rfind("/")) is .Ok(i) { root[..i + 1] } else { "" }
+    let marker = "("
+    let start = if path.starts_with(dir) && path.len() > dir.len() && path.byte(dir.len()) != '/' {
+        marker.push("./")
+        dir.len()
+    } else { 0 }
+    for ch in path[start..].chars() {
+        if ch < 32 || (ch >= 127 && ch < 160) { marker.push(printable(ch, true)) }
+        else { marker.push_scalar(ch) }
+    }
+    input_boundary(mut e, origin, marker, true)?
+}
+
+priv fn trace_input_close<P>(mut e: TexEngine<P>, i: u64, end_job: bool) fails { latech.core.source.CompileError } {
+    let index = e.input[i].index
+    if index == e.source_map.main_source { return }
+    if e.input[i].pseudo is .Some(scan) {
+        if !scan.traced { return }
+    } else if e.native_bootstrap { return }
+    let origin = e.source_map.sources[index].included_from ?? return
+    input_boundary(mut e, origin, if end_job { " )" } else { ")" }, false)?
+}
+
+priv fn trace_input_end_job<P>(mut e: TexEngine<P>) fails { latech.core.source.CompileError } {
+    for n in 0..e.input.len() {
+        let i = e.input.len() - n - 1
+        trace_input_close(mut e, i, true)?
+    }
+}
