@@ -203,9 +203,17 @@ namespace latech.core.tex.marks
 @derive(Copy, Eq)
 pub enum Command {
     Mark
+    Marks
     Firstmark
     Topmark
     Botmark
+    Splitfirstmark
+    Splitbotmark
+    Firstmarks
+    Topmarks
+    Botmarks
+    Splitfirstmarks
+    Splitbotmarks
 }
 
 namespace latech.core.tex
@@ -459,6 +467,14 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "hoffset" => .Page(.Hoffset)
         "voffset" => .Page(.Voffset)
         "mark" => .Mark(.Mark)
+        "marks" => .Mark(.Marks)
+        "topmarks" => .Mark(.Topmarks)
+        "firstmarks" => .Mark(.Firstmarks)
+        "botmarks" => .Mark(.Botmarks)
+        "splitfirstmark" => .Mark(.Splitfirstmark)
+        "splitbotmark" => .Mark(.Splitbotmark)
+        "splitfirstmarks" => .Mark(.Splitfirstmarks)
+        "splitbotmarks" => .Mark(.Splitbotmarks)
         "firstmark" => .Mark(.Firstmark)
         "topmark" => .Mark(.Topmark)
         "botmark" => .Mark(.Botmark)

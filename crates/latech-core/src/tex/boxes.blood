@@ -29,6 +29,7 @@ pub enum NodeKind {
 
 pub struct Node {
     pub kind: NodeKind
+    pub mark_class: u32 = 0
     pub origin: latech.core.source.Origin
     pub width: i64 = 0
     pub height: i64 = 0

@@ -1,0 +1,31 @@
+namespace latech.core.tex
+
+test "generalized marks share class zero and inherit each class's previous bottom independently" {
+    let source = r"\catcode123=1 \catcode125=2 \output={\message{[\topmark/\firstmarks0 /\botmark][\topmarks4 /\firstmarks4 /\botmarks4 ]}\shipout\box255}\mark{A}\marks0{B}\marks4{C}\hrule\penalty-10000 \mark{D}\hrule\penalty-10000 \marks4{}\marks4{E}\hrule\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.shipped_pages().len() == 3
+    assert job.source_map.warnings[0].message == "TeX message: [/A/B][/C/C]"
+    assert job.source_map.warnings[1].message == "TeX message: [B/D/D][C/C/C]"
+    assert job.source_map.warnings[2].message == "TeX message: [D/D/D][C//E]"
+}
+
+test "packed marks survive a format snapshot and contribute only after unboxing" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \def\name{A}\setbox1=\vbox{\marks12{\name}}\def\name{B}\dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\output={\message{[\botmarks12 ]}\shipout\box255}\copy1\penalty-10000 \unvbox1\hrule\end", "job.tex")?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: []"
+    assert job.source_map.warnings[1].message == "TeX message: [A]"
+}
+
+test "marks have distinct meanings, respect register limits and leave pending assignment callbacks alone" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \ifx\mark\marks X\fi\def\cb{\the\count1\relax}\afterassignment\cb\marks255{last}\count1=7 \splitfirstmarks255 \splitbotmark\meaning\topmark\end")
+    job.set_code_limits(.Tex82)?
+    assert drain(mut job)? == r"7\topmark:"
+    let invalid = TexEngine.new_initialization(r"\marks256")
+    invalid.set_code_limits(.Tex82)?
+    assert (try invalid.next()) is .Err(err) && err.message == "register index must be 0..255"
+}

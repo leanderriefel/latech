@@ -10,7 +10,8 @@ priv fn token_command_expandable<P>(e: TexEngine<P>, kind: TexTokenKind) -> bool
             .Conditional(_) | .Utility(_) | .Extra(.String | .Romannumeral) |
             .Expansion(.Meaning | .Expanded | .Unexpanded | .Detokenize) |
             .Runtime(.Jobname | .Uniformdeviate | .Pdftexbanner | .Pdftexrevision | .Etexrevision) |
-            .Font(.Fontname) | .Mark(.Firstmark | .Topmark | .Botmark) => true
+            .Font(.Fontname) => true
+            .Mark(cmd) => !(cmd is .Mark | .Marks)
             _ => conditional_code(op) != 0
         }
         _ => false

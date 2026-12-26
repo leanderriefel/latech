@@ -1,0 +1,57 @@
+namespace latech.core.tex
+
+priv struct PageMarks {
+    generation: u64 = 0
+    top: Vec<TexToken> = []
+    first: Vec<TexToken> = []
+    bottom: Vec<TexToken> = []
+}
+
+priv fn plural_mark(cmd: latech.core.tex.marks.Command) -> bool {
+    cmd is .Marks | .Topmarks | .Firstmarks | .Botmarks | .Splitfirstmarks | .Splitbotmarks
+}
+
+priv fn mark_index<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, cmd: latech.core.tex.marks.Command, at: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
+    if !plural_mark(cmd) { return 0 }
+    register_index(mut e, at)?
+}
+
+priv fn singular_mark_name(cmd: latech.core.tex.marks.Command) -> str {
+    match cmd {
+        .Topmark => "topmark"
+        .Firstmark => "firstmark"
+        .Botmark => "botmark"
+        .Splitfirstmark => "splitfirstmark"
+        _ => "splitbotmark"
+    }
+}
+
+// Fire-up advances each class independently. Classes absent from the current
+// list inherit their last bottom mark for all three queries.
+priv fn update_page_marks(mut page: Page, nodes: [Node]) {
+    page.generation += 1
+    for node in nodes {
+        let .Mark(tokens) = node.kind else { continue }
+        let marks = page.marks.remove(node.mark_class) ?? PageMarks {}
+        if marks.generation != page.generation {
+            marks.generation = page.generation
+            marks.top = marks.bottom.clone()
+            marks.first = tokens.clone()
+        }
+        marks.bottom = tokens.clone()
+        page.marks.insert(node.mark_class, move marks)
+    }
+}
+
+priv fn mark_tokens<P>(e: TexEngine<P>, cmd: latech.core.tex.marks.Command, index: u32, at: latech.core.source.Origin) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+    // Split marks are initially empty. A page break never updates them.
+    if cmd is .Splitfirstmark | .Splitbotmark | .Splitfirstmarks | .Splitbotmarks { return [] }
+    if e.native_bootstrap { fail e.source_map.error(at, "page mark queries require the unfinished TeX page builder") }
+    let .Some(marks) = e.page.marks.get_view(index) else { return [] }
+    if marks.generation != e.page.generation { return marks.bottom.clone() }
+    match cmd {
+        .Topmark | .Topmarks => marks.top.clone()
+        .Firstmark | .Firstmarks => marks.first.clone()
+        _ => marks.bottom.clone()
+    }
+}

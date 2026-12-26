@@ -427,9 +427,10 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 append_node(mut e, Node { kind: .Special(tokens), origin: at })?
                 continue
             }
-            .Primitive(.Mark(.Mark)) => {
+            .Primitive(.Mark(cmd)) if cmd is .Mark | .Marks => {
+                let mark_class = mark_index(mut e, cmd, at)?
                 let tokens = group_tokens(mut e, at, true)?
-                append_node(mut e, Node { kind: .Mark(tokens), origin: at })?
+                append_node(mut e, Node { kind: .Mark(tokens), mark_class, origin: at })?
                 continue
             }
             .Primitive(.Runtime(.Dump)) => {

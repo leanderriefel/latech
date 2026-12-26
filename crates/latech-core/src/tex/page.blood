@@ -13,9 +13,8 @@ priv const PREV_DEPTH: u32 = 40_006
 priv struct Page {
     pending: Builder = Builder {}
     shipped: Vec<ShippedPage> = []
-    top: Vec<TexToken> = []
-    first: Vec<TexToken> = []
-    bottom: Vec<TexToken> = []
+    marks: Map<u32, PageMarks> = []
+    generation: u64 = 0
     penalty: i64 = 0
     deadcycles: i64 = 0
     in_output: bool = false
@@ -109,16 +108,7 @@ priv fn output_page<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, p
     e.page.depth = 0
     e.page.candidate = .None
     e.page.penalty = penalty
-    e.page.top = e.page.bottom.clone()
-    e.page.first = e.page.top.clone()
-    let found = false
-    for node in list.nodes {
-        if node.kind is .Mark(tokens) {
-            if !found { e.page.first = tokens.clone() }
-            e.page.bottom = tokens.clone()
-            found = true
-        }
-    }
+    update_page_marks(mut e.page, list.nodes)
     let goal = slot_value(e, .Dimen(VSIZE))
     let size: Option<i64> = if goal > 0 { .Some(goal) } else { .None }
     let max_depth = slot_value(e, .Dimen(MAX_DEPTH))

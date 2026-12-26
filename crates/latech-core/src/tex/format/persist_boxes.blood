@@ -56,7 +56,11 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                     put_signed(mut w, n)?
                 }
                 .Mark(tokens) => {
-                    put_byte(mut w, 6)?
+                    if node.mark_class == 0 { put_byte(mut w, 6)? }
+                    else {
+                        put_byte(mut w, 11)?
+                        put_word(mut w, node.mark_class.to_u64())?
+                    }
                     put_tokens(mut w, tokens)?
                 }
                 .Special(tokens) => {
@@ -111,6 +115,7 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
             let h = read_measure(mut r)?
             let d = read_measure(mut r)?
             let shift = read_measure(mut r)?
+            let mark_class: u32 = 0
             let kind: NodeKind = match read_byte(mut r)? {
                 0 => .Rule
                 1 => {
@@ -133,6 +138,12 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
                 4 => .Kern
                 5 => .Penalty(read_signed(mut r)?)
                 6 => .Mark(read_tokens(mut r)?)
+                11 => {
+                    let id = read_word(mut r)?
+                    if id == 0 || id > 32767 { fail bad_format("invalid stored mark class") }
+                    mark_class = id.to_u32()
+                    .Mark(read_tokens(mut r)?)
+                }
                 7 => .Special(read_tokens(mut r)?)
                 8 => {
                     let stream = read_stream(mut r)?
@@ -150,7 +161,7 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
                 let limit = (n.to_i64() + 2) * MAX_DIMENSION
                 if !(kind is .Glue(_, _)) || w < -limit || w > limit { fail bad_format("invalid stored node width") }
             }
-            nodes.push(Node { kind, origin: at, width: w, height: h, depth: d, shift })
+            nodes.push(Node { kind, mark_class, origin: at, width: w, height: h, depth: d, shift })
         }
         state.packed.push(PackedBox { origin, vertical, nodes, width, height, depth, nesting })
     }
