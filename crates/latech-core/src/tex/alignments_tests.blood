@@ -112,3 +112,11 @@ test "a character constant does not consume the brace shielding a macro delimite
     let job = TexEngine.new_initialization(source)
     assert drain(mut job)? == "5.0pt"
 }
+
+test "a macro ending the column prefix can peek into the cell under a brace guard" {
+    let source = ALIGN_CATCODES.clone()
+    source.push(r"\def\finish{\count0=`{\relax\iffalse}\fi}\def\peek{\iffalse{\fi\count0=`}\relax\futurelet\next\finish}")
+    source.push(r"\def\start#1\ignorespaces{\peek#1}\setbox0=\vbox{\halign{\start\ignorespaces#&#\cr\kern3pt&\kern4pt\cr}}\the\wd0\end")
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "7.0pt"
+}

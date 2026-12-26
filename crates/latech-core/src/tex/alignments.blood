@@ -98,10 +98,11 @@ priv fn alignment_delimiter(m: Meaning) -> Option<AlignmentDelimiter> {
     }
 }
 
-priv fn start_cell_scan<P>(mut e: TexEngine<P>, n: u64) fails { latech.core.source.CompileError } {
-    if e.alignment.frames.len() != n + 1 { fail e.source_map.error(e.source_map.main_origin(), "interwoven TeX alignment templates") }
+priv fn start_cell_scan<P>(mut e: TexEngine<P>, n: u64) -> bool {
+    if e.alignment.frames.len() != n + 1 { return false }
     e.alignment.frames[n].active = true
     e.alignment.frames[n].balance = 0
+    true
 }
 
 priv fn alignment_raw<P>(mut e: TexEngine<P>, token: TexToken) -> bool fails { latech.core.source.CompileError } {
@@ -198,7 +199,9 @@ priv fn scan_alignment_entry<P: latech.core.project.InputProvider>(mut e: TexEng
         e.alignment.frames[n].suffix = template.suffix.clone()
         unread(mut e, first)
     }
-    if omitted || template.prefix.is_empty() { start_cell_scan(mut e, n)? }
+    if omitted || template.prefix.is_empty() {
+        if !start_cell_scan(mut e, n) { fail e.source_map.error(origin, "interwoven TeX alignment templates") }
+    }
     else {
         replay_tokens(mut e, template.prefix.clone(), template.origin, false, false)?
         e.replay[e.replay.len() - 1].alignment = .Some(.Prefix(n))

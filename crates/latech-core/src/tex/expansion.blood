@@ -341,8 +341,8 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
         }
         .Noexpand => {
             let item = read_raw_normal(mut e)? ?? fail e.source_map.error(at, "missing token after \\noexpand")
-            if !e.alignment.frames.is_empty() { alignment_back(mut e, item.kind) }
             replay_tokens(mut e, [item], at, false, false)?
+            if !e.alignment.frames.is_empty() { alignment_back(mut e, item.kind) }
             e.replay[e.replay.len() - 1].noexpand = true
             return true
         }

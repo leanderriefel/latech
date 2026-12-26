@@ -27,7 +27,14 @@ priv fn trim_replay<P>(mut e: TexEngine<P>) {
     let floor = replay_floor(e)
     while e.replay.len() > floor {
         let n = e.replay.len() - 1
-        if e.replay[n].stop || e.replay[n].alignment.is_some() || e.replay[n].close_frontend.is_some() || e.replay[n].pos < e.replay[n].tokens.len() { break }
+        if e.replay[n].stop || e.replay[n].close_frontend.is_some() || e.replay[n].pos < e.replay[n].tokens.len() { break }
+        // WEB macro_call and back_input end a spent u-template before
+        // pushing more input. Its last macro may start an alignment-safe
+        // lookahead that finishes in the cell. Keep v-templates for endv.
+        if e.replay[n].alignment is .Some(template) {
+            let .Prefix(index) = template else { break }
+            if !start_cell_scan(mut e, index) { break }
+        }
         e.replay.truncate(n)
     }
 }
@@ -244,10 +251,10 @@ priv fn expand_deferred<P: latech.core.project.InputProvider>(mut e: TexEngine<P
 }
 
 priv fn expand_captured<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move body: Vec<TexToken>, at: latech.core.source.Origin, error_message: str) -> Vec<TexToken> fails { latech.core.source.CompileError } {
-    // The synthetic closing brace balances an implicit opening brace.
-    alignment_open(mut e)
     body.push(TexToken { kind: .Character('}', .EndGroup), origin: at })
     replay_tokens(mut e, move body, at, false, true)?
+    // The synthetic closing brace balances an implicit opening brace.
+    alignment_open(mut e)
     let depth = e.replay.len()
     let list = collect_list(mut e, at, true)?
     trim_replay(mut e)

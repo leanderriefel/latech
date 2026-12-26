@@ -180,7 +180,9 @@ priv fn read_raw_normal<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { late
             let pos = e.replay[last].pos
             if pos == e.replay[last].tokens.len() {
                 let stop = e.replay[last].stop
-                if e.replay[last].alignment is .Some(.Prefix(n)) { start_cell_scan(mut e, n)? }
+                if e.replay[last].alignment is .Some(.Prefix(n)) && !start_cell_scan(mut e, n) {
+                    fail e.source_map.error(e.source_map.main_origin(), "interwoven TeX alignment templates")
+                }
                 let close = e.replay[last].close_frontend
                 e.replay.truncate(last)
                 if close is .Some(end) {
