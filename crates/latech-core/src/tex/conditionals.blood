@@ -1,5 +1,9 @@
 namespace latech.core.tex
 
+// A frozen delimiter guard has no user binding, even after a redefinition
+// of \relax. Real interned names are bounded by the job token budget.
+priv const CONDITIONAL_RELAX: u32 = 0xffffffff
+
 @derive(Copy)
 priv struct Conditional {
     origin: latech.core.source.Origin
@@ -121,7 +125,9 @@ priv fn compare_operands<P: latech.core.project.InputProvider>(mut e: TexEngine<
                 fail e.source_map.error(token.origin, "$subject requires <, =, or >")
             }
             unread(mut e, token)
-            report_error(mut e, token.origin, "Missing = inserted for \\$name")?
+            let escape = diagnostic_escape(e)
+            report_diagnostic(mut e, token.origin, "Missing = inserted for ${escape}$name", .None, false,
+                "I was expecting to see `<', `=', or `>'. Didn't.")?
             '='
         }
     }

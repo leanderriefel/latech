@@ -162,6 +162,7 @@ pub fn TexEngine.source_map<P>(e: TexEngine<P>) -> view latech.core.source.Sourc
 pub fn TexEngine.into_source_map<P>(move e: TexEngine<P>) -> latech.core.source.SourceMap { e.source_map }
 
 pub fn TexEngine.name<P>(e: TexEngine<P>, id: u32) -> view str {
+    if id == CONDITIONAL_RELAX { return "relax" }
     e.source_map.names.get(id.to_u64()) ?? "<unknown>"
 }
 

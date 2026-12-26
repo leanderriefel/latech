@@ -230,7 +230,7 @@ priv fn font_description<P>(e: TexEngine<P>, id: u16) -> str {
     if font.size == font.design { return font.name.clone() }
     let name = font.name
     let size = print_scaled(font.size)
-    "$name at $size"
+    "$name at ${size}pt"
 }
 
 priv fn load_face<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, name: str, at: latech.core.source.Origin) -> u64 fails { latech.core.source.CompileError } {
@@ -391,7 +391,10 @@ priv fn checked_font_parameter<P: latech.core.project.InputProvider>(mut e: TexE
     let count = e.state.fonts.parameters[id].dimensions.len()
     let cannot_extend = number > count.to_i64() && id != e.state.fonts.instances.len()
     if (number <= 0 || cannot_extend) && recovery_active(e) {
-        report_error(mut e, origin, "Font has only $count fontdimen parameters")?
+        let name = if id == 0 { "nullfont" } else { e.state.fonts.instances[id - 1].identifier.clone() }
+        let escape = diagnostic_escape(e)
+        report_diagnostic(mut e, origin, "Font ${escape}$name has only $count fontdimen parameters", .None, false,
+            "To increase the number of font parameters, you must\nuse \\fontdimen immediately after the \\font is loaded.")?
         return .None
     }
     if number < 1 || number > MAX_FONT_PARAMETERS.to_i64() {

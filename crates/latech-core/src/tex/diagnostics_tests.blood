@@ -132,3 +132,50 @@ test "macro parameter text recovers missing digits and discards parameters beyon
     assert job.source_map.recovered_errors[0].diagnostic.message.contains("Parameters must be numbered consecutively")
     assert job.source_map.recovered_errors[1].diagnostic.message.contains("You already have nine parameters")
 }
+
+test "nonstop recovery backs up missing numbers and expression delimiters and clamps overflowing dimensions" {
+    let source = r"\catcode123=1 \catcode125=2 \count0=\relax\count1=\numexpr(7+3\relax \dimen0=16384pt \dimen1=-16384pt \message{\the\count0:\the\count1:\number\dimen0:\number\dimen1}\end"
+    let job = TexEngine.new_initialization(source)
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 4
+    assert job.source_map.recovered_errors[0].diagnostic.message.contains("Missing number, treated as zero")
+    assert job.source_map.recovered_errors[1].diagnostic.message.contains("Missing ) inserted for expression")
+    assert job.source_map.recovered_errors[2].diagnostic.message.contains("Dimension too large")
+    assert job.source_map.recovered_errors[3].diagnostic.message.contains("Dimension too large")
+    assert job.source_map.warnings[0].message == "TeX message: 0:10:1073741823:-1073741823"
+    for input in [r"\count0=\relax", r"\count1=\numexpr(7+3\relax", r"\dimen0=16384pt"] {
+        let strict = TexEngine.new_initialization(input)
+        assert (try strict.run_format_initialization()).is_err()
+    }
+}
+
+test "nonstop unit and relation recovery leave rejected tokens in the input" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \dimen0=2mu\relax \ifnum2 2 T\fi\message{\the\dimen0}\end")
+    job.enable_error_recovery(.Nonstop)?
+    assert drain(mut job)? == "muT"
+    assert job.diagnostic_count() == 2
+    assert job.source_map.recovered_errors[0].diagnostic.message.contains("Illegal unit of measure (pt inserted)")
+    assert job.source_map.recovered_errors[1].diagnostic.message.contains(r"Missing = inserted for \ifnum")
+    assert job.source_map.warnings[0].message == "TeX message: 2.0pt"
+}
+
+test "a pending conditional delays its delimiter with a private relax" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \def\relax{bad}\ifnum0=\else bad\fi OK\end")
+    job.enable_error_recovery(.Nonstop)?
+    assert drain(mut job)? == "OK"
+    assert job.diagnostic_count() == 1
+    assert job.source_map.recovered_errors[0].diagnostic.message.contains(r"\relax ")
+}
+
+test "new didot point and cicero units require pdfTeX compatibility" {
+    let source = r"\catcode123=1 \catcode125=2 \dimen0=12nd \dimen1=1nc \message{\number\dimen0:\number\dimen1}\end"
+    let classic = TexEngine.new_initialization(source)
+    assert (try classic.run_format_initialization()).is_err()
+    let job = TexEngine.new_initialization(source)
+    job.set_input_mode(.ClassicBytes)?
+    job.enable_pdftex_compatibility()?
+    job.run_format_initialization()?
+    let expected = 1370 * UNITY / 107
+    assert job.source_map.warnings[0].message == "TeX message: $expected:$expected"
+}

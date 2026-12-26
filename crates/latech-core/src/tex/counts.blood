@@ -124,7 +124,7 @@ priv fn slot_value<P>(e: TexEngine<P>, key: Slot) -> i64 {
     }
 }
 
-priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) -> (i64, bool) fails { latech.core.source.CompileError } {
+priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken, allow_missing: bool) -> (i64, bool) fails { latech.core.source.CompileError } {
     if internal_glue(mut e, t)? is .Some((value, mu)) {
         if mu { incompatible_glue(mut e, t.origin)? }
         return (value.width, true)
@@ -187,7 +187,16 @@ priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
         .Primitive(.Page(.Dimension(index))) => return (page_dimension(e.page, index.to_u64()), true)
         .Primitive(.Stream(.Inputlineno)) => input_line_number(e)
         .Primitive(.Runtime(op)) => runtime_integer(e, op, t.origin)?
-        _ => fail e.source_map.error(t.origin, "expected an internal number or dimension")
+        _ => {
+            if !allow_missing || !recovery_active(e) {
+                let found = token_text(e, [t], false)
+                fail e.source_map.error(t.origin, "expected an internal number or dimension, found `$found'")
+            }
+            unread(mut e, t)
+            report_diagnostic(mut e, t.origin, "Missing number, treated as zero", .None, false,
+                "A number should have been here; I inserted `0'.\n(If you can't figure out why I needed to see a number,\nlook up `weird error' in the index to The TeXbook.)\n")?
+            0
+        }
     }
     (value, false)
 }
@@ -228,7 +237,7 @@ priv fn integer<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: l
         _ => 10
     }
     if radix == 10 && digit(start.kind, radix).is_none() {
-        return sign * numeric_value(mut e, start)?.0
+        return sign * numeric_value(mut e, start, true)?.0
     }
     let token = if radix == 10 { start } else { required(mut e, at)? }
     let value: i64 = 0

@@ -205,7 +205,7 @@ priv fn internal_tokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P
     let (value, dim) = if scan_slot(mut e, t)? is .Some(key) {
         if key is .Toks(_) | .EveryJob | .EveryEof | .Output { return token_list(e.state, key) }
         (slot_value(e, key), key is .Dimen(_))
-    } else { numeric_value(mut e, t)? }
+    } else { numeric_value(mut e, t, false)? }
     if dim {
         let scaled = print_scaled(value)
         return string_tokens("${scaled}pt", at)
@@ -336,7 +336,11 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
             return true
         }
         .Conditional(.Else | .Fi | .Or) => {
-            if !e.conditionals.is_empty() && e.conditionals[e.conditionals.len() - 1].pending { return false }
+            if !e.conditionals.is_empty() && e.conditionals[e.conditionals.len() - 1].pending {
+                unread(mut e, t)
+                replay_tokens(mut e, [TexToken { kind: .Control(CONDITIONAL_RELAX), origin: at }], at, false, false)?
+                return true
+            }
             delimiter(mut e, op, at)?
             return true
         }

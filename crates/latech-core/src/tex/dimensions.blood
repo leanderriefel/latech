@@ -63,7 +63,7 @@ priv fn dimension<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at:
     if digit(t.kind, 10).is_some() || t.kind == .Character('.', .Other) || t.kind == .Character(',', .Other) {
         amount = coefficient(mut e, t)?
     } else {
-        let (value, dim) = numeric_value(mut e, t)?
+        let (value, dim) = numeric_value(mut e, t, true)?
         if dim { return sign * value }
         amount = value * UNITY
     }
@@ -76,27 +76,56 @@ priv fn scale_internal_unit(amount: i64, scale: i64) -> i64 {
     (amount / UNITY) * scale + (amount % UNITY) * scale / UNITY
 }
 
+priv fn invalid_unit<P>(mut e: TexEngine<P>, amount: i64, mu: bool, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
+    if !recovery_active(e) { fail e.source_map.error(at, if mu { "math glue requires mu units" } else { "unsupported dimension unit" }) }
+    let unit = if mu { "mu" } else { "pt" }
+    let extra = if e.pdftex { "nd, nc, " } else { "" }
+    let help = if mu { "The unit of measurement in math glue must be mu.\n" }
+        else { "Dimensions can be in units of em, ex, in, pt, pc,\ncm, mm, dd, cc, ${extra}bp, or sp; but yours is a new one!\nI'll assume that you meant to say pt, for printer's points.\n" }
+    help.push("To recover gracefully from this error, it's best to\ndelete the erroneous units; e.g., type `2' to delete\ntwo letters. (See Chapter 27 of The TeXbook.)")
+    report_diagnostic(mut e, at, "Illegal unit of measure ($unit inserted)", .None, false, help)?
+    scanned_dimension(mut e, amount, at)?
+}
+
 priv fn dimension_unit<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, coefficient_sp: i64, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
     let amount = coefficient_sp
     let unit = required(mut e, at)?
     let absolute = unit.kind is .Character('t' | 'T', _)
     if absolute {
         unread(mut e, unit)
-        if !keyword(mut e, "true")? { fail e.source_map.error(unit.origin, "unsupported dimension unit") }
+        if !keyword(mut e, "true")? { return invalid_unit(mut e, amount, false, unit.origin)? }
         let mag = prepare_magnification(mut e, at)?
         amount = amount * 1000 / mag.to_i64()
         if amount > MAX_TEX_INTEGER * UNITY || amount < -MAX_TEX_INTEGER * UNITY {
             fail e.source_map.error(at, "dimension too large")
         }
         unit = required(mut e, at)?
-        if !(unit.kind is .Character(_, _)) { fail e.source_map.error(unit.origin, "expected a physical dimension unit") }
     }
     if !(unit.kind is .Character(_, _)) {
-        let (scale, dim) = numeric_value(mut e, unit)?
+        if absolute || meaning(e, unit.kind) is .Primitive(.Relax | .NoexpandRelax) | .Undefined {
+            unread(mut e, unit)
+            return invalid_unit(mut e, amount, false, unit.origin)?
+        }
+        let (scale, dim) = numeric_value(mut e, unit, false)?
         if !dim { fail e.source_map.error(at, "invalid dimension unit or scale") }
         amount = scale_internal_unit(amount, scale)
     } else {
-        let next = expanded(mut e)? ?? fail e.source_map.error(unit.origin, "missing dimension unit")
+        // Looking past a rejected prefix can expand a macro before the assignment.
+        let original = restore_alias(mut e, unit)
+        let has_suffix = match unit.kind {
+            .Character('p' | 'P' | 'i' | 'I' | 'b' | 'B' | 'c' | 'C' | 'm' | 'M' | 'd' | 'D' | 's' | 'S', _) => true
+            .Character('e' | 'E', _) => !absolute
+            .Character('n' | 'N', _) => e.pdftex
+            _ => false
+        }
+        if !has_suffix {
+            unread(mut e, original)
+            return invalid_unit(mut e, amount, false, unit.origin)?
+        }
+        let .Some(next) = expanded(mut e)? else {
+            unread(mut e, original)
+            return invalid_unit(mut e, amount, false, unit.origin)?
+        }
         let name = std.text.ascii_lower_str(token_text(e, [unit, next], false))
         let (n, d): (i64, i64) = match name {
             "em" if !absolute => (e.em, UNITY)
@@ -110,7 +139,13 @@ priv fn dimension_unit<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
             "mm" => (7227, 2540)
             "dd" => (1238, 1157)
             "cc" => (14856, 1157)
-            _ => fail e.source_map.error(unit.origin, "unsupported dimension unit $name")
+            "nd" if e.pdftex => (685, 642)
+            "nc" if e.pdftex => (1370, 107)
+            _ => {
+                unread(mut e, next)
+                unread(mut e, original)
+                return invalid_unit(mut e, amount, false, unit.origin)?
+            }
         }
         if (name == "em" || name == "ex") && (amount > MAX_TEX_INTEGER || amount < -MAX_TEX_INTEGER) {
             fail e.source_map.error(at, "dimension too large")
@@ -118,8 +153,15 @@ priv fn dimension_unit<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
         amount = amount * n / d
         optional_space(mut e)?
     }
-    if amount < -MAX_DIMENSION || amount > MAX_DIMENSION { fail e.source_map.error(at, "dimension too large") }
-    amount
+    scanned_dimension(mut e, amount, at)?
+}
+
+priv fn scanned_dimension<P>(mut e: TexEngine<P>, amount: i64, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
+    if amount >= -MAX_DIMENSION && amount <= MAX_DIMENSION { return amount }
+    if !recovery_active(e) { fail e.source_map.error(at, "dimension too large") }
+    report_diagnostic(mut e, at, "Dimension too large", .None, false,
+        "I can't work with sizes bigger than about 19 feet.\nContinue and I'll use the largest value I can.")?
+    if amount < 0 { -MAX_DIMENSION } else { MAX_DIMENSION }
 }
 
 pub fn TexEngine.set_measurement_font_optional<P>(mut e: TexEngine<P>, em: i64, ex: Option<i64>) fails { latech.core.source.CompileError } {
@@ -222,7 +264,7 @@ priv fn glue_component<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
         if mu != source_mu { incompatible_glue(mut e, token.origin)? }
         return Flex { value: sign * glue.width }
     } else {
-        let (value, dim) = numeric_value(mut e, token)?
+        let (value, dim) = numeric_value(mut e, token, true)?
         if dim {
             if mu { incompatible_glue(mut e, token.origin)? }
             return Flex { value: sign * value }
@@ -242,7 +284,9 @@ priv fn glue_component<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
         else {
             let unit = required(mut e, at)?
             let .Some((scale, is_mu)) = internal_glue(mut e, unit)? else {
-                fail e.source_map.error(unit.origin, "expected mu unit")
+                unread(mut e, unit)
+                let recovered = invalid_unit(mut e, amount, true, unit.origin)?
+                return Flex { value: sign * recovered }
             }
             if !is_mu { incompatible_glue(mut e, unit.origin)? }
             amount = scale_internal_unit(amount, scale.width)

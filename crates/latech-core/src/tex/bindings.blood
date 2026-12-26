@@ -23,6 +23,7 @@ priv fn key_of(kind: TexTokenKind) -> Option<Key> {
 }
 
 priv fn meaning<P>(e: TexEngine<P>, kind: TexTokenKind) -> Meaning {
+    if kind == .Control(CONDITIONAL_RELAX) { return .Primitive(.Relax) }
     let .Some(key) = key_of(kind) else { return .Token(kind) }
     if !e.alignment.frames.is_empty() {
         let n = e.alignment.frames.len() - 1

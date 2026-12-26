@@ -152,3 +152,10 @@ test "a family is four bits and nonstop recovery substitutes family zero" {
     assert job.diagnostic_count() == 1
     assert job.source_map.warnings[0].message == "TeX message: 5.0pt"
 }
+
+test "scaled font meanings and fontname include the point unit" {
+    let source = r"\catcode123=1 \catcode125=2 \font\table=single at 27sp \message{\meaning\table:\fontname\table}\end"
+    let job = TexEngine.initialization_with_provider(source, "font.tex", single_metric_files()?)
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: select font single at 0.00041pt:single at 0.00041pt"
+}
