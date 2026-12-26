@@ -1,0 +1,135 @@
+namespace latech.core.tex
+
+// Each scalar in these strings represents one input byte. This keeps dot,
+// character classes and ranges byte-oriented even for malformed UTF-8.
+// regex.Span is a UTF-8 byte range within this representation.
+priv struct PdfMatch {
+    subject: str = ""
+    captures: Vec<Option<regex.Span>> = []
+}
+
+// Preflight the byte budget before constructing the matcher. Bound the
+// pattern/subject and pattern/capture products in addition to the package
+// parser limits. The regex library has no public step counter.
+priv fn pdf_match_pattern<P>(e: TexEngine<P>, pattern: str, subject_size: u64, icase: bool, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let output = ""
+    let depth: u64 = 0
+    let groups: u64 = 0
+    let escaped = false
+    let bracket = false
+    let first = false
+    let class_name = false
+    let previous: u32 = 0
+    let n: u64 = 0
+    for ch: u32 in pattern.chars() {
+        n += 1
+        if n > 65_536 { fail e.source_map.error(at, r"\pdfmatch: unsupported regular expression size or nesting depth") }
+        if escaped {
+            escaped = false
+            match ch {
+                'w' => output.push("[[:alnum:]_]")
+                'W' => output.push("[^[:alnum:]_]")
+                's' => output.push("[[:space:]]")
+                'S' => output.push("[^[:space:]]")
+                'b' | 'B' | '<' | '>' | '`' | '\'' => fail e.source_map.error(at, r"\pdfmatch: unsupported word or string assertion")
+                _ => { output.push("\\"); output.push_scalar(ch) }
+            }
+        } else if bracket {
+            output.push_scalar(ch)
+            if ch == ':' && previous == '[' { class_name = true }
+            if ch == ']' && !first {
+                if class_name && previous == ':' { class_name = false } else { bracket = false }
+            }
+            if !(first && ch == '^' && previous == '[') { first = false }
+        } else if ch == '\\' { escaped = true }
+        else if ch == '.' {
+            // The input stops at NUL. Unlike POSIX dot in the package, a
+            // pdfTeX dot also matches a newline.
+            output.push("[^\0]")
+        } else {
+            if ch == '[' { bracket = true; first = true }
+            else if ch == '(' {
+                depth += 1
+                groups += 1
+                if depth > 64 { fail e.source_map.error(at, r"\pdfmatch: unsupported regular expression size or nesting depth") }
+            } else if ch == ')' && depth > 0 { depth -= 1 }
+            output.push_scalar(ch)
+        }
+        previous = ch
+    }
+    if escaped { output.push("\\") }
+    if n * (groups + 1) > 2_000_000 || n * (subject_size + 1) > 16_000_000 {
+        fail e.source_map.error(at, r"\pdfmatch: unsupported regular expression work limit")
+    }
+    if icase { return std.text.ascii_lower_str(output).replace("[:upper:]", "[:lower:]") }
+    output
+}
+
+priv fn match_captures<P>(e: TexEngine<P>, matcher: regex.Matcher, pattern: str, subject: str, span: regex.Span, slots: u64,
+                          at: latech.core.source.Origin) -> Vec<Option<regex.Span>> fails { latech.core.source.CompileError } {
+    let results: Vec<Option<regex.Span>> = []
+    if slots == 0 { return results }
+    results.push(.Some(span))
+    if slots == 1 || !pattern.contains("(") { return results }
+    // The search uses POSIX leftmost-longest ordering. The package's capture
+    // API uses ordered alternatives. If it picked a shorter alternative,
+    // constrain the capture pass to the span already selected by the search.
+    let groups = matcher.captures_at(subject, span.lo) ?? fail e.source_map.error(at, r"\pdfmatch: capture search failed")
+    let offset: u64 = 0
+    if groups.get(0) is .Some(full) && full.hi != span.hi {
+        let anchored = regex.Matcher.compile("($pattern)$", regex.CompileOptions { dialect: .PosixEre, budget: .Runtime }) catch {
+            _ => fail e.source_map.error(at, r"\pdfmatch: unsupported capturing expression")
+        }
+        groups = anchored.captures_at(subject[..span.hi], span.lo) ?? fail e.source_map.error(at, r"\pdfmatch: capture search failed")
+        offset = 1
+    }
+    let count = std.num.min(slots, groups.len() - offset)
+    for i in 1..count { results.push(groups.get(i + offset)) }
+    results
+}
+
+priv fn expand_pdf_match<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let icase = keyword(mut e, "icase")?
+    let count = if keyword(mut e, "subcount")? { integer(mut e, at)? } else { 10 }
+    let slots: u64 = if count < 0 { 10 } else { count.to_u64() }
+    let raw = pdf_c_string(mut e, at)?
+    let subject = pdf_c_string(mut e, at)?
+    let pattern = pdf_match_pattern(e, raw, subject.char_count(), icase, at)?
+    let matcher = regex.Matcher.compile(pattern, regex.CompileOptions { dialect: .PosixEre, longest: true, budget: .Runtime }) catch {
+        regex.Refused { why, .. } => {
+            if why.contains("unsupported") || why.contains("not supported") || why.contains("limit") || why.contains("budget") || why.contains("at most") {
+                fail e.source_map.error(at, "\\pdfmatch: unsupported regular expression: $why")
+            }
+            // An invalid pattern retains the captures of the last successful compilation.
+            transcript(mut e, at, "warning", r"\pdfmatch: invalid regular expression")?
+            return "-1"
+        }
+    }
+    let folded = if icase { std.text.ascii_lower_str(subject) } else { "" }
+    let text: view str = if icase { folded } else { subject }
+    let .Some(span) = regex.find(matcher, text) else {
+        e.pdf.last_match = PdfMatch {}
+        return "0"
+    }
+    let captures = match_captures(e, matcher, pattern, text, span, slots, at)?
+    e.pdf.last_match = PdfMatch { subject, captures }
+    "1"
+}
+
+priv fn expand_pdf_last_match<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let index = integer(mut e, at)?
+    if index < 0 {
+        if !recovery_active(e) { fail e.source_map.error(at, "Bad match number ($index): match number must be nonnegative") }
+        report_diagnostic(mut e, at, "Bad match number ($index)", .None, false,
+            "Since I expected zero or a positive number,\nI changed this one to zero.")?
+        index = 0
+    }
+    let i = index.to_u64()
+    let last: view PdfMatch = e.pdf.last_match
+    if i >= last.captures.len() { return "-1->" }
+    let .Some(span) = last.captures[i] else { return "-1->" }
+    let start = last.subject[..span.lo].char_count()
+    let text = "$start->"
+    text.push(last.subject[span.lo..span.hi])
+    text
+}

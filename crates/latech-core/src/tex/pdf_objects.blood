@@ -26,6 +26,7 @@ priv struct PdfRegistrations {
     emitted: Vec<ShippedPdfObject> = []
     object_tokens: u64 = 0
     last_object: u32 = 0
+    last_match: PdfMatch = PdfMatch {}
     last_form: u32 = 0
     no_builtin: Set<u16> = []
 }

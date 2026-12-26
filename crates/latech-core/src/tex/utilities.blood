@@ -1,7 +1,7 @@
 namespace latech.core.tex.utilities
 
 @derive(Copy, Eq)
-pub enum Command { Filesize, Strcmp, ColorStackInit }
+pub enum Command { Filesize, Strcmp, ColorStackInit, Match, LastMatch }
 
 namespace latech.core.tex
 
@@ -89,6 +89,8 @@ priv fn expand_utility<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
             let index = initialize_color_stack(mut e, at)?
             "$index"
         }
+        .Match => expand_pdf_match(mut e, at)?
+        .LastMatch => expand_pdf_last_match(mut e, at)?
         .Strcmp => {
             let first = utility_string(mut e, at)?
             let second = utility_string(mut e, at)?

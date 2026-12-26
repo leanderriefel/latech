@@ -46,7 +46,7 @@ priv fn execute_pdf_no_builtin_to_unicode<P: latech.core.project.InputProvider>(
     let _ = e.pdf.no_builtin.insert(id)
 }
 
-priv fn glyph_argument<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+priv fn pdf_c_string<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
     let tokens = conversion_list(mut e, at, true)?
     let bytes = special_bytes(e, tokens, at)?
     let value = ""
@@ -90,8 +90,8 @@ priv fn decode_glyph_value(hex: str) -> GlyphValue {
 }
 
 priv fn execute_pdf_glyph_to_unicode<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
-    let name = glyph_argument(mut e, at)?
-    let value = glyph_argument(mut e, at)?
+    let name = pdf_c_string(mut e, at)?
+    let value = pdf_c_string(mut e, at)?
     let start: u64 = 0
     let end = value.len()
     while start < end && value.byte(start) == ' ' { start += 1 }

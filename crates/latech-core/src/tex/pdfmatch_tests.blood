@@ -1,0 +1,50 @@
+namespace latech.core.tex
+
+test "PDF matches prefer the longest span and return byte offsets and original case" {
+    let source = r"\catcode123=1 \catcode125=2 \def\name{XabZ}\message{\pdfmatch icase {(A|AB)(Z)?}{\name}:\pdflastmatch0:\pdflastmatch1:\pdflastmatch2:\pdflastmatch3}"
+    source.push(r"\message{\pdfmatch{(a|ab)}{Xab}:\pdflastmatch1}\message{\pdfmatch subcount 1 {(A)}{éA}:\pdflastmatch0:\pdflastmatch1}\end")
+    let job = pdf_job(source)?
+    assert job.source_map.warnings[0].message == "TeX message: 1:1->abZ:1->ab:3->Z:-1->"
+    assert job.source_map.warnings[1].message == "TeX message: 1:1->ab"
+    assert job.source_map.warnings[2].message == "TeX message: 1:2->A:-1->"
+}
+
+test "pdfmatch slots are global and a syntax error keeps prior captures while a miss clears them" {
+    let source = r"\catcode123=1 \catcode125=2 {\count0=\pdfmatch subcount -1 {(a)(b)?}{a}\relax}\message{\pdflastmatch1:\pdflastmatch2}\count0=\pdfmatch{[}{abc}\relax\message{\the\count0:\pdflastmatch0}"
+    source.push(r"\message{\pdfmatch{z}{abc}:\pdflastmatch0}\message{\pdfmatch subcount 0 {a}{abc}:\pdflastmatch0}\end")
+    let job = pdf_job(source)?
+    assert job.source_map.warnings[0].message == "TeX message: 0->a:-1->"
+    assert job.source_map.warnings[1].message.contains("invalid regular expression")
+    assert job.source_map.warnings[2].message == "TeX message: -1:0->a"
+    assert job.source_map.warnings[3].message == "TeX message: 0:-1->"
+    assert job.source_map.warnings[4].message == "TeX message: 1:-1->"
+}
+
+test "microtype dimension tests expand inside ifcase and are gated by pdfTeX compatibility" {
+    let raw = TexEngine.new_initialization(r"\ifdefined\pdfmatch X\fi\ifdefined\pdflastmatch Y\fi\end")
+    assert drain(mut raw)? == ""
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \def\check#1{\ifcase\pdfmatch{^([0-9]+([.,][0-9]+)?|[.,][0-9]+)(em|ex|cm|mm|in|pc|pt|dd|cc|bp|sp|nd|nc|px)? *$}{#1} N\else Y\fi}\def\integer#1{\ifcase\pdfmatch{^-*[0-9]+ *$}{#1} N\else Y\fi}"
+    source.push(r"\message{\check{normalsize}\check{1.25pt}\check{,7em}\check{8}\check{z}\integer{-812}\integer{1.25}}\end")
+    let job = pdf_job(source)?
+    assert job.source_map.warnings[0].message == "TeX message: NYYYNYN"
+}
+
+test "pdfmatch rejects excessive pattern nesting before compiling" {
+    let source = r"\catcode123=1 \catcode125=2 \message{\pdfmatch{"
+    for _ in 0..65 { source.push("(") }
+    source.push("}{A}}")
+    assert (try pdf_job(source)) is .Err(err) && err.message.contains("size or nesting depth")
+}
+
+test "pdfmatch uses TeX byte strings and non-stop negative match index recovery" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode94=7 \catcode0=12 \catcode10=12 \catcode255=12 "
+    source.push(r"\count0=\pdfmatch{^(..)$^^00ignored}{^^ff^^0a^^00ignored}\relax\message{\the\count0:\pdflastmatch-1}\end")
+    let job = TexEngine.new_initialization(source)
+    job.set_input_mode(.ClassicBytes)?
+    job.enable_pdftex_compatibility()?
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 1
+    assert job.source_map.recovered_errors[0].diagnostic.message.contains("Bad match number (-1)")
+    assert job.source_map.warnings[0].message.contains("TeX message: 1:0->")
+}
