@@ -82,10 +82,15 @@ priv fn manifest(move value: latech.math.Fields) -> std.json.Value fails { latec
 priv fn resources(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
     let config = call.object("manifest")?
     let available = call.object("sizes")?
+    latech.math.Fields.value(resource_plan(config, available, call.flag("capturing", false)?)?)
+}
+
+priv fn resource_plan(config: latech.math.Fields, available: latech.math.Fields, capturing: bool)
+    -> latech.math.Fields fails { latech.math.Error } {
     let out = latech.math.Fields {}
     let claimed: Set<str> = []
     let total: u64 = 0
-    let capturing = call.flag("capturing", false)?
+    let inputs: Set<str> = []
     let format = config.text("format", "")?
     for key in ["files", "binaryFiles"] {
         let files = config.object(key)?
@@ -101,6 +106,7 @@ priv fn resources(call: latech.math.Fields) -> std.json.Value fails { latech.mat
             if claimed.len() > 1024 { fail limited("A source bundle can contain up to 1024 virtual resources.") }
             if bytes > latech.math.SOURCE_LIMIT - total { fail limited("Bundle resources exceed the 64 MiB job limit.") }
             total += bytes
+            let _ = inputs.insert(source.clone())
             entries.put(path, .Str(move source))
         }
         out.put(key, latech.math.Fields.value(move entries))
@@ -144,7 +150,54 @@ priv fn resources(call: latech.math.Fields) -> std.json.Value fails { latech.mat
     }
     out.put("settings", latech.math.Fields.value(move settings))
     out.put("resourceBytes", latech.math.number(total))
-    latech.math.Fields.value(move out)
+    out.put("resourceCount", latech.math.number(claimed.len()))
+    if !format.is_empty() {
+        let _ = inputs.insert(format.clone())
+        let _ = inputs.insert("latech-source.json")
+    }
+    let paths: Vec<str> = []
+    for path in inputs.items_view() { paths.push(path.clone()) }
+    out.put("inputs", latech.math.strings(paths))
+    out
+}
+
+// Plan both stages from file metadata. Initialization files are not retained
+// by the saved bundle. Aliases count per virtual resource but share one read.
+priv fn assemble(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let available = call.object("sizes")?
+    let config = latech.math.fields(manifest(call.object("manifest")?)?)?
+    let capturing = config.has("initialization")
+    let plan = resource_plan(config, available, capturing)?
+    let format = config.text("format", "")?
+    let info = latech.math.Fields {}
+    info.put("path", .Str(format.clone()))
+    info.put("resourceBytes", plan.get("resourceBytes"))
+    if config.has("name") { info.put("name", config.get("name")) }
+    if capturing {
+        if call.has("saved") { fail invalid("A saved bundle must contain a captured .ltf file.") }
+        let init = latech.math.fields(config.take("initialization"))?
+        let dependencies = resource_plan(init, available, false)?
+        plan.put("capture", latech.math.Fields.value(move dependencies))
+        plan.put("initialization", latech.math.Fields.value(move init))
+        let replacement = latech.math.Fields.value(move config).encode()
+        if replacement.len() > PROJECT_LIMIT { fail limited("latech-source.json exceeds 1 MiB.") }
+        plan.put("replacement", .Str(move replacement))
+        plan.put("pending", latech.math.Fields.value(move info))
+    } else {
+        info.put("size", available.get(format))
+        let summary = bundle(info)?
+        if call.has("saved") {
+            let saved = call.object("saved")?
+            let details = latech.math.fields(summary)?
+            if saved.get("name") != details.get("name") || saved.get("byteLength") != details.get("byteLength")
+                || plan.names("inputs", 1026)?.len() != available.data.len() {
+                fail invalid("The saved bundle is incomplete or damaged. Choose the original files again.")
+            }
+        }
+        plan.put("summary", move summary)
+    }
+    plan.put("formatPath", .Str(move format))
+    latech.math.Fields.value(move plan)
 }
 
 priv fn retained(call: latech.math.Fields) -> Set<str> fails { latech.math.Error } {
@@ -179,7 +232,17 @@ priv fn source_job(call: latech.math.Fields) -> std.json.Value fails { latech.ma
     let keep: Vec<str> = []
     for path in valid.items_view() { keep.push(path.clone()) }
     out.put("keep", latech.math.strings(keep))
+    if call.has("root") { out.put("files", auxiliaries(call)?) }
     latech.math.Fields.value(move out)
+}
+
+priv fn auxiliaries(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let root = call.text("root", "")?
+    let files = call.names("files", FILE_LIMIT)?
+    if !files.contains(root) { fail invalid("The project root is missing.") }
+    let text: Vec<str> = []
+    for path in files { if path != root { text.push(path.clone()) } }
+    latech.math.strings(text)
 }
 
 priv fn journal(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
@@ -201,8 +264,17 @@ priv fn journal(call: latech.math.Fields) -> std.json.Value fails { latech.math.
         }
     }
     let bytes = call.get("bytes").as_u64() ?? 0
-    for path in files.data.keys_view() { bytes += files.text(path, "")?.len() }
-    let count = files.data.len() + (call.get("count").as_u64() ?? 0)
+    let count = call.get("count").as_u64() ?? 0
+    if call.get("sizes") is .List(sizes) {
+        if sizes.len() == 0 || sizes.len() > FILE_LIMIT { fail invalid("Expected project file sizes.") }
+        count = std.num.min(count, 1025) + sizes.len() - 1
+        for i in 0..sizes.len() {
+            let .Some(n) = sizes.get(i).as_u64() else { fail invalid("Expected project file sizes.") }
+            bytes = std.num.min(bytes, latech.math.SOURCE_LIMIT + 1) + std.num.min(n, latech.math.SOURCE_LIMIT + 1)
+        }
+    }
+    for path in files.data.keys_view() { bytes = std.num.min(bytes, latech.math.SOURCE_LIMIT + 1) + files.text(path, "")?.len() }
+    count = std.num.min(count, 1025) + files.data.len()
     let limited = changed && (count > 1024 || bytes > latech.math.SOURCE_LIMIT)
     let result = latech.math.Fields {}
     result.put("changed", .Bool(changed && !limited))

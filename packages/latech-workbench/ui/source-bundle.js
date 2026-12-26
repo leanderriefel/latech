@@ -12,7 +12,7 @@ async function readManifest(file) {
   } catch {
     throw new Error(manifestName + " must be valid UTF-8 JSON.");
   }
-  return workbench("manifest", {manifest:value});
+  return value;
 }
 
 export async function readSourceBundle(selected, folder, makeFormat) {
@@ -22,69 +22,51 @@ export async function readSourceBundle(selected, folder, makeFormat) {
   return parseBundle(new Map(paths.map((path, i) => [path, selected[i]])), makeFormat);
 }
 
-function resources(manifest, files, capturing = false) {
-  const sizes = Object.fromEntries([...files].map(([path, file]) => [path, file.size]));
-  const plan = workbench("resources", {manifest, sizes, capturing});
-  const entries = group => Object.entries(group).map(([name, path]) => [name, files.get(path), path]);
-  const text = entries(plan.files);
-  const binary = entries(plan.binaryFiles);
-  const all = [...text, ...binary];
-  const inputs = new Map(all.map(([, file, path]) => [path, file]));
-  const {resourceBytes, settings} = plan;
+// Keep file handles and bytes local. The Blood plan names each read and
+// chooses which inputs survive initialization and go into IndexedDB.
+function reader(files) {
   const loaded = new Map();
-  function bytes(file) {
+  function bytes(path) {
+    const file = files.get(path);
     if (!loaded.has(file)) {
       loaded.set(file, file.arrayBuffer().then(buffer => new Uint8Array(buffer)));
     }
     return loaded.get(file);
   }
   async function contents(entries) {
-    return Object.fromEntries(await Promise.all(entries.map(async ([path, file]) => [path, await bytes(file)])));
+    return Object.fromEntries(await Promise.all(Object.entries(entries).map(async ([name, path]) => [name, await bytes(path)])));
   }
-  async function read() {
-    const [files, binaryFiles] = await Promise.all([contents(text), contents(binary)]);
+  async function read(plan) {
+    const [files, binaryFiles] = await Promise.all([contents(plan.files), contents(plan.binaryFiles)]);
     return {files, binaryFiles};
   }
-  return {resourceCount:all.length, inputs, resourceBytes, read, bytes, settings};
+  return {bytes, read};
 }
 
-async function buildFormat(init, files, makeFormat) {
-  if (!makeFormat) throw new Error("A saved bundle must contain a captured .ltf file.");
-  const dependencies = resources(init, files);
-  const [buffer, inputs] = await Promise.all([files.get(init.source).arrayBuffer(), dependencies.read()]);
-  return makeFormat({...init, source:new Uint8Array(buffer), ...inputs});
-}
-
-async function parseBundle(files, makeFormat) {
-  let manifestFile = files.get(manifestName);
+async function parseBundle(files, makeFormat, saved) {
+  const manifestFile = files.get(manifestName);
   if (!manifestFile) throw new Error("Choose a bundle containing " + manifestName + " at its root.");
-  const {initialization, ...manifest} = await readManifest(manifestFile);
-  const formatPath = manifest.format;
-  const {resourceCount, inputs, resourceBytes, read, bytes, settings} = resources(manifest, files, !!initialization);
-  const managedOutputs = new Set(settings.managedOutputs);
-
-  let formatFile = files.get(formatPath);
+  const sizes = Object.fromEntries([...files].map(([path, file]) => [path, file.size]));
+  const plan = workbench("assemble", {manifest:await readManifest(manifestFile), sizes, saved});
+  const {initialization, formatPath:path, resourceCount, settings} = plan;
+  const inputs = new Map(plan.inputs.map(name => [name, files.get(name)]));
   let captured;
   if (initialization) {
-    manifestFile = new Blob([JSON.stringify(manifest)], {type: "application/json"});
-    if (manifestFile.size > MAX_PROJECT_BYTES) throw new Error(manifestName + " exceeds 1 MiB.");
-    captured = await buildFormat(initialization, files, makeFormat);
-    formatFile = new Blob([captured.bytes]);
+    const dependencies = reader(files);
+    const [source, resources] = await Promise.all([dependencies.bytes(initialization.source), dependencies.read(plan.capture)]);
+    captured = await makeFormat({...initialization, source, ...resources});
+    inputs.set(manifestName, new Blob([plan.replacement], {type:"application/json"}));
+    inputs.set(path, new Blob([captured.bytes]));
   }
-  const {name, jobBytes, byteLength, asBlob} = workbench("bundle", {
-    path:formatPath, name:manifest.name, size:formatFile?.size, resourceBytes,
-  });
-  inputs.set(manifestName, manifestFile);
-  inputs.set(formatPath, formatFile);
-  const formatInput = asBlob ? undefined : captured?.bytes ?? bytes(formatFile);
-  const [data, contents] = await Promise.all([formatInput, read()]);
-  const format = data ? {path: formatPath, bytes: data} : {path: formatPath, file: formatFile};
+  const file = inputs.get(path);
+  const {name, jobBytes, byteLength, asBlob} = plan.summary ?? workbench("bundle", {...plan.pending, size:file.size});
+  const {bytes, read} = reader(inputs);
+  const [data, contents] = await Promise.all([asBlob ? undefined : captured?.bytes ?? bytes(path), read(plan)]);
   return {
-    name, resourceCount, byteLength, jobBytes,
-    inputs,
-    format,
+    name, resourceCount, byteLength, jobBytes, inputs,
+    format:data ? {path, bytes:data} : {path, file},
     ...contents,
-    managedOutputs,
+    managedOutputs:new Set(settings.managedOutputs),
     settings,
   };
 }
@@ -119,11 +101,7 @@ export async function reopenBundle(key) {
   for (const blob of inputs.values()) {
     if (!(blob instanceof Blob)) throw new Error("Invalid saved bundle file.");
   }
-  const bundle = await parseBundle(inputs);
-  if (bundle.name !== key[1] || bundle.byteLength !== key[2] || bundle.inputs.size !== inputs.size) {
-    throw new Error("The saved bundle is incomplete or damaged. Choose the original files again.");
-  }
-  return bundle;
+  return parseBundle(inputs, undefined, {name:key[1], byteLength:key[2]});
 }
 
 function paths(bundle, project) {
@@ -140,12 +118,13 @@ export function sourcePassMode(settings) {
 
 export function sourceJob(bundle, project, journal = new Map(), mode) {
   const {root, files, figures = new Map()} = project;
-  const {settings, keep} = workbench("sourceJob", {
+  const {settings, keep, files:auxiliary} = workbench("sourceJob", {
+    root, files:[...files.keys()],
     ...paths(bundle, project), settings:bundle.settings, mode, searchRoots:project.searchRoots,
     missing:Boolean(project.missingFigures),
   });
   const text = new Map(Object.entries(bundle.files));
-  for (const [path, source] of files) if (path !== root) text.set(path, source);
+  for (const path of auxiliary) text.set(path, files.get(path));
   for (const path of keep) if (journal.has(path)) text.set(path, journal.get(path));
   return {
     ...settings,
@@ -159,13 +138,14 @@ export function sourceJob(bundle, project, journal = new Map(), mode) {
 
 export function nextSourceJournal(bundle, project, previous, generatedFiles = [], bbl) {
   const figures = project.figures ?? new Map();
-  let bytes = bundle.jobBytes;
-  for (const data of figures.values()) bytes += data.byteLength;
-  for (const text of project.files.values()) bytes += new Blob([text]).size;
+  const sizes = [
+    ...Array.from(figures.values(), data => data.byteLength),
+    ...Array.from(project.files.values(), text => new Blob([text]).size),
+  ];
   const generated = (bbl ? [...generatedFiles, bbl] : generatedFiles).map(({path,text}) => ({path,text}));
   const result = workbench("journal", {
-    ...paths(bundle, project), previous:Object.fromEntries(previous), generated, bytes,
-    count:bundle.resourceCount + project.files.size + figures.size - 1,
+    ...paths(bundle, project), previous:Object.fromEntries(previous), generated, sizes,
+    bytes:bundle.jobBytes, count:bundle.resourceCount,
   });
   return {...result, files:result.limited ? previous : new Map(Object.entries(result.files))};
 }

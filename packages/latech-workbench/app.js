@@ -49,13 +49,10 @@ let formatBuilder;
 let preparedSourceFormat;
 let releasingSourceFormat;
 let probePending = false;
-let bundleLoadRequest = 0;
+let session = {};
 let build = null;
 let renderedBuild;
 let pdf = null;
-let revision = 0;
-let buildRequest = 0;
-let analysisRequest = 0;
 let analysisTimer;
 let storageTimer;
 let unsaved = false;
@@ -66,7 +63,7 @@ let deletingPath = null;
 
 const editor = attachEditor(source => {
   project.files.set(project.active, source);
-  sourceChanged(260);
+  schedule("edit");
 });
 
 function status(message, error = false) {
@@ -107,7 +104,7 @@ async function compileSourceBundle(input, id) {
   let attached;
   try {
     attached = await preparing;
-    if (id !== buildRequest) return;
+    if (completion("build", id) === "ignore") return;
     return await attached.compileSourcePdf(job);
   } catch (error) {
     if (preparedSourceFormat === preparing &&
@@ -196,10 +193,10 @@ function protectEdits(event) {
   event.returnValue = true;
 }
 
-function saveSoon() {
+function saveSoon(delay) {
   clearTimeout(storageTimer);
   byId("storage-status").textContent = "Saving…";
-  storageTimer = setTimeout(storeProject, 240);
+  storageTimer = setTimeout(storeProject, delay);
 }
 
 function setPane(pane) {
@@ -232,39 +229,43 @@ function fileIcon(path) {
   return graphic;
 }
 
+function transition(operation, path, old, imports) {
+  const change = workbench("transition", {
+    operation, path, old, tabs:project.tabs, root:project.root, active:project.active,
+    files:[...project.files.keys()], figures:[...project.figures.keys()],
+  });
+  if (!change) return;
+  const {put, remove, tabs, active, root, event, rootChanged} = change;
+  if (put) project.files.set(put, remove ? project.files.get(remove) : "");
+  if (remove) {
+    project.files.delete(remove);
+    referenceSummaries.delete(remove);
+  }
+  if (imports) for (const [name, content] of imports) project.files.set(name, content);
+  const previous = project.active;
+  Object.assign(project, {tabs, active, root});
+  if (event === "focus") {
+    treeButtons.get(previous)?.removeAttribute("aria-current");
+    treeButtons.get(active)?.setAttribute("aria-current", "true");
+    renderActiveFile();
+  } else if (event === "tabs") renderTabs();
+  else if (event === "root") renderTree();
+  else renderProject();
+  schedule(event, {rootChanged});
+  return change;
+}
+
 function openFile(path, focus) {
   if (!project.files.has(path)) return;
   setPane("source");
-  if (project.active !== path) {
-    treeButtons.get(project.active)?.removeAttribute("aria-current");
-    project.active = tabs("open", path);
-    treeButtons.get(path)?.setAttribute("aria-current", "true");
-    renderActiveFile();
-    scheduleAnalysis();
-    saveSoon();
-  }
+  if (project.active !== path) transition("open", path);
   if (focus) editor.focus();
 }
 
-function tabs(operation, path, old) {
-  const {tabs, root, active} = workbench("tabs", {
-    operation, path, old, tabs:project.tabs, root:project.root, active:project.active,
-    files:operation === "delete" ? [...project.files.keys()] : undefined,
-  });
-  project.tabs = tabs;
-  setRoot(root);
-  return active;
-}
-
 function closeTab(path) {
-  if (project.tabs.length === 1) return;
-  const active = tabs("close", path);
-  if (path === project.active) openFile(active, true);
-  else {
-    renderTabs();
-    editor.focus();
-    saveSoon();
-  }
+  const change = transition("close", path);
+  if (change?.event === "focus") setPane("source");
+  editor.focus();
 }
 
 function renderTabs() {
@@ -415,7 +416,7 @@ async function editorDiagnostics({path: active, diagnostics, references, summary
     }
     const batch = Object.fromEntries(pending.map(path => [path,files.get(path)]));
     const reply = await analyzer.request("references", {files:batch});
-    if (id !== analysisRequest) return diagnostics;
+    if (completion("analysis", id) !== "current") return diagnostics;
     for (const path of pending) {
       const entry = Object.hasOwn(reply.summaries,path) ? reply.summaries[path] : undefined;
       summaries[path] = entry ?? {};
@@ -424,9 +425,7 @@ async function editorDiagnostics({path: active, diagnostics, references, summary
   }
 }
 
-function scheduleAnalysis(delay = 0) {
-  const id = ++analysisRequest;
-  const current = project;
+function scheduleAnalysis(id, delay) {
   const path = project.active;
   const source = project.files.get(path);
   analysis = {diagnostics: [], pending: true, error: false};
@@ -437,16 +436,16 @@ function scheduleAnalysis(delay = 0) {
       const {createEngineClient} = await workerModule;
       analyzer ??= createEngineClient();
       const result = await analyzer.request("diagnose", {source, path});
-      if (analysisRequest !== id || project !== current) return;
+      if (completion("analysis", id) !== "current") return;
       const diagnostics = await editorDiagnostics(result, id);
-      if (analysisRequest !== id || project !== current) return;
+      if (completion("analysis", id) !== "current") return;
       analysis = {
         diagnostics: diagnostics.map(item => ({...item, path: item.path ?? path, kind: "Editor"})),
         pending: false,
         error: false,
       };
     } catch {
-      if (analysisRequest !== id || project !== current) return;
+      if (completion("analysis", id) !== "current") return;
       analysis = {diagnostics: [], pending: false, error: true};
     }
     renderProblems();
@@ -462,8 +461,8 @@ function renderBuild() {
   compileButton.setAttribute("aria-busy", waiting);
   byId("compile-label").textContent = waiting ? "Compiling…" : "Compile PDF";
   const state = workbench("preview", {
-    blocked:Boolean(blocked), heading:blocked?.heading, status:build?.status, current:build?.revision === revision,
-    fresh:pdf?.revision === revision, pdf:Boolean(pdf), rerun:!!build?.needsRerun,
+    blocked:Boolean(blocked), heading:blocked?.heading, status:build?.status, current:build?.revision === session.revision,
+    fresh:pdf?.revision === session.revision, pdf:Boolean(pdf), rerun:!!build?.needsRerun,
   });
   updatePreview(pdf, state);
   if (build !== renderedBuild) {
@@ -473,37 +472,37 @@ function renderBuild() {
   renderSourceProfile();
 }
 
-function sourceChanged(delay = 0) {
-  revision++;
-  compilerDiagnostics = [];
-  unsaved = true;
-  window.addEventListener("beforeunload", protectEdits);
-  saveSoon();
-  scheduleAnalysis(delay);
-  renderBuild();
-  if (build?.status !== "working") status(sourceProfileIssue()?.text ?? "Source changed. Compile to update the PDF.");
+function completion(request, ticket) {
+  return workbench("completion", {request, ticket, state:session});
 }
 
-function clearBuild() {
-  ++buildRequest;
-  build = null;
-  sourceJournal.clear();
-  compilerDiagnostics = [];
-  if (pdf) URL.revokeObjectURL(pdf.url);
-  pdf = null;
-}
-
-function setRoot(path) {
-  if (path === project.root) return;
-  project.root = path;
-  sourceJournal.clear();
+function schedule(event, options) {
+  const plan = workbench("schedule", {event, ...options, state:session});
+  session = plan.state;
+  if (plan.reset) {
+    build = null;
+    compilerDiagnostics = [];
+    if (pdf) URL.revokeObjectURL(pdf.url);
+    pdf = null;
+  }
+  if (plan.clearJournal) sourceJournal.clear();
+  if (plan.changed) {
+    compilerDiagnostics = [];
+    unsaved = true;
+    window.addEventListener("beforeunload", protectEdits);
+  }
+  if (plan.save !== undefined) saveSoon(plan.save);
+  if (plan.analyze !== undefined) scheduleAnalysis(session, plan.analyze);
+  if (plan.changed || plan.reset) renderBuild();
+  if (plan.changed && build?.status !== "working") status(sourceProfileIssue()?.text ?? "Source changed. Compile to update the PDF.");
+  return plan;
 }
 
 function replacePdf(output, path) {
   if (!(output.pdf instanceof Uint8Array) || output.pdf.length === 0) throw new Error("The compiler did not return a PDF.");
   const previous = pdf;
   const url = URL.createObjectURL(new Blob([output.pdf], {type: "application/pdf"}));
-  pdf = {url, revision, path, bytes: output.pdf.length, pageCount: output.pageCount};
+  pdf = {url, revision:session.revision, path, bytes: output.pdf.length, pageCount: output.pageCount};
   if (previous) URL.revokeObjectURL(previous.url);
 }
 
@@ -514,19 +513,20 @@ function reportCompilation(diagnostics) {
 }
 
 async function compile() {
-  if (build?.status === "working") return;
   const issue = sourceProfileIssue();
-  if (issue) {
-    status(issue.text);
+  const {start:allowed, state:id, files} = schedule("compile", {
+    busy:build?.status === "working", blocked:!!issue, root:project.root,
+    files:project.profile === "article" ? [...project.files.keys()] : undefined,
+  });
+  if (!allowed) {
+    if (issue) status(issue.text);
     return;
   }
-  const id = ++buildRequest;
   const path = project.root;
   const profile = project.profile;
   const sourceFormat = profile === "source-format";
-  const submitted = revision;
   const start = performance.now();
-  build = {status: "working", path, revision: submitted, profile: profileNames[profile], backend};
+  build = {status: "working", path, revision: id.revision, profile: profileNames[profile], backend};
   if (sourceFormat) {
     build.format = sourceBundle.format.path;
     build.driver = sourceBundle.settings.backend ?? "native";
@@ -539,11 +539,12 @@ async function compile() {
     const result = sourceFormat ? await compileSourceBundle(sourceJob(sourceBundle, project, sourceJournal, passSelect.value), id) :
       await request("compile", {
         source: project.files.get(path), path,
-        files: Object.fromEntries(Array.from(project.files).filter(([filename]) => filename !== path)),
+        files: Object.fromEntries(files.map(name => [name, project.files.get(name)])),
       });
-    if (id !== buildRequest) return;
+    const outcome = completion("build", id);
+    if (outcome === "ignore") return;
     setEngineState(result.backend);
-    if (submitted === revision) {
+    if (outcome === "current") {
       const journal = sourceFormat ?
         nextSourceJournal(sourceBundle, project, sourceJournal, result.sourceMap?.generatedFiles, result.bibliography?.bbl) : null;
       const texOutput = reportCompilation(result.diagnostics ?? []);
@@ -567,9 +568,10 @@ async function compile() {
       status("Source changed during compilation. Compile again to update the PDF.");
     }
   } catch (error) {
-    if (id !== buildRequest) return;
+    const outcome = completion("build", id);
+    if (outcome === "ignore") return;
     setEngineState(error.backend ?? {label: "Latech WASM", state: backend?.state ?? "unavailable"});
-    if (submitted === revision) {
+    if (outcome === "current") {
       const diagnostics = error.diagnostics?.length ? error.diagnostics : [{message: error.message, code: error.code, severity: "error"}];
       const texOutput = reportCompilation(diagnostics);
       build = {...build, status: "failed", elapsed: performance.now() - start, backend, sourceMap: error.sourceMap, texOutput};
@@ -588,8 +590,7 @@ async function compile() {
 
 function changeProfile() {
   project.profile = profileSelect.value;
-  clearBuild();
-  sourceChanged();
+  schedule("profile");
   if (!sourceProfileIssue()) status(profileNames[project.profile] + " profile selected. Compile to preview.");
 }
 
@@ -606,7 +607,7 @@ async function showSavedBundles(id, reportUnavailable = false) {
   save.disabled = true;
   try {
     const copies = await savedBundles();
-    if (id !== bundleLoadRequest) return;
+    if (completion("load", id) !== "current") return;
     savedSelect.replaceChildren(...copies.map(({label}, index) => new Option(label, index)));
     choices.disabled = false;
     choices.hidden = !copies.length;
@@ -622,7 +623,7 @@ async function showSavedBundles(id, reportUnavailable = false) {
       }
     };
   } catch {
-    if (reportUnavailable && id === bundleLoadRequest) {
+    if (reportUnavailable && completion("load", id) === "current") {
       bundleFeedback("Browser storage unavailable. You can still load local files.", true);
     }
   }
@@ -640,18 +641,18 @@ function beginBundleAction(message) {
   byId("saved-choices").disabled = true;
   byId("save-bundle").disabled = true;
   bundleFeedback(message);
-  return ++bundleLoadRequest;
+  return schedule("load").state;
 }
 
 async function updateSavedBundles(action, message) {
   const id = beginBundleAction("Updating browser storage…");
   try {
     await action();
-    if (id === bundleLoadRequest) bundleFeedback(message);
+    if (completion("load", id) === "current") bundleFeedback(message);
   } catch (error) {
-    if (id === bundleLoadRequest) bundleFeedback("Could not update browser storage. " + error.message, true);
+    if (completion("load", id) === "current") bundleFeedback("Could not update browser storage. " + error.message, true);
   } finally {
-    if (id === bundleLoadRequest) void showSavedBundles(id);
+    if (completion("load", id) === "current") void showSavedBundles(id);
   }
 }
 
@@ -665,7 +666,7 @@ function manageBundle() {
   bundleFeedback(sourceBundle ? "Current bundle " + sourceBundle.name + "." :
     "To save a local bundle after loading it, choose Change bundle.");
   bundleDialog.showModal();
-  void showSavedBundles(++bundleLoadRequest, true);
+  void showSavedBundles(schedule("load").state, true);
 }
 
 async function loadBundle(read) {
@@ -674,7 +675,7 @@ async function loadBundle(read) {
   async function makeFormat(input) {
     if (!supportsSourceFormatCapture) throw new Error("This WebAssembly build cannot create formats. Choose a saved .ltf bundle.");
     const {createEngineClient} = await workerModule;
-    if (id !== bundleLoadRequest || !bundleDialog.open) throw new Error("Format build canceled.");
+    if (completion("load", id) !== "current" || !bundleDialog.open) throw new Error("Format build canceled.");
     bundleFeedback("Building " + input.outputPath + " from " + input.path + " in this browser…");
     byId("cancel-format").hidden = false;
     byId("download-format").disabled = true;
@@ -684,20 +685,19 @@ async function loadBundle(read) {
       built = snapshot.path;
       return snapshot;
     } finally {
-      if (id === bundleLoadRequest) stopFormatBuild();
+      if (completion("load", id) === "current") stopFormatBuild();
     }
   }
   try {
     const bundle = await read(makeFormat);
-    if (id !== bundleLoadRequest || !bundleDialog.open) return;
+    if (completion("load", id) !== "current" || !bundleDialog.open) return;
     replaceSourceBundle(bundle);
     bundleDialog.close();
-    clearBuild();
-    sourceChanged();
+    schedule("bundle");
     status(built ? "Built " + built + ". Compile to preview or choose Change bundle to download it." :
       "Loaded " + bundle.name + ". Compile to preview.");
   } catch (error) {
-    if (id === bundleLoadRequest && bundleDialog.open) {
+    if (completion("load", id) === "current" && bundleDialog.open) {
       const path = error.diagnostics?.[0]?.path;
       bundleFeedback(path ? path + ": " + error.message : error.message, true);
       void showSavedBundles(id);
@@ -709,16 +709,13 @@ function selectProject(next) {
   projectsDialog.close();
   referenceSummaries.clear();
   project = next;
-  revision = 0;
-  clearBuild();
   collapsedFolders.clear();
   editor.reset();
   setPane("source");
   setOutput("problems");
   renderProject();
   storageStatus(true);
-  scheduleAnalysis();
-  renderBuild();
+  schedule("project");
   void compile();
 }
 
@@ -809,27 +806,15 @@ function beginFileDialog(path) {
 
 function addOrRename(event) {
   event.preventDefault();
-  let path;
   try {
-    const others = Array.from(project.files.keys()).filter(existing => existing !== renamingPath);
-    path = workbench("paths", {selected:[filePath.value], paths:[...others,...project.figures.keys()]}).first;
+    const change = transition(renamingPath ? "rename" : "new", filePath.value, renamingPath ?? undefined);
+    fileDialog.close();
+    if (!change) return;
   } catch (error) {
     byId("file-form-error").textContent = error.message;
     filePath.focus();
     return;
   }
-  fileDialog.close();
-  if (path === renamingPath) return;
-  if (renamingPath) {
-    project.files.set(path, project.files.get(renamingPath));
-    project.files.delete(renamingPath);
-    referenceSummaries.delete(renamingPath);
-  } else {
-    project.files.set(path, "");
-  }
-  project.active = tabs(renamingPath ? "rename" : "open", path, renamingPath ?? undefined);
-  renderProject();
-  sourceChanged();
   setPane("source");
   editor.focus();
 }
@@ -845,13 +830,7 @@ function confirmDelete() {
 
 function deleteFile() {
   if (deleteDialog.returnValue !== "delete" || !project.files.has(deletingPath)) return;
-  const deletingRoot = project.root === deletingPath;
-  project.files.delete(deletingPath);
-  referenceSummaries.delete(deletingPath);
-  project.active = tabs("delete", deletingPath);
-  renderProject();
-  sourceChanged();
-  if (deletingRoot) status("Root file changed to " + project.root + ".");
+  if (transition("delete", deletingPath)?.rootChanged) status("Root file changed to " + project.root + ".");
   byId("file-menu").querySelector("summary").focus();
 }
 
@@ -869,16 +848,12 @@ async function importFiles(input, folder) {
   input.value = "";
   if (!incoming.length) return;
   const current = project;
-  const submitted = revision;
+  const submitted = session.revision;
   try {
     const {files, first} = await readSources(incoming, folder, current);
     if (project !== current) return;
-    if (submitted !== revision) throw new Error("The project changed. Select the files again.");
-    if (!files.size) throw new Error("No TeX source files found in this folder.");
-    for (const [path, content] of files) project.files.set(path, content);
-    project.active = tabs("open", first);
-    renderProject();
-    sourceChanged();
+    if (submitted !== session.revision) throw new Error("The project changed. Select the files again.");
+    transition("import", first, undefined, files);
     setPane("source");
     const skipped = incoming.length - files.size;
     status("Imported " + files.size + (files.size === 1 ? " file" : " files") +
@@ -900,8 +875,7 @@ byId("project-folder").addEventListener("change", ({target}) => {
 compileButton.addEventListener("click", compile);
 profileSelect.addEventListener("change", changeProfile);
 passSelect.addEventListener("change", () => {
-  sourceJournal.clear();
-  sourceChanged();
+  schedule("passes");
   status("Pass settings changed. Compile to update the PDF.");
 });
 byId("manage-source-bundle").addEventListener("click", manageBundle);
@@ -917,7 +891,7 @@ byId("cancel-format").addEventListener("click", () => {
   void showSavedBundles(id);
 });
 bundleDialog.addEventListener("close", () => {
-  ++bundleLoadRequest;
+  schedule("load");
   stopFormatBuild();
 });
 for (const [action, picker, folder] of [["choose-bundle-folder", "bundle-folder-input", true], ["choose-bundle-files", "bundle-files-input", false]]) {
@@ -931,9 +905,7 @@ for (const [action, picker, folder] of [["choose-bundle-folder", "bundle-folder-
 }
 byId("view-problems").addEventListener("click", showProblems);
 rootSelect.addEventListener("change", () => {
-  setRoot(rootSelect.value);
-  renderTree();
-  sourceChanged();
+  transition("root", rootSelect.value);
   status("Root file set to " + project.root + ".");
 });
 for (const button of document.querySelectorAll("button[data-pane]")) {
@@ -986,10 +958,10 @@ window.addEventListener("pagehide", event => {
 
 renderProject();
 storeProject();
-scheduleAnalysis();
+schedule("initial");
 const initialProject = project;
 void probeEngine().then(() => {
-  if (project !== initialProject || revision || build) return;
+  if (project !== initialProject || session.revision || build) return;
   if (backend?.state === "ready") void compile();
   else if (project.profile === "article") status("Editing is available. Load the full engine to compile a PDF.");
 });

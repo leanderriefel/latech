@@ -13,6 +13,9 @@ priv fn ui(action: str, call: latech.math.Fields) -> std.json.Value fails { late
         "problems" => problems(call)
         "references" => references(call)?
         "tabs" => tabs(call)?
+        "transition" => transition(call)?
+        "schedule" => schedule(call)?
+        "completion" => .Str(completion(call)?)
         "preview" => preview_panel(call)?
         "build" => build_panel(call)?
         "compiled" => compiled(call)?
@@ -20,6 +23,7 @@ priv fn ui(action: str, call: latech.math.Fields) -> std.json.Value fails { late
         "selection" => selection(call)?
         "bundlePaths" => bundle_paths(call)?
         "bundle" => bundle(call)?
+        "assemble" => assemble(call)?
         "manifest" => manifest(call.object("manifest")?)?
         "resources" => resources(call)?
         "mode" => .Str(mode(call.object("settings")?)?)

@@ -135,8 +135,15 @@ selects a default root.
 Blood's `pkg/ui` and `pkg/ui.web` render scenes to a canvas. The current editor
 uses native textarea selection and accessibility, DOM controls, file pickers
 and the browser's PDF viewer. Keeping those controls also preserves the
-existing CSS, keyboard behavior and focus management. The following JavaScript
-remains, including controller code that still needs porting.
+existing CSS, keyboard behavior and focus management.
+
+The workbench sends paths, file sizes and request generations to Blood.
+`transition` validates an edit before changing tabs or file maps. `schedule`
+chooses when to save, analyze or compile, and `completion` distinguishes a
+superseded request from a build whose source changed. `assemble` plans the
+format capture and the inputs to retain. Reopening checks the saved name,
+byte length and file count. Multiple virtual resources sharing one file
+count separately toward job limits and share one browser read.
 
 | Location under packages | Responsibility |
 | --- | --- |
@@ -144,7 +151,7 @@ remains, including controller code that still needs porting.
 | latech-math/src/wasm.js | Browser and Node module loading, memory ownership, UTF-8 envelopes, binary and font transfers |
 | latech-math/demo/index.html | Inline demo controls, canvas, sample picker and PDF URLs |
 | latech-math/test/parity.mjs | Node integration checks for the public ES API |
-| latech-workbench/app.js | DOM bindings, asynchronous controller, cancellation, saves, dialogs and PDF URLs |
+| latech-workbench/app.js | DOM bindings, timers, cancellation signals, saves, dialogs and PDF URLs |
 | latech-workbench/engine/client.js | Worker lifetime, promises, structured cloning and retained handles |
 | latech-workbench/engine/source-request.js | Workbench module loading and Blob sizes and deduplicated ArrayBuffer measurements |
 | latech-workbench/engine/worker.js | Message queue, async module loading, worker-local handles, engine calls and result transfers |

@@ -3,7 +3,6 @@
 Run these commands from the repository root with Blood `0.0.23` installed.
 The native Blood command builds the `wasm32` modules, copies JavaScript
 bindings and TypeScript declarations, and serves the demos on loopback.
-Use port `0` to choose a free port. The server prints its address and PID.
 
 ```sh
 blood run latech.scripts.web.main -- build all
@@ -27,7 +26,13 @@ Workbench follows literal `\input` and `\include` paths from the root and
 checks labels in the included files. Dynamic paths and ambiguous matches
 still need a full build.
 
-Project checks in Chrome 158, Firefox 155 and Windows Playwright WebKit 26
+On Linux, Chromium 159 and Firefox 159 compiled Reading notes, opened
+a new file, rejected a duplicate filename, renamed the file and restored
+its text and root selection after reload. Deleting the selected root made
+`main.tex` the root again. Both browsers saved and reopened a captured
+`kernel.ltf` in IndexedDB and compiled a rule with the retained format.
+
+Earlier project checks in Chrome 158, Firefox 155 and Windows Playwright WebKit 26
 covered format initialization, saved bundles and repeat PDF builds.
 Firefox and WebKit produced identical downloaded PDFs for eight project
 states. The Windows WebKit build reported PDF support but left the embedded

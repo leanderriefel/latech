@@ -71,7 +71,7 @@ example `crates/latech-core/src/tex/boxes.rs` becomes
 | `crates/latech-alloc-observer` | Rust `latech-alloc-observer` | Allocation diagnostics or Blood equivalent |
 | `packages/latech-fast-math` | TypeScript Fast Math | Blood package; keep only the thin unavoidable npm/WASM bootstrap in JS |
 | `packages/latech-math` | Browser document library | Blood request handling, analysis, rendering and WASM exports with an npm adapter |
-| `packages/latech-workbench` | Workbench TS/JS/CSS/HTML | Blood handles project and bundle validation, editor data and worker results. Browser UI and storage remain in JavaScript. |
+| `packages/latech-workbench` | Workbench TS/JS/CSS/HTML | Blood handles project transitions, request scheduling, bundle assembly, editor data and worker results. Browser UI and storage remain in JavaScript. |
 | `scripts` | Python/PowerShell verification and benchmark tools | [Blood commands and remaining checks](BLOOD-SCRIPTS.md) |
 
 ### Browser code still in the tree
@@ -85,7 +85,7 @@ are declarations. No product Rust, Python or PowerShell sources remain.
 | --- | ---: | --- |
 | `packages/latech-fast-math/src` and `packages/latech-math/src` | 5 | npm exports, type declarations, WASM loading, buffer lifetimes and conversions between JS values and Blood requests |
 | Both math packages' `demo/` directories | 4 | Browser examples, styles and interactive render controls |
-| `packages/latech-workbench` | 12 | DOM, styles, icons, editor events, workers, structured cloning, browser file access and IndexedDB. The app also coordinates project changes, bundle capture and compile requests. |
+| `packages/latech-workbench` | 12 | DOM, styles, icons, editor events, workers, structured cloning, browser file access and IndexedDB. |
 | `packages/latech-fast-math/bench`, `packages/latech-math/test/parity.mjs`, `conformance/check-wasm.mjs` | 8 | npm API assertions, differential cases, benchmark inputs, browser layout measurements and native/WASM comparisons |
 
 The npm bindings pass requests into Blood's WASM modules and handle
@@ -94,12 +94,13 @@ second TeX, PDF or Fast Math engine in these files. One C shim,
 [`storage.c`](../crates/latech-wasm/src/storage.c), stores a WASM instance
 handle (thread-local in native tests) and exposes a byte address for the ABI.
 
-The remaining work for milestones 5–7 includes the workbench's project
-transitions, request scheduling and bundle assembly. These files
-still contain application behavior that could move to Blood. The benchmark
-drivers also contain corpus and timing logic beyond browser API access.
-Keep the browser tests that exercise the actual npm interfaces when moving
-these parts. The [web commands](WEB.md) and their
+[Workbench](../packages/latech-workbench/BLOOD.md#browser-and-verification-hosts)
+plans file and tab edits, request cancellation, saved bundle contents and
+compilation inputs in Blood. Chromium and Firefox verified the browser
+bindings with real WASM modules, including format capture and reuse. The
+benchmark drivers still contain portable corpus and timing logic. The npm
+parity gaps are listed in [the package checks](BLOOD-SCRIPTS.md#web-build-and-remaining-package-failures).
+Milestones 5–7 remain open. The [web commands](WEB.md) and their
 [cross-platform checks](CONFORMANCE.md#cross-platform-regression-checks)
 now run directly in Blood.
 

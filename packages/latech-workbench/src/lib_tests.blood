@@ -240,3 +240,87 @@ test "worker rejects stale handles, duplicate snapshots and conflicting upload m
     assert dispatch(r#"{"action":"budget","type":"compile","size":1,"backing":1,"hasFormat":true}"#).contains("requires a format")
     assert dispatch(r#"{"action":"budget","type":"capture","size":1,"backing":1,"options":{"unknown":true}}"#).contains("Unsupported option")
 }
+
+test "renaming a root and deleting a tab return atomic project changes" {
+    let rename = run(r#"{"action":"transition","operation":"rename","old":"main.tex","path":" dir\\paper.tex ","files":["main.tex","notes.tex"],"tabs":["notes.tex","main.tex"],"root":"main.tex","active":"main.tex"}"#)?
+    assert rename.get("root")? == .Str("dir/paper.tex")
+    assert rename.get("rootChanged")? == .Bool(true)
+    assert rename.get("put")? == .Str("dir/paper.tex")
+    assert rename.get("remove")? == .Str("main.tex")
+    assert rename.get("tabs")?.encode() == r#"["notes.tex","dir/paper.tex"]"#
+    let delete = run(r#"{"action":"transition","operation":"delete","path":"main.tex","files":["main.tex","doc.bib","notes.tex"],"tabs":["main.tex"],"root":"main.tex","active":"main.tex"}"#)?
+    assert delete.get("root")? == .Str("notes.tex")
+    assert delete.get("active")? == .Str("notes.tex")
+    assert delete.get("tabs")?.encode() == r#"["notes.tex"]"#
+    assert dispatch(r#"{"action":"transition","operation":"delete","path":"main.tex","files":["main.tex"]}"#).contains("Keep at least one")
+    assert dispatch(r#"{"action":"transition","operation":"new","path":"a","files":["main.tex"],"figures":["a/pic.jpg"]}"#).contains("file and a folder")
+    assert run(r#"{"action":"transition","operation":"rename","path":" main.tex ","old":"main.tex","files":["main.tex"]}"#)?.is_null()
+}
+
+test "tab focus, root selection and edits schedule distinct work" {
+    let close = run(r#"{"action":"transition","operation":"close","path":"c","tabs":["a","b","c"],"files":["a","b","c"],"root":"a","active":"c"}"#)?
+    assert close.get("event")? == .Str("focus")
+    assert close.get("active")? == .Str("b")
+    let root = run(r#"{"action":"transition","operation":"root","path":"b","tabs":["a"],"files":["a","b"],"root":"a","active":"a"}"#)?
+    assert root.get("root")? == .Str("b")
+    assert root.get("active")? == .Str("a")
+    let focus = run(r#"{"action":"schedule","event":"focus","state":{"revision":2,"analysis":3}}"#)?
+    assert focus.get("changed")? == .Bool(false)
+    assert focus.get("analyze")?.as_u64() == .Some(0)
+    assert focus.get("state")?.get("revision")?.as_u64() == .Some(2)
+    assert focus.get("state")?.get("analysis")?.as_u64() == .Some(4)
+    let edit = run(r#"{"action":"schedule","event":"edit","state":{"revision":2,"analysis":3}}"#)?
+    assert edit.get("save")?.as_u64() == .Some(240)
+    assert edit.get("analyze")?.as_u64() == .Some(260)
+    assert edit.get("state")?.get("revision")?.as_u64() == .Some(3)
+}
+
+test "compilation tickets reject duplicates and distinguish changed inputs from canceled builds" {
+    let plan = run(r#"{"action":"schedule","event":"compile","state":{"revision":2,"build":4}}"#)?
+    assert plan.get("start")? == .Bool(true)
+    assert plan.get("state")?.get("build")?.as_u64() == .Some(5)
+    assert run(r#"{"action":"schedule","event":"compile","busy":true}"#)?.get("start")? == .Bool(false)
+    assert run(r#"{"action":"schedule","event":"compile","blocked":true}"#)?.get("start")? == .Bool(false)
+    let reset = run(r#"{"action":"schedule","event":"project","state":{"revision":2,"build":5,"analysis":1}}"#)?
+    assert reset.get("clearJournal")? == .Bool(true)
+    assert reset.get("state")?.get("revision")?.as_u64() == .Some(0)
+    assert reset.get("state")?.get("build")?.as_u64() == .Some(6)
+    assert run(r#"{"action":"completion","request":"build","ticket":{"build":5,"revision":2},"state":{"build":5,"revision":2}}"#)? == .Str("current")
+    assert run(r#"{"action":"completion","request":"build","ticket":{"build":5,"revision":2},"state":{"build":5,"revision":3}}"#)? == .Str("obsolete")
+    assert run(r#"{"action":"completion","request":"build","ticket":{"build":5},"state":{"build":6}}"#)? == .Str("ignore")
+    assert run(r#"{"action":"completion","request":"analysis","ticket":{"analysis":1},"state":{"analysis":2}}"#)? == .Str("ignore")
+    assert run(r#"{"action":"completion","request":"load","ticket":{"load":1},"state":{"load":2}}"#)? == .Str("ignore")
+}
+
+test "capture plans keep only final resources and serialize a reusable manifest" {
+    let capture = run(r#"{"action":"assemble","manifest":{"version":1,"name":"Test","initialization":{"source":"init.tex","files":{"latex.ltx":"kernel"}},"files":{"a.tex":"one","b.tex":"one"}},"sizes":{"latech-source.json":200,"init.tex":5,"kernel":13,"one":3}}"#)?
+    assert capture.get("resourceCount")?.as_u64() == .Some(2)
+    assert capture.get("resourceBytes")?.as_u64() == .Some(6)
+    assert capture.get("capture")?.get("resourceBytes")?.as_u64() == .Some(13)
+    assert capture.get("pending")?.get("path")? == .Str("kernel.ltf")
+    let replacement = std.json.Value.parse(capture.get("replacement")?.as_str() ?? "") ?? .Null
+    assert replacement.get("format")? == .Str("kernel.ltf")
+    assert !replacement.encode().contains("initialization")
+    let inputs = latech.math.fields(capture)?.names("inputs", 4)?
+    assert inputs.len() == 3 && inputs.contains("one") && inputs.contains("kernel.ltf") && inputs.contains("latech-source.json")
+}
+
+test "saved bundle validation checks name, distinct inputs and aggregate byte length" {
+    let saved = r#"{"action":"assemble","manifest":{"version":1,"format":"a.ltf","files":{"x":"b","y":"b"}},"sizes":{"latech-source.json":81,"a.ltf":10,"b":4},"saved":{"name":"a.ltf","byteLength":18}}"#
+    let bundle = run(saved)?
+    assert bundle.get("summary")?.get("jobBytes")?.as_u64() == .Some(18)
+    assert dispatch(saved.replace("18", "14")).contains("damaged")
+    assert dispatch(saved.replace("81", "81,\"extra\":1")).contains("damaged")
+    assert dispatch(r#"{"action":"assemble","manifest":{"version":1,"initialization":{"source":"init.tex"}},"saved":{}}"#).contains("captured .ltf")
+    let job = run(r#"{"action":"sourceJob","root":"main.tex","project":["main.tex","sub.tex","fig.jpg"],"files":["main.tex","sub.tex"]}"#)?
+    assert job.get("files")?.encode() == r#"["sub.tex"]"#
+}
+
+test "the root is omitted from article inputs and does not occupy a journal file slot" {
+    let plan = run(r#"{"action":"schedule","event":"compile","root":"a","files":["a","b","c"]}"#)?
+    assert plan.get("files")?.encode() == r#"["b","c"]"#
+    let job = r#"{"action":"journal","sizes":[12,30],"count":1022,"managed":["a.aux"],"generated":[{"path":"a.aux","text":"α"}],"bytes":67108820}"#
+    assert run(job)?.get("limited")? == .Bool(false)
+    assert run(job.replace("1022","1023"))?.get("limited")? == .Bool(true)
+    assert run(job.replace("67108820","67108821"))?.get("limited")? == .Bool(true)
+}

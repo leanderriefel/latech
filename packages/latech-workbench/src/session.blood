@@ -1,0 +1,51 @@
+namespace latech.workbench
+
+// Keep only request generations in the scheduler. Files, PDF buffers, timers
+// and Worker instances stay in the browser and never cross this boundary.
+priv fn generation(state: latech.math.Fields, key: str) -> u64 fails { latech.math.Error } {
+    if !state.has(key) { return 0 }
+    state.integer(key, 0, 9007199254740991)?.to_u64()
+}
+
+priv fn schedule(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let event = call.choice("event", "initial project edit change root profile bundle passes focus tabs compile load", "")?
+    if event.is_empty() { fail invalid("Missing session event") }
+    let state = call.object("state")?
+    let plan = latech.math.Fields {}
+    let reset = event == "project" || event == "profile" || event == "bundle"
+    let changed = match event {
+        "edit" | "change" | "root" | "profile" | "bundle" | "passes" => true
+        _ => false
+    }
+    let analyze = changed || event == "initial" || event == "project" || event == "focus"
+    let start = event == "compile" && !call.flag("busy", false)? && !call.flag("blocked", false)?
+    for key in ["revision", "build", "analysis", "load"] {
+        let n = generation(state, key)?
+        let increment = match key {
+            "revision" => changed
+            "build" => reset || start
+            "analysis" => analyze
+            _ => event == "load" || event == "project"
+        }
+        let next = if event == "project" && key == "revision" { 0 } else if increment { n + 1 } else { n }
+        state.put(key, latech.math.number(next))
+    }
+    if analyze { plan.put("analyze", latech.math.number(if event == "edit" { 260 } else { 0 })) }
+    if changed || event == "tabs" || event == "focus" { plan.put("save", latech.math.number(240)) }
+    plan.put("changed", .Bool(changed))
+    plan.put("reset", .Bool(reset))
+    plan.put("clearJournal", .Bool(reset || event == "passes" || event == "root" || call.flag("rootChanged", false)?))
+    if start && call.has("files") { plan.put("files", auxiliaries(call)?) }
+    plan.put("start", .Bool(start))
+    plan.put("state", latech.math.Fields.value(move state))
+    latech.math.Fields.value(move plan)
+}
+
+priv fn completion(call: latech.math.Fields) -> str fails { latech.math.Error } {
+    let key = call.choice("request", "build analysis load", "")?
+    let state = call.object("state")?
+    let ticket = call.object("ticket")?
+    if !ticket.has(key) || generation(state, key)? != generation(ticket, key)? { return "ignore" }
+    if key == "build" && generation(state, "revision")? != generation(ticket, "revision")? { return "obsolete" }
+    "current"
+}

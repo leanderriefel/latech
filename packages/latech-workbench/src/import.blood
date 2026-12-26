@@ -267,3 +267,54 @@ priv fn tree(call: latech.math.Fields) -> std.json.Value fails { latech.math.Err
     out.put("count", .Str(if paths.len() == 1 { "1 file" } else { "${paths.len()} files" }))
     latech.math.Fields.value(move out)
 }
+
+// Plan changes before the host mutates a Map. Failed validation must leave
+// both the previous file and its open tab intact.
+priv fn transition(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
+    let op = call.choice("operation", "new rename delete open close import root", "")?
+    if op.is_empty() { fail invalid("Missing file operation") }
+    let path = call.text("path", "")?
+    let old = call.text("old", "")?
+    let root = call.text("root", "")?
+    let active = call.text("active", "")?
+    let files = call.names("files", FILE_LIMIT)?
+    let args = call.clone()
+    let remove = ""
+    if op == "new" || op == "rename" {
+        if op == "rename" && !files.contains(old) { fail invalid("The file to rename is no longer available.") }
+        path = canonical(path)?
+        if op == "rename" && path == old { return .Null }
+        let index = Index {}
+        for file in files { if op != "rename" || file != old { index.add(file)? } }
+        for file in call.names("figures", FILE_LIMIT)? { index.add(file)? }
+        index.add(path)?
+        if index.files.len() > FILE_LIMIT { fail limited(TOO_MANY) }
+        if op == "rename" { remove = old.clone() }
+        args.put("path", .Str(path.clone()))
+    } else if op == "delete" {
+        if !files.contains(path) { return .Null }
+        if files.len() == 1 { fail invalid("Keep at least one source file.") }
+        let other: Vec<str> = []
+        for file in files { if file != path { other.push(file.clone()) } }
+        args.put("files", latech.math.strings(other))
+        remove = path.clone()
+    } else if op == "import" {
+        if path.is_empty() { fail invalid("No TeX source files found in this folder.") }
+    } else if !files.contains(path) { return .Null }
+    if op == "root" {
+        args.put("root", .Str(path.clone()))
+        args.put("path", .Str(active.clone()))
+    }
+    let out = latech.math.fields(tabs(args)?)?
+    let focused = active != out.text("active", "")?
+    let event = match op {
+        "root" => "root"
+        "close" | "open" => if focused { "focus" } else { "tabs" }
+        _ => "change"
+    }
+    if op == "new" || op == "rename" { out.put("put", .Str(move path)) }
+    if !remove.is_empty() { out.put("remove", .Str(move remove)) }
+    out.put("event", .Str(event.clone()))
+    out.put("rootChanged", .Bool(root != out.text("root", "")?))
+    latech.math.Fields.value(move out)
+}
