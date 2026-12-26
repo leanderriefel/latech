@@ -22,6 +22,7 @@ priv fn paragraph_candidates<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, mut r
                                 mut widths: Vec<latech.core.tex.line_break.Widths>, mut breaks: Vec<latech.core.tex.line_break.Breakpoint>) fails { latech.core.source.CompileError } {
     let next: u64 = 0
     let automatic = true
+    let replacement_end: u64 = 0
     for i in 0..nodes.len() {
         if nodes[i].kind is .MathBoundary(after) { automatic = after }
         let w = latech.core.tex.line_break.Widths { width: nodes[i].width }
@@ -33,8 +34,25 @@ priv fn paragraph_candidates<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, mut r
             w.shrink = finite.value
         }
         widths.push(w)
+        if i < replacement_end { continue }
+        if nodes[i].discretionary is .Some(info) {
+            let d = info.view()
+            replacement_end = i + 1 + d.replace.to_u64()
+            if replacement_end > nodes.len() { fail e.source_map.error(nodes[i].origin, "incomplete discretionary replacement") }
+            next = replacement_end
+            if d.post.is_none() {
+                while next < nodes.len() && discard_at_break(nodes[next]) { next += 1 }
+            }
+            let pre = latech.core.tex.line_break.Widths {}
+            let post = latech.core.tex.line_break.Widths {}
+            if d.pre is .Some(id) { pre.width = e.state.packed[id].width }
+            if d.post is .Some(id) { post.width = e.state.packed[id].width }
+            let penalty = slot_value(e, .Count(if d.pre.is_some() { 41_003 } else { 41_004 }))
+            breaks.push(latech.core.tex.line_break.Breakpoint { at: i, next, pre, post, penalty, hyphenated: true })
+            continue
+        }
         let penalty: i64 = match nodes[i].kind {
-            .Glue(_, _) if automatic && i > 0 && !discard_at_break(nodes[i - 1]) => 0
+            .Glue(_, _) if automatic && i > 0 && (i == replacement_end || !discard_at_break(nodes[i - 1])) => 0
             .Kern | .MathBoundary(_) if automatic && i + 1 < nodes.len() && nodes[i + 1].kind is .Glue(_, _) => 0
             .Discretionary => slot_value(e, .Count(41_004))
             .Penalty(n) if n < 10000 => n
@@ -59,11 +77,13 @@ priv fn solve_paragraph<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, initial: L
     for pass in 0..3 {
         if pass == 0 && p.threshold < 0 { continue }
         if pass == 1 {
+            choices.clear()
             add_hyphenation_breaks(mut e, mut nodes, initial, mut widths, mut breaks, mut choices)?
             p.threshold = slot_value(e, .Count(TOLERANCE))
             p.final_pass = emergency <= 0
         }
         if pass == 2 { p.emergency_stretch = emergency; p.final_pass = true }
+        if pass < 2 { explicit_choices(mut e, nodes, breaks, mut choices)? }
         let expansion = expansion_plan(e, nodes, breaks, choices)?
         let margins = paragraph_protrusion(e, nodes, breaks, choices)?
         let result = solve_typeset_pass(mut solver, widths, breaks, p, check, expansion, margins) catch {
@@ -125,12 +145,13 @@ priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P
         let left_edge = content.nodes.len()
         let prefix = std.mem.take(mut post)
         for node in move prefix { content.nodes.push(move node) }
-        let marker = b.at < nodes.len() && (nodes[b.at].kind is .Penalty(_) | .Discretionary) && !choices.contains(line.breakpoint)
+        let marker = b.at < nodes.len() && ((nodes[b.at].kind is .Penalty(_) && !choices.contains(line.breakpoint)) || nodes[b.at].kind is .Discretionary)
         let stop = if marker { b.at + 1 } else { b.at }
         for j in start..stop {
             let n = std.mem.replace(mut nodes[j], Node { kind: .Kern, origin: at })
             content.nodes.push(n)
         }
+        if marker { content.nodes[content.nodes.len() - 1].discretionary = .None }
         let right_edge = content.nodes.len() - (stop - b.at)
         if b.final_break && b.at > start { right_edge -= 1 }
         let has_pre = false

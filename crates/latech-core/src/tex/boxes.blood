@@ -41,6 +41,7 @@ pub enum NodeKind {
 pub struct Node {
     pub kind: NodeKind
     pub mark_class: u32 = 0
+    pub discretionary: Option<Box<Discretionary>> = .None
     pub leaders: Option<Box<latech.core.tex.leaders.Leaders>> = .None
     pub natural_width_sp: Option<i64> = .None
     // Preserve the parameter that introduced implicit spacing in list diagnostics.
@@ -60,6 +61,7 @@ pub struct Node {
 priv enum PackingContext { Explicit, Page, Paragraph(i64), Alignment(i64) }
 
 priv struct Builder {
+    fragment_end: Option<latech.core.source.Origin> = .None
     insert_settings: Option<InsertSettings> = .None
     context: PackingContext = .Explicit
     spread: i64 = 0
@@ -209,6 +211,10 @@ priv fn pack<P>(mut e: TexEngine<P>, move list: Builder, target: Option<i64>, ma
     let vertical = list.vertical
     let nodes = list.nodes
     for node in nodes {
+        if node.discretionary is .Some(info) {
+            if info.view().pre is .Some(id) { nesting = std.num.max(nesting, e.state.packed[id].nesting + 1) }
+            if info.view().post is .Some(id) { nesting = std.num.max(nesting, e.state.packed[id].nesting + 1) }
+        }
         if node.kind is .Insertion(item) { nesting = std.num.max(nesting, e.state.packed[item.view().id].nesting + 1) }
         if node.kind is .Box(child) | .Adjustment(child, _) { nesting = std.num.max(nesting, e.state.packed[child].nesting + 1) }
         match node.kind {
@@ -403,6 +409,7 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
             let i = e.builders.len() - 1
             e.builders[i].left_boundary = false
         }
+        .Discretionary | .DiscretionaryHyphen => execute_discretionary(mut e, op == .DiscretionaryHyphen, origin)?
         .ItalicCorrection => {
             if vertical { fail e.source_map.error(origin, "italic correction requires horizontal mode") }
             if last_node(e) is .Some(node) && node.kind is .Character { font, character } {

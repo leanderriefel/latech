@@ -49,7 +49,7 @@ priv fn remove_last_node<P>(mut e: TexEngine<P>, cmd: latech.core.tex.boxes.Comm
     }
     let i = e.builders.len() - 1
     let n = e.builders[i].nodes.len()
-    e.builders[i].nodes.truncate(n - 1)
+    if !in_replacement(e.builders[i].nodes) { e.builders[i].nodes.truncate(n - 1) }
 }
 
 priv fn remove_last_box<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Option<u64> fails { latech.core.source.CompileError } {
@@ -65,7 +65,7 @@ priv fn remove_last_box<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -
     if e.builders.is_empty() { fail e.source_map.error(at, r"You can't use `\lastbox' in vertical mode") }
     let i = e.builders.len() - 1
     let n = e.builders[i].nodes.len()
-    if n > 0 && e.builders[i].nodes[n - 1].kind is .Box(id) {
+    if n > 0 && e.builders[i].nodes[n - 1].kind is .Box(id) && !in_replacement(e.builders[i].nodes) {
         e.builders[i].nodes.truncate(n - 1)
         return .Some(id)
     }

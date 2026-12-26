@@ -70,7 +70,17 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                     put_signed(mut w, ins.settings.max_depth)?
                     put_signed(mut w, ins.settings.cost)?
                 }
-                .Discretionary => put_byte(mut w, 27)?
+                .Discretionary => {
+                    if node.discretionary is .Some(info) {
+                        put_byte(mut w, 28)?
+                        let d = info.view()
+                        put_byte(mut w, d.replace)?
+                        for branch in [d.pre, d.post] {
+                            put_flag(mut w, branch.is_some())?
+                            if branch is .Some(id) { put_word(mut w, id)? }
+                        }
+                    } else { put_byte(mut w, 27)? }
+                }
                 .Adjustment(id, pre) => {
                     put_byte(mut w, 19)?
                     put_word(mut w, id)?
@@ -180,6 +190,8 @@ priv fn read_stream(mut r: FormatReader) -> i64 fails { FormatError } {
 priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError } {
     let count = read_count(mut r, MAX_NODE_WORK, 224)?
     let left = MAX_NODE_WORK
+    // Validate a shared branch only once, even when many boxes refer to it.
+    let fragment: Vec<bool> = []
     for i in 0..count {
         let origin = read_origin(mut r)?
         let vertical = read_flag(mut r)?
@@ -190,6 +202,8 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
         left -= n
         let nesting: u64 = 1
         let nodes: Vec<Node> = Vec.with_capacity(n)
+        let valid = !vertical && n > 0
+        let replacing: u64 = 0
         for _ in 0..n {
             let at = read_origin(mut r)?
             let w = read_signed(mut r)?
@@ -204,6 +218,7 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
             let left_boundary_hit = false
             let right_boundary_hit = false
             let expansion: i16 = 0
+            let discretionary: Option<Box<Discretionary>> = .None
             let tag = read_byte(mut r)?
             let kind: NodeKind = match tag {
                 0 => .Rule
@@ -243,7 +258,25 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
                         .Adjustment(id, read_flag(mut r)?)
                     } else { .Box(id) }
                 }
-                27 => .Discretionary
+                27 | 28 => {
+                    if vertical || replacing != 0 || w != 0 || h != 0 || d != 0 || shift != 0 {
+                        fail bad_format("invalid discretionary in stored box")
+                    }
+                    if tag == 28 {
+                        let replace = read_byte(mut r)?
+                        let info = Discretionary { replace }
+                        for part in 0..2 {
+                            if !read_flag(mut r)? { continue }
+                            let id = read_word(mut r)?
+                            if id >= i || !fragment[id] { fail bad_format("invalid stored discretionary branch") }
+                            nesting = std.num.max(nesting, state.packed[id].nesting + 1)
+                            if nesting > MAX_PACKED_BOX_DEPTH { fail bad_format("packed discretionary nesting depth exceeded") }
+                            if part == 0 { info.pre = .Some(id) } else { info.post = .Some(id) }
+                        }
+                        discretionary = .Some(Box.new(info))
+                    }
+                    .Discretionary
+                }
                 26 => {
                     let class = read_byte(mut r)?.to_u32()
                     let id = read_word(mut r)?
@@ -346,9 +379,17 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
                 let limit = (n.to_i64() + 2) * MAX_DIMENSION
                 if !(kind is .Glue(_, _)) || w < -limit || w > limit { fail bad_format("invalid stored node width") }
             }
-            nodes.push(Node { kind, mark_class, leaders, natural_width_sp, glue_parameter, expansion, components, left_boundary_hit, right_boundary_hit,
+            if !legal_fragment(kind) {
+                if replacing != 0 { fail bad_format("invalid stored discretionary replacement") }
+                valid = false
+            }
+            if replacing > 0 { replacing -= 1 }
+            if discretionary is .Some(info) { replacing = info.view().replace.to_u64() }
+            nodes.push(Node { kind, mark_class, leaders, discretionary, natural_width_sp, glue_parameter, expansion, components, left_boundary_hit, right_boundary_hit,
                               origin: at, width: w, height: h, depth: d, shift })
         }
+        if replacing != 0 { fail bad_format("incomplete stored discretionary replacement") }
+        fragment.push(valid)
         state.packed.push(PackedBox { origin, vertical, nodes, width, height, depth, nesting })
     }
 }

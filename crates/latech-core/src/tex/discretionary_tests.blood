@@ -1,0 +1,85 @@
+namespace latech.core.tex
+
+test "discretionary hyphens use the active font and caller origin on the first pass" {
+    let source = r"\f\hsize=10pt \baselineskip=12pt \parfillskip=0pt plus1fil \pretolerance=10000 \hyphenpenalty=-10000 \exhyphenpenalty=10000 "
+    source.push(r"\shipout\vbox{\noindent A\relax\hyphenchar\f=65 \-\hyphenchar\f=-1 A\par}\end")
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    let items = job.shipped_pages()[0].items.view_of()
+    assert items.len() == 3
+    assert items[1] is .Glyph { character: 'A', x_sp, baseline_sp, origin, .. } && x_sp == 5 * UNITY && baseline_sp == 0 &&
+        job.source_map.source_slice(origin.span) == .Some(r"\-")
+    assert items[2] is .Glyph { x_sp: 0, baseline_sp, .. } && baseline_sp == 12 * UNITY
+}
+
+test "selected discretionary alternatives replace the original nodes and preserve skips after a post list" {
+    for tolerance in ["10000", "-1"] {
+        let source = r"\f\hsize=11pt \baselineskip=12pt \parfillskip=0pt plus1fil \hyphenpenalty=-10000 \pretolerance="
+        source.push(tolerance)
+        source.push(r"\shipout\vbox{\noindent A\discretionary{\kern1pt A}{A}{AAAA}\hskip1pt A\par}\end")
+        let job = inline_job(source)?
+        job.run_format_initialization()?
+        let items = job.shipped_pages()[0].items.view_of()
+        assert items.len() == 4
+        for line in 0..2 {
+            assert items[2 * line] is .Glyph { x_sp: 0, baseline_sp, .. } && baseline_sp == 12 * UNITY * line.to_i64()
+            assert items[2 * line + 1] is .Glyph { x_sp, baseline_sp, .. } && x_sp == 6 * UNITY && baseline_sp == 12 * UNITY * line.to_i64()
+        }
+    }
+}
+
+test "unbroken material remains visible to queries but protected from removals and survives a format round trip" {
+    let source = r"\f\showboxdepth=5 \showboxbreadth=10 \count4=2 \setbox1=\hbox{A\discretionary{\ifnum\currentgrouptype=10 \else\errmessage{group}\fi\count4=3 A}{\kern7pt}{A\kern2pt}\unkern"
+    source.push(r"\ifdim\lastkern=2pt \else\errmessage{removed}\fi \discretionary{}{}{\hbox{A}}\setbox2=\lastbox\ifvoid2\else\errmessage{box}\fi}")
+    source.push(r"\ifnum\count4=2 \else\errmessage{scope}\fi\ifdim\wd1=17pt \else\errmessage{width}\fi\dump")
+    let init = inline_job(source)?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    assert fmt.to_bytes()? == bytes
+    let job = fmt.start_job(r"\showbox1\shipout\box1\end", "job.tex")?
+    job.run_format_initialization()?
+    let log = job.source_map.log_messages[0].diagnostic.message
+    assert log.contains(r"\discretionary replacing 2") && log.contains(r"|\kern 7.0")
+    let items = job.shipped_pages()[0].items.view_of()
+    assert items.len() == 3 && items[2] is .Glyph { x_sp, .. } && x_sp == 12 * UNITY
+}
+
+test "discretionary sublists reject glue math replacements and 256 replacement nodes" {
+    let too_many = r"\setbox0=\hbox{\discretionary{}{}{"
+    for _ in 0..256 { too_many.push("A") }
+    too_many.push("}}")
+    for (body, expected) in [(r"\setbox0=\hbox{\discretionary{\hskip0pt}{}{}}", "improper node in discretionary text"),
+                            (r"\setbox0=\hbox{$\discretionary{}{}{A}$}", "math discretionary replacement must be empty"),
+                            (too_many, "discretionary replacement exceeds TeX's 255-node limit")] {
+        let job = inline_job("\\f$body\\end")?
+        let .Err(err) = try job.run_format_initialization() else { fail NotFound {} }
+        assert err.message == expected
+    }
+}
+
+test "discretionary recovery reports the closing brace and deletes only the invalid suffix" {
+    let source = r"\f\setbox0=\hbox{\discretionary{}{}{A\hskip1pt A}}\shipout\box0\end"
+    let strict = inline_job(source)?
+    let .Err(err) = try strict.run_format_initialization() else { fail NotFound {} }
+    assert err.message == "improper node in discretionary text"
+    assert strict.source_map.source_slice(err.span) == .Some("}")
+    let job = inline_job(source)?
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 1
+    let items = job.shipped_pages()[0].items.view_of()
+    assert items.len() == 1 && items[0] is .Glyph { character: 'A', .. }
+    let found = false
+    for msg in job.source_map.log_messages {
+        if msg.diagnostic.message.contains("discretionary sublist has been deleted:") { found = true }
+    }
+    assert found
+}
+
+test "discretionary dimensions check intermediate sums even for unused alternatives" {
+    let source = r"\setbox0=\hbox{\discretionary{}{\kern10000pt\kern10000pt\kern-10000pt}{}}\end"
+    let job = inline_job(source)?
+    assert (try job.run_format_initialization()) is .Err(err) && err.message == "box dimension overflow"
+}

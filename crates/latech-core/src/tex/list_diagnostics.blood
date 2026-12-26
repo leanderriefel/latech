@@ -169,7 +169,15 @@ priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: 
                 }
             }
         }
-        .Discretionary => d.text.push("discretionary")
+        .Discretionary => {
+            d.text.push("discretionary")
+            if node.discretionary is .Some(info) {
+                let part = info.view()
+                if part.replace > 0 { d.text.push(" replacing ${part.replace}") }
+                if part.pre is .Some(id) { display_child_nodes(e, mut d, e.state.packed[id], level)? }
+                if part.post is .Some(id) { display_fragment_nodes(e, mut d, e.state.packed[id], level, "|")? }
+            }
+        }
         .Insertion(item) => {
             let ins = item.view()
             let value: view PackedBox = e.state.packed[ins.id]
@@ -278,21 +286,30 @@ priv fn display_box<P>(e: TexEngine<P>, mut d: ListDisplay, id: u64, shift: i64,
 }
 
 priv fn display_child_nodes<P>(e: TexEngine<P>, mut d: ListDisplay, value: PackedBox, level: i64) fails { latech.core.source.CompileError } {
+    display_fragment_nodes(e, mut d, value, level, ".")?
+}
+
+priv fn display_fragment_nodes<P>(e: TexEngine<P>, mut d: ListDisplay, value: PackedBox, level: i64, marker: str) fails { latech.core.source.CompileError } {
     if value.nodes.is_empty() { return }
     if level >= d.depth { d.text.push(" []"); return }
     for i in 0..value.nodes.len() {
         d.text.push("\n")
-        for _ in 0..(level + 1).to_u64() { d.text.push(".") }
+        for _ in 0..level.to_u64() { d.text.push(".") }
+        d.text.push(marker)
         if i >= d.breadth { d.text.push("etc."); break }
         display_node(e, mut d, value.nodes[i], level + 1)?
         if d.text.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(d.origin, "TeX list diagnostic exceeds 1 MiB") }
     }
 }
 
-priv fn display_single_box<P>(e: TexEngine<P>, header: str, id: Option<u64>, origin: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+priv fn list_display<P>(e: TexEngine<P>, header: str, origin: latech.core.source.Origin) -> ListDisplay {
     let n = slot_value(e, .Count(41_041))
-    let d = ListDisplay { text: header.clone(), escape: diagnostic_escape(e), origin,
+    ListDisplay { text: header.clone(), escape: diagnostic_escape(e), origin,
         breadth: if n > 0 { n.to_u64() } else { 5 }, depth: std.num.min(64, slot_value(e, .Count(41_042))) }
+}
+
+priv fn display_single_box<P>(e: TexEngine<P>, header: str, id: Option<u64>, origin: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let d = list_display(e, header, origin)
     if id is .Some(index) {
         if d.depth < 0 { d.text.push(" []") }
         else { d.text.push("\n"); display_box(e, mut d, index, 0, 0)? }
@@ -344,7 +361,7 @@ priv fn short_box_list<P>(e: TexEngine<P>, mut text: str, nodes: [Node], at: lat
                     text.push(" ")
                 }
             }
-            .Kern | .FontKern | .MarginKern(_) | .Penalty(_) | .MathBoundary(_) => ()
+            .Kern | .FontKern | .MarginKern(_) | .Penalty(_) | .MathBoundary(_) | .Discretionary => ()
             _ => text.push("[]")
         }
         if text.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(at, "TeX list diagnostic exceeds 1 MiB") }

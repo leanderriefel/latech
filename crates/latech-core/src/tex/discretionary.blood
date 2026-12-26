@@ -1,0 +1,145 @@
+namespace latech.core.tex
+
+// Keep the unbroken alternative in the list immediately after the marker,
+// as TeX does. The two optional branches point to immutable horizontal
+// lists in the box arena. A break moves their contents, never the boxes.
+@derive(Copy)
+pub struct Discretionary {
+    pub pre: Option<u64> = .None
+    pub post: Option<u64> = .None
+    pub replace: u8 = 0
+}
+
+priv fn legal_fragment(kind: NodeKind) -> bool {
+    kind is .Character { .. } | .Box(_) | .Rule | .Kern | .FontKern | .MarginKern(_)
+}
+
+priv fn discretionary_fragment<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Vec<Node> fails { latech.core.source.CompileError } {
+    if e.builders.len() >= MAX_BOX_DEPTH { fail e.source_map.error(at, "discretionary/box nesting depth exceeded") }
+    begin_group(mut e, at, .Discretionary)
+    let open = next_nonspace_nonrelax(mut e)? ?? fail e.source_map.error(at, "missing discretionary fragment")
+    if !(open.kind is .Character(_, .BeginGroup)) { insert_left_brace(mut e, open)? }
+    let body_depth = e.group_depth()
+    e.builders.push(Builder { vertical: false, body_depth })
+    consume_group(mut e, open.origin)?
+    let list = e.builders.pop() ?? fail e.source_map.error(at, "discretionary stack underflow")
+    let nodes = list.nodes
+    let origin = list.fragment_end ?? at
+    let width: i64 = 0
+    for i in 0..nodes.len() {
+        if legal_fragment(nodes[i].kind) {
+            if nodes[i].width != RUNNING { width += nodes[i].width }
+            if width < -MAX_DIMENSION || width > MAX_DIMENSION {
+                fail e.source_map.error(at, "box dimension overflow")
+            }
+            continue
+        }
+        if !recovery_active(e) { fail e.source_map.error(origin, "improper node in discretionary text") }
+        report_diagnostic(mut e, origin, "Improper discretionary list", .None, false,
+                          "Discretionary lists must contain only boxes and kerns.")?
+        let d = list_display(e, "The following discretionary sublist has been deleted:", origin)
+        for j in i..nodes.len() {
+            d.text.push("\n")
+            if j - i >= d.breadth { d.text.push("etc."); break }
+            display_node(e, mut d, nodes[j], 0)?
+            if d.text.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(origin, "TeX list diagnostic exceeds 1 MiB") }
+        }
+        report_trace(mut e, origin, d.text, false)?
+        nodes.truncate(i)
+        break
+    }
+    nodes
+}
+
+priv fn discretionary_hyphen<P>(mut e: TexEngine<P>, origin: latech.core.source.Origin) -> Vec<Node> fails { latech.core.source.CompileError } {
+    let font = e.selected_font_identity()
+    let hyphen = e.state.fonts.parameters[font].hyphenchar
+    if hyphen < 0 || hyphen > 255 { return [] }
+    let character = hyphen.to_u32()
+    let .Some(m) = glyph_metrics(mut e, font, character, origin)? else {
+        if e.native_bootstrap || slot_value(e, .Count(TRACING_LOST_CHARS)) > 0 {
+            transcript(mut e, origin, "warning", "Missing character: $character in font $font")?
+        }
+        return []
+    }
+    [Node { kind: .Character { character, font }, origin, width: m[0], height: m[1], depth: m[2] }]
+}
+
+priv fn save_fragment<P>(mut e: TexEngine<P>, move nodes: Vec<Node>, at: latech.core.source.Origin) -> Option<u64> fails { latech.core.source.CompileError } {
+    if nodes.is_empty() { return .None }
+    let badness = e.page.last_badness
+    let list = Builder { vertical: false, nodes }
+    let id = pack(mut e, move list, .None, 0, at)?
+    e.page.last_badness = badness
+    .Some(id)
+}
+
+priv fn execute_discretionary<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, hyphen: bool, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let math = in_source_math(e)
+    if !math { let _ = horizontal_builder(e, origin)? }
+    append_node(mut e, Node { kind: .Discretionary, origin })?
+    let first = if hyphen { discretionary_hyphen(mut e, origin)? } else { discretionary_fragment(mut e, origin)? }
+    let pre = save_fragment(mut e, move first, origin)?
+    let post: Option<u64> = .None
+    let nodes: Vec<Node> = []
+    if !hyphen {
+        let second = discretionary_fragment(mut e, origin)?
+        post = save_fragment(mut e, move second, origin)?
+        nodes = discretionary_fragment(mut e, origin)?
+        if math && !nodes.is_empty() {
+            if !recovery_active(e) { fail e.source_map.error(origin, "math discretionary replacement must be empty") }
+            report_error(mut e, origin, "Illegal math discretionary")?
+            nodes.clear()
+        }
+        if nodes.len() > 255 { fail e.source_map.error(origin, "discretionary replacement exceeds TeX's 255-node limit") }
+    }
+    if pre.is_none() && post.is_none() && nodes.is_empty() { return }
+    let info: Option<Box<Discretionary>> = .Some(Box.new(Discretionary { pre, post, replace: nodes.len().to_u8() }))
+    if math {
+        let .Some(.Material(id)) = math_tail(e) else { fail e.source_map.error(origin, "missing math discretionary") }
+        e.page.math.material[id].discretionary = move info
+    } else {
+        let i = e.builders.len() - 1
+        let n = e.builders[i].nodes.len()
+        if n == 0 || !(e.builders[i].nodes[n - 1].kind is .Discretionary) {
+            fail e.source_map.error(origin, "discretionary arguments changed their construction list")
+        }
+        if n + nodes.len() > MAX_LIST_NODES { fail e.source_map.error(origin, "box node limit exceeded") }
+        e.builders[i].nodes[n - 1].discretionary = move info
+        for node in move nodes { e.builders[i].nodes.push(move node) }
+    }
+}
+
+// Queries see replacement nodes, but \unkern and \lastbox may not remove
+// them. The 8-bit replacement count bounds this backwards scan.
+priv fn in_replacement(nodes: [Node]) -> bool {
+    for offset in 1..std.num.min(nodes.len(), 256) {
+        let i = nodes.len() - 1 - offset
+        if nodes[i].kind is .Discretionary {
+            return nodes[i].discretionary is .Some(d) && d.view().replace.to_u64() >= offset
+        }
+        if !legal_fragment(nodes[i].kind) { return false }
+    }
+    false
+}
+
+// Automatic reconstitution can renumber breakpoints between passes. Add
+// explicit alternatives after that pass has rebuilt its breakpoint table.
+priv fn explicit_choices<P>(mut e: TexEngine<P>, nodes: [Node], breaks: [latech.core.tex.line_break.Breakpoint],
+                            mut choices: Map<u64, BreakAlternative>) fails { latech.core.source.CompileError } {
+    for k in 0..breaks.len() {
+        let b = breaks[k]
+        if !b.hyphenated || choices.contains(k) || b.at >= nodes.len() { continue }
+        let .Some(info) = nodes[b.at].discretionary else { continue }
+        let d = info.view()
+        let choice = BreakAlternative { at: b.at, next: b.next }
+        let work: u64 = 0
+        if d.pre is .Some(id) { work += e.state.packed[id].nodes.len() }
+        if d.post is .Some(id) { work += e.state.packed[id].nodes.len() }
+        if work > MAX_NODE_WORK - e.page.node_work { fail e.source_map.error(nodes[b.at].origin, "discretionary list work limit exceeded") }
+        e.page.node_work += work
+        if d.pre is .Some(id) { choice.pre = e.state.packed[id].nodes.clone() }
+        if d.post is .Some(id) { choice.post = e.state.packed[id].nodes.clone() }
+        choices.insert(k, move choice)
+    }
+}
