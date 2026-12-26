@@ -1,6 +1,7 @@
 namespace latech.core.tex
 
 priv struct Macro {
+    references: u64 = 0
     definition: latech.core.source.Origin
     prefix: Vec<TexTokenKind> = []
     parameter_chars: [u32; 9] = ['#'; 9]
@@ -11,7 +12,7 @@ priv struct Macro {
     protected: bool
 }
 
-priv fn define<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, global: bool, long: bool, protected: bool, expand: bool) fails { latech.core.source.CompileError } {
+priv fn define<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, global: bool, long: bool, protected: bool, expand: bool) -> u64 fails { latech.core.source.CompileError } {
     let (key, definition) = target(mut e, at)?
     let m = Macro { definition, long, protected }
     let brace: Option<TexToken> = .None
@@ -40,9 +41,7 @@ priv fn define<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: la
     if invalid_macro_parameter(m) is .Some((origin, message)) {
         fail e.source_map.error(origin, message)
     }
-    let id = e.state.definitions.len()
-    e.state.definitions.push(m)
-    bind(mut e.state, key, .Macro(id), global)
+    bind_macro(mut e.state, key, move m, global)
 }
 
 priv fn invalid_macro_parameter(m: Macro) -> Option<(latech.core.source.Origin, str)> {

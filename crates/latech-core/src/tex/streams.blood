@@ -225,9 +225,7 @@ priv fn assign_read_stream<P: latech.core.project.InputProvider>(mut e: TexEngin
     }
     let body = read_stream_tokens(mut e, mut stream, at, raw)?
     e.streams.inputs.insert(index, stream)
-    let id = e.state.definitions.len()
-    e.state.definitions.push(Macro { definition, body, long: false, protected: false })
-    bind(mut e.state, key, .Macro(id), global)
+    let _ = bind_macro(mut e.state, key, Macro { definition, body, long: false, protected: false }, global)
 }
 
 // The normal scanner handles a single physical line at a time. Stop it at

@@ -49,14 +49,44 @@ priv fn initial_meaning<P>(e: TexEngine<P>, name: str) -> Meaning {
     .Undefined
 }
 
+// Expansion replays own their tokens. Once the last binding is gone,
+// no input frame depends on the definition's slot or replacement list.
+priv fn release_binding(mut state: State, value: Meaning) {
+    let .Macro(id) = value else { return }
+    state.definitions[id].references -= 1
+    if state.definitions[id].references == 0 {
+        let definition = state.definitions[id].definition
+        state.definitions[id] = Macro { definition, long: false, protected: false }
+        state.free_definitions.push(id)
+    }
+}
+
 priv fn bind(mut state: State, key: Key, value: Meaning, global: bool) {
+    // Capture the new meaning first. A global let can copy its own local binding.
+    if value is .Macro(id) { state.definitions[id].references += 1 }
     if global || state.groups.is_empty() {
-        for g in mut state.groups { let _ = g.saved.bindings.remove(key) }
+        for i in 0..state.groups.len() {
+            if state.groups[i].saved.bindings.remove(key) is .Some(old) { release_binding(mut state, old) }
+        }
+        if state.base.bindings.lookup(key) is .Some(old) { release_binding(mut state, old) }
         state.base.bindings.insert(key, value)
     } else {
         let n = state.groups.len() - 1
+        if state.groups[n].saved.bindings.lookup(key) is .Some(old) { release_binding(mut state, old) }
         state.groups[n].saved.bindings.insert(key, value)
     }
+}
+
+priv fn bind_macro(mut state: State, key: Key, move m: Macro, global: bool) -> u64 {
+    let id = if (try state.free_definitions.pop()) is .Ok(index) {
+        state.definitions[index] = m
+        index
+    } else {
+        state.definitions.push(m)
+        state.definitions.len() - 1
+    }
+    bind(mut state, key, .Macro(id), global)
+    id
 }
 
 priv fn target<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> (Key, latech.core.source.Origin) fails { latech.core.source.CompileError } {

@@ -268,8 +268,7 @@ priv fn latex_definition<P: latech.core.project.InputProvider>(mut e: TexEngine<
     for t in body { tokens.push(t) }
     tokens.push(TexToken { kind: .Character('}', .EndGroup), origin: at })
     replay_tokens(mut e, move tokens, at, false, false)?
-    define(mut e, at, false, long, false, false)?
-    let index = e.state.definitions.len() - 1
+    let index = define(mut e, at, false, long, false, false)?
     e.state.definitions[index].default_argument = default
     if end_id is .Some(id) {
         let tail = group_tokens(mut e, at, false)?
@@ -277,7 +276,7 @@ priv fn latex_definition<P: latech.core.project.InputProvider>(mut e: TexEngine<
         for t in tail { closing.push(t) }
         closing.push(TexToken { kind: .Character('}', .EndGroup), origin: at })
         replay_tokens(mut e, move closing, at, false, false)?
-        define(mut e, at, false, long, false, false)?
+        let _ = define(mut e, at, false, long, false, false)?
     }
 }
 

@@ -174,7 +174,10 @@ priv fn decode_bindings(mut r: FormatReader, map: latech.core.source.SourceMap, 
             _ => fail bad_format("unknown binding in Blood snapshot")
         }
         if state.base.bindings.contains(key) { fail bad_format("duplicate control sequence") }
-        state.base.bindings.insert(key, value)
+        bind(mut state, key, value, true)
+    }
+    for id in 0..state.definitions.len() {
+        if state.definitions[id].references == 0 { state.free_definitions.push(id) }
     }
     let numbers = read_count(mut r, 2_000_000, 128)?
     for _ in 0..numbers {

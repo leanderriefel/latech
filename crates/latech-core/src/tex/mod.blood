@@ -226,7 +226,7 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
     } else {
         match m {
             .Primitive(.Def | .Edef | .Gdef | .Xdef) => {
-                define(mut e, at, force, long, protected, m is .Primitive(.Edef | .Xdef))?
+                let _ = define(mut e, at, force, long, protected, m is .Primitive(.Edef | .Xdef))?
             }
             .Primitive(.Let) | .Primitive(.Extra(.Futurelet)) => {
                 let (key, _) = target(mut e, at)?

@@ -1,0 +1,31 @@
+namespace latech.core.tex
+
+test "redefining a macro preserves let aliases, open replacement lists and local shadowing" {
+    let source = r"\def\a{\def\a{B}A}\let\b\a\a\a\begingroup\def\a{C}\global\let\a\a\let\c\a\def\a{D}\c\a\endgroup\a\b\a"
+    let job = TexEngine.new(source)
+    assert drain(mut job)? == "ABCDCAB"
+}
+
+test "definition slots follow live bindings across groups, repeated replacements and reads" {
+    let source = r"\catcode123=1 \catcode125=2 \def\a{A}\let\b\a\openin1=data.txt "
+    let data = ""
+    for _ in 0..256 {
+        source.push(r"\begingroup\def\a{a}\global\def\c{C}\endgroup\read1 to\d ")
+        data.push("D\n")
+    }
+    source.push(r"\a\b\c\d\closein1\end")
+    let provider = latech.core.project.MemoryFiles.new()
+    provider.insert("data.txt", data)?
+    let e = TexEngine.initialization_with_provider(source, "job.tex", move provider)
+    assert drain(mut e)? == "AACD"
+    assert e.state.definitions.len() <= 5
+}
+
+test "restoring a snapshot rebuilds alias counts before permitting slot reuse" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \def\a{first}\let\b\a\let\c\b\begingroup\def\temp{T}\endgroup\dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let e = fmt.start_job(r"\def\a{A}\let\b\relax\def\d{D}\a\c\d\end", "job.tex")?
+    assert drain(mut e)? == "AfirstD"
+}
