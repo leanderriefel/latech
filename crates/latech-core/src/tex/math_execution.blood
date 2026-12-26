@@ -33,6 +33,7 @@ priv enum MathField {
     Style(latech.core.tex.math_list.MathStyle)
     Choice([u64; 4])
     Fraction(u64)
+    Fence(latech.core.tex.math_list.MathFenceSide, MathDelimiter)
     MuKern(i64)
     MuGlue(Glue)
     Nonscript
@@ -41,9 +42,14 @@ priv enum MathField {
 }
 
 @derive(Copy, Eq)
-priv enum MathTarget { Nucleus, Superscript, Subscript }
+priv enum MathTarget { Nucleus, Superscript, Subscript, Decoration }
+
+@derive(Copy)
+priv enum MathDecoration { Accent(u8, u8), Overline, Underline, Radical(u32) }
 
 priv struct MathAtom {
+    decoration: Option<MathDecoration> = .None
+    limits: latech.core.tex.math_list.MathLimits = .Normal
     class: Option<latech.core.tex.math_list.MathClass>
     origin: latech.core.source.Origin
     nucleus: MathField = .Empty
@@ -61,6 +67,7 @@ priv struct SourceMath {
 }
 
 priv struct MathFrame {
+    prefix: Vec<MathAtom> = []
     fraction: Option<IncompleteFraction> = .None
     choice_branch: Option<u64> = .None
     saved_count: u64 = 0
@@ -88,7 +95,8 @@ priv fn push_math_field<P>(mut e: TexEngine<P>, item: MathField, class: Option<l
     let target = e.page.math.frames[i].target
     if target != .Nucleus {
         if n == 0 { fail e.source_map.error(at, "missing source math nucleus") }
-        if target == .Superscript { e.page.math.frames[i].atoms[n - 1].sup = item }
+        if target == .Decoration { e.page.math.frames[i].atoms[n - 1].nucleus = item }
+        else if target == .Superscript { e.page.math.frames[i].atoms[n - 1].sup = item }
         else { e.page.math.frames[i].atoms[n - 1].sub = item }
         e.page.math.frames[i].target = .Nucleus
         return
@@ -201,7 +209,7 @@ priv fn close_math_frame<P: latech.core.project.InputProvider>(mut e: TexEngine<
         }
         // TeX unwraps one scriptless ordinary atom. All other fields retain
         // their list until conversion, after the brace assignments are gone.
-        let field: MathField = if frame.atoms.len() == 1 && frame.atoms[0].class == .Some(.Ord) &&
+        let field: MathField = if frame.atoms.len() == 1 && frame.atoms[0].decoration.is_none() && frame.atoms[0].class == .Some(.Ord) &&
             frame.atoms[0].sup is .Empty && frame.atoms[0].sub is .Empty {
             frame.atoms[0].nucleus
         } else {
@@ -246,6 +254,16 @@ priv fn execute_math_command<P: latech.core.project.InputProvider>(mut e: TexEng
         .Fraction { kind, delimited } => start_math_fraction(mut e, kind, delimited, at)?
         .Eqno(left) => start_equation_number(mut e, left, at)?
         .Class(class) => e.page.math.frames[i].explicit = .Some(class)
+        .Limits(setting) => {
+            let count = e.page.math.frames[i].atoms.len()
+            if count == 0 || e.page.math.frames[i].atoms[count - 1].class != .Some(.Op) {
+                let message = "Limit controls must follow a math operator"
+                if !recovery_active(e) { fail e.source_map.error(at, message) }
+                report_diagnostic(mut e, at, message, .None, false, r"I'm ignoring this misplaced \limits or \nolimits command.")?
+                return
+            }
+            e.page.math.frames[i].atoms[count - 1].limits = setting
+        }
         .Style(style) => push_math_field(mut e, .Style(style), .None, at)?
         .Mkern => {
             let mu = glue_component(mut e, at, true, false)?
@@ -256,14 +274,17 @@ priv fn execute_math_command<P: latech.core.project.InputProvider>(mut e: TexEng
             push_math_field(mut e, .MuGlue(glue), .None, at)?
         }
         .Nonscript => push_math_field(mut e, .Nonscript, .None, at)?
+        .Overline | .Underline => {
+            push_math_field(mut e, .Empty, .Some(.Ord), at)?
+            let tail = e.page.math.frames[i].atoms.len() - 1
+            e.page.math.frames[i].atoms[tail].decoration = if op == .Overline { .Some(.Overline) } else { .Some(.Underline) }
+            e.page.math.frames[i].target = .Decoration
+        }
         .Vcenter => {
             let id = build_box(mut e, .Vcenter, at, .None)?
             push_math_field(mut e, .Center(id, at), .Some(.Ord), at)?
         }
-        _ => {
-            let name = token_meaning(e, t)?
-            fail e.source_map.error(at, "unsupported source math primitive $name")
-        }
+        .Fence(side) => execute_math_fence(mut e, side, at)?
     }
 }
 
@@ -306,8 +327,21 @@ priv fn source_math_token<P: latech.core.project.InputProvider>(mut e: TexEngine
         .Token(.Character(_, .Subscript)) => script_target(mut e, .Subscript, at)?
         .Primitive(.Math(op)) => execute_math_command(mut e, op, t)?
         .Primitive(.Character(.Mathaccent | .Radical)) => {
-            let name = token_meaning(e, t)?
-            fail e.source_map.error(at, "unsupported encoded source math primitive $name")
+            // Expansion while reading the code must see the newly appended noad.
+            push_math_field(mut e, .Empty, .Some(.Ord), at)?
+            let tail = e.page.math.frames[i].atoms.len() - 1
+            let code = integer(mut e, at)?
+            let decoration: MathDecoration = if meaning(e, t.kind) is .Primitive(.Character(.Mathaccent)) {
+                if code < 0 || code > 0x7fff { fail e.source_map.error(at, "encoded math accent must be in 0..32767") }
+                let fam = slot_value(e, .Count(MATH_FAMILY))
+                let family = if code >= 0x7000 && fam >= 0 && fam < 16 { fam.to_u8() } else { ((code >> 8) & 15).to_u8() }
+                .Accent(family, (code & 255).to_u8())
+            } else {
+                if code < 0 || code > 0x7ffffff { fail e.source_map.error(at, "encoded math delimiter must be in 0..134217727") }
+                .Radical(code.to_u32() & 0xffffff)
+            }
+            e.page.math.frames[i].atoms[tail].decoration = .Some(decoration)
+            e.page.math.frames[i].target = .Decoration
         }
         .Primitive(.Par | .Runtime(.End | .Dump)) => fail e.source_map.error(at, "Missing $ inserted")
         _ => return false
@@ -404,4 +438,48 @@ priv fn complete_math_frame<P>(mut e: TexEngine<P>, mut frame: MathFrame) fails 
     let atoms = std.mem.take(mut frame.atoms)
     e.page.math.lists.push(MathFrame { atoms, fraction: .Some(move fraction) })
     frame.atoms.push(MathAtom { class: .Some(.Inner), origin, nucleus: .Fraction(id) })
+}
+
+priv fn execute_math_fence<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, side: latech.core.tex.math_list.MathFenceSide, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let level = e.group_depth()
+    let entry = if level > 0 { e.state.groups[level - 1].entry } else { GroupEntry.Frontend }
+    if side != .Left && entry != .MathLeft {
+        if entry is .InlineMath | .DisplayMath | .Equation(_) {
+            let _ = scan_math_delimiter(mut e, at)?
+            let name = if side == .Middle { "middle" } else { "right" }
+            if !recovery_active(e) { fail e.source_map.error(at, "extra math $name without matching left") }
+            report_diagnostic(mut e, at, "Extra \\$name", .None, false, "I'm ignoring a \\$name that had no matching \\left.")?
+            return
+        }
+        fail e.source_map.error(at, "mismatched TeX group before math fence")
+    }
+    // Scan the delimiter before changing the current list or its scope.
+    let delimiter = scan_math_delimiter(mut e, at)?
+    if e.page.math.count >= MAX_LIST_NODES { fail e.source_map.error(at, "source math-list node limit exceeded") }
+    let prefix: Vec<MathAtom> = []
+    if side != .Left {
+        let frame = e.page.math.frames.pop() ?? fail e.source_map.error(at, "missing source math list")
+        if frame.builder_depth != e.builders.len() || frame.target != .Nucleus || frame.explicit.is_some() {
+            fail e.source_map.error(at, "missing math field before math fence")
+        }
+        e.builders.truncate(e.builders.len() - 1)
+        complete_math_frame(mut e, mut frame)?
+        prefix = move frame.prefix
+        for atom in move frame.atoms { prefix.push(move atom) }
+        end_group(mut e, at, .MathLeft)?
+    }
+    prefix.push(MathAtom { class: .Some(.Open), origin: at, nucleus: .Fence(side, delimiter) })
+    e.page.math.count += 1
+    if side == .Right {
+        let id = e.page.math.lists.len()
+        if id >= MAX_LIST_NODES { fail e.source_map.error(at, "source math list limit exceeded") }
+        e.page.math.lists.push(MathFrame { atoms: move prefix })
+        push_math_field(mut e, .List(id, at), .Some(.Inner), at)?
+    } else {
+        // A middle delimiter starts a fresh local scope. Save the finished
+        // prefix separately so an infix fraction only sees the new segment.
+        open_math_frame(mut e, .MathLeft, at)?
+        let index = e.page.math.frames.len() - 1
+        e.page.math.frames[index].prefix = move prefix
+    }
 }

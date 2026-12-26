@@ -196,3 +196,125 @@ test "fraction delimiters follow the TFM size chain and stack repeat pieces with
         if i == 0 { assert parts.len() == 1 && parts[0].character == 'A' } else { assert parts.is_empty() }
     }
 }
+
+test "limits and displaylimits stack scripts at the operator width and use extension font gaps" {
+    let source = r"\fontdimen9\f=2pt \fontdimen10\f=1pt \fontdimen11\f=3pt \fontdimen12\f=2pt \fontdimen13\f=1pt "
+    source.push(r"\mathchardef\op=4417 \shipout\hbox{$\op\limits^A_A$}\shipout\hbox{$\displaystyle\op\displaylimits^A_A$}")
+    source.push(r"\shipout\hbox{$\op\displaylimits^A_A$}\shipout\hbox{$\displaystyle\op\nolimits^A_A$}\end")
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    let pages = job.shipped_pages()
+    assert pages.len() == 4 && job.source_map.warnings.is_empty()
+    for i in 0..2 {
+        let p: view ShippedPage = pages[i]
+        assert p.width_sp == 5 * UNITY && p.height_sp == 5 * UNITY && p.depth_sp == 3 * UNITY
+        assert p.items[0] is .Glyph { x_sp: x, baseline_sp: y, .. } && x == UNITY && y == UNITY
+        assert p.items[1] is .Glyph { x_sp: x, baseline_sp: y, .. } && x == 0 && y == 4 * UNITY
+        assert p.items[2] is .Glyph { x_sp: x, baseline_sp: y, .. } && x == UNITY && y == 7 * UNITY
+    }
+    assert pages[2].width_sp == 9 * UNITY && pages[3].width_sp == 9 * UNITY
+}
+
+test "operator group nuclei retain their baseline and misplaced limit controls fail" {
+    let job = inline_job(r"\shipout\hbox{$\mathop{AA}\limits_A$}\end")?
+    job.run_format_initialization()?
+    let p: view ShippedPage = job.shipped_pages()[0]
+    assert p.width_sp == 10 * UNITY && p.height_sp == 0
+    assert p.items[2] is .Glyph { x_sp: x, .. } && x == 7 * UNITY / 2
+    let invalid = inline_job(r"\shipout\hbox{$A\limits_A$}\end")?
+    assert (try invalid.run_format_initialization()) is .Err(err) && err.message == "Limit controls must follow a math operator"
+}
+
+priv fn install_size_chain(mut files: latech.core.project.MemoryFiles) fails { latech.core.project.InputError } {
+    let bytes: Vec<u8> = []
+    let sizes: [u16; 12] = [17, 2, 65, 66, 2, 3, 1, 1, 0, 0, 0, 0]
+    let words: [u32; 11] = [5, 10 << 20, 0x01100242, 0x01200000, 0, 1 << 19, 0, 1 << 18, 1 << 19, 0, 0]
+    for v in sizes { bytes.push_u16_be(v) }
+    for v in words { bytes.push_u32_be(v) }
+    files.insert_binary("sizechain.tfm", bytes)?
+}
+
+test "display operators advance one size and center on the axis even with nolimits" {
+    let job = inline_job(r"\font\op=sizechain \textfont4=\op \mathchardef\symbol=5185 \shipout\hbox{$\symbol\displaystyle\symbol\nolimits$}\end")?
+    install_size_chain(mut job.provider)?
+    job.run_format_initialization()?
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.items[0] is .Glyph { character, .. } && character == 'A'
+    assert page.items[1] is .Glyph { character, .. } && character == 'B'
+    assert page.height_sp == 7 * UNITY / 2 && page.depth_sp == 3 * UNITY / 2
+}
+
+test "math accents see the new tail, center on grouped nuclei and keep character scripts on the base" {
+    let source = r"\shipout\hbox{$\mathaccent\ifnum\lastnodetype=15 321\else32768\fi {AA}$}"
+    source.push(r"\shipout\hbox{$\mathaccent321 A^A_A$}\end")
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    let pages = job.shipped_pages()
+    assert pages.len() == 2 && pages[0].width_sp == 10 * UNITY && pages[1].width_sp == 9 * UNITY
+    assert pages[0].items.len() == 3 && pages[0].items[0] is .Glyph { x_sp: x, character: ch, .. } && x == 5 * UNITY / 2 && ch == 'A'
+    assert pages[1].items.len() == 4 && pages[1].items[0] is .Glyph { x_sp: x, baseline_sp: y, .. } && x == 0 && y == 3 * UNITY
+    assert pages[1].items[2] is .Glyph { x_sp: x, baseline_sp: y, .. } && x == 5 * UNITY && y == 0
+    let invalid = inline_job(r"\shipout\hbox{$\mathaccent32768 A$}\end")?
+    assert (try invalid.run_format_initialization()) is .Err(err) && err.message.contains("encoded math accent")
+}
+
+test "overline and underline draw running rules at the extension font thickness" {
+    let job = inline_job(r"\fontdimen8\f=1pt \shipout\hbox{$\overline{AA}\underline A$}\end")?
+    job.run_format_initialization()?
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.width_sp == 15 * UNITY && page.height_sp == 5 * UNITY && page.depth_sp == 5 * UNITY
+    assert page.items[0] is .Rule { y_sp: y, width_sp: w, height_sp: h, .. } && y == UNITY && w == 10 * UNITY && h == UNITY
+    assert page.items[4] is .Rule { y_sp: y, width_sp: w, height_sp: h, .. } && y == 8 * UNITY && w == 5 * UNITY && h == UNITY
+}
+
+test "radicals choose a sign before building the overbar and reject invalid codes" {
+    let job = inline_job(r"\fontdimen8\f=1pt \font\sign=sizechain \textfont4=\sign \shipout\hbox{$\radical4460544 A$}\end")?
+    install_size_chain(mut job.provider)?
+    job.run_format_initialization()?
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.width_sp == 10 * UNITY
+    assert page.items[0] is .Glyph { character, x_sp, .. } && character == 'A' && x_sp == 0
+    assert page.items[1] is .Rule { width_sp: w, height_sp: h, .. } && w == 5 * UNITY && h == 5 * UNITY / 2
+    let invalid = inline_job(r"\shipout\hbox{$\radical-1 A$}\end")?
+    assert (try invalid.run_format_initialization()) is .Err(err) && err.message.contains("encoded math delimiter")
+}
+
+test "left and middle open separate scopes and scan delimiters before restoring assignments" {
+    let source = r"\count1=7 \nulldelimiterspace=1pt \shipout\hbox{$\left.\count1=2 \ifnum\currentgrouptype=16 A\else\errmessage{group}\fi"
+    source.push(r"\middle\ifnum\count1=2 .\else\errmessage{premature unsave}\fi \ifnum\count1=7 A\else\errmessage{leaked}\fi\right.$}\end")
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.width_sp == 13 * UNITY && page.items.len() == 2 && job.source_map.warnings.is_empty()
+    assert page.items[0] is .Glyph { x_sp: x, .. } && x == UNITY
+    assert page.items[1] is .Glyph { x_sp: x, .. } && x == 7 * UNITY
+}
+
+test "all fences measure the whole body in the enclosing style including the tallest later segment" {
+    let source = r"\font\delims=sizechain \textfont4=\delims \delcode40=4460544 \delcode41=4460544 "
+    source.push(r"\shipout\hbox{$\left(\scriptstyle A\middle(A\hbox{\vrule width1pt height4pt depth1pt}\right)$}\end")
+    let job = inline_job(source)?
+    install_size_chain(mut job.provider)?
+    job.run_format_initialization()?
+    let p: view ShippedPage = job.shipped_pages()[0]
+    assert p.items.len() == 6 && p.width_sp == 24 * UNITY
+    let positions: [u64; 3] = [0, 2, 5]
+    for i in positions {
+        assert p.items[i] is .Glyph { character, components: .Some(parts), .. } && character == 'B' && parts[0].character == 'A'
+    }
+    assert p.items[1] is .Glyph { size_sp: s, .. } && s == 6 * UNITY
+    assert p.items[3] is .Glyph { size_sp: s, .. } && s == 10 * UNITY
+}
+
+test "a middle fence keeps its prefix out of a subsequent fraction and rejects stray delimiters" {
+    let job = inline_job(r"\nulldelimiterspace=0pt \shipout\hbox{$\left.A\middle.A\over A\right.$}\end")?
+    job.run_format_initialization()?
+    let p: view ShippedPage = job.shipped_pages()[0]
+    assert p.width_sp == 8 * UNITY && p.items.len() == 3
+    assert p.items[0] is .Glyph { size_sp: s, .. } && s == 10 * UNITY
+    assert p.items[1] is .Glyph { x_sp: x, .. } && x == 5 * UNITY
+    for body in [r"\shipout\hbox{$\middle.$}", r"\shipout\hbox{$\right.$}"] {
+        let invalid = inline_job(body)?
+        assert (try invalid.run_format_initialization()) is .Err(err) && err.message.contains("without matching left")
+    }
+}

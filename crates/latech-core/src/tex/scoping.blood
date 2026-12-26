@@ -18,6 +18,7 @@ priv fn end_group<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, close: 
     let expected = match e.state.groups[depth - 1].entry {
         .InlineMath | .DisplayMath | .Equation(_) => GroupEntry.InlineMath
         .Explicit => GroupEntry.Explicit
+        .MathLeft => GroupEntry.MathLeft
         .Frontend => GroupEntry.Frontend
         _ => GroupEntry.Brace
     }
@@ -71,6 +72,7 @@ priv fn current_group_type<P>(e: TexEngine<P>) -> i64 {
         .Insert => 11
         .Vcenter => 12
         .MathChoice => 13
+        .MathLeft => 16
         .InlineMath | .DisplayMath | .Equation(_) => 15
         .Explicit => 14
     }

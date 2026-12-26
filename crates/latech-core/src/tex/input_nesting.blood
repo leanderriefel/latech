@@ -300,6 +300,7 @@ priv fn group_label(entry: GroupEntry) -> str {
         .Insert => "insert"
         .Vcenter => "vcenter"
         .MathChoice => "math choice"
+        .MathLeft => "math left"
     }
 }
 

@@ -95,7 +95,8 @@ priv fn reclassify_binary(mut atoms: Vec<MathAtom>) {
         let .Some(class) = atoms[i].class else { continue }
         let before: latech.core.tex.math_list.MathClass = if previous is .Some(k) { atoms[k].class ?? .Op } else { .Op }
         if class == .Bin && (before is .Bin | .Op | .Rel | .Open | .Punct) { atoms[i].class = .Some(.Ord) }
-        if (class is .Rel | .Close | .Punct) && before == .Bin && previous is .Some(k) { atoms[k].class = .Some(.Ord) }
+        let ends_segment = atoms[i].nucleus is .Fence(.Middle | .Right, _)
+        if ((class is .Rel | .Close | .Punct) || ends_segment) && before == .Bin && previous is .Some(k) { atoms[k].class = .Some(.Ord) }
         previous = .Some(i)
     }
     if previous is .Some(i) && atoms[i].class == .Some(.Bin) { atoms[i].class = .Some(.Ord) }
@@ -141,6 +142,7 @@ priv fn layout_field<P>(mut e: TexEngine<P>, field: MathField, style: latech.cor
     let node: Node = match field {
         .Glyph(family, ch, origin) => return math_fetch(mut e, family, ch, style, origin)?
         .Empty | .Style(_) => return (.None, 0)
+        .Fence(_, _) => fail e.source_map.error(at, "unexpected fence in a source math field")
         .Choice(_) => fail e.source_map.error(at, "unresolved math choice")
         .Fraction(id) => math_fraction(mut e, id, style, cramped, depth, at)?
         .List(id, origin) => {
@@ -254,6 +256,7 @@ priv fn convert_math_list<P>(mut e: TexEngine<P>, move frame: MathFrame, initial
     }
     reclassify_binary(mut atoms)
     let nodes: Vec<Node> = []
+    let fences: Vec<(u64, MathDelimiter)> = []
     let previous: Option<latech.core.tex.math_list.MathClass> = .None
     let style = initial
     let cramped = initial_cramped
@@ -267,11 +270,31 @@ priv fn convert_math_list<P>(mut e: TexEngine<P>, move frame: MathFrame, initial
         }
         if atom.nucleus is .Style(next) { style = next; cramped = false; continue }
         if atom.nucleus is .Nonscript { suppress = style is .Script | .ScriptScript }
+        if atom.nucleus is .Fence(side, _) {
+            style = initial
+            cramped = initial_cramped
+            atom.class = if side == .Left { .Some(.Open) } else { .Some(.Close) }
+        }
         if atom.class is .Some(class) {
             if previous is .Some(left) && math_spacing(e, left, class, style, origin)? is .Some(skip) { nodes.push(move skip) }
             previous = .Some(class)
         }
-        let (result, delta) = layout_field(mut e, atom.nucleus, style, cramped, depth, origin)?
+        if atom.nucleus is .Fence(_, delimiter) {
+            if nodes.len() >= MAX_LIST_NODES { fail e.source_map.error(origin, "source math node limit exceeded") }
+            fences.push((nodes.len(), delimiter))
+            nodes.push(Node { kind: .Kern, origin })
+            continue
+        }
+        if atom.class == .Some(.Op) {
+            math_operator(mut e, atom, style, cramped, depth, mut nodes)?
+            if nodes.len() > MAX_LIST_NODES { fail e.source_map.error(origin, "source math node limit exceeded") }
+            continue
+        }
+        let decorated: Option<Node> = if atom.decoration is .Some(kind) {
+            decorated_math_box(mut e, mut atom, kind, style, cramped, depth)?
+        } else { .None }
+        let (result, delta): (Option<Node>, i64) = if decorated.is_some() { (move decorated, 0) }
+                              else { layout_field(mut e, atom.nucleus, style, cramped, depth, origin)? }
         let glyph = false
         let height: i64 = 0
         let below: i64 = 0
@@ -301,7 +324,8 @@ priv fn convert_math_list<P>(mut e: TexEngine<P>, move frame: MathFrame, initial
         }
         if nodes.len() > MAX_LIST_NODES { fail e.source_map.error(origin, "source math node limit exceeded") }
     }
-    if !nodes.is_empty() { e.page.last_badness = 0 }
+    if !fences.is_empty() { size_math_fences(mut e, mut nodes, fences, initial, at)? }
+    else if !nodes.is_empty() { e.page.last_badness = 0 }
     nodes
 }
 
@@ -314,6 +338,7 @@ priv fn select_math_choices<P>(mut e: TexEngine<P>, mut atoms: Vec<MathAtom>, in
     loop {
         let atom = pending.pop() ?? break
         if atom.nucleus is .Style(next) { style = next }
+        if atom.nucleus is .Fence(_, _) { style = initial }
         if atom.nucleus is .Choice(ids) {
             let branch: u64 = match style { .Display => 0, .Text => 1, .Script => 2, .ScriptScript => 3 }
             let chosen = std.mem.take(mut e.page.math.lists[ids[branch]].atoms)
@@ -519,4 +544,228 @@ priv fn math_var_delimiter<P>(mut e: TexEngine<P>, delimiter: MathDelimiter, sty
     }
     node.shift = math_dimension(e, half_math_dimension(node.height - node.depth) - math_parameter(e, 2, style, 22), origin)?
     node
+}
+
+// A display operator grows by exactly one next-larger link. The axis
+// adjustment belongs to a character nucleus, never to an arbitrary list.
+priv fn math_operator_body<P>(mut e: TexEngine<P>, atom: MathAtom, style: latech.core.tex.math_list.MathStyle,
+                              cramped: bool, depth: u64, stacked: bool) -> (Node, i64) fails { latech.core.source.CompileError } {
+    let .Glyph(family, initial, origin) = atom.nucleus else {
+        return (clean_math_box(mut e, atom.nucleus, style, cramped, depth, 0, atom.origin)?, 0)
+    }
+    let ch = initial
+    let font = source_math_font(e, family, style)
+    if style == .Display && font != 0 && e.state.fonts.instances[font.to_u64() - 1].metrics is .Some(metrics) &&
+       metrics.glyph(ch) is .Some(glyph) && glyph.tag is .NextLarger(next) && metrics.glyph(next).is_some() {
+        ch = next
+    }
+    let (result, italic) = math_fetch(mut e, family, ch, style, origin)?
+    let body = if result is .Some(node) { math_pack(mut e, [move node], false, origin)? }
+               else { math_pack(mut e, [], false, origin)? }
+    if italic != 0 && (stacked || atom.sub is .Empty) {
+        let w = body.width + italic
+        let h = body.height
+        let d = body.depth
+        math_box_size(mut e, mut body, w, h, d)?
+    }
+    body.shift = math_dimension(e, half_math_dimension(body.height - body.depth) - math_parameter(e, 2, style, 22), origin)?
+    (move body, italic)
+}
+
+priv fn math_operator<P>(mut e: TexEngine<P>, atom: MathAtom, style: latech.core.tex.math_list.MathStyle,
+                         cramped: bool, depth: u64, mut nodes: Vec<Node>) fails { latech.core.source.CompileError } {
+    let origin = atom.origin
+    let stacked = atom.limits == .Limits || (atom.limits == .Normal && style == .Display)
+    let (body, italic) = math_operator_body(mut e, atom, style, cramped, depth, stacked)?
+    if !stacked {
+        let height = std.num.max(0, body.height - body.shift)
+        let below = std.num.max(0, body.depth + body.shift)
+        nodes.push(move body)
+        if !(atom.sub is .Empty) || !(atom.sup is .Empty) {
+            nodes.push(math_script(mut e, atom, style, cramped, depth, italic, false, height, below)?)
+        }
+        return
+    }
+
+    let size = field_style(style)
+    let upper = clean_math_box(mut e, atom.sup, size, cramped, depth, 0, origin)?
+    if body.shift != 0 { body = math_pack(mut e, [move body], false, origin)? }
+    let lower = clean_math_box(mut e, atom.sub, size, true, depth, 0, origin)?
+    let width = std.num.max(body.width, std.num.max(upper.width, lower.width))
+    body = math_rebox(mut e, move body, width, origin)?
+    let height = body.height
+    let below = body.depth
+    let skew = half_math_dimension(italic)
+    let padding = math_parameter(e, 3, style, 13)
+    let parts: Vec<Node> = []
+    if !(atom.sup is .Empty) {
+        upper = math_rebox(mut e, move upper, width, origin)?
+        let gap = math_dimension(e, std.num.max(math_parameter(e, 3, style, 11) - upper.depth, math_parameter(e, 3, style, 9)), origin)?
+        height = math_dimension(e, height + padding + upper.height + upper.depth + gap, origin)?
+        upper.shift = skew
+        parts.push(Node { kind: .FontKern, width: padding, origin })
+        parts.push(move upper)
+        parts.push(Node { kind: .FontKern, width: gap, origin })
+    }
+    parts.push(move body)
+    if !(atom.sub is .Empty) {
+        lower = math_rebox(mut e, move lower, width, origin)?
+        let gap = math_dimension(e, std.num.max(math_parameter(e, 3, style, 12) - lower.height, math_parameter(e, 3, style, 10)), origin)?
+        below = math_dimension(e, below + padding + lower.height + lower.depth + gap, origin)?
+        lower.shift = -skew
+        parts.push(Node { kind: .FontKern, width: gap, origin })
+        parts.push(move lower)
+        parts.push(Node { kind: .FontKern, width: padding, origin })
+    }
+    // Preserve the operator baseline and width regardless of skewed limits.
+    let column = math_pack(mut e, move parts, true, origin)?
+    math_box_size(mut e, mut column, width, height, below)?
+    nodes.push(move column)
+}
+
+priv fn math_overbar<P>(mut e: TexEngine<P>, move nucleus: Node, gap: i64, rule: i64, origin: latech.core.source.Origin) -> Node fails { latech.core.source.CompileError } {
+    let thickness = math_dimension(e, rule, origin)?
+    let clearance = math_dimension(e, gap, origin)?
+    let nodes: Vec<Node> = [
+        Node { kind: .FontKern, width: thickness, origin },
+        Node { kind: .Rule, width: RUNNING, height: thickness, origin },
+        Node { kind: .FontKern, width: clearance, origin },
+        move nucleus
+    ]
+    math_pack(mut e, move nodes, true, origin)?
+}
+
+priv fn math_underbar<P>(mut e: TexEngine<P>, move nucleus: Node, rule: i64, origin: latech.core.source.Origin) -> Node fails { latech.core.source.CompileError } {
+    let thickness = math_dimension(e, rule, origin)?
+    let gap = math_dimension(e, 3 * thickness, origin)?
+    let height = nucleus.height
+    let nodes: Vec<Node> = [
+        move nucleus,
+        Node { kind: .FontKern, width: gap, origin },
+        Node { kind: .Rule, width: RUNNING, height: thickness, origin }
+    ]
+    let body = math_pack(mut e, move nodes, true, origin)?
+    let width = body.width
+    let below = body.height + body.depth + thickness - height
+    math_box_size(mut e, mut body, width, height, below)?
+    move body
+}
+
+priv fn math_radical<P>(mut e: TexEngine<P>, move nucleus: Node, delimiter: MathDelimiter, style: latech.core.tex.math_list.MathStyle,
+                        rule: i64) -> Node fails { latech.core.source.CompileError } {
+    let at = delimiter.origin
+    let extra = if style == .Display { math_parameter(e, 2, style, 5).abs() / 4 } else { rule.abs() / 4 }
+    let gap = math_dimension(e, rule + extra, at)?
+    let target = math_dimension(e, nucleus.height + nucleus.depth + gap + rule, at)?
+    let sign = math_var_delimiter(mut e, delimiter, style, target)?
+    let excess = sign.depth - (nucleus.height + nucleus.depth + gap)
+    if excess > 0 { gap = math_dimension(e, gap + half_math_dimension(excess), at)? }
+    sign.shift = math_dimension(e, -(nucleus.height + gap), at)?
+    let bar = math_overbar(mut e, move nucleus, gap, sign.height, at)?
+    math_pack(mut e, [move sign, move bar], false, at)?
+}
+
+priv fn math_accent_skew<P>(mut e: TexEngine<P>, font: u16, ch: u8, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
+    let skew = e.state.fonts.parameters[font.to_u64()].skewchar
+    if skew < 0 || skew > 255 { return 0 }
+    let .Some(metrics) = e.state.fonts.instances[font.to_u64() - 1].metrics else { return 0 }
+    let budget = MAX_NODE_WORK - e.page.node_work
+    let step = pair_step(metrics, .Some(ch), .Some(skew.to_u8()), mut budget, e.source_map, at, "source math list work budget exceeded")?
+    e.page.node_work = MAX_NODE_WORK - budget
+    if step is .Some(op) && op.operation() is .Kern(index) { return metrics.kern_sp(index.to_u64()) ?? 0 }
+    0
+}
+
+priv fn math_accent<P>(mut e: TexEngine<P>, mut atom: MathAtom, family: u8, initial: u8, style: latech.core.tex.math_list.MathStyle,
+                       cramped: bool, depth: u64) -> Option<Node> fails { latech.core.source.CompileError } {
+    let origin = atom.origin
+    let (glyph, _) = math_fetch(mut e, family, initial, style, origin)?
+    if glyph.is_none() { return .None }
+    let font = source_math_font(e, family, style)
+    let skew: i64 = 0
+    let scripted = false
+    if atom.nucleus is .Glyph(f, ch, at) {
+        let fid = source_math_font(e, f, style)
+        if fid != 0 && e.state.fonts.instances[fid.to_u64() - 1].metrics is .Some(metrics) && metrics.glyph(ch).is_some() {
+            skew = math_accent_skew(mut e, fid, ch, at)?
+            scripted = !(atom.sup is .Empty) || !(atom.sub is .Empty)
+        }
+    }
+    let body = clean_math_box(mut e, atom.nucleus, style, true, depth, 0, origin)?
+    let width = body.width
+    let height = body.height
+    let code = initial
+    if e.state.fonts.instances[font.to_u64() - 1].metrics is .Some(metrics) {
+        loop {
+            if e.page.node_work >= MAX_NODE_WORK { fail e.source_map.error(origin, "source math node work limit exceeded") }
+            e.page.node_work += 1
+            let .Some(g) = metrics.glyph(code) else { break }
+            let .NextLarger(next) = g.tag else { break }
+            let .Some(larger) = metrics.glyph(next) else { break }
+            if larger.width_sp > width { break }
+            code = next
+        }
+    }
+    let delta = std.num.min(height, e.source_font_parameter(font, 5) ?? 0)
+    if scripted {
+        // With a single character nucleus TeX attaches scripts to the
+        // character itself, then positions the accent over its original width.
+        let base = MathAtom { class: .Some(.Ord), origin, nucleus: atom.nucleus, sup: atom.sup, sub: atom.sub }
+        atom.sup = .Empty
+        atom.sub = .Empty
+        let nodes = convert_math_list(mut e, MathFrame { atoms: [move base] }, style, cramped, false, depth + 1, origin)?
+        body = math_pack(mut e, move nodes, false, origin)?
+        delta = math_dimension(e, delta + body.height - height, origin)?
+        height = body.height
+    }
+    let accent = math_char_box(mut e, font, code, .Some(initial), origin)?
+    accent.shift = math_dimension(e, skew + half_math_dimension(width - accent.width), origin)?
+    let accent_height = accent.height
+    let accent_depth = accent.depth
+    math_box_size(mut e, mut accent, 0, accent_height, accent_depth)?
+    let final_width = body.width
+    let pad = std.num.max(0, delta - accent_height - accent_depth)
+    let parts: Vec<Node> = []
+    if pad > 0 { parts.push(Node { kind: .FontKern, width: pad, origin }) }
+    parts.push(move accent)
+    parts.push(Node { kind: .FontKern, width: math_dimension(e, -delta, origin)?, origin })
+    parts.push(move body)
+    let result = math_pack(mut e, move parts, true, origin)?
+    let final_height = std.num.max(height, result.height)
+    let below = result.depth
+    math_box_size(mut e, mut result, final_width, final_height, below)?
+    .Some(move result)
+}
+
+priv fn decorated_math_box<P>(mut e: TexEngine<P>, mut atom: MathAtom, decoration: MathDecoration,
+                              style: latech.core.tex.math_list.MathStyle, cramped: bool, depth: u64) -> Option<Node> fails { latech.core.source.CompileError } {
+    let origin = atom.origin
+    if decoration is .Accent(family, initial) { return math_accent(mut e, mut atom, family, initial, style, cramped, depth)? }
+    let body = clean_math_box(mut e, atom.nucleus, style, cramped || !(decoration is .Underline), depth, 0, origin)?
+    let rule = math_parameter(e, 3, style, 8)
+    if decoration is .Underline { return .Some(math_underbar(mut e, move body, rule, origin)?) }
+    if decoration is .Radical(code) { return .Some(math_radical(mut e, move body, MathDelimiter { code, origin }, style, rule)?) }
+    .Some(math_overbar(mut e, move body, 3 * rule, rule, origin)?)
+}
+
+priv fn size_math_fences<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, fences: [(u64, MathDelimiter)],
+                            style: latech.core.tex.math_list.MathStyle, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let height: i64 = 0
+    let below: i64 = 0
+    if nodes.len() > MAX_NODE_WORK - e.page.node_work { fail e.source_map.error(at, "source math node work limit exceeded") }
+    e.page.node_work += nodes.len()
+    for node in nodes {
+        if !(node.kind is .Box(_) | .Character { .. } | .Rule) { continue }
+        if node.height != RUNNING { height = std.num.max(height, node.height - node.shift) }
+        if node.depth != RUNNING { below = std.num.max(below, node.depth + node.shift) }
+    }
+    let axis = math_parameter(e, 2, style, 22)
+    let distance = std.num.max(math_dimension(e, below + axis, at)?, math_dimension(e, height - axis, at)?)
+    // WEB divides before multiplying. The order affects the TFM size threshold.
+    let factor = slot_value(e, .Count(41_018))
+    let shortfall = slot_value(e, .Dimen(42_006))
+    let target = math_dimension(e, std.num.max((distance / 500) * factor, 2 * distance - shortfall), at)?
+    for (index, delimiter) in fences {
+        nodes[index] = math_var_delimiter(mut e, delimiter, style, target)?
+    }
 }
