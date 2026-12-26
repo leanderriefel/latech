@@ -9,7 +9,7 @@ priv struct Expected {
     transcript: Option<Transcript>
     semantic_pages: Option<Vec<SemanticPage>>
     pdf: Option<PdfExpectation>
-    render: Option<std.json.Value>
+    render: Option<RenderSpec>
 }
 
 @derive(std.Json)
@@ -69,6 +69,9 @@ priv struct Outcome {
     expected: Option<bool> = .None
     process: Option<ProcessLog> = .None
     reference: Option<ReferenceReport> = .None
+    render: Option<RenderObservation> = .None
+    render_process: Option<ProcessLog> = .None
+    renderer: Option<Renderer> = .None
     observations: Option<Observations> = .None
     errors: Vec<str> = []
 }
@@ -86,6 +89,8 @@ priv fn serialize(item: Case, result: Outcome) -> str {
     w.field_opt("reason", result.reason)
     w.field_opt("process", result.process)
     w.field_opt("reference", result.reference)
+    w.field_opt("renderProcess", result.render_process)
+    w.field_opt("renderer", result.renderer)
     if !result.errors.is_empty() || result.status == "FAIL" { w.field("contractErrors", result.errors) }
     if result.observations is .Some(obs) {
         w.key("observations")
@@ -95,6 +100,7 @@ priv fn serialize(item: Case, result: Outcome) -> str {
         w.field_opt("residualTokens", obs.residual)
         w.field_opt("semantic_pages", obs.pages)
         w.field_opt("pdf", obs.pdf)
+        w.field_opt("render", result.render)
         w.end_object()
     }
     w.end_object()
@@ -310,8 +316,5 @@ priv fn classification(c: Contract, exit: i64, stdout: str, stderr: str, workspa
     else if c.profile != "native-pdf" && expected.messages.is_empty() && expected.patterns.is_empty() &&
         expected.files.is_empty() && expected.transcript.is_none() && (expected.semantic_pages ?? []).is_empty() {
         fail Problem { message: "source compatibility requires semantic observations; exit zero alone is insufficient" }
-    } else if expected.render.is_some() {
-        result.status = "SKIP"
-        result.reason = .Some("the Blood raster oracle is unavailable")
     } else { result.status = "PASS" }
 }

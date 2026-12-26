@@ -6,5 +6,6 @@ Package {
         Dep { name: "tar", source: .Blood }
         Dep { name: "zip", source: .Blood }
         Dep { name: "pdf", source: .Blood }
+        Dep { name: "image", source: .Blood }
     ]
 }

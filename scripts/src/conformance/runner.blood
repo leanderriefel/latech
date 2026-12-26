@@ -40,6 +40,9 @@ priv fn execute_native(item: Case, args: Conformance, binary: str, dir: str, tim
     if result.status == "PASS" && args.reference && spec.reference.is_some() {
         compare_job(spec, item.catalog, args.reference_bin, "$stdout$stderr", dir, timeout, mut result)?
     }
+    if result.status == "PASS" && spec.expect is .Some(expected) && expected.render is .Some(render) {
+        render_case(render, args.renderer, dir, timeout, mut result)?
+    }
 }
 
 priv fn final_status(status: str, strict: bool) -> bool {

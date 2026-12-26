@@ -1152,6 +1152,21 @@ font embedding; those do not establish mathematical placement or complete page
 content. The current optional raster check observes the first page's ink unless
 a decoded pixel hash is explicitly supplied. Expand these contracts with
 reviewed full-page references before treating them as layout compatibility.
+
+Run the raster contract against a throwaway fixture using an explicitly
+selected Poppler renderer. The compiler never invokes this program.
+
+```sh
+blood run latech.scripts.conformance.main -- --suite full \
+  --case native-render-visible-hello --binary target/release/latech \
+  --renderer /usr/bin/pdftoppm --strict
+```
+
+The report records the renderer version, command and resource limits. The
+Blood image decoder accepts noninterlaced 8-bit gray, RGB and RGBA PNGs up to
+25 million pixels. It hashes dimensions, channel count and decoded scanlines.
+An absent renderer yields `SKIP`, which fails `--strict`.
+
 Exact transcript contracts require the complete frame and body, even
 when reference TeX intentionally exits nonzero.
 The source execution commands `\show`, `\showthe`, and `\showtokens` continue
