@@ -248,10 +248,15 @@ pub fn SourcePdfPages.paint(source: SourcePdfPages, options: SourcePdfOptions) -
     source.paint_with_objects(options, latech.pdf.source_objects.SourceObjects.new())?
 }
 
+priv fn paint_data_for_pages(source: SourcePdfPages) -> view SourceRenderData {
+    if source.physical is .Some(physical) { return physical }
+    source.data
+}
+
 pub fn SourcePdfPages.paint_with_objects(source: SourcePdfPages, options: SourcePdfOptions,
     objects: latech.pdf.source_objects.SourceObjects) -> PaintedSourcePages fails { Error } {
     if source.dvi { fail Error { message: "nonpositive \\pdfoutput requires the dvips backend" } }
-    let data: view SourceRenderData = if source.physical is .Some(physical) { physical } else { source.data }
+    let data = paint_data_for_pages(source)
     paint_source(source.pages(), source.forms, data, objects, options, source.settings)?
 }
 
@@ -367,7 +372,7 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     }
     let doc = Pdf.new(settings)?
     doc.page_tree(plan.page_ids, "")?
-    let fonts = embed_source_fonts(mut doc, plan, pages, forms, data)?
+    let fonts = embed_source_fonts(mut doc, plan, pages, forms, data, false)?
     if doc.next_id()? != first_page { fail Error { message: "inconsistent PDF font object count" } }
     let colors = latech.pdf.source.color.NativeColors.new()
     let content = std.bytes.Bytes.new()
@@ -491,7 +496,7 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
 priv struct EmbeddedType1 {
     name: str
     descriptor: u32
-    widths: Map<str, f64>
+    widths: Map<str, [f64; 2]>
 }
 
 priv fn type1_number(value: f64) -> str { std.text.fmt_f64_fixed_ties_even(value, 8) }
@@ -532,7 +537,7 @@ priv fn embed_type1(mut doc: Pdf, font: latech.core.type1.Type1Font, names: Set<
         e => fail Error { message: "source font ${font.postscript_name()}: ${e.message}" }
     }
     let usage = program.usage()
-    let widths: Map<str, f64> = []
+    let widths: Map<str, [f64; 2]> = []
     for glyph in names.items_view() {
         let outline = program.outline_used(glyph, mut usage) catch {
             e => fail Error { message: "source font ${font.postscript_name()} glyph /$glyph: ${e.message}" }
@@ -544,7 +549,7 @@ priv fn embed_type1(mut doc: Pdf, font: latech.core.type1.Type1Font, names: Set<
         if !width.is_finite() || !vertical.is_finite() || width.abs() > 1000000000.0 || vertical.abs() > 1000000000.0 {
             fail Error { message: "source font ${font.postscript_name()} glyph /$glyph has invalid width" }
         }
-        widths.insert(glyph.clone(), width)
+        widths.insert(glyph.clone(), [width, vertical])
     }
     let subset = program.subset(font, usage) catch { e => fail Error { message: e.message } }
     let name = pdf_name(subset.postscript_name)
@@ -633,23 +638,25 @@ priv fn embed_type1_face(mut doc: Pdf, binding: Type1Binding, program: EmbeddedT
     let last = unique[unique.len() - 1].glyph_id
     let body = "<< /Type /Font /Subtype /Type1 /BaseFont /${program.name} /FirstChar $first /LastChar $last /Widths ["
     let differences = ""
+    let advances: Map<u16, [f64; 2]> = []
     let next = first
     for key in unique {
         let code = key.glyph_id
         let slot = binding.slots.get_view(code.to_u32()) ?? fail Error { message: "missing TFM slot" }
         let width = program.widths.get_cloned(slot.name) ?? fail Error { message: "missing Type 1 glyph width" }
+        advances.insert(code, width)
         if code != next { differences.push(" $code") }
         while next < code {
             body.push(" 0")
             next += 1
         }
         next += 1
-        body.push(" ${type1_number(width)}")
+        body.push(" ${type1_number(width[0])}")
         differences.push(" /${pdf_name(slot.name)}")
     }
     body.push(" ] /FontDescriptor ${program.descriptor} 0 R /Encoding << /Type /Encoding /Differences [$first$differences] >> /ToUnicode ${id + 1} 0 R >>\n")
     doc.object(id, body)?
     let compression = doc.settings.final_compression
     doc.generated_stream(id + 1, simple_cmap(unique), .None, "", compression)?
-    PaintedFace { id, codes, kind: .Type1, actual_text: unique.len() != all.len() }
+    PaintedFace { id, codes, advances, kind: .Type1, actual_text: unique.len() != all.len() }
 }

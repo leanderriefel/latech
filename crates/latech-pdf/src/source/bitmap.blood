@@ -116,3 +116,13 @@ pub fn PreparedBitmap.write(font: PreparedBitmap, mut doc: latech.pdf.Pdf, cmap:
     if !font.unicode.is_empty() { doc.generated_stream(id + 1, cmap, .None, "", compression)? }
     id
 }
+
+pub fn PreparedBitmap.advances(font: PreparedBitmap) -> Map<u16, [f64; 2]> fails { latech.pdf.Error } {
+    let advances: Map<u16, [f64; 2]> = []
+    let scale = std.num.parse_f64(font.scale) ?? fail error("invalid PK font scale")
+    for proc in font.procs {
+        let width = std.num.parse_f64(proc.width) ?? fail error("invalid PK font width")
+        advances.insert(proc.code.to_u16(), [width * scale * 1000.0, 0.0])
+    }
+    advances
+}

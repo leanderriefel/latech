@@ -1,0 +1,57 @@
+namespace latech.pdf
+
+priv fn driver_resources() -> latech.pdf.dvips.Resources {
+    let files = latech.pdf.dvips.Resources.new()
+    files.headers.insert("tex.pro", std.bytes.of_str("/TeXDict 40 dict def TeXDict begin
+/@start { pop pop pop pop pop pop } def /bop { pop pop } def /eop { showpage } def
+/a { moveto } def /p { show } def /v { /h exch def /w exch def newpath moveto
+ w 0 rlineto 0 h rlineto w neg 0 rlineto closepath fill } def end"))
+    files.headers.insert("color.pro", std.bytes.of_str("/TeXcolorrgb { setrgbcolor } def /Black { 0 setgray } def"))
+    files.headers.insert("special.pro", std.bytes.of_str("/@defspecial {} def /@fedspecial {} def"))
+    files
+}
+
+test "source dvips resolves document paper before page one and emits rules, paths and colors" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=0
+\shipout\hbox{\special{color push rgb 1 0 0}\vrule width8pt height6pt\special{color pop}}
+\shipout\hbox{\special{papersize=200bp,100bp}\special{ps: newpath 0 0 moveto 1 1 lineto stroke}}\end")?
+    let backend = latech.pdf.dvips.DvipsBackend.new(driver_resources())
+    let painted = job.paint_dvips(.{}, mut backend)?
+    let d = painted.pdf.view_of()
+    let doc = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut doc)?.pages == 2
+    assert painted.first_page_size_bp[0] > 200.0 && painted.first_page_size_bp[0] < 200.01
+    assert d.find(0, d.len(), "1.0000000000 0.0000000000 0.0000000000 rg") < d.len()
+    assert d.find(0, d.len(), "0 G\n") < d.len()
+    assert backend.failure_origin().is_none()
+    assert (try job.pages.render(.{})) is .Err(e) && e.message.contains("dvips")
+}
+
+test "dvips preserves external program failure origins and rejects positive PDF output before header access" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=0 \shipout\hbox{\special{ps::unsupported}}\end")?
+    let backend = latech.pdf.dvips.DvipsBackend.new(driver_resources())
+    assert (try job.paint_dvips(.{}, mut backend)) is .Err(e) && e.message.contains("ps::")
+    let at = backend.failure_origin() ?? fail NotFound {}
+    assert job.map.source_slice(at.span) == .Some(r"\special")
+    let native = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=1 \shipout\hbox{}\end")?
+    let empty = latech.pdf.dvips.DvipsBackend.new(latech.pdf.dvips.Resources.new())
+    assert (try native.paint_dvips(.{}, mut empty)) is .Err(e) && e.message.contains("native PDF")
+}
+
+test "source dvips gives the PostScript font transport only the bound native glyph" {
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let job = virtual_job("ABC")?
+    let options = SourcePaintOptions { backend: .Dvips { headers: [], eps: [] } }
+    let fonts = SourceFontResources.new(job.render_data(), options)?
+    assert fonts.next() == .Some(.Indexed(.DvipsMap))
+    fonts.supply(loaded("psfonts.map", "single CMR10 <cmr10.pfb"))?
+    fonts.supply(loaded("cmr10.pfb", program))?
+    fonts.bind(mut job.pages)?
+    let backend = latech.pdf.dvips.DvipsBackend.new(driver_resources())
+    let result = job.paint_dvips(.{}, mut backend)?
+    let d = result.pdf.view_of()
+    verify_xref(d, 9)
+    assert d.find(0, d.len(), "/Differences [65 /A /B /C]") < d.len()
+    assert d.find(0, d.len(), "cm\nBT /F5") < d.len()
+    assert d.find(0, d.len(), "<43> Tj ET\nQ\n") < d.len()
+}

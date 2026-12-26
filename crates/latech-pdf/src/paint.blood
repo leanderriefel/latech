@@ -62,6 +62,7 @@ priv struct PaintedFace {
     id: u32
     codes: Map<GlyphKey, u16>
     actual_text: bool
+    advances: Map<u16, [f64; 2]> = []
 }
 
 priv fn glyph_key(face: SourceFace, character: u32, components: Option<Vec<latech.core.tex.ShippedGlyphComponent>>, owned_text: Option<str>)
@@ -83,7 +84,7 @@ priv fn glyph_key(face: SourceFace, character: u32, components: Option<Vec<latec
 }
 
 priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex.ShippedPage],
-    forms: [latech.core.tex.ShippedForm], data: SourceRenderData) -> Vec<PaintedFace> fails { Error } {
+    forms: [latech.core.tex.ShippedForm], data: SourceRenderData, transport: bool) -> Vec<PaintedFace> fails { Error } {
     let keys: Vec<Set<GlyphKey>> = []
     for face in data.faces {
         if face.bitmap.is_none() && face.type1.is_none() && !(face.snapshot.source is .TrueType { .. }) {
@@ -124,7 +125,8 @@ priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex
             for key in ordered { codes.insert(key.clone(), key.glyph_id) }
             let compression = doc.settings.final_compression
             let id = bitmap.write(mut doc, simple_cmap(ordered), compression)?
-            fonts.push(PaintedFace { id, codes, kind: .Bitmap, actual_text: false })
+            let advances = if transport { bitmap.advances()? } else { [] }
+            fonts.push(PaintedFace { id, codes, advances, kind: .Bitmap, actual_text: false })
             continue
         }
         if data.faces[i].type1 is .Some(binding) {
@@ -138,7 +140,14 @@ priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex
         }
         let codes = GlyphCodes.collect(font, keys[i].items_view())?
         let id = doc.embed_font(font, codes)?
-        fonts.push(PaintedFace { id, codes: codes.codes, actual_text: codes.actual_text })
+        let advances: Map<u16, [f64; 2]> = []
+        if transport {
+            for key in keys[i].items_view() {
+                let glyph = font.glyph_by_id(key.glyph_id) ?? fail Error { message: "missing source glyph advance" }
+                advances.insert(key.glyph_id, [glyph.advance.to_f64() * 1000.0 / font.units_per_em().to_f64(), 0.0])
+            }
+        }
+        fonts.push(PaintedFace { id, codes: codes.codes, advances, actual_text: codes.actual_text })
     }
     fonts
 }
@@ -812,4 +821,112 @@ priv fn expand_virtual(data: SourceRenderData, items: [latech.core.tex.ShippedIt
     }
     if positions { result.boundaries.push(result.items.len()) }
     result
+}
+
+// Use the same physical glyphs for preflight, font embedding and painting.
+// A VF can introduce specials absent from the outer TeX display list.
+priv fn dvips_preflight<R: latech.pdf.dvips.SourceBackendResources>(mut backend: latech.pdf.dvips.DvipsBackend<R>,
+    pages: [latech.core.tex.ShippedPage], data: SourceRenderData, options: SourcePdfOptions) -> SourcePdfOptions fails { Error } {
+    let paper = backend.resolve_document_paper(pages, options)?
+    backend.begin_document(paper)?
+    let budget: u64 = 2000000
+    for i in 0..pages.len() {
+        let raw = pages[i].display_list()
+        let expanded = expand_virtual(data, raw, mut budget, false)?
+        let items = if data.packets.is_some() { expanded.items.view_of() } else { raw }
+        for item in items {
+            match item {
+                .Special { payload, origin, .. } => backend.preflight(i, payload, origin)?
+                .Form { origin, .. } => backend.preflight_pdf_graphics(origin)?
+                .Rule { .. } | .Glyph { .. } => ()
+            }
+        }
+    }
+    backend.end_preflight()?
+    paper
+}
+
+priv struct DvipsPage {
+    geometry: Geometry
+    resources: std.bytes.Bytes
+    content: Vec<u8>
+}
+
+pub fn SourceExecution.paint_dvips<R: latech.pdf.dvips.SourceBackendResources>(job: SourceExecution,
+    options: SourcePdfOptions, mut backend: latech.pdf.dvips.DvipsBackend<R>) -> PaintedSourcePages fails { Error } {
+    job.check_backend(.Dvips { headers: [], eps: [] }) catch { e => fail Error { message: e.message } }
+    let source: view SourcePdfPages = job.pages
+    let pages = source.pages()
+    let data = paint_data_for_pages(source)
+    let first = first_page_id(data)?
+    let plan = surfaces(pages, source.forms, [], first)?
+    let paper = dvips_preflight(mut backend, pages, data, options)?
+    let doc = Pdf.new(source.settings)?
+    doc.page_tree(plan.page_ids, "")?
+    let fonts = embed_source_fonts(mut doc, plan, pages, source.forms, data, true)?
+    if doc.next_id()? != first { fail Error { message: "inconsistent PDF font object count" } }
+    let painted: Vec<DvipsPage> = []
+    let notices: Vec<(latech.core.source.Origin, str)> = []
+    let warned: Set<str> = []
+    let remaining: u64 = 2000000
+    let glyph = std.bytes.Bytes.new()
+    for i in 0..pages.len() {
+        let page: view latech.core.tex.ShippedPage = pages[i]
+        let g = Geometry.for_page(paper, .None, [page.width_sp, page.height_sp, page.depth_sp],
+            page.pdf_origins_sp, [page.hoffset_sp, page.voffset_sp], page.magnification, page.pdf_precision)?
+        let raw = page.display_list()
+        let expanded = expand_virtual(data, raw, mut remaining, false)?
+        for (origin, message) in expanded.notices {
+            if warned.insert(message.clone()) { notices.push((origin, message.clone())) }
+        }
+        let items = if data.packets.is_some() { expanded.items.view_of() } else { raw }
+        let content = std.bytes.Bytes.new()
+        let used: Set<u32> = []
+        backend.begin_page(i, g.height, mut content)?
+        for j in 0..items.len() {
+            match items[j] {
+                .Special { payload, x_sp, y_sp, origin } => {
+                    backend.render(i, payload, g.position(x_sp, y_sp)?, origin, mut content)?
+                }
+                .Form { origin, .. } => backend.paint_image(origin)?
+                .Rule { x_sp, y_sp, width_sp, height_sp, origin } => {
+                    let bottom = y_sp.checked_add(height_sp) ?? fail Error { message: "source rule coordinate overflow" }
+                    let w = g.length(width_sp)
+                    let h = g.length(height_sp)
+                    if w <= 0.0 || h <= 0.0 || w > 28800.0 || h > 28800.0 { fail Error { message: "invalid source rule dimensions" } }
+                    backend.paint_rule(g.position(x_sp, bottom)?, [w, h], origin, mut content)?
+                }
+                .Glyph { font, character, x_sp, baseline_sp, size_sp, expansion, components, origin, .. } => {
+                    let index = data.index.get_cloned(font) ?? fail Error { message: "missing source font $font" }
+                    let key = glyph_key(data.faces[index], character, components, expanded.logical.get_cloned(j))?
+                    let face: view PaintedFace = fonts[index]
+                    used.insert(face.id)
+                    glyph.clear()
+                    paint_glyph(face, mut glyph, g, key, x_sp, baseline_sp, size_sp, expansion, i)?
+                    let advance = face.advances.get_cloned(key.glyph_id) ?? fail Error { message: "missing source glyph advance" }
+                    let size = g.length(size_sp)
+                    let scale = (1000.0 + expansion.to_f64()) / 1000.0
+                    let delta = [advance[0] * size / 1000.0 * scale, advance[1] * size / 1000.0]
+                    backend.paint_glyph(character, g.position(x_sp, baseline_sp)?, delta, glyph, origin, mut content)?
+                }
+            }
+            if content.len() > 268435456 { fail Error { message: "source PDF content exceeds 256 MiB" } }
+        }
+        backend.end_page(i, mut content)?
+        let resources = std.bytes.Bytes.new()
+        write_fonts(used, mut resources)
+        painted.push(DvipsPage { geometry: g, resources, content: content.into_vec() })
+    }
+    backend.end_document()?
+    let marks = backend.take_pdf_marks()
+    let next = plan.next_id
+    let first_page_size_bp = [painted[0].geometry.width, painted[0].geometry.height]
+    for i in 0..painted.len() {
+        painted[i].resources.push_str(marks.resources(i, mut next)?)
+        doc.page(plan.page_ids[i], painted[i].geometry, "", painted[i].resources, painted[i].content,
+            pages[i].pdf_stream_compression.level)?
+        painted[i].content = []
+    }
+    let pdf = marks.finish(move doc, plan.page_ids, latech.pdf.source_objects.ObjectIds.new())?
+    PaintedSourcePages { pdf, notices, first_page_size_bp }
 }
