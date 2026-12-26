@@ -127,22 +127,44 @@ leaves the measured revision, timing data and original PDF hashes intact.
 ```sh
 blood run latech.scripts.showcase.main -- --artifacts-only
 blood run latech.scripts.showcase.main -- --artifacts-only \
+  --renderer /usr/bin/pdftoppm --pdftotext /usr/bin/pdftotext
+blood run latech.scripts.showcase.main -- --artifacts-only \
   --preview-dir target/gallery-previews --renderer /usr/bin/pdftoppm
 blood run latech.scripts.showcase.main -- --artifacts-only --directory target/gallery-previews
 ```
 
-For new measurements, use a clean revision, a complete TeX Live installation
-on PATH and a fresh run directory. The four-engine timing and full-page
-comparison step still uses Python 3.10+ and PyMuPDF. Blood verifies the
-recorded runs, including stable PDF bytes, before publishing. On Windows
-append `.exe` to the compiler path and supply the local renderer path.
+With both Poppler tools selected, Blood checks every page for blank output
+and unresolved references. It reads page boxes, rotations, fonts, links and
+outlines and captures `pdftotext -layout` output and full-page RGB at 144 dpi.
+These observations use the same local tools for each warmup and its
+repetitions. Historical PyMuPDF measurements stay unchanged.
+
+Every warmup must match its recorded SHA-256.
+By default, repeated builds and first use must reproduce the warmup bytes.
+With both tools selected, different PDF bytes are accepted only when the
+fresh structure, layout and pixels all match that engine's warmup. On
+Windows append `.exe` to the compiler path and supply local tool paths.
 
 ```sh
-blood build latech.cli.main -o target/release/latech
-python scripts/showcase.py --cli target/release/latech --output target/gallery-run
-blood run latech.scripts.showcase.main -- --verify-run target/gallery-run
-blood run latech.scripts.showcase.main -- --from-run target/gallery-run --renderer /usr/bin/pdftoppm
+blood run latech.scripts.showcase.main -- --verify-run target/gallery-run \
+  --renderer /usr/bin/pdftoppm --pdftotext /usr/bin/pdftotext
+blood run latech.scripts.showcase.main -- --from-run target/gallery-run \
+  --renderer /usr/bin/pdftoppm --pdftotext /usr/bin/pdftotext
 blood run latech.scripts.showcase.main -- --check
 ```
 
-The publish command only updates local gallery files. Review them before committing. Run the check after changes to detect stale compiler inputs, modified examples or missing artifacts. For other native workloads see [performance notes](../PERFORMANCE.md).
+The publish command only updates local gallery files and requires matching
+compiler inputs. Review the files before committing.
+
+The original four-engine timing runner requires Python 3.10+, PyMuPDF,
+a complete TeX Live installation on PATH, a clean revision and a new run
+directory. It looks for the first-use cache directly in `empty-cache`.
+Blood stores formats in `empty-cache/formats`, so the original runner cannot
+yet complete a fresh Blood measurement. The Blood verifier accepts either
+layout. The historical command for a compatible compiler is
+
+```sh
+python scripts/showcase.py --cli target/release/latech --output target/gallery-run
+```
+
+For other native workloads see [performance notes](../PERFORMANCE.md).

@@ -8,7 +8,7 @@ test "all published source inputs, PDF structures, previews and timings agree wi
     provide { std.sys.Host } {
         let report = published()?
         validate(report)?
-        check_files("docs/showcase", report)?
+        check_files("docs/showcase", report, .None)?
         let text = std.sys.Fs.read_text("docs/showcase/README.md")?.replace("\r\n", "\n")
         let prefix = text.split("### Refresh locally")[0].clone()
         assert markdown(report)? == "${prefix}### Refresh locally\n"
@@ -79,7 +79,67 @@ test "gallery PDF screening detects local paths even amid arbitrary binary bytes
     assert !has_local_path(b"regular internal link /D (figure.1)")?
 }
 
+test "full gallery replay requires text and rejects unresolved references or constant colors" {
+    gallery_text(["", "Figure 1"])?
+    assert (try gallery_text(["  ", "\n"])).is_err()
+    assert (try gallery_text(["Figure 1", "See ??"])).is_err()
+    let source = image.Image { w: 1, h: 2, pixels: [20,30,40,255,20,30,40,255] }
+    assert (try gallery_rgb(source, 1)).is_err()
+    source.pixels[6] = 41
+    assert gallery_rgb(source, 1)? == rgb_signature(source)?
+}
+
 namespace latech.scripts.showcase
+
+test "gallery repetitions compare resolved structure, text layout and ordered rasters independently" {
+    let baseline = latech.scripts.conformance.GalleryObservation {
+        structure_sha256: "structure", layout_sha256: "layout",
+        pages: [.{ width: 3, height: 2, sha256: "first" }, .{ width: 3, height: 2, sha256: "second" }]
+    }
+    let changed = baseline.clone()
+    compare_repetition("first.pdf", baseline, changed)?
+    changed.structure_sha256 = "new link"
+    assert (try compare_repetition("links.pdf", baseline, changed)).is_err()
+    changed = baseline.clone()
+    changed.layout_sha256 = "new text"
+    assert (try compare_repetition("layout.pdf", baseline, changed)).is_err()
+    changed = baseline.clone()
+    changed.pages[1].sha256 = "first"
+    assert (try compare_repetition("last-page.pdf", baseline, changed)).is_err()
+    changed = baseline.clone()
+    changed.pages[0].height = 3
+    assert (try compare_repetition("resized.pdf", baseline, changed)).is_err()
+}
+
+test "gallery byte changes require fresh comparisons and cannot replace a recorded warmup" {
+    provide { std.sys.Host } {
+        let report = published()?
+        let row = report.cases.get("charging-curve")?.engines.get("latech")?
+        let path = "docs/showcase/charging-curve/latech.pdf"
+        let bytes = std.sys.Fs.read(path)?
+        let audit: Option<GalleryAudit> = .None
+        verify_gallery_file(path, bytes, row, false, mut audit)?
+        verify_gallery_file(path, bytes, row, true, mut audit)?
+        bytes.push_str("\n% metadata\n")
+        for repeated in [false, true] {
+            let result: Option<()> = try verify_gallery_file(path, bytes, row, repeated, mut audit)
+            assert result.is_none()
+        }
+    }
+}
+
+test "gallery first use requires a nonempty format file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("latech-gallery-cache")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("pdflatex-abc.cache")?
+        std.sys.Fs.write_atomic(path, "")?
+        std.sys.Fs.write_atomic(dir.join("pdflatex-abc.tmp")?, "partial")?
+        assert !has_format(dir.path())?
+        std.sys.Fs.write_atomic(path, "fixture")?
+        assert has_format(dir.path())?
+    }
+}
 
 test "portrait gallery previews use ink with bounded margins and retain whole slides" {
     let pixels: Vec<u8> = []

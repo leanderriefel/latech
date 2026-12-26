@@ -189,25 +189,27 @@ priv fn check_revision(revision: str) needs { std.sys.Process } fails { Error, s
     }
 }
 
-priv fn check_files(dir: str, report: Report) needs { std.sys.Fs } fails { Error, std.sys.IoError, NotFound } {
+priv fn check_files(dir: str, report: Report, move audit: Option<GalleryAudit>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio }
+    fails { Error, std.sys.IoError, NotFound, std.json.Bad, latech.scripts.conformance.RenderError } {
     for p in gallery() {
         let item = report.cases.get(p.id)?
         for engine in engines() {
             let row = item.engines.get(engine)?
             let stem = "$dir/${p.id}/$engine"
-            let png = std.sys.Fs.read("$stem.png")?
+            let png = std.sys.Fs.read_regular_bounded_nofollow("$stem.png", 134217728)?
             if latech.scripts.archive.digest(png) != (row.preview_sha256 ?? "")
                 || !png.view_of().starts_with(b"\x89PNG\r\n\x1a\n") {
                 fail Error { reason: "changed artifact $stem" }
             }
-            gallery_file("$stem.pdf", row)?
+            let data = std.sys.Fs.read_regular_bounded_nofollow("$stem.pdf", 134217728)?
+            verify_gallery_file("$stem.pdf", data, row, false, mut audit)?
         }
     }
+    if audit is .Some(live) { report_gallery(live)? }
 }
 
-priv fn gallery_file(path: str, row: Run) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-    let data = std.sys.Fs.read(path)?
-    if latech.scripts.archive.digest(data) != row.pdf_sha256 { fail Error { reason: "changed PDF $path" } }
+priv fn gallery_bytes(path: str, data: [u8], row: Run) fails { Error } {
     let sizes: Vec<Vec<f64>> = []
     for page in row.pdf.page_details { sizes.push(page.size_pt.clone()) }
     latech.scripts.conformance.check_gallery_pdf(data, sizes, row.pdf.links, row.pdf.bookmarks) catch {

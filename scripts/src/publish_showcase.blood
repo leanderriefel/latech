@@ -30,13 +30,13 @@ priv fn gallery_path(dir: str, name: str) -> str needs { std.sys.Fs } fails { Er
     path
 }
 
-priv fn publish_run(source: str, directory: str, renderer: Option<str>)
+priv fn publish_run(source: str, directory: str, renderer: Option<str>, layout: Option<str>)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock }
     fails { Error, NotFound, std.sys.IoError, std.Malformed, std.json.Bad, latech.scripts.conformance.RenderError } {
     let report = std.json.decode_bytes<Report>(std.sys.Fs.read("$source/results.json")?)?
     validate(report)?
     check_revision(report.revision)?
-    check_run(source, report)?
+    check_run(source, report, gallery_audit(renderer, layout)?)?
 
     let dir = std.path.normalize(std.path.join(std.path.resolve(".")?, directory))
     let results = gallery_path(dir, "results.json")?
@@ -60,7 +60,7 @@ priv fn publish_run(source: str, directory: str, renderer: Option<str>)
             let _ = gallery_path(dir, "${p.id}/$engine.png")?
         }
     }
-    check_files(dir, report)?
+    check_files(dir, report, .None)?
     let text = std.sys.Fs.read_text(readme)?.replace("\r\n", "\n")
     let marker = "### Refresh locally\n"
     let split = text.find(marker) catch { _ => fail Error { reason: "missing gallery refresh instructions" } }
@@ -83,7 +83,7 @@ priv fn publish_run(source: str, directory: str, renderer: Option<str>)
 }
 
 priv fn stage_previews(source: str, stage: str, archived: bool, path: str, readme: str, mut report: Report)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio }
     fails { Error, NotFound, std.sys.IoError, std.Malformed, std.json.Bad, latech.scripts.conformance.RenderError } {
     let renderer = latech.scripts.conformance.FixtureRenderer.probe(path)?
     report.preview_renderer = .Some("${renderer.version} (${renderer.capability})")
@@ -96,8 +96,8 @@ priv fn stage_previews(source: str, stage: str, archived: bool, path: str, readm
             let input = if archived { "$source/${p.id}/$engine.pdf" } else { "$source/${p.id}/0/$engine/main.pdf" }
             let stem = "$stage/${p.id}/$engine"
             let data = std.sys.Fs.read_regular_bounded_nofollow(input, 134217728)?
+            if latech.scripts.archive.digest(data) != row.pdf_sha256 { fail Error { reason: "changed PDF $input" } }
             std.sys.Fs.write_atomic("$stem.pdf", data)?
-            gallery_file("$stem.pdf", row)?
             let page = renderer.page(data, item.preview_page, 144)?
             let png = preview(page)?
             row.preview_sha256 = .Some(latech.scripts.archive.digest(png))
@@ -113,7 +113,7 @@ priv fn stage_previews(source: str, stage: str, archived: bool, path: str, readm
     std.sys.Fs.write_atomic("$stage/results.json", "${std.json.encode_pretty(report)}\n")?
     let staged = std.json.decode_bytes<Report>(std.sys.Fs.read("$stage/results.json")?)?
     validate(staged)?
-    check_files(stage, staged)?
+    check_files(stage, staged, .None)?
     if !updated.starts_with(markdown(staged)?) { fail Error { reason: "unstable generated gallery text" } }
 }
 

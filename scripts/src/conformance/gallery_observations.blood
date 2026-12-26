@@ -1,0 +1,47 @@
+namespace latech.scripts.conformance
+
+@derive(Eq)
+pub struct GalleryObservation {
+    pub structure_sha256: str
+    pub layout_sha256: str
+    pub pages: Vec<RGB>
+}
+
+priv fn gallery_text(pages: Vec<str>) fails { RenderError } {
+    let present = false
+    for i in 0..pages.len() {
+        if pages[i].contains("??") { fail RenderError { reason: "unresolved reference on page ${i+1}" } }
+        if !pages[i].trim().is_empty() { present = true }
+    }
+    if !present { fail RenderError { reason: "gallery PDF has no extractable text" } }
+}
+
+priv fn gallery_rgb(page: view image.Image, number: u64) -> RGB fails { RenderError } {
+    let rgb = rgb_signature(page)?
+    let pixels = page.pixels.view_of()
+    for i in 1..(rgb.width * rgb.height) {
+        let start = 4*i
+        if !pixels[start..start+3].eq(pixels[..3]) { return rgb }
+    }
+    fail RenderError { reason: "blank gallery page $number" }
+}
+
+// Record fresh measurements of both the hash-bound warmup and its repetitions.
+// Historical PyMuPDF and Poppler pixel digests are not interchangeable.
+pub fn observe_gallery(data: [u8], renderer: FixtureRenderer, layout: FixtureLayout) -> GalleryObservation
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { std.sys.IoError, std.json.Bad, RenderError } {
+    let structure = inspect_document(data)?
+    let pages = structure.pages.len()
+    let text = layout.extract(data, pages)?
+    gallery_text(text.pages)?
+    let signatures: Vec<RGB> = []
+    for i in 0..pages {
+        let page = renderer.page(data, i+1, 144)?
+        signatures.push(gallery_rgb(page, i+1)?)
+    }
+    GalleryObservation {
+        structure_sha256: std.enc.hex_32(std.crypto.sha256(std.json.encode(structure))),
+        layout_sha256: text.sha256, pages: signatures
+    }
+}

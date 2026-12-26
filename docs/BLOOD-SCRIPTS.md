@@ -50,8 +50,8 @@ A skipped or unsupported case cannot establish compatibility.
 | `check-document-matrix.py` | `check_document_matrix` | Original PyMuPDF extraction and pixel baseline. Blood runs [reference jobs and full-page comparisons](DOCUMENT-MATRIX.md) with explicit local tools. |
 | `verify_document_matrix.py` | `verify_document_matrix_tests.blood` | PyMuPDF-specific and process lifecycle regression coverage |
 | `showcase.py` | `showcase` | New four-engine timing runs. Use `--verify-run` for a stored run. |
-| `showcase_pdf.py` | `showcase` | Live full-page measurement with PyMuPDF. Blood generates previews with an explicit Poppler renderer. |
-| `publish-showcase.py` | `showcase` | Independent PyMuPDF reinspection and publication of runs with changing PDF bytes. Blood checks stable bytes and can stage new previews with `--from-run` and `--renderer`. |
+| `showcase_pdf.py` | `showcase` | Live measurement with PyMuPDF. Blood can replay full structure, text layout and RGB checks with `--renderer` and `--pdftotext` and generate previews with `--preview-dir`. |
+| `publish-showcase.py` | `showcase` | Independent verification of historic PyMuPDF hashes. Blood can verify and publish archived repetitions with byte changes after matching fresh observations to each recorded warmup. |
 | `check-memory.py` | `check_memory` | Windows-only fallback for peak working set and private commit counters. Use Blood for Linux and macOS memory measurements. |
 
 See [conformance](CONFORMANCE.md), [pinned corpus inputs](../conformance/UPSTREAMS.md),

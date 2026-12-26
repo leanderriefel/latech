@@ -128,10 +128,11 @@ priv fn markdown(report: Report) -> str fails { Error, NotFound } {
 priv struct Args {
     @cli.Command(help: "Also require the compiler to match the measured revision") check: bool
     @cli.Command(help: "Verify the historical snapshot without claiming compiler parity") artifacts_only: bool
-    @cli.Command(help: "Check a private run directory, including logs, copied sources, first use and byte-stable PDFs") verify_run: Option<str>
+    @cli.Command(help: "Check archived logs, copied sources, first use and repetitions against their warmup PDFs") verify_run: Option<str>
     @cli.Command(help: "Publish a verified run locally. Use --renderer to create new previews.") from_run: Option<str>
     @cli.Command(help: "Write an independent copy of the archived gallery with new PNG previews") preview_dir: Option<str>
-    @cli.Command(help: "Path to pdftoppm for --preview-dir or --from-run") renderer: Option<str>
+    @cli.Command(help: "Path to pdftoppm for new previews or full comparisons with --pdftotext") renderer: Option<str>
+    @cli.Command(help: "Path to pdftotext for full structure, layout and 144 dpi RGB checks with --renderer") pdftotext: Option<str>
     @cli.Command(default: "docs/showcase", help: "Directory containing the published gallery") directory: str
 }
 
@@ -140,21 +141,21 @@ priv fn run(args: Args) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.
     if args.preview_dir.is_some() && (!args.artifacts_only || args.renderer.is_none()) {
         fail Error { reason: "--preview-dir requires --artifacts-only and --renderer <pdftoppm>" }
     }
-    if args.renderer.is_some() && args.preview_dir.is_none() && args.from_run.is_none() {
-        fail Error { reason: "--renderer requires --preview-dir or --from-run" }
+    if args.renderer.is_some() && args.preview_dir.is_none() && args.from_run.is_none() && args.pdftotext.is_none() {
+        fail Error { reason: "--renderer requires --preview-dir, --from-run or --pdftotext" }
     }
     if args.from_run is .Some(root) {
         if args.check || args.artifacts_only || args.verify_run.is_some() {
             fail Error { reason: "select only one verification mode" }
         }
-        publish_run(root, args.directory, args.renderer)?
+        publish_run(root, args.directory, args.renderer, args.pdftotext)?
         return
     }
     if args.verify_run is .Some(root) {
         if args.check || args.artifacts_only { fail Error { reason: "select only one verification mode" } }
         let report = std.json.decode_bytes<Report>(std.sys.Fs.read("$root/results.json")?)?
         validate(report)?
-        check_run(root, report)?
+        check_run(root, report, gallery_audit(args.renderer, args.pdftotext)?)?
         return
     }
     if args.check == args.artifacts_only { fail Error { reason: "select --check, --artifacts-only, --verify-run or --from-run" } }
@@ -162,7 +163,7 @@ priv fn run(args: Args) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.
     let report = std.json.decode_bytes<Report>(std.sys.Fs.read("$dir/results.json")?)?
     validate(report)?
     if args.check { check_revision(report.revision)? }
-    check_files(dir, report)?
+    check_files(dir, report, gallery_audit(args.renderer, args.pdftotext)?)?
     let actual = std.sys.Fs.read_text("$dir/README.md")?.replace("\r\n", "\n")
     if !actual.starts_with(markdown(report)?) { fail Error { reason: "gallery text is stale" } }
     if args.preview_dir is .Some(target) && args.renderer is .Some(renderer) {
