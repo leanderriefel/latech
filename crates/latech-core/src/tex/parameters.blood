@@ -37,6 +37,7 @@ priv const TOLERANCE: u32 = 41_001
 priv const TRACING_LOST_CHARS: u32 = 41_027
 priv const HANG_AFTER: u32 = 41_036
 priv const MAX_DEAD_CYCLES: u32 = 41_039
+priv const SAVING_VDISCARDS: u32 = 41_059
 priv const SPLIT_MAX_DEPTH: u32 = 42_005
 priv const SPLIT_TOP_SKIP: u32 = 43_008
 priv const SPACE_SKIP: u32 = 40_014
@@ -74,6 +75,7 @@ priv fn format_parameter(name: str) -> Option<Slot> {
         "tracingstats" => .Count(41_023)
         "tracinglostchars" => .Count(TRACING_LOST_CHARS)
         "language" => .Count(LANGUAGE)
+        "savingvdiscards" => .Count(SAVING_VDISCARDS)
         "savinghyphcodes" => .Count(SAVING_HYPH_CODES)
         "uchyph" => .Count(41_031)
         "lefthyphenmin" => .Count(41_032)

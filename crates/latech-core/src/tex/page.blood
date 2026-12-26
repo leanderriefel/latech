@@ -14,6 +14,8 @@ priv struct Page {
     pending: Builder = Builder {}
     shipped: Vec<ShippedPage> = []
     marks: Map<u32, PageMarks> = []
+    split_marks: Map<u32, PageMarks> = []
+    split_discards: Vec<Node> = []
     generation: u64 = 0
     penalty: i64 = 0
     deadcycles: i64 = 0

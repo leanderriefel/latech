@@ -1,0 +1,94 @@
+namespace latech.core.tex
+
+priv const AWFUL_BAD: i64 = 1_073_741_823
+priv const EJECT_PENALTY: i64 = -10_000
+
+@derive(Copy)
+priv struct VerticalBreak {
+    index: u64
+    height: i64
+    depth: i64
+    penalty: i64
+}
+
+priv fn checked_vertical<P>(e: TexEngine<P>, amount: i64, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
+    if amount > MAX_DIMENSION || amount < -MAX_DIMENSION {
+        fail e.source_map.error(at, "vertical break dimension overflow")
+    }
+    amount
+}
+
+priv fn vertical_cost<P>(e: TexEngine<P>, height: i64, target: i64, stretch: [i64; 4],
+                         shrink: i64, penalty: i64, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
+    let short = target - height
+    if short <= 0 && -short > shrink { return AWFUL_BAD }
+    if penalty <= EJECT_PENALTY { return penalty }
+    if short > 0 && (stretch[1] != 0 || stretch[2] != 0 || stretch[3] != 0) { return penalty }
+    let amount = if short > 0 { short } else { -short }
+    let available = if short > 0 { stretch[0] } else { shrink }
+    let badness = latech.core.tex.line_break.badness(amount, available) catch {
+        _ => fail e.source_map.error(at, "invalid vertical break badness")
+    }
+    if badness < 10_000 { badness + penalty } else { 100_000 }
+}
+
+// WEB vert_break evaluates a glue or kern before adding its dimensions.
+// Equal-cost candidates select the later break, including a forced end.
+priv fn vertical_break<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, target: i64,
+                          max_depth: i64, at: latech.core.source.Origin) -> VerticalBreak fails { latech.core.source.CompileError } {
+    let height: i64 = 0
+    let depth: i64 = 0
+    let stretch: [i64; 4] = [0; 4]
+    let shrink: i64 = 0
+    let least = AWFUL_BAD
+    let best = VerticalBreak { index: nodes.len(), height, depth, penalty: EJECT_PENALTY }
+    for i in 0..=nodes.len() {
+        let penalty: i64 = 10_000
+        if i == nodes.len() { penalty = EJECT_PENALTY }
+        else {
+            match nodes[i].kind {
+                .Box(_) | .Rule | .Form(_) => {
+                    let h = if nodes[i].height == RUNNING { 0 } else { nodes[i].height }
+                    height = checked_vertical(e, checked_vertical(e, height + depth, at)? + h, at)?
+                    depth = if nodes[i].depth == RUNNING { 0 } else { nodes[i].depth }
+                }
+                .Glue(_, _) => {
+                    if i > 0 && !(nodes[i - 1].kind is .Glue(_, _) | .Penalty(_) | .Kern) { penalty = 0 }
+                }
+                .Kern => {
+                    if i + 1 < nodes.len() && nodes[i + 1].kind is .Glue(_, _) { penalty = 0 }
+                }
+                .Penalty(n) => penalty = n
+                .Character { .. } => fail e.source_map.error(nodes[i].origin, "glyph nodes cannot be split as a vertical TeX list")
+                .Mark(_) | .Deferred(_) | .Special(_) => ()
+            }
+        }
+        if penalty < 10_000 {
+            let cost = vertical_cost(e, height, target, stretch, shrink, penalty, at)?
+            if cost <= least {
+                least = cost
+                best = VerticalBreak { index: i, height, depth, penalty }
+            }
+            if cost == AWFUL_BAD || penalty <= EJECT_PENALTY { break }
+        }
+        if nodes[i].kind is .Glue(plus, minus) {
+            if minus.order != 0 && minus.value != 0 {
+                let origin = nodes[i].origin
+                if !recovery_active(e) { fail e.source_map.error(origin, "infinite glue shrinkage found in box being split") }
+                report_error(mut e, origin, "Infinite glue shrinkage found in box being split")?
+                nodes[i].kind = .Glue(plus, Flex { value: minus.value })
+            }
+            stretch[plus.order] = checked_vertical(e, stretch[plus.order] + plus.value, at)?
+            shrink = checked_vertical(e, shrink + minus.value, at)?
+        }
+        if nodes[i].kind is .Glue(_, _) | .Kern {
+            height = checked_vertical(e, checked_vertical(e, height + depth, at)? + nodes[i].width, at)?
+            depth = 0
+        }
+        if depth > max_depth {
+            height = checked_vertical(e, height + depth - max_depth, at)?
+            depth = max_depth
+        }
+    }
+    best
+}

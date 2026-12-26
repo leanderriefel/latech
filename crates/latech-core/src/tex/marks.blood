@@ -44,8 +44,11 @@ priv fn update_page_marks(mut page: Page, nodes: [Node]) {
 }
 
 priv fn mark_tokens<P>(e: TexEngine<P>, cmd: latech.core.tex.marks.Command, index: u32, at: latech.core.source.Origin) -> Vec<TexToken> fails { latech.core.source.CompileError } {
-    // Split marks are initially empty. A page break never updates them.
-    if cmd is .Splitfirstmark | .Splitbotmark | .Splitfirstmarks | .Splitbotmarks { return [] }
+    if cmd is .Splitfirstmark | .Splitbotmark | .Splitfirstmarks | .Splitbotmarks {
+        let .Some(split) = e.page.split_marks.get_view(index) else { return [] }
+        if cmd is .Splitfirstmark | .Splitfirstmarks { return split.first.clone() }
+        return split.bottom.clone()
+    }
     if e.native_bootstrap { fail e.source_map.error(at, "page mark queries require the unfinished TeX page builder") }
     let .Some(marks) = e.page.marks.get_view(index) else { return [] }
     if marks.generation != e.page.generation { return marks.bottom.clone() }

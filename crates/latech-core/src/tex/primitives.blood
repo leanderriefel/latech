@@ -160,6 +160,8 @@ pub enum Command {
     Everyvbox
     Hbox
     Vbox
+    Vsplit
+    Splitdiscards
     Box
     Copy
     Wd
@@ -171,6 +173,14 @@ pub enum Command {
     Penalty
     Hskip
     Vskip
+    Hfil
+    Hfill
+    Hss
+    Hfilneg
+    Vfil
+    Vfill
+    Vss
+    Vfilneg
     Raise
     Lower
     Moveleft
@@ -442,6 +452,8 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "everyvbox" => .Box(.Everyvbox)
         "hbox" => .Box(.Hbox)
         "vbox" => .Box(.Vbox)
+        "vsplit" => .Box(.Vsplit)
+        "splitdiscards" => .Box(.Splitdiscards)
         "box" => .Box(.Box)
         "copy" => .Box(.Copy)
         "wd" => .Box(.Wd)
@@ -453,6 +465,14 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "penalty" => .Box(.Penalty)
         "hskip" => .Box(.Hskip)
         "vskip" => .Box(.Vskip)
+        "hfil" => .Box(.Hfil)
+        "hfill" => .Box(.Hfill)
+        "hss" => .Box(.Hss)
+        "hfilneg" => .Box(.Hfilneg)
+        "vfil" => .Box(.Vfil)
+        "vfill" => .Box(.Vfill)
+        "vss" => .Box(.Vss)
+        "vfilneg" => .Box(.Vfilneg)
         "raise" => .Box(.Raise)
         "lower" => .Box(.Lower)
         "moveleft" => .Box(.Moveleft)

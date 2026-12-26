@@ -30,6 +30,7 @@ pub enum NodeKind {
 pub struct Node {
     pub kind: NodeKind
     pub mark_class: u32 = 0
+    pub natural_width_sp: Option<i64> = .None
     pub origin: latech.core.source.Origin
     pub width: i64 = 0
     pub height: i64 = 0
@@ -66,19 +67,24 @@ priv fn box_id(state: State, index: u32) -> Option<u64> {
     .Some(value.to_u64() - 1)
 }
 
+// Consuming or splitting a box preserves its defining level. A register
+// inherited from an outer group must stay consumed after the current unsave.
+priv fn replace_box(mut state: State, index: u32, id: Option<u64>) {
+    let value = if id is .Some(i) { i.to_i64() + 1 } else { 0 }
+    let key = Slot.BoxIndex(index)
+    for i in 0..state.groups.len() {
+        let n = state.groups.len() - 1 - i
+        if state.groups[n].saved.numbers.contains(key) {
+            state.groups[n].saved.numbers.insert(key, value)
+            return
+        }
+    }
+    state.base.numbers.insert(key, value)
+}
+
 priv fn take_box(mut state: State, index: u32, copy: bool) -> Option<u64> {
     let id = box_id(state, index)?
-    if !copy {
-        let key = Slot.BoxIndex(index)
-        for i in 0..state.groups.len() {
-            let n = state.groups.len() - 1 - i
-            if state.groups[n].saved.numbers.contains(key) {
-                state.groups[n].saved.numbers.insert(key, 0)
-                return .Some(id)
-            }
-        }
-        state.base.numbers.insert(key, 0)
-    }
+    if !copy { replace_box(mut state, index, .None) }
     .Some(id)
 }
 
@@ -106,41 +112,45 @@ priv fn last_node_type<P>(e: TexEngine<P>) -> i64 {
     }
 }
 
-priv fn adjusted_glue(amount: i64, part: i64, total: i64) -> i64 {
-    let mag = if amount < 0 { -amount } else { amount }
-    let product = std.u64.mul_wide(mag.to_u64(), part.to_u64())
-    let (whole, rem) = std.u64.div_rem_wide(product, total.to_u64()) ?? (0, 0)
-    let result = whole.to_i64() + (if 2 * rem >= total.to_u64() { 1 } else { 0 })
-    if amount < 0 { -result } else { result }
+priv fn unset_glue(mut node: Node) {
+    if node.natural_width_sp is .Some(width) {
+        node.width = width
+        node.natural_width_sp = .None
+    }
 }
 
+// Use the cumulative real glue ratio and Web2C's signed half rounding.
+// Opposing infinite skips can cancel a whole order before selection.
 priv fn set_glue(mut nodes: Vec<Node>, delta: i64) {
     if delta == 0 { return }
-    let order: u64 = 0
-    let total: i64 = 0
+    let totals: [i64; 4] = [0; 4]
     for node in nodes {
         if node.kind is .Glue(plus, minus) {
             let flex = if delta > 0 { plus } else { minus }
-            if flex.value <= 0 || flex.order < order { continue }
-            if flex.order > order {
-                total = 0
-                order = flex.order
-            }
-            total += flex.value
+            totals[flex.order] += flex.value
         }
     }
+    let order: u64 = 3
+    while order > 0 && totals[order] == 0 { order -= 1 }
+    let total = totals[order]
     if total == 0 { return }
-    let change = if delta < -total && order == 0 { -total } else { delta }
+    let requested = if delta < 0 { -delta } else { delta }
+    let change = if delta < 0 && order == 0 && requested > total { total } else { requested }
+    let ratio = change.to_f64() / total.to_f64()
     let used: i64 = 0
     let previous: i64 = 0
     for node in mut nodes {
         if node.kind is .Glue(plus, minus) {
             let flex = if delta > 0 { plus } else { minus }
-            if flex.order != order || flex.value <= 0 { continue }
-            used += flex.value
-            let now = adjusted_glue(change, used, total)
-            node.width += now - previous
-            previous = now
+            if flex.order != order || flex.value == 0 { continue }
+            used += if delta < 0 { -flex.value } else { flex.value }
+            let product = std.num.clamp(ratio * used.to_f64(), -1000000000.0, 1000000000.0)
+            let now = if product < 0.0 { (product - 0.5).to_i64() } else { (product + 0.5).to_i64() }
+            if now != previous {
+                node.natural_width_sp = .Some(node.width)
+                node.width += now - previous
+                previous = now
+            }
         }
     }
 }
@@ -233,6 +243,11 @@ priv fn read_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: 
     match meaning(e, t.kind) {
         .Primitive(.Box(.Hbox)) => .Some(build_box(mut e, if adjusted { .AdjustedHbox } else { .Hbox }, t.origin, callback)?)
         .Primitive(.Box(.Vbox)) => .Some(build_box(mut e, .Vbox, t.origin, callback)?)
+        .Primitive(.Box(.Vsplit)) => {
+            let id = split_box(mut e, t.origin)?
+            if callback is .Some(item) { unread(mut e, item) }
+            id
+        }
         .Primitive(.Box(op)) if op is .Box | .Copy => {
             let index = register_index(mut e, t.origin)?
             if callback is .Some(item) { unread(mut e, item) }
@@ -263,6 +278,15 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
             let node = scan_rule(mut e, vertical, origin)?
             append_node(mut e, move node)?
         }
+        .Hfil | .Hfill | .Hss | .Hfilneg | .Vfil | .Vfill | .Vss | .Vfilneg => {
+            let horizontal = op is .Hfil | .Hfill | .Hss | .Hfilneg
+            if horizontal == vertical { fail e.source_map.error(origin, "glue used in the wrong list mode") }
+            let order: u64 = if op is .Hfill | .Vfill { 2 } else { 1 }
+            let amount = if op is .Hfilneg | .Vfilneg { -UNITY } else { UNITY }
+            let plus = Flex { order, value: amount }
+            let minus = if op is .Hss | .Vss { plus } else { Flex {} }
+            append_node(mut e, Node { kind: .Glue(plus, minus), origin })?
+        }
         .Kern | .Hskip | .Vskip => {
             if (op == .Hskip && vertical) || (op == .Vskip && !vertical) {
                 fail e.source_map.error(origin, "glue used in the wrong list mode")
@@ -279,6 +303,11 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
             let p = integer(mut e, origin)?
             append_node(mut e, Node { kind: .Penalty(p), origin })?
         }
+        .Splitdiscards => {
+            if !vertical { fail e.source_map.error(origin, "incompatible box mode") }
+            let saved = std.mem.take(mut e.page.split_discards)
+            for node in move saved { append_node(mut e, move node)? }
+        }
         .Unhbox | .Unhcopy | .Unvbox | .Unvcopy => {
             let index = register_index(mut e, origin)?
             let .Some(id) = take_box(mut e.state, index, op is .Unhcopy | .Unvcopy) else { return }
@@ -286,15 +315,19 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
                 fail e.source_map.error(origin, "incompatible box mode")
             }
             let nodes = e.state.packed[id].nodes.clone()
-            for node in move nodes { append_node(mut e, move node)? }
+            for node in move nodes {
+                unset_glue(mut node)
+                append_node(mut e, move node)?
+            }
         }
-        .Hbox | .Vbox | .Box | .Copy | .Raise | .Lower | .Moveleft | .Moveright => {
+        .Hbox | .Vbox | .Vsplit | .Box | .Copy | .Raise | .Lower | .Moveleft | .Moveright => {
             let shift: i64 = 0
             let id: Option<u64> = .None
             if op is .Hbox | .Vbox {
                 let entry: GroupEntry = if op == .Vbox { .Vbox } else if vertical { .AdjustedHbox } else { .Hbox }
                 id = .Some(build_box(mut e, entry, origin, .None)?)
-            } else if op is .Box | .Copy {
+            } else if op == .Vsplit { id = split_box(mut e, origin)? }
+            else if op is .Box | .Copy {
                 let index = register_index(mut e, origin)?
                 id = take_box(mut e.state, index, op == .Copy)
             } else {
@@ -387,4 +420,62 @@ priv fn box_space<P>(e: TexEngine<P>, font: u16, factor: i64, at: latech.core.so
         if value < -MAX_DIMENSION || value > MAX_DIMENSION { fail e.source_map.error(at, "spacefactor glue overflow") }
     }
     spec
+}
+
+priv fn split_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Option<u64> fails { latech.core.source.CompileError } {
+    let index = register_index(mut e, at)?
+    if !keyword(mut e, "to")? {
+        if !recovery_active(e) { fail e.source_map.error(at, "vsplit requires the keyword to") }
+        report_error(mut e, at, "Missing `to' inserted")?
+    }
+    let target = dimension(mut e, at)?
+    e.page.split_marks = []
+    e.page.split_discards = []
+    let .Some(id) = box_id(e.state, index) else { return .None }
+    if !e.state.packed[id].vertical {
+        if !recovery_active(e) { fail e.source_map.error(at, r"\vsplit needs a \vbox") }
+        report_error(mut e, at, r"\vsplit needs a \vbox")?
+        return .None
+    }
+    let work = e.state.packed[id].nodes.len() + 1
+    if work > MAX_NODE_WORK - e.page.node_work { fail e.source_map.error(at, "box list node budget exceeded") }
+    e.page.node_work += work
+    let nodes = e.state.packed[id].nodes.clone()
+    for node in mut nodes { unset_glue(mut node) }
+    let max_depth = slot_value(e, .Dimen(SPLIT_MAX_DEPTH))
+    let selected = vertical_break(mut e, mut nodes, target, max_depth, at)?
+    let prefix = Builder {}
+    let tail = Builder {}
+    let save = slot_value(e, .Count(SAVING_VDISCARDS)) > 0
+    let prune = true
+    let i: u64 = 0
+    for node in move nodes {
+        if i < selected.index {
+            if node.kind is .Mark(tokens) {
+                let marks = e.page.split_marks.remove(node.mark_class) ?? PageMarks { first: tokens.clone() }
+                marks.bottom = tokens.clone()
+                e.page.split_marks.insert(node.mark_class, move marks)
+            }
+            prefix.nodes.push(move node)
+        } else if prune && (node.kind is .Kern | .Penalty(_) | .Glue(_, _)) {
+            if save { e.page.split_discards.push(move node) }
+        } else {
+            if prune && (node.kind is .Box(_) | .Rule) {
+                let height = if node.height == RUNNING { 0 } else { node.height }
+                let skip = glue_value(e.state, .Skip(SPLIT_TOP_SKIP))
+                let width = checked_vertical(e, std.num.max(0, skip.width - height), at)?
+                tail.nodes.push(Node { kind: .Glue(skip.stretch, skip.shrink), width, origin: at })
+                prune = false
+            }
+            tail.nodes.push(move node)
+        }
+        i += 1
+    }
+    if tail.nodes.len() > MAX_LIST_NODES { fail e.source_map.error(at, "box list node budget exceeded") }
+    let remainder: Option<u64> = if tail.nodes.is_empty() { .None } else {
+        .Some(pack(mut e, move tail, .None, MAX_DIMENSION, at)?)
+    }
+    let result = pack(mut e, move prefix, .Some(target), max_depth, at)?
+    replace_box(mut e.state, index, remainder)
+    .Some(result)
 }

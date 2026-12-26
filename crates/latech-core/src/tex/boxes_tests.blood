@@ -1,0 +1,70 @@
+namespace latech.core.tex
+
+test "fixed glue uses the highest nonzero order, including negative fil and centered shrink" {
+    let source = r"\catcode123=1 \catcode125=2 \shipout\hbox to9pt{\hfil\special{a}\hfilneg\special{b}\hskip0pt plus1pt\special{c}}\shipout\vbox to10pt{\vfil\special{d}\vfill\special{e}\vfilneg}\shipout\hbox to4pt{\hss\special{f}\kern8pt\hss}\shipout\vbox to4pt{\vss\special{g}\kern8pt\vss}\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    let pages = job.shipped_pages()
+    assert pages.len() == 4
+    assert pages[0].items[0] is .Special { x_sp, .. } && x_sp == 0
+    assert pages[0].items[1] is .Special { x_sp, .. } && x_sp == 0
+    assert pages[0].items[2] is .Special { x_sp, .. } && x_sp == 9 * UNITY
+    assert pages[1].items[0] is .Special { y_sp, .. } && y_sp == 0
+    assert pages[1].items[1] is .Special { y_sp, .. } && y_sp == 10 * UNITY
+    assert pages[2].items[0] is .Special { x_sp, .. } && x_sp == -2 * UNITY
+    assert pages[3].items[0] is .Special { y_sp, .. } && y_sp == -2 * UNITY
+}
+
+test "signed glue rounds cumulatively and snapshots preserve natural widths for reboxing" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \setbox1=\hbox to5sp{\hfilneg\special{left}\hfil\special{zero}\hfil\special{right}\hfil}\dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    assert fmt.to_bytes()? == bytes
+    let job = fmt.start_job(r"\shipout\copy1\shipout\hbox{\unhbox1}\end", "repack.tex")?
+    job.run_format_initialization()?
+    let pages = job.shipped_pages()
+    assert pages[0].items[0] is .Special { x_sp, .. } && x_sp == -3
+    assert pages[0].items[1] is .Special { x_sp, .. } && x_sp == 0
+    assert pages[0].items[2] is .Special { x_sp, .. } && x_sp == 3
+    assert pages[1].width_sp == 0
+    for item in pages[1].items { assert item is .Special { x_sp, .. } && x_sp == 0 }
+}
+
+test "fixed skip aliases reject the wrong builder axis" {
+    let e = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \let\fill\hfill\setbox0=\vbox{\fill}")
+    assert (try e.next()) is .Err(err) && err.message == "glue used in the wrong list mode"
+}
+
+test "vertical split preserves register level, prunes discardables and updates independent split marks" {
+    let source = r"\catcode123=1 \catcode125=2 \savingvdiscards=1 \splittopskip=9pt \setbox1=\vbox{\marks7{A}\hrule height4pt\marks7{B}\mark{zero}\penalty-10000 \kern2pt\mark{later}\vskip3pt\hrule height6pt}\begingroup\setbox2=\vsplit1 to5pt\message{\the\ht2:\splitfirstmarks7 /\splitbotmarks7 /\splitfirstmark}\endgroup\message{\the\ht1}\setbox3=\vbox{\splitdiscards}\setbox4=\vbox{\splitdiscards}\message{\the\ht3:\the\ht4}\setbox2=\vsplit1 to9pt\message{\splitfirstmark:\splitbotmarks7 }\ifvoid1\message{empty}\fi\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 5.0pt:A/B/zero"
+    assert job.source_map.warnings[1].message == "TeX message: 9.0pt"
+    assert job.source_map.warnings[2].message == "TeX message: 5.0pt:0.0pt"
+    assert job.source_map.warnings[3].message == "TeX message: later:"
+    assert job.source_map.warnings[4].message == "TeX message: empty"
+}
+
+test "vertical break chooses the least cost prefix and leaves a locally shadowed box independent" {
+    let source = r"\catcode123=1 \catcode125=2 \setbox1=\vbox{\hrule height20pt}\begingroup\setbox1=\vbox{\hrule height2pt\vskip0pt plus2pt\mark{early}\penalty100 \hrule height2pt\mark{best}\penalty0 \hrule height4pt}\setbox2=\vsplit1 to4pt \message{\splitbotmark:\the\ht1}\endgroup\message{\the\ht1}\setbox2=\vsplit3 to4pt\message{[\splitbotmark]}\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: best:4.0pt"
+    assert job.source_map.warnings[1].message == "TeX message: 20.0pt"
+    assert job.source_map.warnings[2].message == "TeX message: []"
+}
+
+test "vsplit recovers missing to, horizontal operands and infinite shrink without losing the source box" {
+    let source = r"\catcode123=1 \catcode125=2 \setbox1=\hbox{\kern6pt}\setbox2=\vsplit1 2pt \message{\the\wd1}\setbox3=\vbox{\vss\hrule height4pt depth3pt}\splitmaxdepth=1pt \setbox4=\vsplit3 to5pt\message{\the\ht4:\the\dp4}\end"
+    let strict = TexEngine.new_initialization(source)
+    assert (try strict.next()) is .Err(err) && err.message == "vsplit requires the keyword to"
+    let job = TexEngine.new_initialization(source)
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 3
+    assert job.source_map.warnings[0].message == "TeX message: 6.0pt"
+    assert job.source_map.warnings[1].message == "TeX message: 5.0pt:1.0pt"
+}
