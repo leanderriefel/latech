@@ -1,0 +1,168 @@
+namespace latech.core.tex.hyphenation
+
+@derive(Copy, Eq)
+pub enum Command { Patterns, Exceptions }
+
+namespace latech.core.tex
+
+priv const LANGUAGE: u32 = 41_030
+priv const SAVING_HYPH_CODES: u32 = 41_053
+
+pub fn TexEngine.hyphenation_statistics<P>(e: TexEngine<P>) -> (u64, u64, u64) {
+    let stats = e.state.hyphenation.statistics()
+    (stats.patterns, stats.nodes, stats.exceptions)
+}
+
+pub fn TexEngine.hyphenation_points<P>(e: TexEngine<P>, language: i64, word: str, left: u64, right: u64)
+    -> Vec<latech.core.tex.hyphenation.HyphenationPoint> fails { latech.core.tex.hyphenation.Error } {
+    e.state.hyphenation.points(language, word, left, right, { ch => slot_value(e, .LcCode(ch)).to_u32() })?
+}
+
+priv fn save_lowercase_codes<P>(mut e: TexEngine<P>, lang: u8, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let codes: Map<u32, u32> = []
+    for value in 0..256 {
+        let ch = value.to_u32()
+        let code = slot_value(e, .LcCode(ch)).to_u32()
+        if code != 0 { codes.insert(ch, code) }
+    }
+    for i in 0..=e.state.groups.len() {
+        let registers: view Registers = if i == 0 { e.state.base } else { e.state.groups[i - 1].saved }
+        for key in registers.numbers.keys_view() {
+            if key is .LcCode(ch) && ch > 255 {
+                let code = slot_value(e, key).to_u32()
+                if code != 0 { codes.insert(ch, code) }
+            }
+        }
+    }
+    e.state.hyphenation.save_codes(lang, move codes) catch {
+        _ => fail e.source_map.error(at, "saved hyphenation codes exceed the native format size limit")
+    }
+}
+
+priv fn hyphenation_error<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, strict: str, recover: str) fails { latech.core.source.CompileError } {
+    if !recovery_active(e) { fail e.source_map.error(at, strict) }
+    report_error(mut e, at, recover)?
+}
+
+priv fn insert_pattern<P>(mut e: TexEngine<P>, lang: u8, letters: [u32], digits: [u8], at: latech.core.source.Origin, delimiter: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let prior = e.state.hyphenation.insert_pattern(lang, letters, digits, at) catch {
+        latech.core.tex.hyphenation.Error.NodeLimit => fail e.source_map.error(at, "hyphenation pattern trie limit exceeded (1000000 nodes)")
+        _ => fail e.source_map.error(at, "invalid hyphenation pattern")
+    }
+    if prior is .Some(previous) {
+        if recovery_active(e) { return report_error(mut e, delimiter, "Duplicate pattern")? }
+        let failure = e.source_map.error(at, "duplicate hyphenation pattern")
+        failure.notes.push(latech.core.source.TraceNote { span: previous.span, message: "previous nonzero pattern defined here" })
+        fail failure
+    }
+}
+
+priv fn execute_hyphenation<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, cmd: latech.core.tex.hyphenation.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let patterns = cmd == .Patterns
+    if patterns && !e.initialization {
+        fail e.source_map.error(at, "hyphenation patterns can only be loaded during initialization")
+    }
+    let lang = latech.core.tex.hyphenation.language(slot_value(e, .Count(LANGUAGE)))
+    let opening = hyphenation_opening(mut e, at)?
+    if !patterns { lang = latech.core.tex.hyphenation.language(slot_value(e, .Count(LANGUAGE))) }
+    let item = HyphenationItem {}
+    while expanded(mut e)? is .Some(t) {
+        if t.kind is .Space | .Character(_, .EndGroup) {
+            commit_hyphenation_item(mut e, item, lang, patterns, at, t.origin)?
+            if t.kind != .Space {
+                if patterns && slot_value(e, .Count(SAVING_HYPH_CODES)) > 0 { save_lowercase_codes(mut e, lang, t.origin)? }
+                return
+            }
+            item = HyphenationItem {}
+        } else if hyphenation_character(mut e, t, patterns)? is .Some(ch) {
+            add_hyphenation_character(mut e, mut item, lang, patterns, ch, t.origin)?
+        }
+    }
+    fail e.source_map.error(opening, "unclosed hyphenation group")
+}
+
+priv fn hyphenation_opening<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> latech.core.source.Origin fails { latech.core.source.CompileError } {
+    while next_nonspace(mut e)? is .Some(t) {
+        if current_raw_meaning(e, t.kind) is .Primitive(.Relax | .NoexpandRelax) { continue }
+        if !(t.kind is .Character(_, .BeginGroup)) { insert_left_brace(mut e, t)? }
+        return t.origin
+    }
+    fail e.source_map.error(at, "missing hyphenation group")
+}
+
+priv fn hyphenation_character<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken, patterns: bool) -> Option<u32> fails { latech.core.source.CompileError } {
+    if t.kind is .Character(code, .Letter | .Other) { return .Some(code) }
+    if patterns {
+        hyphenation_error(mut e, t.origin, "bad hyphenation pattern token", r"Bad \patterns")?
+    } else {
+        match current_raw_meaning(e, t.kind) {
+            .Character(c) => return .Some(c)
+            .Primitive(.Extra(.Char)) => return .Some(character_code(mut e, t.origin)?)
+            _ => hyphenation_error(mut e, t.origin, "improper hyphenation exception token", r"Improper \hyphenation will be flushed")?
+        }
+    }
+    .None
+}
+
+priv struct HyphenationItem {
+    letters: [u32; 63] = [0; 63]
+    digits: [u8; 64] = [0; 64]
+    positions: u64 = 0
+    count: u64 = 0
+    digit: bool = false
+    first: Option<latech.core.source.Origin> = .None
+}
+
+priv fn commit_hyphenation_item<P>(mut e: TexEngine<P>, item: HyphenationItem, lang: u8, patterns: bool,
+                                    at: latech.core.source.Origin, delimiter: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let origin = item.first ?? at
+    if patterns && item.count > 0 {
+        insert_pattern(mut e, lang, item.letters[..item.count], item.digits[..item.count + 1], origin, delimiter)?
+    } else if item.count > 1 {
+        e.state.hyphenation.insert_exception(lang, item.letters[..item.count], item.positions, origin) catch {
+            _ => fail e.source_map.error(origin, "hyphenation exception limit exceeded (100000 words)")
+        }
+    }
+}
+
+priv fn add_hyphenation_character<P>(mut e: TexEngine<P>, mut item: HyphenationItem, lang: u8, patterns: bool,
+                                     ch: u32, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let n = item.count
+    if !patterns && ch == '-' {
+        if item.first.is_none() { item.first = .Some(at) }
+        if n < latech.core.tex.hyphenation.MAX_WORD { item.positions |= 1 << n }
+        return
+    }
+    if patterns && !item.digit && ch >= '0' && ch <= '9' {
+        if item.first.is_none() { item.first = .Some(at) }
+        if n < latech.core.tex.hyphenation.MAX_WORD {
+            item.digits[n] = (ch - '0').to_u8()
+            item.digit = true
+        }
+        return
+    }
+    let code = hyphenation_code(e, lang, patterns, ch)
+    if code == 0 && !(patterns && ch == '.') {
+        hyphenation_error(mut e, at, "hyphenation character has zero lccode",
+            if patterns { "Nonletter" } else { "Not a letter" })?
+        if !patterns { return }
+    }
+    if item.first.is_none() { item.first = .Some(at) }
+    if n < latech.core.tex.hyphenation.MAX_WORD {
+        item.letters[n] = code
+        item.count += 1
+        item.digits[n + 1] = 0
+        item.digit = false
+    }
+}
+
+priv fn hyphenation_code<P>(e: TexEngine<P>, lang: u8, patterns: bool, ch: u32) -> u32 {
+    if patterns && ch == '.' { return 0 }
+    let current = slot_value(e, .LcCode(ch)).to_u32()
+    if patterns { return current }
+    // A missing saved code follows the same scanner recovery as a zero live lccode.
+    match try e.state.hyphenation.lowercase(lang, ch, { _ => current }) {
+        .Ok(value) => value
+        .Err(_) => 0
+    }
+}

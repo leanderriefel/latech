@@ -1,0 +1,108 @@
+namespace latech.core.tex
+
+test "INITEX freezes language specific lowercase codes and winning pattern origins across snapshots" {
+    let source = r"\catcode123=1 \catcode125=2 \def\pat{a1b }\savinghyphcodes=1 \begingroup\language=9 \patterns{\pat .no2 xy}\endgroup\language=8 \patterns{b1c}\lccode65=0 \dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    assert init.hyphenation_points(9, "Abc", 1, 1)?.len() == 1
+    let encoded = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(encoded)?
+    assert encoded == fmt.to_bytes()?
+    let e = fmt.start_job(r"\lccode65=0 \end", "job.tex")?
+    e.run_format_initialization()?
+    assert e.hyphenation_statistics() == init.hyphenation_statistics()
+    let pts = e.hyphenation_points(9, "Abc", 1, 1)?
+    assert pts.len() == 1 && pts[0].offset == 1
+    assert e.source_map.source_slice(pts[0].origin.span) == .Some("a")
+    assert pts[0].origin.expansion.is_some()
+    assert e.hyphenation_points(8, "Abc", 1, 1)?[0].offset == 2
+    assert (try e.hyphenation_points(0, "Abc", 1, 1)) is .Err(.Nonletter(65))
+}
+
+test "expanded patterns, exceptions and character shorthands remain language local" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \patterns{a1b}\chardef\b=98 \hyphenation{a\b-c}\dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let e = fmt.start_job(r"\begingroup\language=1 \hyphenation{a-\char98 c}\endgroup\end", "job.tex")?
+    e.run_format_initialization()?
+    assert e.hyphenation_points(0, "ABC", 1, 1)?[0].offset == 2
+    assert e.hyphenation_points(1, "abc", 1, 1)?[0].offset == 1
+    assert e.hyphenation_points(2, "abc", 1, 1)?.is_empty()
+    let late = fmt.start_job(r"\patterns{a1b}", "late.tex")?
+    assert (try late.next()) is .Err(err) && err.message == "hyphenation patterns can only be loaded during initialization"
+}
+
+test "duplicate patterns identify both definitions and recover by using the later weight" {
+    let source = r"\catcode123=1 \catcode125=2 \patterns{a1b a2b}\end"
+    let strict = TexEngine.new_initialization(source)
+    let .Err(err) = try strict.next() else { fail NotFound {} }
+    assert err.message == "duplicate hyphenation pattern"
+    assert err.notes[0].span.start + 4 == err.span.start
+    let recover = TexEngine.new_initialization(source)
+    recover.enable_error_recovery(.Nonstop)?
+    recover.run_format_initialization()?
+    assert recover.diagnostic_count() == 1
+    assert recover.hyphenation_points(0, "ab", 1, 1)?.is_empty()
+}
+
+test "hyphenation snapshots validate weights and origins before accepting a recomputed checksum" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \patterns{a1b}\dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let end = bytes.len() - 32
+    // Last item has a three-digit weight followed by empty exception and code maps.
+    assert bytes[end - 10] == 1
+    let offsets: [u64; 2] = [10, 12]
+    for distance in offsets {
+        let bad = bytes.clone()
+        bad[end - distance] = 255
+        let digest = std.hash.blake3(bad[..end])
+        for i in 0..32 { bad[end + i] = digest[i] }
+        let .Err(err) = try TexFormat.from_bytes(bad) else { fail NotFound {} }
+        assert err.message.contains(if distance == 10 { "pattern" } else { "origin" })
+    }
+}
+
+test "hyphenation payloads preserve 63-letter truncation and high exception bits" {
+    let repeated = ""
+    for _ in 0..62 { repeated.push("a") }
+    let source = r"\catcode123=1 \catcode125=2 \language=255 \patterns{"
+    source.push(repeated)
+    source.push(r"1bxyz} \hyphenation{")
+    source.push(repeated)
+    source.push(r"-cxyz}\dump")
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    let e = fmt.start_job("", "job.tex")?
+    assert e.hyphenation_statistics() == (1, 65, 1)
+    for last in ["b", "c"] {
+        let points = e.hyphenation_points(255, "$repeated$last", 1, 1)?
+        assert points.len() == 1 && points[0].offset == 62
+    }
+    assert (try e.hyphenation_points(255, "aa$repeated", 1, 1)) is .Err(.WordTooLong)
+}
+
+test "saved Unicode lowercase mappings preserve byte offsets and isolate job exceptions" {
+    let source = r"\catcode123=1 \catcode125=2 \lccode937=97 \lccode128578=98 \savinghyphcodes=1 \patterns{a1b} \hyphenation{ab-ab} \language=7 \patterns{a1b} \hyphenation{a-bab} \lccode937=0 \lccode128578=0 \dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\language=7 \hyphenation{aba-b}\end", "job")?
+    let word = "Ω🙂Ab"
+    let languages: [i64; 3] = [-1, 0, 256]
+    for lang in languages { assert job.hyphenation_points(lang, word, 1, 1)?[0].offset == 6 }
+    assert job.hyphenation_points(7, word, 1, 1)?[0].offset == 2
+    assert job.hyphenation_points(7, word, 2, 1)?.is_empty()
+    assert (try job.hyphenation_points(8, word, 1, 1)) is .Err(.Nonletter(937))
+    job.run_format_initialization()?
+    assert job.hyphenation_points(7, word, 1, 1)?[0].offset == 7
+    let other = fmt.start_job("", "other")?
+    assert other.hyphenation_points(7, word, 1, 1)?[0].offset == 2
+}

@@ -262,6 +262,7 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
             .Primitive(op) if op is .Advance | .Multiply | .Divide => arithmetic(mut e, op, at, force)?
             .Primitive(.Stream(.Openin | .Closein)) => open_input_stream(mut e, at, m == .Primitive(.Stream(.Closein)))?
             .Primitive(.Stream(.Read | .Readline)) => assign_read_stream(mut e, at, m == .Primitive(.Stream(.Readline)), force)?
+            .Primitive(.Hyphenation(cmd)) => execute_hyphenation(mut e, cmd, at)?
             .Primitive(.Font(.Font)) => define_font(mut e, at, force)?
             .Primitive(.Font(op)) if op is .Fontdimen | .Hyphenchar | .Skewchar => assign_font_parameter(mut e, op, at)?
             .Primitive(.Font(.Nullfont)) => select_font(mut e, 0, force, at)?
@@ -436,6 +437,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
             .Primitive(.Runtime(.Dump)) => {
                 if !e.initialization || !e.capture_enabled { fail e.source_map.error(at, "format capture requires an enabled initialization job") }
                 finish(mut e)?
+                e.state.hyphenation.freeze_patterns()
                 e.dump = .Some(at)
                 break
             }

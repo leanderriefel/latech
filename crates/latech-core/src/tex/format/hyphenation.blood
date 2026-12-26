@@ -1,0 +1,161 @@
+namespace latech.core.tex.hyphenation
+
+// Snapshot projections keep node mutation and validation in State.
+pub fn State.snapshot_node(s: State, index: u64) -> Option<(Vec<(u32, u32)>, Vec<u8>, Option<latech.core.source.Origin>)> {
+    let node = s.nodes.get_view(index)?
+    let edges: Vec<(u32, u32)> = Vec.with_capacity(node.edges.len())
+    for edge in node.edges { edges.push((edge.code, edge.child)) }
+    .Some((edges, node.digits.clone(), node.origin))
+}
+
+pub fn State.snapshot_keys(s: State) -> Vec<str> {
+    let keys = s.exceptions.keys_view().to_vec()
+    keys.sort()
+    keys
+}
+
+pub fn State.snapshot_exception(s: State, key: str) -> Option<(u64, latech.core.source.Origin)> {
+    let item = s.exceptions.lookup(key)?
+    .Some((item.positions, item.origin))
+}
+
+pub fn State.snapshot_languages(s: State) -> Vec<u8> {
+    let languages = s.saved.keys_view().to_vec()
+    languages.sort()
+    languages
+}
+
+pub fn State.snapshot_codes(s: State, lang: u8) -> Option<view Map<u32, u32>> {
+    s.saved.get_view(lang)
+}
+
+namespace latech.core.tex
+
+// Optional HYPH suffix. A depth-first walk records sorted edge labels instead
+// of pointers. Depth supplies the weight count, including both boundaries.
+priv fn encode_branch(mut w: FormatWriter, s: latech.core.tex.hyphenation.State, id: u64) fails { FormatError } {
+    let (edges, weights, origin) = s.snapshot_node(id) ?? fail bad_format("missing hyphenation node")
+    put_word(mut w, edges.len())?
+    put_flag(mut w, origin.is_some())?
+    if origin is .Some(at) {
+        put_origin(mut w, at)?
+        for n in weights { put_byte(mut w, n)? }
+    }
+    for (code, child) in edges {
+        put_word(mut w, code.to_u64())?
+        encode_branch(mut w, s, child.to_u64())?
+    }
+}
+
+priv fn encode_hyphenation(mut w: FormatWriter, s: latech.core.tex.hyphenation.State) fails { FormatError } {
+    let stats = s.statistics()
+    let languages = s.snapshot_languages()
+    if stats.nodes == 1 && stats.exceptions == 0 && languages.is_empty() { return }
+    put_word(mut w, 0x48505948)?
+    encode_branch(mut w, s, 0)?
+    put_word(mut w, stats.exceptions)?
+    for key in s.snapshot_keys() {
+        let (positions, at) = s.snapshot_exception(key) ?? fail bad_format("missing hyphenation exception")
+        put_blob(mut w, key)?
+        put_word(mut w, positions & 0xffffffff)?
+        put_word(mut w, positions >> 32)?
+        put_origin(mut w, at)?
+    }
+    put_word(mut w, languages.len())?
+    for lang in languages {
+        let codes = s.snapshot_codes(lang) ?? fail bad_format("missing saved lowercase codes")
+        let keys = codes.keys_view().to_vec()
+        keys.sort()
+        put_byte(mut w, lang)?
+        put_word(mut w, keys.len())?
+        for ch in keys {
+            let code = codes.get(ch) ?? fail bad_format("missing saved lowercase code")
+            put_word(mut w, ch.to_u64())?
+            put_word(mut w, code.to_u64())?
+        }
+    }
+}
+
+priv fn decode_branch(mut r: FormatReader, mut s: latech.core.tex.hyphenation.State, mut path: [u32; 64], depth: u64, mut remaining: u64) fails { FormatError } {
+    let n = read_count(mut r, remaining, 192)?
+    remaining -= n
+    if (depth == 64 && n > 0) || (depth == 1 && n == 0) { fail bad_format("invalid hyphenation branch depth") }
+    let weighted = read_flag(mut r)?
+    if weighted || (n == 0 && depth > 1) {
+        if depth < 2 { fail bad_format("unexpected weights at hyphenation root") }
+        let digits: [u8; 64] = [0; 64]
+        let origin = if weighted {
+            let item = read_origin(mut r)?
+            let positive = false
+            for i in 0..depth {
+                digits[i] = read_byte(mut r)?
+                if digits[i] != 0 { positive = true }
+            }
+            if !positive || (path[1] == 0 && digits[0] != 0) || (path[depth - 1] == 0 && digits[depth - 1] != 0) {
+                fail bad_format("invalid hyphenation boundary weights")
+            }
+            item
+        } else { latech.core.source.Origin { span: latech.core.source.Span { start: 0, end: 0 } } }
+        let _ = s.insert_pattern(path[0].to_u8(), path[1..depth], digits[0..depth], origin) catch {
+            _ => fail bad_format("invalid stored hyphenation pattern")
+        }
+    }
+    let previous: u32 = 0
+    for i in 0..n {
+        let ch = checked_scalar(read_word(mut r)?)?
+        if (depth == 0 && ch > 255) || (i > 0 && ch <= previous) { fail bad_format("invalid hyphenation edge") }
+        previous = ch
+        path[depth] = ch
+        decode_branch(mut r, mut s, mut path, depth + 1, mut remaining)?
+    }
+}
+
+priv fn decode_hyphenation(mut r: FormatReader, mut s: latech.core.tex.hyphenation.State) fails { FormatError } {
+    if read_word(mut r)? != 0x48505948 { fail bad_format("unknown Blood snapshot extension") }
+    let path: [u32; 64] = [0; 64]
+    let remaining = latech.core.tex.hyphenation.MAX_TRIE_NODES - 1
+    decode_branch(mut r, mut s, mut path, 0, mut remaining)?
+    let exceptions = read_count(mut r, latech.core.tex.hyphenation.MAX_EXCEPTIONS, 512)?
+    let previous = ""
+    for _ in 0..exceptions {
+        let size = read_count(mut r, 256, 2)?
+        let bytes = r.input.take(size) ?? fail bad_format("missing exception key")
+        let key = bytes.to_str() ?? fail bad_format("invalid exception key")
+        if key <= previous || key.char_count() < 3 || key.char_count() > 64 { fail bad_format("invalid hyphenation exception key") }
+        let language = std.text.decode_char(key, 0)
+        if language.c > 255 { fail bad_format("invalid hyphenation exception language") }
+        let letters: Vec<u32> = Vec.with_capacity(key.char_count() - 1)
+        let pos = language.len
+        while pos < key.len() {
+            let item = std.text.decode_char(key, pos)
+            let symbol: u32 = item.c
+            letters.push(symbol)
+            pos += item.len
+        }
+        let positions = read_word(mut r)?
+        positions |= read_word(mut r)? << 32
+        let origin = read_origin(mut r)?
+        s.insert_exception(language.c.to_u8(), letters, positions, origin) catch {
+            _ => fail bad_format("invalid stored hyphenation exception")
+        }
+        previous = key
+    }
+    let languages = read_count(mut r, 256, 128)?
+    let last: u8 = 0
+    for i in 0..languages {
+        let lang = read_byte(mut r)?
+        if i > 0 && lang <= last { fail bad_format("invalid saved hyphenation language") }
+        last = lang
+        let entries = read_count(mut r, 0x110000, 48)?
+        let codes: Map<u32, u32> = []
+        let prior: u32 = 0
+        for j in 0..entries {
+            let ch = checked_scalar(read_word(mut r)?)?
+            let code = checked_scalar(read_word(mut r)?)?
+            if (j > 0 && ch <= prior) || code == 0 { fail bad_format("invalid saved lowercase mapping") }
+            prior = ch
+            codes.insert(ch, code)
+        }
+        s.save_codes(lang, move codes) catch { _ => fail bad_format("saved lowercase mappings exceed limit") }
+    }
+}
