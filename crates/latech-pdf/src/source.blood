@@ -79,11 +79,14 @@ pub fn Geometry.position(g: Geometry, x: i64, y: i64) -> [f64; 2] fails { Error 
     [xb, yb]
 }
 
-priv fn from_sp(value: f64, digits: u8) -> str {
+priv fn decimal_scale(digits: u8) -> i64 {
     let scales: [i64; 5] = [1, 10, 100, 1000, 10000]
-    let scale = scales[digits]
-    let units = (value.abs().round().to_i64() * 100 * scale + 3289088) / 6578176
-    let text = if value < 0.0 && units > 0 { "-" } else { "" }
+    scales[digits]
+}
+
+priv fn scaled_decimal(value: i64, scale: i64) -> str {
+    let units = value.abs()
+    let text = if value < 0 { "-" } else { "" }
     text.push("${units / scale}")
     let remainder = units % scale
     if remainder != 0 {
@@ -94,6 +97,12 @@ priv fn from_sp(value: f64, digits: u8) -> str {
         text.push(padded[1..end])
     }
     text
+}
+
+priv fn from_sp(value: f64, digits: u8) -> str {
+    let scale = decimal_scale(digits)
+    let units = (value.abs().round().to_i64() * 100 * scale + 3289088) / 6578176
+    scaled_decimal(if value < 0.0 { -units } else { units }, scale)
 }
 
 pub fn Geometry.coordinate(g: Geometry, value: f64) -> str {
@@ -621,6 +630,7 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
         let last_graphic = owner
         let image_cursor: u64 = 0
         let native_cursor: u64 = 0
+        let text = NativeTextRun {}
         let interword = false
         let previous_end: Option<[i64; 2]> = .None
         for item_index in 0..(items.len() + 1) {
@@ -639,6 +649,7 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
                 let before = if expanded.boundaries.is_empty() { raw_index } else { expanded.boundaries[raw_index] }
                 if before != item_index { break }
                 if image_next {
+                    text.finish(mut content)
                     let placement: view latech.pdf.source_images.PositionedImage =
                         if first { native[native_cursor] } else { placements[image_cursor] }
                     let slot = if first { bank.shipped_slot(placement.image) } else { placement.image }
@@ -657,12 +668,15 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
                 match op.operation {
                     .InterwordSpace(enabled) => interword = enabled
                     .FakeSpace => {
+                        text.finish(mut content)
                         graphics.native_paint(true, mut content)?
                         write_space(g, space_font, op.point_sp, mut used_fonts, mut content)?
                         let right = op.point_sp[0].checked_add(SPACE_ADVANCE_SP) ?? fail Error { message: "source glyph advance overflow" }
                         previous_end = .Some([right, op.point_sp[1]])
                     }
                     _ => {
+                        if op.operation is .Color(_) { text.end_string(mut content) }
+                        else { text.finish(mut content) }
                         let point = g.position(op.point_sp[0], op.point_sp[1])?
                         let x = std.num.parse_f64(g.coordinate(point[0])) ?? fail Error { message: "invalid PDF graphics x coordinate" }
                         let y = std.num.parse_f64(g.coordinate(point[1])) ?? fail Error { message: "invalid PDF graphics y coordinate" }
@@ -676,7 +690,11 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
             }
             if item_index == items.len() { break }
             location = .Some(item_origin(items[item_index]))
-            if !(items[item_index] is .Glyph { .. }) { previous_end = .None }
+            if text.open && items[item_index] is .Special { payload, .. } && payload.is_empty() { continue }
+            if !(items[item_index] is .Glyph { .. }) {
+                text.finish(mut content)
+                previous_end = .None
+            }
             match items[item_index] {
                 .Glyph { .. } => graphics.native_paint(true, mut content)?
                 .Rule { .. } | .Special { .. } => graphics.native_paint(false, mut content)?
@@ -697,6 +715,7 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
                 .Glyph { font, character, x_sp, baseline_sp, advance_sp, size_sp, expansion, components, .. } => {
                     let index = data.index.get_cloned(font) ?? fail Error { message: "missing source font $font" }
                     if interword && previous_end is .Some(end) && word_gap(end, x_sp, baseline_sp, data.faces[index].minimum_space_sp) {
+                        text.finish(mut content)
                         write_space(g, space_font, end, mut used_fonts, mut content)?
                     }
                     if space_font.is_some() {
@@ -704,8 +723,22 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
                         previous_end = .Some([right, baseline_sp])
                     }
                     let key = glyph_key(data.faces[index], character, components, expanded.logical.get_cloned(item_index))?
-                    used_fonts.insert(fonts[index].id)
-                    paint_glyph(fonts[index], mut content, g, key, x_sp, baseline_sp, size_sp, expansion, i)?
+                    let face: view PaintedFace = fonts[index]
+                    used_fonts.insert(face.id)
+                    // A text run relies on the encoded byte's TFM width. Keep
+                    // absolute placement for other metrics and non-TeX advances.
+                    if g.digits is .Some(digits) && face.tfm_widths && !face.actual_text && expansion == 0 &&
+                        advance_sp >= -2147483648 && advance_sp <= 2147483647 {
+                        let size = g.length(size_sp)
+                        if size <= 0.0 || size > 14400.0 { fail Error { message: "invalid source font size on page ${i + 1}" } }
+                        let xy = g.position(x_sp, baseline_sp)?
+                        let code = face.codes.get_cloned(key) ?? fail Error { message: "missing source glyph code" }
+                        text.show(mut content, face.id, code, key.text is .Absent, g.x_offset + x_sp,
+                            (xy[1] / g.sp_to_bp).round().to_i64(), size_sp, advance_sp, decimal_scale(digits))?
+                    } else {
+                        text.finish(mut content)
+                        paint_glyph(face, mut content, g, key, x_sp, baseline_sp, size_sp, expansion, i)?
+                    }
                 }
                 .Special { payload, origin, .. } => {
                     if payload.is_empty() || colors.render(payload, mut content)? { continue }
@@ -719,6 +752,7 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
             if content.len() > 268435456 { fail Error { message: "source PDF content exceeds 256 MiB" } }
         }
         location = .Some(last_graphic)
+        text.finish(mut content)
         graphics.finish(mut content)?
         location = .Some(owner)
         if content.len() > content_remaining { fail Error { message: "source PDF content exceeds 256 MiB" } }
@@ -951,5 +985,84 @@ priv fn embed_type1_face(mut doc: Pdf, binding: Type1Binding, program: EmbeddedT
     doc.object(id, body)?
     let compression = doc.settings.final_compression
     if generate { doc.generated_stream(id + 1, simple_cmap(unique), .None, "", compression)? }
-    PaintedFace { id, codes, advances, kind: .Type1, actual_text: unique.len() != all.len() }
+    PaintedFace { id, codes, advances, kind: .Type1, actual_text: unique.len() != all.len(), tfm_widths: metrics.is_some() }
+}
+
+// pdfTeX's divide_scaled keeps the distance the printed number represents.
+// Truncating the signed residual towards zero matters on both sides of a kern.
+priv fn text_ratio(value: i64, divisor: i64, scale: i64) -> [i64; 2] {
+    let numerator = value * scale
+    let half = divisor / 2
+    let rounded = (numerator + if value < 0 { -half } else { half }) / divisor
+    [rounded, value - (numerator - rounded * divisor) / scale]
+}
+
+// Td moves the line origin. Glyphs and TJ corrections advance a separate
+// text position. Both positions follow the serialized operands in scaled points.
+@derive(Copy)
+priv struct NativeTextRun {
+    open: bool = false
+    line_x_sp: i64 = 0
+    line_y_sp: i64 = 0
+    next_sp: i64 = 0
+    font_id: u32 = 0
+    font_size: i64 = 0
+    suppress: bool = false
+}
+
+priv fn NativeTextRun.end_string(mut run: NativeTextRun, mut out: std.bytes.Bytes) {
+    if run.font_id == 0 { return }
+    out.push_str(">] TJ\n")
+    if run.suppress { out.push_str("EMC\n") }
+    run.font_id = 0
+}
+
+priv fn NativeTextRun.finish(mut run: NativeTextRun, mut out: std.bytes.Bytes) {
+    if !run.open { return }
+    run.end_string(mut out)
+    out.push_str("ET\n")
+    run = NativeTextRun {}
+}
+
+priv fn NativeTextRun.show(mut run: NativeTextRun, mut out: std.bytes.Bytes, id: u32, code: u16, suppress: bool,
+    x: i64, y: i64, size_sp: i64, advance_sp: i64, scale: i64) fails { Error } {
+    let hundred_bp: i64 = 6578176
+    let size = text_ratio(size_sp, hundred_bp, 1000000)
+    if size[0] == 0 || size[1] <= 0 { fail Error { message: "PDF font size rounds to zero at four decimal places" } }
+    let advance = text_ratio(advance_sp, size[1], 10000)
+    let gap = text_ratio(x - run.next_sp, size[1], 1000)
+    let adjust = -gap[0]
+    let min_step = (hundred_bp + 50 * scale) / (100 * scale)
+    let dy = y - run.line_y_sp
+    if !run.open || dy.abs() >= min_step || adjust.abs() >= 32768 {
+        run.end_string(mut out)
+        if !run.open {
+            out.push_str("BT ")
+            run.open = true
+        }
+        let dx = text_ratio(x - run.line_x_sp, hundred_bp, 100 * scale)
+        let vertical: [i64; 2] = if dy.abs() >= min_step { text_ratio(dy, hundred_bp, 100 * scale) } else { [0, 0] }
+        run.line_x_sp += dx[1]
+        run.line_y_sp += vertical[1]
+        run.next_sp = run.line_x_sp
+        out.push_str("${scaled_decimal(dx[0], scale)} ${scaled_decimal(vertical[0], scale)} Td\n")
+        adjust = 0
+    } else {
+        run.next_sp += gap[1]
+    }
+    run.next_sp += advance[1]
+    if run.font_id != id || run.font_size != size[0] || run.suppress != suppress {
+        run.end_string(mut out)
+        run.font_id = id
+        run.font_size = size[0]
+        run.suppress = suppress
+        out.push_str("/F$id ${scaled_decimal(size[0], 10000)} Tf\n")
+        if suppress { out.push_str("/Span << /ActualText () >> BDC\n") }
+        out.push_byte('[')
+        if adjust != 0 { out.push_str("$adjust") }
+        out.push_byte('<')
+    } else if adjust != 0 {
+        out.push_str(">$adjust<")
+    }
+    out.push_hex(code.to_u64(), 2, .Upper)
 }

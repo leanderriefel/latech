@@ -84,6 +84,7 @@ priv struct PaintedFace {
     id: u32
     codes: Map<GlyphKey, u16>
     actual_text: bool
+    tfm_widths: bool = false
     advances: Map<u16, [f64; 2]> = []
 }
 

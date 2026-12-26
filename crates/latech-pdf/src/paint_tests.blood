@@ -353,3 +353,48 @@ test "design widths round once at half tenths and never emit negative zero" {
     assert tfm_pdf_width(-32768) == "-31.3"
     assert tfm_pdf_width(-1) == "0"
 }
+
+test "native Type 1 text runs use represented advances for spaces and kerns" {
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file_with_width(554267))?
+    let src = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfdecimaldigits=3 \font\a=single at 10pt \shipout\hbox{\a AC\kern218453sp B\kern-1pt A}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(src, "doc.tex", move files)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let job = execute_source(mut engine)?
+    let fonts = SourceFontResources.new(job.render_data(), .{})?
+    fonts.supply(loaded("pdftex.map", "single CMR10 <cmr10.pfb"))?
+    fonts.supply(loaded("cmr10.pfb", program))?
+    fonts.bind(mut job.pages)?
+    let bytes = job.pages.render(square_page())?
+    let d = bytes.view_of()
+    assert d.find(0, d.len(), "BT 0 100 Td\n") < d.len()
+    assert d.find(0, d.len(), "9.9626 Tf\n[<4143>-333<42>100<41>] TJ\nET\n") < d.len()
+    assert job.pages.render(square_page())? == bytes
+    let doc = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut doc)?.pages == 1
+}
+
+test "text corrections carry lost fractions across color but reset at a rule" {
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file())?
+    let src = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfdecimaldigits=3 \font\a=single at 10pt \shipout\hbox{\a A\kern218453sp B\kern218453sp C\vrule width2bp height2bp A}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(src, "doc.tex", move files)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let job = execute_source(mut engine)?
+    let fonts = SourceFontResources.new(job.render_data(), .{})?
+    fonts.supply(loaded("pdftex.map", "single CMR10 <cmr10.pfb"))?
+    fonts.supply(loaded("cmr10.pfb", program))?
+    fonts.bind(mut job.pages)?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.set_graphics(.Page(0), [graphics_at(2, .Color(latech.core.tex.PdfColor.parse("0 g")?))])?
+    let result = job.pages.paint_with_objects(square_page(), objects)?
+    let d = result.pdf.view_of()
+    assert d.find(0, d.len(), "[<41>-333<42>] TJ\n0 g\n/F") < d.len()
+    assert d.find(0, d.len(), "9.9626 Tf\n[-334<43>] TJ\nET\n") < d.len()
+    assert d.find(0, d.len(), "2 2 re f\nBT ") < d.len()
+    assert d.find(0, d.len(), "9.9626 Tf\n[<41>] TJ\nET\n") < d.len()
+}
