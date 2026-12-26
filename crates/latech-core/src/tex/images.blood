@@ -1,7 +1,7 @@
 namespace latech.core.tex.images
 
 @derive(Copy, Eq)
-pub enum Command { RegisterForm, ReferenceForm, LastForm, RegisterObject, ReferenceObject, LastObject }
+pub enum Command { RegisterForm, ReferenceForm, LastForm, RegisterObject, ReferenceObject, LastObject, LastLink, LastAnnot }
 
 namespace latech.core.tex
 
@@ -23,7 +23,7 @@ priv fn register_form<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
     let index = register_index(mut e, origin)?
     let id = take_box(mut e.state, index, false) ?? fail e.source_map.error(origin, "\\pdfxform cannot be used with a void box")
     let slot = e.pdf.forms.len()
-    if e.pdf.entries.len() >= MAX_PDF_REGISTRATIONS { fail e.source_map.error(origin, "PDF image and form registration limit exceeded") }
+    if e.pdf.entries.len() - e.pdf.mark_registrations >= MAX_PDF_REGISTRATIONS { fail e.source_map.error(origin, "PDF image and form registration limit exceeded") }
     e.pdf.entries.push(.Form(slot))
     e.pdf.last_form = e.pdf.entries.len().to_u32()
     e.pdf.forms.push(FormSlot { id, origin, attributes, resources })

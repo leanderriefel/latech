@@ -1,0 +1,90 @@
+namespace latech.core.tex
+
+test "PDF links and annotations share source object numbers and preserve horizontal geometry" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdflinkmargin=1pt \pdfobj reserveobjnum "
+    source.push(r"\shipout\hbox{\kern2pt\pdfstartlink attr{/Border [0 0 1]} goto name{\ifnum\lastnodetype=9 ok\else bad\fi}")
+    source.push(r"\vrule width3pt height4pt depth1pt\pdfendlink\pdfannot width2pt height1pt depth2pt{/Subtype /Text /Contents (note)}")
+    source.push(r"\kern1pt\pdfdest name{ok} xyz}\count0=\pdflastlink \count1=\pdflastannot \count2=\pdflastobj \shipout\hbox{}\end")
+    let job = pdf_job(source)?
+    let pages = job.shipped_pages()
+    assert pages.len() == 2 && pages[0].pdf_marks.len() == 3 && job.source_map.warnings.is_empty()
+    let .Link { rect_sp, link, origin } = pages[0].pdf_marks[0] else { fail NotFound {} }
+    assert job.source_map.source_slice(origin.span) == .Some(r"\pdfstartlink")
+    assert rect_sp == [UNITY, -UNITY, 6 * UNITY, 6 * UNITY]
+    assert link.source_id == 2 && link.target is .GoTo(name) && name == b"ok"
+    assert link.border == .Some([0.0, 0.0, 1.0])
+    assert pages[0].pdf_marks[1] is .Annotation { rect_sp: rect, annotation: a, .. } &&
+        rect == [5 * UNITY, 3 * UNITY, 7 * UNITY, 6 * UNITY] && a.source_id == 3 && a.subtype == b"Text"
+    assert pages[1].counts[0] == 2 && pages[1].counts[1] == 3 && pages[1].counts[2] == 1
+}
+
+test "running links open one segment in each horizontal box at the starting level" {
+    let source = r"\catcode123=1 \catcode125=2 \shipout\vbox{\hbox{\kern2pt\pdfstartlink goto num5\kern3pt\hbox{\kern2pt}}"
+    source.push(r"\hbox{\kern4pt\pdfrunninglinkoff}\hbox{\kern3pt\pdfrunninglinkon}}\shipout\vbox{\hbox{\kern1pt\pdfendlink\kern2pt\pdfdest num5 fit}}\end")
+    let job = pdf_job(source)?
+    let pages = job.shipped_pages()
+    assert pages[0].pdf_marks.len() == 2 && pages[1].pdf_marks.len() == 2 && job.source_map.warnings.is_empty()
+    assert pages[0].pdf_marks[0] is .Link { rect_sp: r, .. } && r == [2 * UNITY, 0, 7 * UNITY, 0]
+    assert pages[0].pdf_marks[1] is .Link { rect_sp: r, .. } && r == [0, 0, 4 * UNITY, 0]
+    assert pages[1].pdf_marks[0] is .Link { rect_sp: r, link, .. } && r == [0, 0, UNITY, 0] && link.source_id == 1
+}
+
+test "PDF transforms and fixed link widths apply to copied boxes without stale page indices" {
+    let source = r"\catcode123=1 \catcode125=2 \setbox0=\hbox{\pdfsetmatrix{2 0 0 3}\kern1pt"
+    source.push(r"\pdfstartlink width4pt height2pt depth1pt user{/Subtype /Link /A << /S /URI /URI (https://example.test/) >>}\kern3pt\pdfendlink}")
+    source.push(r"\shipout\copy0\shipout\box0\end")
+    let job = pdf_job(source)?
+    for page in job.shipped_pages() {
+        let .Link { rect_sp, link, .. } = page.pdf_marks[0] else { fail NotFound {} }
+        assert rect_sp == [2 * UNITY, -6 * UNITY, 10 * UNITY, 3 * UNITY]
+        assert link.target is .Uri(target) && target.uri == b"https://example.test/"
+    }
+}
+
+test "PDF outline targets preserve flags, counts, remote windows and user actions" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutline attr{/F 2 /C [0 0 1]} goto name{section} count -1 {Title}"
+    source.push(r"\pdfoutline goto file{other.pdf} page2 {/Fit} newwindow {Remote}")
+    source.push(r"\pdfoutline user{<< /S /URI /URI (https://example.test/) >>}{Web}\shipout\hbox{\pdfdest name{section} fit}\end")
+    let job = pdf_job(source)?
+    let items = job.take_pdf_outlines()
+    assert items.len() == 3 && job.take_pdf_outlines().is_empty() && job.source_map.warnings.is_empty()
+    assert items[0].count == -1 && items[0].title == b"Title" && items[0].flags == .Some(2)
+    assert items[0].target is .Named(name) && name == b"section" && items[0].origin.is_some()
+    assert items[1].target is .Remote(remote) && remote.new_window == .Some(true) && remote.destination is .Page { index, .. } && index == 1
+    assert items[2].target is .Uri(uri) && uri.uri == b"https://example.test/"
+}
+
+test "unresolved page, named and structure references warn exactly once in TeX order" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutline goto page3 {/Fit}{Absent}\pdfoutline goto name{missing}{Missing}"
+    source.push(r"\shipout\hbox{\pdfstartlink goto struct num2 name{missing}\kern2pt\pdfendlink}\end")
+    let job = pdf_job(source)?
+    let warnings = job.source_map.warnings
+    assert warnings.len() == 3 && warnings[0].message.contains("Page 3 has been referenced")
+    assert warnings[1].message.contains("destination \"missing\"") && warnings[2].message.contains("structure destination num2")
+    let marks = job.shipped_pages()[0].pdf_marks
+    assert marks.len() == 3 && marks[1] is .Destination { name, view: .Fit, .. } && name == b"missing"
+    assert marks[2] is .StructureDestination { key: .Numeric(2), target: .FirstPage, .. }
+}
+
+test "invalid PDF actions and unmatched links fail at their source location" {
+    for (body, expected) in [(r"\pdfstartlink goto num1", "vertical mode"), (r"\shipout\hbox{\pdfendlink}", "without"),
+        (r"\shipout\hbox{\pdfstartlink goto num1}", "unclosed"),
+        (r"\shipout\hbox{\pdfstartlink goto num1\hbox{\pdfendlink}}", "different box nesting level"),
+        (r"\shipout\hbox{\pdfstartlink goto file{other.pdf} num1}", "cannot use a numeric"),
+        (r"\pdfoutline goto name{a} newwindow {A}", "require a file"),
+        (r"\shipout\hbox{\pdfstartlink user{}}", "requires /A"),
+        (r"\pdfoutput=0 \pdfannot{/Subtype /Text}", "DVI mode")] {
+        let source = r"\catcode123=1 \catcode125=2 "
+        source.push(body)
+        source.push(r"\end")
+        assert (try pdf_job(source)) is .Err(err) && err.message.contains(expected)
+    }
+}
+
+test "a discarded PDF annotation still occupies a source number and prevents format capture" {
+    let source = r"\catcode123=1 \catcode125=2 \setbox0=\hbox{\pdfannot{/Subtype /Text}}\setbox0=\hbox{}\dump"
+    let job = TexEngine.new_initialization(source)
+    job.enable_format_capture()?
+    job.run_format_initialization()?
+    assert (try job.capture_format()) is .Err(err) && err.message.contains("registered images")
+}

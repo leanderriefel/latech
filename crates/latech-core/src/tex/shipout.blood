@@ -47,13 +47,16 @@ priv fn special_bytes<P>(e: TexEngine<P>, tokens: [TexToken], at: latech.core.so
     bytes
 }
 
-priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u64, x: i64, y: i64, form: bool, mut graphics: GraphicsState, mut page: ShippedPage) fails { latech.core.source.CompileError } {
+priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u64, x: i64, y: i64, level: u64, form: bool, mut graphics: GraphicsState, mut page: ShippedPage) fails { latech.core.source.CompileError } {
     let vertical = e.state.packed[id].vertical
     let height = e.state.packed[id].height
     let depth = e.state.packed[id].depth
     let width = e.state.packed[id].width
     let left = x
     let top = if vertical { y } else { y + height }
+    if !vertical && !form && !e.pdf.links.active.is_empty() {
+        begin_link_line(mut e, level, [x, top], [width, height, depth], graphics.transform, mut page)?
+    }
     for i in 0..e.state.packed[id].nodes.len() {
         e.page.shipout_work += 1
         if e.page.shipout_work > 2_000_000 { fail e.source_map.error(page.origin, "shipout node work exceeded") }
@@ -74,7 +77,7 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
                 let x_sp = if vertical { left + shift } else { left }
                 let y_sp = if vertical { top } else { top - h + shift }
                 if node.kind is .Box(child) {
-                    walk_box(mut e, child, x_sp, y_sp, form, mut graphics, mut page)?
+                    walk_box(mut e, child, x_sp, y_sp, level + 1, form, mut graphics, mut page)?
                 } else if node.kind is .Form(slot) {
                     page.items.push(.Form { slot, x_sp, y_sp, width_sp: w, height_sp: h + d, origin })
                 } else if w > 0 && h + d > 0 {
@@ -90,7 +93,10 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
                 if form { fail e.source_map.error(origin, "PDF links, annotations and destinations are not allowed in a PDF form") }
                 let defaults = if vertical { [width, top - y, height + depth - (top - y)] }
                                else { [width - (left - x), height, depth] }
-                ship_pdf_destination(mut e, slot, [left, top], defaults, origin, graphics.transform, mut page)?
+                if vertical && (link_command(e.pdf.links.operations[slot]) is .Start | .End) {
+                    fail e.source_map.error(origin, "PDF link reached a vertical list at shipout")
+                }
+                ship_pdf_link(mut e, slot, level, [left, top], defaults, origin, graphics.transform, mut page)?
             }
             .Graphics(operand) => {
                 let op = operand.clone()
@@ -158,7 +164,8 @@ priv fn render_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id
     if e.page.interword {
         page.graphics.push(ShippedGraphics { origin, before: 0, point_sp: [0, 0], operation: .InterwordSpace(true) })
     }
-    walk_box(mut e, id, 0, 0, form, mut graphics, mut page)?
+    if !form { begin_link_page(mut e.pdf.links) }
+    walk_box(mut e, id, 0, 0, 0, form, mut graphics, mut page)?
     finish_graphics(graphics, e.source_map, form)?
     page
 }

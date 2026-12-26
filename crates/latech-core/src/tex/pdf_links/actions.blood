@@ -1,0 +1,134 @@
+namespace latech.core.tex
+
+priv struct PdfGoto {
+    target: latech.core.pdf_input.links.PdfLinkTarget
+    structure: Option<latech.core.pdf_input.links.PdfDestinationKey> = .None
+}
+
+priv fn pdf_action_file<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Option<latech.core.pdf_input.links.PdfRemoteFile> fails { latech.core.source.CompileError } {
+    if !keyword(mut e, "file")? { return .None }
+    let bytes = pdf_link_bytes(mut e, at)?
+    let name = latech.core.pdf_input.links.remote_file_string(bytes, mut e.pdf_budget) catch {
+        latech.core.pdf_input.Error { message } => fail e.source_map.error(at, message)
+    }
+    .Some(.Direct(move name))
+}
+
+priv fn pdf_goto<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, primitive: str, at: latech.core.source.Origin) -> PdfGoto fails { latech.core.source.CompileError } {
+    let file = pdf_action_file(mut e, at)?
+    let structure: Option<latech.core.pdf_input.links.PdfDestinationKey> = .None
+    let remote_structure: Option<latech.core.pdf_input.links.PdfRemoteStructureDestination> = .None
+    if keyword(mut e, "struct")? {
+        if file.is_some() {
+            let bytes = pdf_link_bytes(mut e, at)?
+            let remote = latech.core.pdf_input.links.remote_structure_destination(bytes, mut e.pdf_budget) catch {
+                latech.core.pdf_input.Error { message } => fail e.source_map.error(at, message)
+            }
+            remote_structure = .Some(move remote)
+        } else { structure = .Some(scan_destination_target(mut e, 2_147_483_647, at)?) }
+    }
+    let target: latech.core.pdf_input.links.PdfLinkTarget = if keyword(mut e, "page")? {
+        let n = integer(mut e, at)?
+        let label = if file.is_some() { "PDF remote page destination" } else { "PDF page destination" }
+        if n <= 0 || n > 4_294_967_295 { fail e.source_map.error(at, "$label must be positive") }
+        let bytes = pdf_link_bytes(mut e, at)?
+        let parsed = latech.core.pdf_input.catalog.StartView.parse(bytes, mut e.pdf_budget) catch {
+            latech.core.pdf_input.Error { message } => fail e.source_map.error(at, "$label: $message")
+        }
+        .GoToPage(latech.core.pdf_input.links.PdfPageDestination { index: n.to_u32() - 1, view: move parsed })
+    } else if keyword(mut e, "name")? {
+        let bytes = pdf_link_bytes(mut e, at)?
+        let name = latech.core.pdf_input.destination_name(bytes, mut e.pdf_budget) catch {
+            latech.core.pdf_input.Error { message } => fail e.source_map.error(at, message)
+        }
+        .GoTo(move name)
+    } else if keyword(mut e, "num")? {
+        if file.is_some() { fail e.source_map.error(at, "\\$primitive goto file cannot use a numeric destination") }
+        let n = integer(mut e, at)?
+        if n <= 0 { fail e.source_map.error(at, "PDF destination num identifier must be positive") }
+        if n > 2_147_483_647 { fail e.source_map.error(at, "PDF destination num number too big (maximum 2147483647)") }
+        .GoToNumber(n.to_u32())
+    } else { fail e.source_map.error(at, "expected a named, numeric or page PDF destination") }
+    let new_window: Option<bool> = if keyword(mut e, "newwindow")? { .Some(true) }
+                                  else if keyword(mut e, "nonewwindow")? { .Some(false) } else { .None }
+    if file is .Some(remote) {
+        let destination: latech.core.pdf_input.links.PdfRemoteDestination = match target {
+            .GoTo(name) => .Named(name.clone())
+            .GoToPage(page) => .Page { index: page.index, view: page.view.clone() }
+            _ => fail e.source_map.error(at, "expected a remote PDF destination")
+        }
+        return PdfGoto { target: .GoToRemote(latech.core.pdf_input.links.PdfRemoteTarget {
+            file: remote.clone(), destination, new_window, structure: move remote_structure
+        }) }
+    }
+    if new_window.is_some() { fail e.source_map.error(at, "\\$primitive newwindow options require a file action") }
+    PdfGoto { target, structure }
+}
+
+priv fn pdf_thread_action<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> latech.core.pdf_input.threads.PdfThreadAction fails { latech.core.source.CompileError } {
+    let file = pdf_action_file(mut e, at)?
+    let destination: latech.core.pdf_input.threads.PdfThreadDestination = if keyword(mut e, "name")? {
+        let bytes = pdf_link_bytes(mut e, at)?
+        let name = latech.core.pdf_input.destination_name(bytes, mut e.pdf_budget) catch {
+            latech.core.pdf_input.Error { message } => fail e.source_map.error(at, message)
+        }
+        .Named(move name)
+    } else if keyword(mut e, "num")? {
+        let n = integer(mut e, at)?
+        if n <= 0 { fail e.source_map.error(at, "PDF thread num identifier must be positive") }
+        if n > 268_435_455 { fail e.source_map.error(at, "PDF thread num number too big (maximum 268435455)") }
+        .Numeric(n.to_u32())
+    } else { fail e.source_map.error(at, "expected a named or numeric PDF thread identifier") }
+    latech.core.pdf_input.threads.PdfThreadAction { destination, file, bead: .None }
+}
+
+priv fn register_pdf_mark<P>(mut e: TexEngine<P>, annotation: bool, at: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
+    if e.pdf.entries.len() >= 4_294_967_295 { fail e.source_map.error(at, "PDF object number out of range") }
+    e.pdf.mark_registrations += 1
+    e.pdf.entries.push(.Mark)
+    let id = e.pdf.entries.len().to_u32()
+    if annotation { e.pdf.last_annot = id } else { e.pdf.last_link = id }
+    id
+}
+
+priv fn scan_pdf_startlink<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> PdfLinkOperation fails { latech.core.source.CompileError } {
+    let dimensions = pdf_rule_dimensions(mut e, at)?
+    let bytes: Vec<u8> = if keyword(mut e, "attr")? { pdf_link_bytes(mut e, at)? } else { [] }
+    let attrs = latech.core.pdf_input.links.link_attributes(bytes, mut e.pdf_budget) catch {
+        latech.core.pdf_input.Error { message } => fail e.source_map.error(at, message)
+    }
+    let action = if keyword(mut e, "goto")? {
+        if attrs.target.is_some() { fail e.source_map.error(at, r"\pdfstartlink cannot combine /A attributes with goto") }
+        pdf_goto(mut e, "pdfstartlink", at)?
+    } else if keyword(mut e, "thread")? {
+        if attrs.target.is_some() { fail e.source_map.error(at, r"\pdfstartlink cannot combine /A attributes with thread") }
+        PdfGoto { target: .Thread(pdf_thread_action(mut e, at)?) }
+    } else if keyword(mut e, "user")? {
+        let raw = pdf_link_bytes(mut e, at)?
+        let parsed = latech.core.pdf_input.links.user_action(raw, mut e.pdf_budget) catch {
+            latech.core.pdf_input.Error { message } => fail e.source_map.error(at, message)
+        }
+        if parsed is .Some(user) {
+            attrs.merge_user(user) catch {
+                latech.core.pdf_input.Error { message } => fail e.source_map.error(at, message)
+            }
+        }
+        let target = std.mem.replace(mut attrs.target, .None)
+        if target is .Some(value) { PdfGoto { target: value.clone() } }
+        else if attrs.subtype is .Some(.Widget) { PdfGoto { target: .NoAction } }
+        else { fail e.source_map.error(at, r"\pdfstartlink user action requires /A") }
+    } else { fail e.source_map.error(at, r"unsupported \pdfstartlink action (expected goto name, goto num, goto page, thread or user)") }
+    let id = register_pdf_mark(mut e, false, at)?
+    let link = latech.core.pdf_input.links.link(id, move attrs, move action.target, move action.structure)
+    .Start { dimensions, link }
+}
+
+priv fn scan_pdf_annotation<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> PdfLinkOperation fails { latech.core.source.CompileError } {
+    let dimensions = pdf_rule_dimensions(mut e, at)?
+    let bytes = pdf_link_bytes(mut e, at)?
+    let id = register_pdf_mark(mut e, true, at)?
+    let annotation = latech.core.pdf_input.annotations.PdfAnnotation.parse(bytes, id, mut e.pdf_budget, .Some(at)) catch {
+        latech.core.pdf_input.Error { message } => fail e.source_map.error(at, message)
+    }
+    .Annotation { dimensions, annotation }
+}

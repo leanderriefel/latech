@@ -83,7 +83,7 @@ priv fn catalog_open_action<P: latech.core.project.InputProvider>(mut e: TexEngi
             if number <= 0 { fail e.source_map.error(at, "PDF destination num identifier must be positive") }
             if number > 2147483647 { fail e.source_map.error(at, "PDF destination num number too big (maximum 2147483647)") }
             if (selected_output(e) ?? 1) > 0 {
-                reference_numeric_destination(mut e, number.to_u32(), at)?
+                reference_destination(mut e, .Numeric(number.to_u32()), false, at)?
             }
             return .Numeric(number.to_u32())
         }

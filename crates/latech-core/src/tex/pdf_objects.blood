@@ -18,7 +18,7 @@ priv struct ObjectBody {
     origin: latech.core.source.Origin
 }
 
-priv enum PdfRegistration { Form(u64), Reserved, Pending(ObjectBody), Shipped }
+priv enum PdfRegistration { Form(u64), Reserved, Pending(ObjectBody), Shipped, Mark }
 
 priv struct PdfRegistrations {
     links: PdfLinks = PdfLinks {}
@@ -29,6 +29,9 @@ priv struct PdfRegistrations {
     forms: Vec<FormSlot> = []
     emitted: Vec<ShippedPdfObject> = []
     object_tokens: u64 = 0
+    mark_registrations: u64 = 0
+    last_link: u32 = 0
+    last_annot: u32 = 0
     last_object: u32 = 0
     last_match: PdfMatch = PdfMatch {}
     last_form: u32 = 0
@@ -56,7 +59,7 @@ priv fn registered_form(pdf: PdfRegistrations, id: i64) -> Option<u64> {
 }
 
 priv fn reserve_pdf_object<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
-    if e.pdf.entries.len() >= MAX_PDF_REGISTRATIONS { fail e.source_map.error(at, "PDF object registration limit exceeded") }
+    if e.pdf.entries.len() - e.pdf.mark_registrations >= MAX_PDF_REGISTRATIONS { fail e.source_map.error(at, "PDF object registration limit exceeded") }
     e.pdf.entries.push(.Reserved)
     e.pdf.entries.len().to_u32()
 }
@@ -184,7 +187,7 @@ priv fn reference_pdf_object<P: latech.core.project.InputProvider>(mut e: TexEng
         fail e.source_map.error(at, "\\pdfrefobj is unavailable in DVI mode (\\pdfoutput <= 0)")
     }
     let n = integer(mut e, at)?
-    if n <= 0 || n > e.pdf.entries.len().to_i64() || e.pdf.entries[n.to_u64() - 1] is .Form(_) {
+    if n <= 0 || n > e.pdf.entries.len().to_i64() || e.pdf.entries[n.to_u64() - 1] is .Form(_) | .Mark {
         fail e.source_map.error(at, "\\pdfrefobj cannot find referenced object $n")
     }
     append_node(mut e, Node { kind: .Object(n.to_u32()), origin: at })?

@@ -513,8 +513,8 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 execute_box(mut e, op, at)?
                 continue
             }
-            .Primitive(.PdfLink(.Destination)) => {
-                execute_pdf_destination(mut e, at)?
+            .Primitive(.PdfLink(cmd)) => {
+                execute_pdf_link(mut e, cmd, at)?
                 continue
             }
             .Primitive(.PdfGraphics(cmd)) => {

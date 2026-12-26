@@ -1,0 +1,111 @@
+namespace latech.core.tex
+
+// A running link belongs to a box nesting level, and may cross pages.
+// Only the latest segment on the current page can still be shortened.
+priv struct ActiveLink {
+    slot: u64
+    level: u64
+    origin: latech.core.source.Origin
+    segment: Option<u64> = .None
+    raw: [i64; 4] = [0; 4]
+}
+
+priv fn charge_pdf_marks<P>(mut e: TexEngine<P>, bytes: u64, annotation: bool, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if annotation {
+        if e.pdf.links.page_annotations >= 8191 { fail e.source_map.error(at, "PDF page exceeds the 8191-link annotation limit") }
+        if e.pdf.links.annotations >= 65_535 { fail e.source_map.error(at, "PDF job exceeds the 65535-link annotation limit") }
+        e.pdf.links.page_annotations += 1
+        e.pdf.links.annotations += 1
+    }
+    if bytes > 16 * 1024 * 1024 - e.pdf.links.bytes { fail e.source_map.error(at, "PDF link targets exceed the 16 MiB job limit") }
+    e.pdf.links.bytes += bytes
+}
+
+priv fn link_size(link: latech.core.pdf_input.links.PdfLink) -> u64 {
+    let n = link.target.payload_len()
+    if link.structure is .Some(key) { n += destination_size(key) }
+    if link.entries is .Some(entries) { n += entries.encoded_size_bound() }
+    for item in link.additional_actions { n += item.event.len() + item.action.payload_len() + 2 }
+    if link.action_structure is .Some(s) { n += s.payload_len() }
+    for step in link.action_next { n += step.payload_len() }
+    n
+}
+
+priv fn begin_link_page(mut links: PdfLinks) {
+    links.page_annotations = 0
+    for active in mut links.active { active.segment = .None }
+}
+
+priv fn mark_rect(point: [i64; 2], defaults: [i64; 3], dimensions: [Option<i64>; 3]) -> [i64; 4] {
+    [point[0], point[1] - (dimensions[1] ?? defaults[1]), point[0] + (dimensions[0] ?? defaults[0]), point[1] + (dimensions[2] ?? defaults[2])]
+}
+
+priv fn append_link_segment<P>(mut e: TexEngine<P>, i: u64, point: [i64; 2], defaults: [i64; 3], matrix: Option<PdfAffine>, mut page: ShippedPage) fails { latech.core.source.CompileError } {
+    let active = e.pdf.links.active[i].clone()
+    let origin = active.origin
+    let .Start { dimensions, link } = e.pdf.links.operations[active.slot].clone() else {
+        fail e.source_map.error(origin, "unfinished PDF link operand")
+    }
+    let raw = mark_rect(point, defaults, dimensions)
+    let margin = slot_value(e, .Dimen(PDF_LINK_MARGIN))
+    let rect_sp = PdfRectangleKind.Link.transform(raw, matrix, margin) catch {
+        latech.core.pdf_input.Error { message } => fail e.source_map.error(origin, message)
+    }
+    charge_pdf_marks(mut e, link_size(link), true, origin)?
+    e.pdf.links.active[i].segment = .Some(page.pdf_marks.len())
+    e.pdf.links.active[i].raw = raw
+    page.pdf_marks.push(.Link { rect_sp, link, origin })
+}
+
+priv fn begin_link_line<P>(mut e: TexEngine<P>, level: u64, point: [i64; 2], defaults: [i64; 3], matrix: Option<PdfAffine>, mut page: ShippedPage) fails { latech.core.source.CompileError } {
+    if e.pdf.links.suppress_running { return }
+    for i in 0..e.pdf.links.active.len() {
+        if e.pdf.links.active[i].level == level { append_link_segment(mut e, i, point, defaults, matrix, mut page)? }
+    }
+}
+
+priv fn end_link_segment<P>(mut e: TexEngine<P>, level: u64, x: i64, matrix: Option<PdfAffine>, at: latech.core.source.Origin, mut page: ShippedPage) fails { latech.core.source.CompileError } {
+    let active = e.pdf.links.active.pop() ?? fail e.source_map.error(at, r"\pdfendlink without \pdfstartlink")
+    if active.level != level {
+        fail e.source_map.error(at, r"\pdfendlink at a different box nesting level than \pdfstartlink")
+    }
+    let .Some(index) = active.segment else { return }
+    if e.pdf.links.operations[active.slot] is .Start { dimensions, link: _ } && dimensions[0].is_some() { return }
+    let margin = slot_value(e, .Dimen(PDF_LINK_MARGIN))
+    let .Link { rect_sp, link, origin } = page.pdf_marks[index].clone() else {
+        fail e.source_map.error(at, "PDF link segment is missing")
+    }
+    if matrix.is_some() {
+        let raw = active.raw
+        raw[2] = x + margin
+        rect_sp = PdfRectangleKind.Link.transform(raw, matrix, margin) catch {
+            latech.core.pdf_input.Error { message } => fail e.source_map.error(at, message)
+        }
+    } else { rect_sp[2] = x + margin }
+    page.pdf_marks[index] = .Link { rect_sp, link, origin }
+}
+
+priv fn ship_pdf_link<P>(mut e: TexEngine<P>, slot: u64, level: u64, point: [i64; 2], defaults: [i64; 3],
+                         origin: latech.core.source.Origin, matrix: Option<PdfAffine>, mut page: ShippedPage) fails { latech.core.source.CompileError } {
+    match e.pdf.links.operations[slot].clone() {
+        .Destination { key: _, structure: _, spec: _ } => ship_pdf_destination(mut e, slot, point, defaults, origin, matrix, mut page)?
+        .Running(enabled) => e.pdf.links.suppress_running = !enabled
+        .Start { dimensions: _, link } => {
+            let i = e.pdf.links.active.len()
+            if i >= 10 { fail e.source_map.error(origin, "PDF link stack size exceeded (10)") }
+            reference_pdf_target(mut e, link.target, link.structure, origin)?
+            e.pdf.links.active.push(ActiveLink { slot, level, origin })
+            append_link_segment(mut e, i, point, defaults, matrix, mut page)?
+        }
+        .End => end_link_segment(mut e, level, point[0], matrix, origin, mut page)?
+        .Annotation { dimensions, annotation } => {
+            let raw = mark_rect(point, defaults, dimensions)
+            let rect_sp = PdfRectangleKind.Annotation.transform(raw, matrix, 0) catch {
+                latech.core.pdf_input.Error { message } => fail e.source_map.error(origin, message)
+            }
+            charge_pdf_marks(mut e, annotation.payload_len(), true, origin)?
+            page.pdf_marks.push(.Annotation { rect_sp, annotation: annotation.clone(), origin })
+        }
+        .Pending(_) => fail e.source_map.error(origin, "unfinished PDF link operand")
+    }
+}

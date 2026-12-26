@@ -187,6 +187,8 @@ priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
         }
         .Primitive(.Image(.LastForm)) => e.pdf.last_form.to_i64()
         .Primitive(.Image(.LastObject)) => e.pdf.last_object.to_i64()
+        .Primitive(.Image(.LastLink)) => e.pdf.last_link.to_i64()
+        .Primitive(.Image(.LastAnnot)) => e.pdf.last_annot.to_i64()
         .Primitive(.Page(.Deadcycles)) => e.page.deadcycles
         .Primitive(.Page(.Insertpenalties)) => e.page.insert_penalties
         .Primitive(.Page(.Dimension(index))) => return (page_dimension(e.page, index.to_u64()), true)

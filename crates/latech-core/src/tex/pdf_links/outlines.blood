@@ -1,0 +1,62 @@
+namespace latech.core.tex
+
+pub fn TexEngine.take_pdf_outlines<P>(mut e: TexEngine<P>) -> Vec<latech.core.pdf_input.links.PdfOutline> {
+    std.mem.take(mut e.pdf.links.outlines)
+}
+
+priv fn pdf_outline_target(target: latech.core.pdf_input.links.PdfLinkTarget) -> Option<latech.core.pdf_input.links.PdfOutlineTarget> {
+    match target {
+        .GoTo(name) => .Some(.Named(name.clone()))
+        .GoToNumber(n) => .Some(.Numeric(n))
+        .GoToPage(p) => .Some(.Page(p.clone()))
+        .GoToSourcePage { source, view: v } => .Some(.GoToSourcePage { source, view: v.clone() })
+        .GoToDestinationObject(n) => .Some(.GoToDestinationObject(n))
+        .GoToRemote(t) => .Some(.Remote(t.clone()))
+        .Uri(t) => .Some(.Uri(t.clone()))
+        .Launch(t) => .Some(.Launch(t.clone()))
+        .JavaScript(t) => .Some(.JavaScript(t.clone()))
+        .SetOcgState(t) => .Some(.SetOcgState(t.clone()))
+        .ResetForm(t) => .Some(.ResetForm(t.clone()))
+        .SubmitForm(t) => .Some(.SubmitForm(t.clone()))
+        .Thread(t) => .Some(.Thread(t.clone()))
+        .Viewer(t) => .Some(.Viewer(t))
+        .ActionObject(_) | .NoAction => .None
+    }
+}
+
+priv fn execute_pdf_outline<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let attributes: Vec<u8> = if keyword(mut e, "attr")? { pdf_link_bytes(mut e, at)? } else { [] }
+    let structure: Option<latech.core.pdf_input.links.PdfDestinationKey> = .None
+    let action: latech.core.pdf_input.links.PdfAction = if keyword(mut e, "goto")? {
+        let parsed = pdf_goto(mut e, "pdfoutline", at)?
+        structure = move parsed.structure
+        latech.core.pdf_input.links.PdfAction { target: move parsed.target }
+    } else if keyword(mut e, "user")? {
+        let bytes = pdf_link_bytes(mut e, at)?
+        latech.core.pdf_input.links.action_dictionary(bytes, mut e.pdf_budget) catch {
+            latech.core.pdf_input.Error { message } => fail e.source_map.error(at, message)
+        }
+    } else if keyword(mut e, "thread")? {
+        latech.core.pdf_input.links.PdfAction { target: .Thread(pdf_thread_action(mut e, at)?) }
+    } else { fail e.source_map.error(at, r"unsupported \pdfoutline action (expected goto, user or thread)") }
+    let target = pdf_outline_target(action.target) ?? fail e.source_map.error(at, "unsupported PDF outline target")
+    let count: i64 = if keyword(mut e, "count")? { integer(mut e, at)? } else { 0 }
+    if count < -2_147_483_648 || count > 2_147_483_647 { fail e.source_map.error(at, "PDF outline count out of range") }
+    let title = pdf_link_bytes(mut e, at)?
+    let item = latech.core.pdf_input.links.outline(attributes, target, structure, action.structure, action.next, count.to_i32(), title, mut e.pdf_budget) catch {
+        latech.core.pdf_input.Error { message } => fail e.source_map.error(at, message)
+    }
+    item.origin = .Some(at)
+    fix_output(mut e, at)?
+    if e.pdf.links.outlines.len() >= 65_535 { fail e.source_map.error(at, "PDF outline count exceeds 65535") }
+    let cost = item.title.len() + action.target.payload_len()
+    if structure is .Some(key) { cost += destination_size(key) }
+    if item.action_structure is .Some(s) { cost += s.payload_len() }
+    if item.structure_element is .Some(element) {
+        cost += match element { .Reference(id) => "$id 0 R".len(), .Direct(entries) => entries.encoded_size_bound() }
+    }
+    for step in action.next { cost += step.payload_len() }
+    charge_pdf_marks(mut e, cost, false, at)?
+    reference_pdf_target(mut e, action.target, structure, at)?
+    e.pdf.links.outlines.push(move item)
+}
