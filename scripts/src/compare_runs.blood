@@ -1,0 +1,183 @@
+namespace latech.scripts.showcase
+
+// These are the only source bytes passed to the live comparison programs.
+// Keep the pins independent of the run directory and any replay metadata.
+priv fn pinned_source(path: str) -> str fails { Error } {
+    match path {
+        "scripts/fixtures/compare/smoke/main.tex" => "82b2e7456537a3878a897dc53d5e2f00fc8a8d9e21a8b91e985bd3c9ab750ca0",
+        "examples/source-latex/main.tex" => "6f3fe66c05e01fb0296892d7cc1111a5b733b92af2a2f2d0f2d90c618fb2d83c",
+        "examples/source-latex/footnotes.tex" => "8abf453b6b104ea47e30e6a633dd97de6935f03e387cc92994b2264174637e97",
+        "examples/source-latex/alignments.tex" => "e31294f3b60be74d05a3b8cade1d6b6945760ab2ab10a8d18b8c1bf9a24c41a4",
+        "examples/source-latex/book.tex" => "fbb206dcd5dcc1f970b42b59995d6e3fe9c3a3d2d7c6b45b4c2daae9255e3c85",
+        "examples/source-latex/longtable.tex" => "a0a66a7da36e5daa614a1a8ffcd2d1420f38ae0d9afb448fa8579cb1ea753a07",
+        "examples/research-paper/main.tex" => "4ff8d2ea79de7f3cfb2b9ffb47d9f2e14410d38dc24d588d5c0e263b72d841f6",
+        "examples/research-paper/sections/method.tex" => "fe9e47479934b66b9c3523750d457888f17c7eed4bd543f08a3eb6eec2f6975e",
+        "examples/research-paper/sections/results.tex" => "f141a25d45da1bebce03431db4f5ab4ee5699c0c5ea3fe8fa5ab8c6f45e61eff",
+        "examples/research-paper/figures/lines.tex" => "41483e411b3dfff634016ba76c025c9ed8e74a2f9c99cbaa609aae1a53b46bf4",
+        "examples/research-paper/refs.bib" => "d6a1910cdbd71215dd84d2ae80c16d2f8d25806133907d9fb53d9e8913290ce7",
+        "examples/rain-gauge/main.tex" => "d9463b178c793caaf4bec5038fbda26af7b09b85bf42e22a2ae19e9d45f3cbfd",
+        "examples/charging-curve/main.tex" => "c242ea75c2f308c772c5e41001f99c4e38247582632ddf3a15c8a65bcadbd64c",
+        "examples/charging-curve/charging.csv" => "10a0414e12bfe011240bd0c19ed2478c984a41d069f3db17019e3d0962a849bf",
+        "examples/charging-slides/main.tex" => "602d04d01d46b0eb368b9b4beb1f6934a25fda935ef23c75ea8382c7cc8f0936",
+        "examples/lost-sample/main.tex" => "e472af4679cadc94b9b2ac2cb6e574a1434c0977ea53a13a843ed7741cd75433",
+        "examples/thermal-ring/main.tex" => "4471bb00f94e73e2912931b98743cd8ce2039269d7c75d17d4db5c0933443250",
+        "examples/thermal-ring/references.bib" => "6ca8cddb7fbbeea889674597b4e26b35c0ab8d826266ee989344717872b15e29",
+        _ => fail Error { reason: "unreviewed comparison input $path" }
+    }
+}
+
+priv fn source_base(p: Project) -> str {
+    if p.id == "smoke" { return "scripts/fixtures/compare/smoke" }
+    if p.files[0] == "${p.id}.tex" { "examples/source-latex" } else { "examples/${p.id}" }
+}
+
+priv fn checked_inputs(p: Project) -> Map<str, str> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let inputs: Map<str, str> = []
+    let base = source_base(p)
+    for file in p.files {
+        let path = "$base/$file"
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 8388608)?
+        let hash = latech.scripts.archive.digest(bytes)
+        let expected = pinned_source(path)?
+        if hash != expected {
+            let text = bytes.to_str() catch { std.Malformed {} => fail Error { reason: "unexpected example input $path" } }
+            if latech.scripts.archive.digest(text.replace("\r\n", "\n")) != expected {
+                fail Error { reason: "unexpected example input $path" }
+            }
+        }
+        inputs.insert(file.clone(), hash)
+    }
+    inputs
+}
+
+priv const ORACLE: str = "Blood pdf and Poppler, PDF-space destinations and boxes, 72 and 144 dpi RGB"
+
+// The historical CLI accepts --projects main book as well as repeated flags.
+priv fn comparison_args(argv: Vec<str>) -> Vec<str> {
+    let result: Vec<str> = []
+    let projects = false
+    for word in argv {
+        if word.starts_with("-") { projects = false }
+        if projects && result[result.len()-1] != "--projects" { result.push("--projects") }
+        result.push(word.clone())
+        if word == "--projects" { projects = true }
+    }
+    result
+}
+
+priv struct LiveComparison {
+    root: str
+    tools: latech.scripts.conformance.ComparisonTools
+    renderer: latech.scripts.conformance.FixtureRenderer
+    layout: latech.scripts.conformance.FixtureLayout
+    pairs: u64
+}
+
+priv fn measure_round(job: LiveComparison, p: Project, engine: str, round: u64, mut record: Comparison)
+    -> std.json.Value needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { Error, NotFound, std.sys.IoError, std.json.Bad, latech.scripts.conformance.RenderError } {
+    let dir = std.path.join(job.root, "${p.id}-$round-$engine")
+    std.sys.Fs.create_dir(dir)?
+    let base = source_base(p)
+    for file in p.files {
+        let path = std.path.join(dir, file)
+        std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$base/$file", 8388608)?
+        if latech.scripts.archive.digest(bytes) != record.sources.get(file)? { fail Error { reason: "changed source $file" } }
+        std.sys.Fs.write_atomic(path, bytes)?
+    }
+    let warmup = round == 0
+    let commands = schedule(p, job.tools.tools, engine, warmup)?
+    let run = job.tools.timed(commands, dir)?
+    let timing = Timing { engine: engine.clone(), ms: run.ms, commands: commands.clone(), exit: run.exit }
+    std.sys.Fs.write_atomic("$dir/console.txt", run.log)?
+    std.sys.Fs.write_atomic("$dir/timing.json", std.json.encode_pretty(timing))?
+    if run.failure is .Some(reason) { fail Error { reason: "$reason in $dir" } }
+    if engine == "latech" { check_console(p, warmup, run.log)? }
+    check_sources(p, dir, record.sources)?
+    let stem = main_stem(p)
+    let pdf = std.sys.Fs.read_regular_bounded_nofollow("$dir/$stem.pdf", 134217728)?
+    let observation = fingerprint(pdf, job.renderer, job.layout)?
+    let output = std.json.encode_pretty(observation)
+    std.sys.Fs.write_atomic("$dir/output.json", output)?
+    if observation.page_count != p.pages { fail Error { reason: "expected ${p.pages} pages in $dir" } }
+    let resources: Option<Map<str, str>> = .None
+    if warmup && engine == "pdflatex" {
+        let inputs = latech.scripts.conformance.recorder_inputs(dir, job.tools.tools.get("tree")?, stem)?
+        check_resources(inputs)?
+        resources = .Some(move inputs)
+    }
+    record.runs.push(Measurement {
+        engine: engine.clone(), ms: run.ms, commands, exit: run.exit, round, warmup,
+        pdf_sha256: latech.scripts.archive.digest(pdf), resources
+    })
+    std.json.Value.parse(output)?
+}
+
+priv fn measure_case(job: LiveComparison, p: Project, mut record: Comparison)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { Error, NotFound, std.sys.IoError, std.json.Bad, latech.scripts.conformance.RenderError } {
+    record.sources = checked_inputs(p)?
+    let expected: Option<std.json.Value> = .None
+    let native: Vec<f64> = []
+    let reference: Vec<f64> = []
+    for round in 0..(job.pairs+1) {
+        for slot in 0..2 {
+            let engine = if slot == round % 2 { "pdflatex" } else { "latech" }
+            let actual = measure_round(job, p, engine, round, mut record)?
+            if expected is .Some(baseline) {
+                if !same_output(baseline, actual) { fail Error { reason: "unequal PDF output in ${p.id}-$round-$engine" } }
+            } else { expected = .Some(move actual) }
+            if round > 0 {
+                let ms = record.runs[record.runs.len()-1].ms
+                if engine == "latech" { native.push(ms) } else { reference.push(ms) }
+            }
+        }
+    }
+    record.paired = .Some(paired(native, reference)?)
+    record.summary_ms = .Some(Timings { latech: summarize(native)?, pdflatex: summarize(reference)? })
+}
+
+priv fn measure_examples(args: ReplayArgs, renderer: latech.scripts.conformance.FixtureRenderer,
+    layout: latech.scripts.conformance.FixtureLayout) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock }
+    fails { Error, NotFound, std.sys.IoError, latech.scripts.conformance.RenderError } {
+    let projects: Vec<str> = if args.projects.is_empty() {
+        ["main", "footnotes", "alignments", "book", "longtable", "research-paper"]
+    } else { args.projects.clone() }
+    let dest = args.output ?? ""
+    if dest.is_empty() { fail Error { reason: "missing comparison output" } }
+    let parent = std.path.parent(dest) ?? ""
+    if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.Fs.create_dir(dest)?
+    let root = std.path.resolve(dest)?
+    let tools = latech.scripts.conformance.comparison_tools(args.cli ?? "", args.texlive_bin ?? "",
+        root, (args.timeout ?? 300).to_f64(), renderer, layout)?
+    let pairs = args.pairs ?? 6
+    let report = Benchmark {
+        platform: tools.system.clone(), cpu: tools.cpu.clone(), cores: tools.cores, tex_version: tools.versions.get("pdflatex")?,
+        versions: tools.versions.clone(), tools: tools.tools.clone(), sha256: tools.hashes.clone(), pairs,
+        oracle: .Some(ORACLE), cases: []
+    }
+    let job = LiveComparison { root: root.clone(), tools, renderer: renderer.clone(), layout: layout.clone(), pairs }
+    let failed = false
+    for name in projects {
+        if report.cases.contains(name) { continue }
+        let p = project(name)?
+        let record = Comparison { pages: p.pages, passes: p.passes, sources: [], runs: [] }
+        try {
+            measure_case(job, p, mut record)?
+        } catch {
+            Error { reason } | latech.scripts.conformance.RenderError { reason } => record.error = .Some(reason.clone()),
+            NotFound {} => record.error = .Some("missing comparison input"),
+            std.sys.IoError { path, kind } => record.error = .Some("$path: $kind"),
+            std.json.Bad { .. } => record.error = .Some("invalid PDF observation")
+        }
+        let result = if record.error is .Some(reason) { failed = true; reason.clone() }
+            else { std.json.encode(record.summary_ms) }
+        report.cases.insert(name.clone(), record)
+        std.sys.Fs.write_atomic("$root/results.json", std.json.encode_pretty(report))?
+        std.sys.Stdio.write_out("$name $result\n")?
+    }
+    if failed { 1 } else { 0 }
+}

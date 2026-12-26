@@ -454,13 +454,14 @@ setup. Cases share that setup within one run and have separate job directories.
 Missing required programs or metric directories cause a strict run to fail
 with explicit skips.
 
-On Linux with the release CLI at `bd37fda4`, the runner initialized one
+On Linux with the release CLI at `963e797a`, the runner initialized one
 shared format per engine and checked all 140 cases. All 140 live pdfTeX
 1.40.28 reference transcripts matched the pinned files. Native replay
-passed 111 cases, failed 23 and reported six unsupported. All 82 cases
-that passed at `c11a7f72` passed again. Among the 29 remaining cases,
-13 had complete but different normalized transcripts and 16 failed to
-complete the expected frame and exit. The strict run exited 1.
+passed 113 cases, failed 21 and reported six unsupported. All 111 cases
+that passed at `bd37fda4` passed again, joined by `m3coffins002` and
+`m3tl014`. Among the 27 remaining cases, 14 had complete but different
+normalized transcripts and 13 failed to complete the expected frame and
+exit. The strict run exited 1.
 
 The original seven checks cover:
 

@@ -107,16 +107,18 @@ the RGB samples. It also reports tool versions and layout hashes when
 requested. This check covers neither link destinations nor fonts. A difference
 or failed verification exits 1. Invalid option combinations exit 2.
 
-To collect new paired timings, the original runner still needs the
-[local setup](#reproduce-the-comparison), a split installation and a new
-output directory for each run.
+To collect new paired timings, use the [local setup](#reproduce-the-comparison)
+and a new output directory for each run. These examples use a split
+installation. Set `TEXMFCNF` to the configuration for the shared indexed tree.
 
 ```sh
 blood build --release latech.cli.main -o target/release/latech
-python scripts/compare-engines.py --cli target/release/latech --pairs 6 \
-  --texlive-bin /usr/bin --output target/standard
-python scripts/compare-engines.py --cli target/release/latech --pairs 6 \
-  --texlive-bin /usr/bin --output target/papers \
+blood run latech.scripts.compare.main -- --cli target/release/latech --pairs 6 \
+  --texlive-bin /usr/bin --renderer /usr/bin/pdftoppm \
+  --pdftotext /usr/bin/pdftotext --output target/standard
+blood run latech.scripts.compare.main -- --cli target/release/latech --pairs 6 \
+  --texlive-bin /usr/bin --renderer /usr/bin/pdftoppm \
+  --pdftotext /usr/bin/pdftotext --output target/papers \
   --projects rain-gauge charging-curve charging-slides lost-sample
 ```
 
@@ -3102,16 +3104,20 @@ and the rest of the corpus remain open.
 
 ### Reproduce the comparison
 
-Use an optimized CLI, a full TeX Live installation and the local inspection
-tools Python 3.10+, PyMuPDF and `pdftotext`. These tools run separately
-from the compiler. Choose a new output directory for each run.
+For a new local run, use an optimized CLI, an indexed TeX Live installation
+and explicit paths to Poppler's `pdftoppm` and `pdftotext`. The Blood runner
+uses the `pdf` package for structural inspection. The historical results
+below used PyMuPDF. Keep measurements and raster hashes from each tool
+chain separate. Choose a new output directory for each run.
 
 ```sh
-cargo build --release --locked -p latech-cli
-python scripts/compare-engines.py --cli target/release/latech --output target/engine-comparison
+blood build --release latech.cli.main -o target/release/latech
+blood run latech.scripts.compare.main -- --cli target/release/latech \
+  --texlive-bin /usr/bin --renderer /usr/bin/pdftoppm \
+  --pdftotext /usr/bin/pdftotext --output target/engine-comparison
 ```
 
-On Windows use `target/release/latech.exe`. The [runner](../scripts/compare-engines.py)
+On Windows use `target/release/latech.exe`. The [runner](../scripts/src/compare_runs.blood)
 uses fresh project directories and warm formats. It alternates order for
 six measured pairs after one warmup pair per project. It records process
 startup, input, typesetting and output through exit. Latech runs the passes
@@ -3128,7 +3134,32 @@ names, for example `--projects rain-gauge charging-curve charging-slides`.
 The `paired` entry in `results.json` counts Latech wins and ties and reports
 the median of the per-pair pdfLaTeX time divided by the Latech time.
 
-The [output check](../scripts/compare_oracle.py) runs outside the timer.
+The runner stages only the pinned example sources. It asks the selected
+`kpsewhich` for `TEXMFROOT`, runs `pdflatex -no-shell-escape` and uses
+the selected `bibtex` for bibliography cases. Each build command runs
+with a 300-second timeout by default. Override it with `--timeout` in
+seconds from 1 through 300. The report records executable versions,
+SHA-256 hashes and reference resources. Missing tools fail setup.
+These external programs are only used by this opt-in local verifier.
+
+To check the runner independently of the eleven historical projects,
+append `--projects smoke --pairs 2` to the command above. This selects a
+[single paragraph](../scripts/fixtures/compare/smoke/main.tex) without
+mathematics. It requires two TeX passes, the same full PDF checks and a
+warm format for every timed native run. It is never a default benchmark.
+Use an unprivileged Linux account with a private cache directory. The
+current CLI disables automatic format reuse when running as root.
+
+On Linux with the release CLI at `963e797a`, the smoke case produced
+six identical fingerprints across one warmup and two measured pairs.
+The longer text “Hello from Latech.” matched layout and 72 dpi pixels
+but differed at 144 dpi. The verifier withheld the summary. All six
+standard projects produced reference PDFs, but their native warmups
+stopped at math, box or control-space handling. The smoke case verifies
+the comparison workflow. It does not establish a performance result for
+the standard projects.
+
+The [output check](../scripts/src/compare_oracle.blood) runs outside the timer.
 Every measured PDF must match the initial reference on exact `pdftotext
 -layout` output, page boxes, rotation, normalized font names and embedding
 status, link rectangles and destinations, outlines and RGB pixels at 72

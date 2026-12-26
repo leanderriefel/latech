@@ -1,0 +1,67 @@
+namespace latech.scripts.conformance
+
+// The matrix reader resolves named destinations, inherited page boxes and
+// Form XObject fonts. Compare the same fields with stable page indices and
+// PDF-space coordinates, excluding object numbers and annotation IDs.
+@derive(std.Json, Eq, Ord)
+pub struct ObservedFont { pub name: str, pub embedded: bool }
+
+@derive(std.Json)
+pub struct ObservedSheet {
+    pub boxes: Map<str, Vec<f64>>
+    pub rotation: u64
+    pub links: Vec<std.json.Value> = []
+    pub fonts: Vec<ObservedFont> = []
+}
+
+@derive(std.Json)
+pub struct ObservedDocument {
+    pub outlines: Vec<std.json.Value> = []
+    pub pages: Vec<ObservedSheet> = []
+}
+
+priv fn write_target(mut out: std.json.Writer, target: MatrixDestination, bounds: Vec<f64>) {
+    out.begin_object()
+    if !bounds.is_empty() { out.field("from", bounds) }
+    out.field_str("kind", target.kind)
+    out.field_opt("page", target.page)
+    out.field_opt("name", target.name)
+    out.field_opt("mode", target.mode)
+    if !target.coordinates.is_empty() { out.field("to", target.coordinates) }
+    out.end_object()
+}
+
+pub fn inspect_document(data: [u8]) -> ObservedDocument fails { RenderError, std.json.Bad } {
+    let source = matrix_structure(data) catch {
+        Problem { message } => fail RenderError { reason: message.clone() },
+        e => fail RenderError { reason: pdf.format_pdf_error(e) }
+    }
+    let result = ObservedDocument {}
+    for bookmark in source.outlines {
+        let out = std.json.Writer.new()
+        out.begin_array()
+        out.u64(bookmark.level)
+        out.str(bookmark.title)
+        out.i64(bookmark.page)
+        write_target(mut out, bookmark.dest, [])
+        out.end_array()
+        result.outlines.push(std.json.Value.parse(out.finish())?)
+    }
+    for i in 0..source.pages.len() {
+        let page = source.pages[i]
+        let sheet = ObservedSheet { boxes: page.boxes.clone(), rotation: page.rotation }
+        let seen: Set<str> = []
+        for face in page.fonts {
+            let item = ObservedFont { name: face.name.clone(), embedded: face.embedded }
+            if seen.insert(std.json.encode(item)) { sheet.fonts.push(item) }
+        }
+        sheet.fonts.sort()
+        for link in source.links[i] {
+            let out = std.json.Writer.new()
+            write_target(mut out, link.target, link.bounds)
+            sheet.links.push(std.json.Value.parse(out.finish())?)
+        }
+        result.pages.push(sheet)
+    }
+    result
+}

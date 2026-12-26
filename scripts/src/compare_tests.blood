@@ -86,3 +86,26 @@ test "recorded fingerprints require both RGB resolutions, equivalent observation
     let incomplete: Option<std.json.Value> = try check_oracle(raw, 2)
     assert incomplete.is_none()
 }
+
+test "live examples require explicit tools, known fixture pins and balanced complete pairs" {
+    let argv: Vec<str> = ["--cli", "release", "--output", "fresh", "--texlive-bin", "bin",
+        "--renderer", "pdftoppm", "--pdftotext", "pdftotext", "--projects", "main", "book", "--pairs", "2"]
+    let args = cli.parse<ReplayArgs>(comparison_args(argv))?
+    assert valid_replay(args) && args.projects == ["main", "book"]
+    args.pairs = .Some(1)
+    assert !valid_replay(args)
+    args.pairs = .Some(2)
+    args.from_run = .Some("old")
+    assert !valid_replay(args)
+    args.from_run = .None
+    args.texlive_bin = .None
+    assert !valid_replay(args)
+    provide { std.sys.Host } {
+        for name in ["smoke", "main", "footnotes", "book", "alignments", "longtable", "research-paper", "rain-gauge",
+            "charging-curve", "charging-slides", "lost-sample", "thermal-ring"] {
+            let item = project(name)?
+            assert checked_inputs(item)?.len() == item.files.len()
+        }
+    }
+    assert (try pinned_source("examples/source-latex/../unreviewed.tex")).is_err()
+}

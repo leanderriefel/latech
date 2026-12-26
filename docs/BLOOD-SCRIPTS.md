@@ -3,7 +3,9 @@
 Run these commands from the workspace root with Blood. The compiler and
 editor operate independently of the verification tools. The flags
 `--reference` and `--renderer` select local comparison programs for isolated
-fixtures. Only the corpus `fetch` command needs network access.
+fixtures. The paired comparison command also requires an explicit
+TeX Live binary directory. Only the corpus `fetch` command needs network
+access.
 
 ```sh
 blood build --dev latech.cli.main -o target/debug/latech
@@ -27,6 +29,8 @@ for `blood test scripts/src/conformance/<file> --engine native`.
 | `check-frontends.py` | `check_frontends` | Framed LSP sessions and Node checks of a supplied WASM build |
 | `check-kernel.py` | `check_kernel` | Kernel contracts using a supplied TeX tree |
 | `conformance-corpus.py` | `conformance_corpus` | Explicit fetch, offline verification and catalog generation from pinned checkouts |
+| `compare-engines.py` | `compare` | [Paired warm builds](PERFORMANCE.md#reproduce-the-comparison) of pinned local examples and offline archive replay |
+| `compare_oracle.py` | `compare` | Blood PDF structure, Poppler layout and full-page RGB fingerprints at 72 and 144 dpi |
 | `check-allocations.py` | `check_allocations` | Measure restored-build allocation requests and bytes |
 | `test_check_allocations.py` | `budgets_tests.blood -k allocation` | Allocation report and budget contracts |
 | `test_check_memory.py` | `budgets_tests.blood -k memory` | Peak memory accounting and limit checks |
@@ -45,8 +49,6 @@ A skipped or unsupported case cannot establish compatibility.
 | `verify_conformance.py` | `verify_conformance_tests.blood`, `l3build_tests.blood`, `raster_tests.blood` | Native process ownership tests including failed Windows Job Object assignment |
 | `check-document-matrix.py` | `check_document_matrix` | Original PyMuPDF extraction and pixel baseline. Blood runs [reference jobs and full-page comparisons](DOCUMENT-MATRIX.md) with explicit local tools. |
 | `verify_document_matrix.py` | `verify_document_matrix_tests.blood` | PyMuPDF-specific and process lifecycle regression coverage |
-| `compare-engines.py` | `compare` | New paired timing runs. Use `--from-run` for offline replay. |
-| `compare_oracle.py` | `compare` | Fresh font, outline and link fingerprints. Blood can [compare RGB pixels and text layouts](PERFORMANCE.md) with explicit verification tools. |
 | `showcase.py` | `showcase` | New four-engine timing runs. Use `--verify-run` for a stored run. |
 | `showcase_pdf.py` | `showcase` | Live full-page measurement with PyMuPDF. Blood generates previews with an explicit Poppler renderer. |
 | `publish-showcase.py` | `showcase` | Independent PyMuPDF reinspection and publication of runs with changing PDF bytes. Blood checks stable bytes and can stage new previews with `--from-run` and `--renderer`. |

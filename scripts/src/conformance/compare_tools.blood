@@ -1,0 +1,145 @@
+namespace latech.scripts.conformance
+
+// Only live, opt-in comparison jobs construct this context. Never take
+// executable paths from results.json or from a document.
+pub struct ComparisonTools {
+    pub tools: Map<str, str> = []
+    pub versions: Map<str, str> = []
+    pub hashes: Map<str, str> = []
+    pub system: str
+    pub cpu: str
+    pub cores: u64 = 0
+    env: Vec<str>
+    timeout: f64
+}
+
+pub struct TimedRun {
+    pub exit: i64
+    pub ms: f64
+    pub log: str
+    pub failure: Option<str> = .None
+}
+
+priv fn probe_comparison(argv: Vec<str>, dir: str, label: str, env: Vec<str>) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { RenderError, std.sys.IoError } {
+    let log = recorded_process(argv, dir, dir, label, 10.0, env)?
+    if log.exit != 0 || log.timed_out || log.log_limit { fail RenderError { reason: "failed $label probe" } }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(log.stdout_path, 1048576)?
+    let text = std.text.from_utf8_lossy(bytes)
+    let line = text.trim().lines().get_cloned(0) ?? ""
+    if line.is_empty() { fail RenderError { reason: "empty $label probe" } }
+    line
+}
+
+priv fn configured_benchmark_env(private: str) -> Vec<str> needs { std.sys.Env } {
+    let values: Map<str, str> = []
+    for key in ["TEXMFVAR", "TEXMFHOME", "TEXMFCONFIG"] { values.insert(key.clone(), private.clone()) }
+    for key in ["MKTEXPK", "MKTEXTFM", "MKTEXMF", "MKTEXFMT"] { values.insert(key.clone(), "0") }
+    values.insert("openout_any", "p")
+    environment(values, ["LATECH_BUILD_CACHE", "TEXINPUTS", "BIBINPUTS", "BSTINPUTS", "TEXMFOUTPUT",
+        "TEXMF", "TEXMFROOT", "TEXFORMATS", "TFMFONTS", "TEXFONTMAPS", "TEXMFAUXTREES"])
+}
+
+priv fn host_cores() -> u64 needs { std.sys.Fs, std.sys.Env } {
+    if std.os.target() is .Linux {
+        let listing = std.sys.Fs.read_text("/proc/cpuinfo") ?? return 0
+        let count: u64 = 0
+        for line in listing.lines() { if line.starts_with("processor") { count += 1 } }
+        return count
+    }
+    let value = std.sys.Env.var_non_empty("NUMBER_OF_PROCESSORS") ?? "0"
+    std.num.parse_u64(value) ?? 0
+}
+
+pub fn comparison_tools(cli_path: str, bin: str, root: str, timeout: f64, renderer: FixtureRenderer, layout: FixtureLayout)
+    -> ComparisonTools needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    fails { RenderError, std.sys.IoError } {
+    let dir = std.path.resolve(bin)?
+    if !(std.sys.Fs.stat(dir)?.kind is .Dir) { fail RenderError { reason: "expected a TeX Live bin directory" } }
+    let private = std.path.join(root, "empty-texmf")
+    std.sys.Fs.create_dir(private)?
+    let context = ComparisonTools {
+        env: configured_benchmark_env(private), timeout, system: host_os(), cpu: architecture(), cores: host_cores()
+    }
+    for name in ["latech", "kpsewhich", "bibtex", "pdflatex"] {
+        let selected = if name == "latech" { cli_path.clone() } else { dir.clone() }
+        let .Some(path) = baseline_program(.Some(selected), name)? else { fail RenderError { reason: "missing program $name" } }
+        if name != "latech" && !under(std.path.resolve(path)?, dir) {
+            fail RenderError { reason: "$name outside selected TeX Live bin" }
+        }
+        let version = probe_comparison([path.clone(), "--version"], root, "$name-version", context.env)?
+        let expected = match name { "pdflatex" => "pdftex ", "bibtex" => "bibtex ", "kpsewhich" => "kpathsea ", _ => "latech " }
+        if !version.lower().starts_with(expected) { fail RenderError { reason: "unexpected $name version: $version" } }
+        context.versions.insert(name.clone(), version)
+        context.hashes.insert(name.clone(), sha(path)?)
+        if name == "kpsewhich" {
+            let tree = probe_comparison([path.clone(), "-var-value=TEXMFROOT"], root, "texmf-root", context.env)?
+            if !std.path.is_abs(tree) { fail RenderError { reason: "expected absolute TEXMFROOT" } }
+            let resolved = std.path.resolve(tree)?
+            for folder in ["texmf-dist", "texmf-var"] {
+                let index = std.path.join(resolved, "$folder/ls-R")
+                if !std.sys.Fs.exists(index)? { fail RenderError { reason: "shared TeX tree lacks $index" } }
+            }
+            context.tools.insert("tree", resolved)
+        }
+        context.tools.insert(name.clone(), path)
+    }
+    context.versions.insert("pdftoppm", renderer.version.clone())
+    context.versions.insert("pdftotext", layout.version.clone())
+    context.hashes.insert("pdftoppm", sha(renderer.program)?)
+    context.hashes.insert("pdftotext", sha(layout.program)?)
+    context.tools.insert("pdftoppm", renderer.program.clone())
+    context.tools.insert("pdftotext", layout.program.clone())
+    context
+}
+
+pub fn ComparisonTools.timed(tools: ComparisonTools, commands: Vec<Vec<str>>, dir: str) -> TimedRun
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process }
+    fails { RenderError, std.sys.IoError } {
+    let completed: u64 = 0
+    let exit: i64 = 0
+    let reason: Option<str> = .None
+    let started = std.sys.Clock.now()
+    for argv in commands {
+        let path = std.path.join(dir, "pass-$completed")
+        let log = run_logged(argv, dir, .Some(tools.env.clone()), tools.timeout, "$path.stdout.log", "$path.stderr.log", LOG_LIMIT)?
+        completed += 1
+        exit = log.exit
+        if log.timed_out { reason = .Some("comparison process timed out"); break }
+        if log.log_limit { reason = .Some("comparison log exceeded its size limit"); break }
+        if exit != 0 { reason = .Some("comparison process exited with $exit"); break }
+    }
+    let elapsed = std.sys.Clock.now() - started
+    let console = ""
+    for i in 0..completed {
+        for suffix in ["stdout", "stderr"] {
+            let path = std.path.join(dir, "pass-$i.$suffix.log")
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, LOG_LIMIT) catch { _ => fail RenderError { reason: "missing or excessive log in $dir" } }
+            if bytes.is_empty() { continue }
+            if !console.is_empty() { console.push("\n") }
+            if console.len() + bytes.len() > LOG_LIMIT { fail RenderError { reason: "excessive combined log in $dir" } }
+            console.push(std.text.from_utf8_lossy(bytes))
+        }
+    }
+    TimedRun { ms: elapsed.to_f64() / 1000000.0, exit, failure: reason, log: console }
+}
+
+pub fn recorder_inputs(dir: str, tree: str, stem: str) -> Map<str, str>
+    needs { std.sys.Fs } fails { RenderError, std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(dir, "$stem.fls"), LOG_LIMIT)?
+    let resources: Map<str, str> = []
+    for line in std.text.from_utf8_lossy(bytes).lines() {
+        let input = line.strip_prefix("INPUT ") ?? continue
+        let name = if std.path.is_abs(input) { input.clone() } else { std.path.join(dir, input) }
+        let path = std.path.resolve(name)?
+        if under(path, dir) { continue }
+        if !under(path, tree) { fail RenderError { reason: "reference input outside shared trees: $path" } }
+        let relative = std.path.relative(tree, path).replace("\\", "/")
+        if !(relative == "texmf.cnf" || relative.starts_with("texmf-dist/") || relative.starts_with("texmf-var/")) {
+            fail RenderError { reason: "reference input outside shared trees: $path" }
+        }
+        if !resources.contains(relative) { resources.insert(relative, sha(path)?) }
+    }
+    if resources.is_empty() { fail RenderError { reason: "no reference resources recorded" } }
+    resources
+}

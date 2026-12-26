@@ -156,3 +156,51 @@ test "matrix includes fonts scoped to form resources and recognizes embedded Typ
     assert observed.fonts.len() == 1 && observed.fonts[0].name == "Example" && observed.fonts[0].kind == "Type3"
     assert observed.pages[0].fonts == observed.fonts && observed.measurements.fonts_embedded
 }
+
+test "comparison fingerprints record resolved destinations, page boxes and unique font embedding status" {
+    let content = "q Q"
+    let file = pdf_fixture([
+        "<< /Type /Catalog /Pages 2 0 R /Outlines << /First 5 0 R >> /Names << /Dests << /Names [(here) [3 0 R /Fit]] >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Rotate 90 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [<< /Subtype /Link /Rect [1 2 3 4] /Dest (here) >>] /Resources << /Font << /F1 6 0 R /F2 6 0 R >> >> >>",
+        "<< /Length ${content.len()} >>\nstream\n$content\nendstream",
+        "<< /Title (one) /Dest (here) >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Times-Roman >>"
+    ])
+    let observed = inspect_document(file)?
+    let sheet = observed.pages[0]
+    assert sheet.rotation == 90 && sheet.boxes.len() == 5
+    assert sheet.fonts.len() == 1 && sheet.fonts[0].name == "Times-Roman" && !sheet.fonts[0].embedded
+    assert sheet.links.len() == 1 && sheet.links[0].get("kind")? == .Str("GoTo")
+    assert observed.outlines.len() == 1 && observed.outlines[0].at(1)? == .Str("one")
+    let invalid: Option<ObservedDocument> = try inspect_document("broken")
+    assert invalid.is_none()
+}
+
+test "reference recorder admits project files and checked tree inputs only" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-recorder-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.resolve(tmp.path())?
+        let dir = std.path.join(root, "project")
+        let tree = std.path.join(root, "install")
+        let dist = std.path.join(tree, "texmf-dist")
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.make_dir_all(dist)?
+        let log = std.path.join(dir, "main.fls")
+        let resource = std.path.join(dist, "font.tfm")
+        let outside = std.path.join(tree, "outside.tex")
+        std.sys.write_text(std.path.join(dir, "main.tex"), "test")?
+        std.sys.write_text(resource, "font")?
+        std.sys.write_text(outside, "unmanaged")?
+        std.sys.write_text(log, "INPUT ./main.tex\nINPUT $resource\nINPUT $resource\nOUTPUT main.pdf\n")?
+        let hashes = recorder_inputs(dir, tree, "main")?
+        assert hashes.len() == 1 && hashes.get("texmf-dist/font.tfm")? == sha(resource)?
+        std.sys.write_text(log, "INPUT $resource\nINPUT $outside\n")?
+        let escaped: Option<Map<str, str>> = try recorder_inputs(dir, tree, "main")
+        assert escaped.is_none()
+        std.sys.write_text(log, "INPUT ./main.tex\n")?
+        let empty: Option<Map<str, str>> = try recorder_inputs(dir, tree, "main")
+        assert empty.is_none()
+    }
+}

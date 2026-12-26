@@ -1,15 +1,32 @@
 namespace latech.scripts.showcase
 
 @derive(std.Json)
-priv struct Font { name: str, embedded: bool }
-
-@derive(std.Json)
 priv struct ObservedPage {
     boxes: Map<str, Vec<f64>>
     rotation: u64
     links: Vec<std.json.Value>
-    fonts: Vec<Font>
+    fonts: Vec<latech.scripts.conformance.ObservedFont>
     rgb: Map<str, latech.scripts.conformance.RGB>
+}
+
+priv fn fingerprint(data: [u8], renderer: latech.scripts.conformance.FixtureRenderer,
+    layout: latech.scripts.conformance.FixtureLayout) -> Fingerprint
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { std.sys.IoError, std.json.Bad, latech.scripts.conformance.RenderError } {
+    let doc = latech.scripts.conformance.inspect_document(data)?
+    let count = doc.pages.len()
+    let text = layout.extract(data, count)?
+    let pages: Vec<ObservedPage> = []
+    for i in 0..count {
+        let sheet = doc.pages[i]
+        let rgb: Map<str, latech.scripts.conformance.RGB> = []
+        for dpi in [72u64, 144] { rgb.insert("$dpi", renderer.rgb(data, i+1, dpi)?) }
+        pages.push(ObservedPage {
+            boxes: sheet.boxes.clone(), rotation: sheet.rotation,
+            links: sheet.links.clone(), fonts: sheet.fonts.clone(), rgb
+        })
+    }
+    Fingerprint { page_count: count, layout_sha256: text.sha256, outlines: doc.outlines, pages }
 }
 
 @derive(std.Json)
@@ -109,15 +126,39 @@ priv struct RasterCheck {
     layout: Option<latech.scripts.conformance.FixtureLayout>
     expected: Vec<Frame> = []
     checked: Set<str> = []
+    detailed: bool = false
+}
+
+priv fn compare_structure(data: [u8], oracle: std.json.Value) -> Fingerprint
+    fails { Error, std.json.Bad, latech.scripts.conformance.RenderError } {
+    let doc = latech.scripts.conformance.inspect_document(data)?
+    let saved = std.json.decode<Fingerprint>(std.json.encode(oracle))?
+    if saved.pages.len() != doc.pages.len() || !same_output(std.json.Value.parse(std.json.encode(doc.outlines))?,
+        std.json.Value.parse(std.json.encode(saved.outlines))?) { fail Error { reason: "recorded outline differs from PDF" } }
+    for i in 0..doc.pages.len() {
+        let actual = doc.pages[i]
+        let recorded = saved.pages[i]
+        let sheet = latech.scripts.conformance.ObservedSheet {
+            boxes: recorded.boxes.clone(), rotation: recorded.rotation,
+            fonts: recorded.fonts.clone(), links: recorded.links.clone()
+        }
+        if !same_output(std.json.Value.parse(std.json.encode(actual))?, std.json.Value.parse(std.json.encode(sheet))?) {
+            fail Error { reason: "recorded PDF structure differs on page ${i+1}" }
+        }
+    }
+    saved
 }
 
 priv fn inspect_output(path: str, hash: str, pages: u64, oracle: std.json.Value, mut check: RasterCheck)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
-    fails { Error, std.sys.IoError, latech.scripts.conformance.RenderError } {
+    fails { Error, std.sys.IoError, std.json.Bad, latech.scripts.conformance.RenderError } {
     let data = std.sys.Fs.read_regular_bounded_nofollow(path, 134217728)?
     if latech.scripts.archive.digest(data) != hash { fail Error { reason: "changed PDF $path" } }
-    if checked_page_count(path, data)? != pages { fail Error { reason: "page count mismatch in $path" } }
-    if check.renderer is .Some(renderer) && check.checked.insert(hash.clone()) {
+    if !check.checked.insert(hash.clone()) { return }
+    let saved: Option<Fingerprint> = .None
+    if check.detailed { saved = .Some(compare_structure(data, oracle)?) }
+    else if checked_page_count(path, data)? != pages { fail Error { reason: "page count mismatch in $path" } }
+    if check.renderer is .Some(renderer) {
         if check.layout is .Some(tool) {
             let layout = tool.extract(data, pages)?
             if (oracle.get("layout_sha256") ?? std.json.Value.Null) != .Str(layout.sha256) {
@@ -125,6 +166,13 @@ priv fn inspect_output(path: str, hash: str, pages: u64, oracle: std.json.Value,
             }
         }
         let actual = render_frames(renderer, data, pages)?
+        if saved is .Some(record) {
+            for frame in actual {
+                if record.pages[frame.page-1].rgb.lookup("${frame.dpi}") != .Some(frame.rgb.clone()) {
+                    fail Error { reason: "recorded RGB differs on page ${frame.page} at ${frame.dpi} dpi" }
+                }
+            }
+        }
         if check.expected.is_empty() { check.expected = move actual }
         else if frame_difference(check.expected, actual) is .Some(reason) { fail Error { reason: "$reason in $path" } }
     }

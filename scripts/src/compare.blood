@@ -19,7 +19,7 @@ priv struct Measurement {
     round: u64
     warmup: bool
     pdf_sha256: str
-    resources: Option<Map<str, str>>
+    @std.Json(omit_empty) resources: Option<Map<str, str>>
 }
 
 @derive(std.Json, Copy)
@@ -38,9 +38,9 @@ priv struct Comparison {
     passes: u64
     sources: Map<str, str>
     runs: Vec<Measurement>
-    summary_ms: Timings
-    paired: Paired
-    error: Option<str>
+    @std.Json(omit_empty) summary_ms: Option<Timings> = .None
+    @std.Json(omit_empty) paired: Option<Paired> = .None
+    @std.Json(omit_empty) error: Option<str> = .None
 }
 
 @derive(std.Json)
@@ -48,8 +48,10 @@ priv struct Benchmark {
     platform: str
     cpu: str
     cores: u64
-    python: str
-    pymupdf: str
+    @std.Json(omit_empty) python: Option<str> = .None
+    @std.Json(omit_empty) pymupdf: Option<str> = .None
+    @std.Json(omit_empty) versions: Map<str, str> = []
+    @std.Json(omit_empty) oracle: Option<str> = .None
     tex_version: str
     tools: Map<str, str>
     sha256: Map<str, str>
@@ -60,7 +62,7 @@ priv struct Benchmark {
 priv fn project(name: str) -> Project fails { Error } {
     for p in gallery() { if p.id == name { return p.clone() } }
     let pages: u64 = match name {
-        "main" | "footnotes" => 1,
+        "main" | "footnotes" | "smoke" => 1,
         "alignments" | "rain-gauge" | "research-paper" => 2,
         "book" => 13,
         "longtable" => 4,
@@ -68,7 +70,7 @@ priv fn project(name: str) -> Project fails { Error } {
     }
     let files: Vec<str> = match name {
         "research-paper" => ["main.tex", "sections/method.tex", "sections/results.tex", "figures/lines.tex", "refs.bib"],
-        "rain-gauge" => ["main.tex"],
+        "rain-gauge" | "smoke" => ["main.tex"],
         _ => ["$name.tex"],
     }
     Project { id: name.clone(), title: name.clone(), files, pages, passes: if name == "research-paper" { 3 } else { 2 } }
@@ -175,8 +177,7 @@ priv fn check_recording(p: Project, root: str, record: Comparison, report: Bench
         || record.runs.len() % 2 != 0 || record.runs.len() / 2 != report.pairs + 1 {
         fail Error { reason: "incomplete comparison for ${p.id}" }
     }
-    let base = if p.files[0] == "${p.id}.tex" { "examples/source-latex" } else { "examples/${p.id}" }
-    check_sources(p, base, record.sources)?
+    check_sources(p, source_base(p), record.sources)?
     let native: Vec<f64> = []
     let reference: Vec<f64> = []
     let expected: Option<std.json.Value> = .None
@@ -200,9 +201,11 @@ priv fn check_recording(p: Project, root: str, record: Comparison, report: Bench
         }
     }
     let result = paired(native, reference)?
-    if !correct(record.summary_ms.latech, native)? || !correct(record.summary_ms.pdflatex, reference)?
-        || result.median_pdflatex_over_latech != record.paired.median_pdflatex_over_latech
-        || result.latech_wins != record.paired.latech_wins || result.ties != record.paired.ties {
+    let .Some(summary) = record.summary_ms else { fail Error { reason: "missing timing summary" } }
+    let .Some(ratios) = record.paired else { fail Error { reason: "missing paired ratios" } }
+    if !correct(summary.latech, native)? || !correct(summary.pdflatex, reference)?
+        || result.median_pdflatex_over_latech != ratios.median_pdflatex_over_latech
+        || result.latech_wins != ratios.latech_wins || result.ties != ratios.ties {
         fail Error { reason: "incorrect timing summary for ${p.id}" }
     }
 }
@@ -214,14 +217,24 @@ priv fn replay(root: str, renderer: Option<latech.scripts.conformance.FixtureRen
     if report.pairs < 2 || report.pairs % 2 != 0 || report.cases.is_empty() {
         fail Error { reason: "expected a positive even pair count and at least one project" }
     }
-    for tool in ["latech", "kpsewhich", "bibtex", "pdflatex", "pdftotext", "tree"] {
+    let tools: Vec<str> = ["latech", "kpsewhich", "bibtex", "pdflatex", "pdftotext", "tree"]
+    if report.oracle is .Some(method) {
+        if method != ORACLE { fail Error { reason: "unknown comparison method" } }
+        tools.push("pdftoppm")
+    } else if report.python.is_none() || report.pymupdf.is_none() {
+        fail Error { reason: "missing comparison method" }
+    }
+    for tool in tools {
         if (report.tools.get(tool) ?? "").is_empty() || (tool != "tree" && !hash_ok(report.sha256.get(tool) ?? "")) {
             fail Error { reason: "incomplete provenance for $tool" }
+        }
+        if report.oracle.is_some() && tool != "tree" && (report.versions.get(tool) ?? "").is_empty() {
+            fail Error { reason: "missing recorded version for $tool" }
         }
     }
     for name in report.cases.keys_view() {
         let record = report.cases.get(name)?
-        let check = RasterCheck { renderer: renderer.clone(), layout: layout.clone() }
+        let check = RasterCheck { renderer: renderer.clone(), layout: layout.clone(), detailed: report.oracle == .Some(ORACLE) }
         check_recording(project(name)?, root, record, report, mut check)?
         if renderer is .Some(tool) {
             std.sys.Stdio.write_out("$name ${tool.version} (${tool.capability}) distinct PDFs checked: ${check.checked.len()}\n")?
@@ -234,8 +247,14 @@ priv fn replay(root: str, renderer: Option<latech.scripts.conformance.FixtureRen
 }
 
 @derive(cli.Command)
-@cli.Command(name: "compare-engines", about: "Verify a recorded comparison or compare full-page RGB pixels in two fixture PDFs.")
+@cli.Command(name: "compare-engines", about: "Measure paired builds of pinned examples, replay a comparison or compare two fixture PDFs.")
 priv struct ReplayArgs {
+    @cli.Command(help: "Release Latech binary for a live comparison") cli: Option<str>
+    @cli.Command(help: "New directory for all comparison results") output: Option<str>
+    @cli.Command(help: "Explicit TeX Live directory with kpsewhich, pdflatex and bibtex") texlive_bin: Option<str>
+    @cli.Command(help: "Select one or more pinned example names") projects: Vec<str>
+    @cli.Command(help: "Even number of measured pairs, default 6") pairs: Option<u64>
+    @cli.Command(help: "Seconds allowed per live build command, default 300") timeout: Option<u64>
     @cli.Command(help: "Comparison directory with results.json and all per-run files") from_run: Option<str>
     @cli.Command(help: "Re-render full pages at 72 and 144 dpi with this pdftoppm executable") renderer: Option<str>
     @cli.Command(help: "Also compare layout bytes with this pdftotext executable (requires --renderer)") pdftotext: Option<str>
@@ -244,6 +263,15 @@ priv struct ReplayArgs {
 }
 
 priv fn valid_replay(args: ReplayArgs) -> bool {
+    if args.cli.is_some() || args.output.is_some() || args.texlive_bin.is_some() || !args.projects.is_empty() ||
+        args.pairs.is_some() || args.timeout.is_some() {
+        let pairs = args.pairs ?? 6
+        let timeout = args.timeout ?? 300
+        return args.cli.is_some() && args.output.is_some() && args.texlive_bin.is_some() &&
+            args.renderer.is_some() && args.pdftotext.is_some() && args.from_run.is_none() &&
+            args.native_pdf.is_none() && args.reference_pdf.is_none() && pairs >= 2 && pairs % 2 == 0 &&
+            timeout > 0 && timeout <= 300
+    }
     if args.pdftotext.is_some() && args.renderer.is_none() { return false }
     if args.from_run.is_some() { args.native_pdf.is_none() && args.reference_pdf.is_none() }
     else { args.native_pdf.is_some() && args.reference_pdf.is_some() && args.renderer.is_some() }
@@ -284,16 +312,22 @@ priv fn compare_fixtures(renderer: latech.scripts.conformance.FixtureRenderer, n
 }
 
 pub fn compare_main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
-    let args = cli.parse<ReplayArgs>(std.os.args()) catch { usage => { return cli.report(usage) } }
+    let args = cli.parse<ReplayArgs>(comparison_args(std.os.args())) catch { usage => { return cli.report(usage) } }
     if !valid_replay(args) {
-        std.sys.Stdio.eprintln("compare-engines: use --from-run [--renderer] or --native-pdf, --reference-pdf and --renderer together. --pdftotext requires --renderer")
+        std.sys.Stdio.eprintln("compare-engines: use --from-run, a fixture pair with --renderer, or --cli --output --texlive-bin --renderer --pdftotext with even --pairs >= 2 and --timeout 1..300")
         return 2
+    }
+    for name in args.projects {
+        if (try project(name)).is_err() { std.sys.Stdio.eprintln("compare-engines: unknown project $name"); return 2 }
     }
     let reason = try {
         let renderer: Option<latech.scripts.conformance.FixtureRenderer> = .None
         let layout: Option<latech.scripts.conformance.FixtureLayout> = .None
         if args.renderer is .Some(path) { renderer = .Some(latech.scripts.conformance.FixtureRenderer.probe(path)?) }
         if args.pdftotext is .Some(path) { layout = .Some(latech.scripts.conformance.FixtureLayout.probe(path)?) }
+        if args.cli.is_some() && renderer is .Some(program) && layout is .Some(extractor) {
+            return measure_examples(args, program, extractor)?
+        }
         if renderer is .Some(tool) && args.native_pdf is .Some(a) && args.reference_pdf is .Some(b) {
             return compare_fixtures(tool, a, b, layout)?
         }
