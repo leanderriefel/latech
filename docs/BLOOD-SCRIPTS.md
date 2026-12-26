@@ -97,6 +97,13 @@ reference run. Each failed at least one comparison against pdfLaTeX.
 | ACM paper | 1 | 2 | Text and rendered pixels |
 | REVTeX paper | 2 | 3 | Links and rendered pixels. The documented text exception still applies. |
 
+The [full replay at `736b5885`](DOCUMENT-MATRIX.md#full-replay-after-the-font-and-article-fixes)
+preserved all four page and pass counts. The ACM paper now matched in text.
+At 72 dpi, the PGFPlots paper differed in 192 pixels, Beamer in 0, 0, 13,
+28 and 53 pixels by page, the ACM paper in 243 and REVTeX in 2,140 and
+1,227. Two REVTeX links still differed in their destination x coordinates
+on this build, which predates the math kerning fix.
+
 These are local compatibility checks. The published four-engine gallery
 and its timings remain unchanged.
 

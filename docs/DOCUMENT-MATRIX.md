@@ -404,6 +404,41 @@ in text and still differed in pixels. Both runs exited 1. In the second
 run, eight cases differed only in pixels and the REVTeX paper differed
 in links and pixels with its documented text exception.
 
+### Full replay after the font and article fixes
+
+The Linux release CLI at `736b5885` (source tree `07c5704e`) and the
+`cc88bb9d` verifier ran all 137 cases with the [same saved format and
+reference tools](#images-and-table-alignment). **58 passed, two rejected
+input as expected, 77 failed and none were skipped.** Strict mode exited 1.
+All 135 valid cases compiled to 193 pages. All 434 expected text fragments
+matched, and all five native article PDFs matched the preserved release
+byte for byte on the current inputs.
+
+All 48 earlier passes held. Ten more cases passed since the 104-link
+`578d5908` run. Four tables passed after correcting [fragment extraction](#text-extraction-audit).
+The `supertabular` and `xtab` cases now kept rows 38 and 33 respectively
+on page 1. The updated [hello hash](#native-article-hash-verification)
+accounted for one pass. Shaping adjacent runs with the same resolved style
+together restored the original hashes for `native-project`, `native-kernel`
+and `native-mathematics`.
+
+Of 131 reference checks, 51 matched every comparison, two matched with
+documented exceptions, one confirmed an expected rejection and 77 differed.
+All 130 reference PDFs matched the earlier 121 and the nine independently
+generated references byte for byte. At 72 dpi, 81 of the same 177 pages
+matched in RGB, up from 77. Four of the nine newly compared pages matched,
+bringing the total to **85 of 186**. Only the two multipage tables changed
+their native RGB output.
+
+The ACM paper, source alignments and `amsmath` now matched in extracted
+text. All three still differed in pixels. **76 failures involved only
+pixels.** The remaining case, `document-thermal-ring`, differed in pixels
+and in two links to equation 5 on page 1. All 11 link rectangles matched.
+The two destination x coordinates were 383.380 versus 383.657 PDF points,
+outside the 0.25-point tolerance. This run predates the ordinary math
+pair kerning fix at `11b35261`. Its effect on the links still needs a
+separate replay. The documented REVTeX text exception remains in force.
+
 ## Current coverage and limits
 
 The tracked manifest contains 137 cases:

@@ -531,7 +531,7 @@ Each engine returned 48 normal and 92 expected diagnostic exits. The
 940,908 bytes of normalized native transcripts matched live pdfTeX,
 the pinned files after line-ending normalization and the `c4629545` run.
 These cases check the complete log from DVI format replay. The
-[document matrix](DOCUMENT-MATRIX.md#images-and-table-alignment) checks
+[document matrix](DOCUMENT-MATRIX.md#full-replay-after-the-font-and-article-fixes) checks
 PDF output separately.
 
 The original seven checks cover:
