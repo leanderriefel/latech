@@ -4,8 +4,8 @@ These project-authored fixtures check complete diagnostic transcripts from real
 execution. They cover meanings and aliases, character-token categories, macro
 parameters and prefixes, register values, balanced token capture, frozen
 `\noexpand` meanings, live printing parameters, and nested input contexts.
-`outer.tex` records an explicit remaining engine capability gap independently
-of the other macro cases.
+`outer.tex` checks the meaning of an outer macro separately from the other
+macro cases.
 
 Run the bounded local contracts with no external TeX installation:
 
@@ -14,11 +14,9 @@ blood run latech.scripts.conformance.main -- --manifest conformance/diagnostics.
 ```
 
 The same nine declarations are included in `conformance/cases.json`, so the
-default full suite tracks them too. The archived Rust baseline matched eight
-complete transcripts. The Blood CLI at `415e9586` reported all nine cases as
-`UNSUPPORTED`. Five stopped at `\show` and the others at `\outer`, `\?`,
-`\showtokens` or `\showthe`. Rerun the focused manifest to check a new
-revision against the same inputs and expectations.
+default full suite tracks them too. The Blood CLI at `3f0f6e4d` matched all
+nine complete transcripts in the strict focused run. Rerun the manifest to
+check a new revision against the same inputs and expectations.
 
 The nine complete reference frames contain 105 intentional diagnostic reports.
 `printing.tex` explicitly sets caret category 7 before its byte probes and

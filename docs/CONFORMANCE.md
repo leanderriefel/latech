@@ -417,6 +417,12 @@ The adapter checks staged bytes before execution and bounds the subprocesses.
 Missing tools produce `SKIP` and fail strict runs. Compiler and library calls
 never invoke these external programs.
 
+On Blood revision `3f0f6e4d`, `plain-pdftex.lvt` matched the entire pinned
+transcript in both native and live reference runs. For `m3plain002.lvt` the
+live reference matched. Native execution reached the expected loader error
+but also reported two undefined `\tracingrestores` commands, so the case
+failed its single-diagnostic contract.
+
 The LaTeX3 `m3plain002.lvt` contract uses the same opt-in plain format and
 normalizer. It extracts `expl3-generic.tex` with the pinned LaTeX3 DocStrip
 inputs and stages the unchanged regression support. Both engines must exit 1,
