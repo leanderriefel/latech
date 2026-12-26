@@ -61,11 +61,14 @@ priv fn target(t: StructureTree, name: str, op: str) -> u64 fails { latech.pdf.E
 
 pub fn StructureTree.put(mut t: StructureTree, name: str, move fields: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
     let i = target(t, name, "PUT")?
-    if t.objects[i].defined { fail latech.pdf.pdfmark.error("duplicate /PUT for structure object $name") }
     if t.objects[i].kind == .Stream {
-        latech.pdf.pdfmark.structure.associated_files.check_stream(fields)?
+        latech.pdf.pdfmark.structure.associated_files.check_attributes(t.objects[i], fields)?
+    } else if fields.is_name("Type", "EmbeddedFile") {
+        fail latech.pdf.pdfmark.error("embedded file attributes for $name require a /stream object")
     } else if t.objects[i].kind != .Dictionary {
         fail latech.pdf.pdfmark.error("dictionary /PUT for $name requires a /dict object")
+    } else if t.objects[i].defined {
+        fail latech.pdf.pdfmark.error("duplicate /PUT for structure object $name")
     }
     t.objects[i].fields = fields
     t.objects[i].defined = true
@@ -122,7 +125,15 @@ pub fn StructureTree.allocate(t: StructureTree, mut pending: Vec<str>, mut r: la
         }
     }
     for o in t.objects {
-        if seen.contains(o.name) && o.kind != .Annotation { r.names.insert(o.name.clone(), latech.pdf.allocate_id(mut next)?) }
+        if !seen.contains(o.name) {
+            for other in t.objects {
+                if other.fields.is_name("Type","StructTreeRoot") && seen.contains(other.name) {
+                    fail latech.pdf.pdfmark.error("pdfmark structure object is unreachable from the catalog")
+                }
+            }
+            fail latech.pdf.pdfmark.error(unreachable_object(o))
+        }
+        if o.kind != .Annotation { r.names.insert(o.name.clone(), latech.pdf.allocate_id(mut next)?) }
     }
 }
 
@@ -159,6 +170,7 @@ pub struct Coverage {
     pub mcids: Map<u32, bool> = []
     pub overlapping_paint: bool = false
     pub unowned_paint: bool = false
+    pub ambiguous_text: bool = false
 }
 
 priv struct Owners {
@@ -195,7 +207,9 @@ priv fn parent_owners(entries: [latech.pdf.pdfmark.Operand], pages: [Coverage]) 
                 fail latech.pdf.pdfmark.error("/ParentTree disagrees with page ${page+1} at /MCID $j")
             }
         }
-        for id in pages[page].mcids.keys_view() {
+        let ids = pages[page].mcids.keys()
+        ids.sort()
+        for id in ids {
             if id >= slots.len() && pages[page].mcids.get_cloned(id) is .Some(false) {
                 fail latech.pdf.pdfmark.error("/ParentTree misses page ${page+1} /MCID $id")
             }
@@ -217,6 +231,12 @@ pub fn StructureTree.validate(t: StructureTree, name: str, coverage: [Coverage])
     let pt = t.dictionary(root.require("ParentTree")?.reference()?)?
     if pt.has("Limits") || !pt.has("Nums") { fail latech.pdf.pdfmark.error("/ParentTree must reference a number tree with /Nums") }
     latech.pdf.pdfmark.structure.number_tree.check(pt)?
+    if root.get("ClassMap") is .Some(v) {
+        let map = t.dictionary(v.reference()?)?
+        for pair in map.pairs {
+            if !(pair.1 is .Dict(_) | .Array(_)) { fail latech.pdf.pdfmark.error("/ClassMap must reference an attribute class dictionary") }
+        }
+    }
     let roles = latech.pdf.pdfmark.structure.namespaces.link(t, root)?
     for pair in roles.mappings.keys_view() { let _ = latech.pdf.pdfmark.structure.roles.resolve(roles, pair.0, pair.1)? }
     let owners = parent_owners(pt.require("Nums")?.array()?, coverage)?
@@ -259,7 +279,7 @@ pub fn StructureTree.validate(t: StructureTree, name: str, coverage: [Coverage])
         document = document || (owner == name && role.0 == "Document")
         if d.get("ID") is .Some(id) {
             if !root.has("IDTree") { fail latech.pdf.pdfmark.error("structure element $n has /ID without an /IDTree") }
-            let key = latech.pdf.pdfmark.hex(id.string()?)
+            let key = std.enc.hex_str_in(id.string()?, .Upper)
             if identifiers.get_view(key) is .Some(other) { fail latech.pdf.pdfmark.error("structure elements $n and $other share an /ID") }
             identifiers.insert(key, n.clone())
         }
@@ -294,4 +314,35 @@ priv fn object_entries(fields: latech.pdf.pdfmark.Fields, r: latech.pdf.pdfmark.
         return latech.pdf.pdfmark.forms.entries(fields, r)?
     }
     fields.entries(r)?
+}
+
+priv fn unreachable_object(o: Object) -> str {
+    let n = o.name
+    let d = o.fields
+    if d.is_name("Type","EmbeddedFile") || d.is_name("Type","Filespec") { return "pdfmark attachment $n is unreachable from catalog /AF" }
+    if o.kind == .Stream {
+        if d.is_name("Subtype","Form") { return "pdfmark form XObject stream $n is unreachable from widget /AP appearances" }
+        return "pdfmark stream $n is unreachable from catalog /Metadata"
+    }
+    if o.kind == .Annotation {
+        if d.is_name("Subtype","Widget") { return "pdfmark widget annotation $n is unreachable from catalog /AcroForm" }
+        return "linked pdfmark annotation $n requires a catalog /StructTreeRoot"
+    }
+    if d.is_name("Type","OCMD") { return "pdfmark OCMD object $n is unreachable from /OC marked content" }
+    if d.is_name("Type","Bead") { return "pdfmark bead object $n is unreachable from /Thread /B actions" }
+    if d.is_name("Type","Font") { return "pdfmark font object $n is unreachable from form resources" }
+    if d.has("OCGs") && d.has("D") { return "pdfmark OCProperties object $n is unreachable from catalog /OCProperties" }
+    for k in ["BaseState","ON","OFF","Order","RBGroups","Locked","AS","ListMode"] {
+        if d.has(k) { return "pdfmark OC configuration object $n is unreachable from catalog /OCProperties /D or /Configs" }
+    }
+    if d.has("S") && !d.has("P") && !d.has("St") && !d.is_name("Type","PageLabel") { return "pdfmark action object $n is unreachable from actions" }
+    if d.has("Fields") { return "pdfmark AcroForm object $n is unreachable from catalog /AcroForm" }
+    if d.has("FT") || d.has("T") { return "pdfmark form field $n is unreachable from form actions" }
+    "linked pdfmark structure requires a catalog /StructTreeRoot"
+}
+
+pub fn StructureTree.check_target(t: StructureTree, n: str, hierarchy: Set<str>, label: str) fails { latech.pdf.Error } {
+    let d = t.dictionary(n) catch { e => fail latech.pdf.pdfmark.error("$label $n: ${e.message}") }
+    if !d.is_name("Type","StructElem") { fail latech.pdf.pdfmark.error("$label $n must be a /StructElem") }
+    if !hierarchy.contains(n) { fail latech.pdf.pdfmark.error("$label $n must be linked through /StructTreeRoot /K") }
 }

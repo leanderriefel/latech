@@ -53,25 +53,23 @@ pub fn validate(d: latech.pdf.pdfmark.Fields, tree: latech.pdf.pdfmark.structure
         let n = v.reference()?
         let o = tree.object(n)?
         if o.kind != .Stream { fail latech.pdf.pdfmark.error("catalog /Metadata must reference a /stream object") }
-        if !o.fields.is_name("Type", "Metadata") { fail latech.pdf.pdfmark.error("catalog /Metadata stream $n requires /Type /Metadata /Subtype /XML") }
+        if !o.fields.is_name("Type", "Metadata") { fail latech.pdf.pdfmark.error("catalog /Metadata stream $n requires /Type /Metadata and /Subtype /XML") }
         if o.data.is_empty() { fail latech.pdf.pdfmark.error("catalog /Metadata stream $n has no data") }
     }
     if d.get("MarkInfo") is .Some(v) {
         let info = tree.resolve(v)?
         if !(info.get("Marked") is .Some(.Bool(_))) { fail latech.pdf.pdfmark.error("catalog /MarkInfo must reference a /Marked dictionary") }
-        if info.get("Marked") is .Some(.Bool(true)) {
-            fail latech.pdf.pdfmark.error("unsupported /Marked true: native pdfmark cannot verify Tagged PDF conformance for this structure tree")
-        }
     }
     if d.get("AF") is .Some(v) {
         latech.pdf.pdfmark.structure.associated_files.validate(tree, v)?
-        doc.require_version(.V2_0, "pdfmark associated files")?
+        doc.require_version(.V2_0, "the associated files entry")?
     }
     if d.get("PageLabels") is .Some(v) { latech.pdf.pdfmark.structure.number_tree.validate_page_labels(tree, v, coverage.len())? }
     if d.get("AcroForm") is .Some(v) { latech.pdf.pdfmark.structure.postscript_forms.validate(tree, v)? }
     if d.get("StructTreeRoot") is .Some(v) {
         let n = v.reference()?
-        if tree.dictionary(n)?.has("Namespaces") { doc.require_version(.V2_0, "pdfmark structure")? }
+        let version: latech.core.pdf_version.PdfVersion = if tree.dictionary(n)?.has("Namespaces") { .V2_0 } else { .V1_7 }
+        doc.require_version(version, "pdfmark structure")?
         return tree.validate(n, coverage)?
     }
     for page in coverage { if page.parents.is_some() { fail latech.pdf.pdfmark.error("linked pdfmark structure requires a catalog /StructTreeRoot") } }
@@ -83,6 +81,17 @@ pub fn write_xmp(uuid: str, mut doc: latech.pdf.Pdf) -> u32 fails { latech.pdf.E
     let s = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n"
     s.push("<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n")
     s.push("<rdf:Description rdf:about=\"\" xmlns:xmpMM=\"http://ns.adobe.com/xap/1.0/mm/\" xmpMM:DocumentID=\"uuid:$uuid\"/>\n</rdf:RDF>\n</x:xmpmeta>\n")
-    doc.stream_with_entries(id, s, .None, " /Type /Metadata /Subtype /XML")?
+    doc.stream_with_entries(id, s, .None, " /Type /Metadata and /Subtype /XML")?
     id
+}
+
+pub fn check_marked(d: latech.pdf.pdfmark.Fields, tree: latech.pdf.pdfmark.structure.StructureTree, coverage: [latech.pdf.pdfmark.structure.Coverage]) fails { latech.pdf.Error } {
+    let .Some(v) = d.get("MarkInfo") else { return }
+    if tree.resolve(v)?.get("Marked") is .Some(.Bool(true)) {
+        for i in 0..coverage.len() {
+            if coverage[i].unowned_paint { fail latech.pdf.pdfmark.error("/Marked true cannot describe page ${i+1}: paint outside structured content or an /Artifact") }
+            if coverage[i].ambiguous_text { fail latech.pdf.pdfmark.error("/Marked true cannot describe page ${i+1}: glyphs with unproven word breaks") }
+        }
+        fail latech.pdf.pdfmark.error("unsupported /Marked true: native pdfmark cannot verify Tagged PDF conformance for this structure tree")
+    }
 }

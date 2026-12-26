@@ -81,3 +81,91 @@ test "named arrays retain gaps and support forward references" {
     assert (try t.append("unknown", "item")).is_err()
     assert (try t.put_interval("fields", 65536, [.Ref("extra")])).is_err()
 }
+
+priv fn add_dict(mut w: MarkWriter, name: str, move pairs: Vec<(str,Operand)>) fails { latech.pdf.Error } {
+    w.structure.define(name, .Dictionary)?
+    w.structure.put(name, Fields { pairs })?
+}
+
+priv fn finish_marks(move w: MarkWriter) -> Vec<u8> fails { latech.pdf.Error } {
+    let doc = empty_document(0)?
+    w.finish(move doc, [3,5], latech.pdf.source_objects.ObjectIds.new())?
+}
+
+priv fn structured() -> MarkWriter fails { latech.pdf.Error } {
+    let w = MarkWriter.new()
+    w.page(0)?
+    w.pages[0].coverage.parents = .Some(0)
+    w.pages[0].coverage.mcids.insert(0,false)
+    w.pages[0].coverage.mcids.insert(1,false)
+    w.catalog.set("StructTreeRoot", .Ref("root"))
+    add_dict(mut w,"root",[("Type",.Name("StructTreeRoot")), ("ParentTree",.Ref("parents")),
+        ("K",.Array([.Ref("a"),.Ref("b")])), ("IDTree",.Ref("ids"))])?
+    add_dict(mut w,"parents",[("Nums",.Array([.Int(0),.Array([.Ref("a"),.Ref("b")])]))])?
+    add_dict(mut w,"ids",[("Kids",.Array([.Ref("leaf1"),.Ref("leaf2")]))])?
+    for (name,id,leaf,mcid) in [("a","x","leaf1",0i32),("b","xy","leaf2",1)] {
+        let v = Operand.String(std.bytes.of_str(id))
+        let mcr = Fields { pairs: [("Type",.Name("MCR")),("Pg",.Page(0)),("MCID",.Int(mcid))] }
+        add_dict(mut w,name,[("Type",.Name("StructElem")), ("S",.Name("P")), ("P",.Ref("root")),
+            ("K",.Array([.Dict(mcr)])), ("ID",v.clone())])?
+        add_dict(mut w,leaf,[("Limits",.Array([v.clone(),v.clone()])),("Names",.Array([v,.Ref(name.clone())]))])?
+    }
+    w
+}
+
+test "linked parent and ID trees accept prefix IDs and emit complete references" {
+    let bytes = finish_marks(structured()?)?
+    let parsed = pdf.parse_doc(bytes)?
+    assert pdf.check_doc(bytes,mut parsed)?.pages == 2
+    let s = std.text.from_utf8_lossy(bytes)
+    assert s.contains("/StructParents 0") && s.contains("/StructTreeRoot 7 0 R")
+    assert s.contains("/Names [ <78> 10 0 R ]") && s.contains("/Names [ <7879> 12 0 R ]")
+    assert s.contains("/Type /MCR /Pg 3 0 R /MCID 1")
+}
+
+test "invalid ID trees and unmatched MCIDs cannot be serialized" {
+    let w = structured()?
+    w.structure.objects[2].fields.set("Kids",.Array([.Ref("leaf2"),.Ref("leaf1")]))
+    let .Err(e) = try finish_marks(move w) else { fail std.NotFound {} }
+    assert e.message == "pdfmark /IDTree /Kids ranges for ids must be ascending and disjoint"
+    let bad = structured()?
+    bad.pages[0].coverage.mcids.insert(0,true)
+    let .Err(e2) = try finish_marks(move bad) else { fail std.NotFound {} }
+    assert e2.message.contains("assigns an /Artifact")
+    let detached = structured()?
+    detached.structure.objects[0].fields.set("K",.Array([.Ref("a")]))
+    detached.structure.objects[1].fields.set("Nums",.Array([.Int(0),.Array([.Ref("a")])]))
+    let _ = detached.pages[0].coverage.mcids.remove(1)
+    let .Err(e3) = try finish_marks(move detached) else { fail std.NotFound {} }
+    assert e3.message.contains("detached /StructElem b with /P root which has no matching /K entry")
+}
+
+test "unlinked objects and marked coverage fail with the original context" {
+    let w = MarkWriter.new()
+    add_dict(mut w,"orphan",[("Type",.Name("Font"))])?
+    let .Err(e) = try finish_marks(move w) else { fail std.NotFound {} }
+    assert e.message == "pdfmark font object orphan is unreachable from form resources"
+    let marks = MarkWriter.new()
+    marks.page(1)?
+    marks.pages[1].coverage.unowned_paint = true
+    marks.catalog.set("MarkInfo",.Ref("info"))
+    add_dict(mut marks,"info",[("Marked",.Bool(true))])?
+    let .Err(e2) = try finish_marks(move marks) else { fail std.NotFound {} }
+    assert e2.message == "/Marked true cannot describe page 2: paint outside structured content or an /Artifact"
+}
+
+test "checked attachment names and stream attribute transitions are explicit" {
+    let t = latech.pdf.pdfmark.structure.StructureTree.new()
+    t.define("packet",.Stream)?
+    t.data("packet","XMP")?
+    let metadata = Fields { pairs: [("Type",.Name("Metadata")),("Subtype",.Name("XML"))] }
+    t.put("packet",metadata.clone())?
+    let .Err(e) = try t.put("packet",move metadata) else { fail std.NotFound {} }
+    assert e.message == "duplicate metadata attribute /PUT for packet"
+    let inputs = latech.pdf.pdfmark.structure.associated_files.AttachmentInputs.new()
+    inputs.add("dir/figure.pdf",.{bytes:b"abc",checksum:[1;16]})
+    assert inputs.get("figure.pdf")?.bytes.view_of().eq("abc")
+    inputs.add("other\\figure.pdf",.{bytes:b"abc",checksum:[1;16]})
+    assert (try inputs.get("figure.pdf")).is_err()
+    assert (try inputs.get("unknown.pdf")).is_err()
+}

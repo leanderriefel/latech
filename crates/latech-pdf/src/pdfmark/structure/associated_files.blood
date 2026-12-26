@@ -48,9 +48,29 @@ pub fn validate(t: latech.pdf.pdfmark.structure.StructureTree, v: latech.pdf.pdf
         if !seen.insert(n.clone()) { fail latech.pdf.pdfmark.error("catalog /AF repeats file specification $n") }
         let .Some(.Dict(ef)) = d.get("EF") else { fail latech.pdf.pdfmark.error("file specification $n requires /EF") }
         let file = ef.require("F")?.reference()?
+        if file != ef.require("UF")?.reference()? { fail latech.pdf.pdfmark.error("pdfmark /Filespec /EF /F and /UF must reference the same stream") }
         let stream = t.object(file)?
-        if stream.kind != .Stream || !stream.fields.is_name("Type", "EmbeddedFile") || !stream.checked {
-            fail latech.pdf.pdfmark.error("catalog /AF file specification $n requires a complete embedded file stream $file")
+        if stream.kind != .Stream || !stream.fields.is_name("Type", "EmbeddedFile") {
+            fail latech.pdf.pdfmark.error("/Filespec $n must reference an /EmbeddedFile stream")
         }
+        if !stream.checked { fail latech.pdf.pdfmark.error("embedded file $file has no file data") }
     }
+}
+
+pub fn check_attributes(o: latech.pdf.pdfmark.structure.Object, d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    check_stream(d)?
+    let name = o.name
+    if d.is_name("Type","EmbeddedFile") {
+        if o.defined || !o.data.is_empty() {
+            fail latech.pdf.pdfmark.error("embedded file attributes for $name require a stream without attributes or byte-string data")
+        }
+        return
+    }
+    if !o.defined { return }
+    let form = d.is_name("Type","XObject")
+    if form && o.fields.is_name("Type","XObject") { fail latech.pdf.pdfmark.error("duplicate form XObject attribute /PUT for $name") }
+    if !form && o.fields.is_name("Type","Metadata") { fail latech.pdf.pdfmark.error("duplicate metadata attribute /PUT for $name") }
+    let stream = if o.fields.is_name("Type","EmbeddedFile") { "embedded file" } else if form { "metadata stream" } else { "form XObject" }
+    let attrs = if form { "Form XObject" } else { "metadata stream" }
+    fail latech.pdf.pdfmark.error("$stream $name cannot have $attrs attributes")
 }

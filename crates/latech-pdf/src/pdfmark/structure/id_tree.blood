@@ -1,9 +1,54 @@
 namespace latech.pdf.pdfmark.structure.id_tree
 
+// Compare the raw key bytes. A trailing PDF ">" delimiter would reverse
+// the order whenever one ID is a prefix of another.
+priv fn key(v: latech.pdf.pdfmark.Operand) -> str fails { latech.pdf.Error } { std.enc.hex_str_in(v.string()?, .Upper) }
+
 priv fn limits(d: latech.pdf.pdfmark.Fields) -> (str, str) fails { latech.pdf.Error } {
     let a = d.require("Limits")?.array()?
-    if a.len() != 2 { fail latech.pdf.pdfmark.error("pdfmark /IDTree /Limits requires two strings") }
-    (latech.pdf.pdfmark.hex(a[0].string()?), latech.pdf.pdfmark.hex(a[1].string()?))
+    if a.len() != 2 { fail latech.pdf.pdfmark.error("pdfmark /IDTree /Limits requires two byte strings") }
+    let lower = key(a[0])?
+    let upper = key(a[1])?
+    if lower > upper { fail latech.pdf.pdfmark.error("pdfmark /IDTree /Limits is in descending order") }
+    (lower, upper)
+}
+
+priv fn escaped(bytes: [u8]) -> str {
+    let s = ""
+    for b in bytes {
+        match b {
+            9 => s.push("\\t")
+            10 => s.push("\\n")
+            13 => s.push("\\r")
+            34 | 39 | 92 => { s.push("\\"); s.push_char(std.text.Char(b.to_u32())) }
+            _ => {
+                if b >= 32 && b <= 126 { s.push_char(std.text.Char(b.to_u32())) }
+                else { s.push("\\x${std.text.fmt_hex_u64(b.to_u64(),2)}") }
+            }
+        }
+    }
+    s
+}
+
+priv fn linked(t: latech.pdf.pdfmark.structure.StructureTree, parent: str, child: str) -> bool {
+    let d = t.dictionary(parent) ?? return false
+    if !d.is_name("Type","StructTreeRoot") && !d.is_name("Type","StructElem") { return false }
+    let v = d.get("K") ?? return false
+    if v is .Array(items) {
+        for item in items { if item is .Ref(n) && n == child { return true } }
+    }
+    v is .Ref(n) && n == child
+}
+
+priv fn check_owner(t: latech.pdf.pdfmark.structure.StructureTree, id: latech.pdf.pdfmark.Operand, owner: str, found: Option<str>) fails { latech.pdf.Error } {
+    if found is .Some(n) && n == owner { return }
+    if found.is_none() && (try t.dictionary(owner)) is .Ok(d) && d.is_name("Type","StructElem") &&
+        d.get("ID") is .Some(.String(b)) && b.view_of().eq(id.string()?) && d.get("P") is .Some(.Ref(parent)) {
+        let reason = if linked(t, parent, owner) { "is outside the structure tree's /K hierarchy" }
+            else { "has no matching /K entry in its declared parent" }
+        fail latech.pdf.pdfmark.error("pdfmark /IDTree /ID \"${escaped(b)}\" references detached /StructElem $owner with /P $parent which $reason")
+    }
+    fail latech.pdf.pdfmark.error("pdfmark /IDTree /Names entry for $owner must match its /ID on a linked /StructElem")
 }
 
 pub fn validate(t: latech.pdf.pdfmark.structure.StructureTree, root: str, move identifiers: Map<str, str>) fails { latech.pdf.Error } {
@@ -15,27 +60,28 @@ pub fn validate(t: latech.pdf.pdfmark.structure.StructureTree, root: str, move i
         let d = t.dictionary(name)?
         if name == root && d.has("Limits") { fail latech.pdf.pdfmark.error("pdfmark /IDTree root cannot have /Limits") }
         if d.has("Names") == d.has("Kids") { fail latech.pdf.pdfmark.error("pdfmark /IDTree reference $name must be a name tree node") }
+        d.check(["Names","Kids","Limits"], "/PUT pdfmark dictionary")?
         let first = ""
         let last = ""
         let kind = if d.has("Names") { "Names" } else { "Kids" }
         let values = d.require(kind)?.array()?
         if kind == "Names" {
-            if values.len()%2 != 0 { fail latech.pdf.pdfmark.error("pdfmark /Names requires key and value pairs") }
+            if values.len()%2 != 0 { fail latech.pdf.pdfmark.error("pdfmark /IDTree /Names requires byte string and element reference pairs") }
             for i in 0..(values.len()/2) {
-                let key = latech.pdf.pdfmark.hex(values[2*i].string()?)
-                let n = values[2*i+1].reference()?
-                if !(identifiers.remove(key) is .Some(owner) && owner == n) { fail latech.pdf.pdfmark.error("pdfmark /IDTree /Names entry for $n must match its /ID on a linked /StructElem") }
-                if i == 0 { first = key.clone() }
-                last = key
+                let k = key(values[2*i])?
+                if i == 0 { first = k.clone() }
+                else if last >= k { fail latech.pdf.pdfmark.error("pdfmark /IDTree /Names keys must be in strictly ascending byte order") }
+                last = k
             }
         } else {
-            for kid in values {
-                let n = kid.reference()?
+            if values.is_empty() { fail latech.pdf.pdfmark.error("pdfmark /IDTree /Kids requires at least one child") }
+            for i in 0..values.len() {
+                let n = values[i].reference()?
                 if !seen.insert(n.clone()) { fail latech.pdf.pdfmark.error("cycle or repeated /IDTree /Kids reference to $n") }
                 let child = t.dictionary(n)?
                 if !child.has("Limits") { fail latech.pdf.pdfmark.error("pdfmark /IDTree child $n requires /Limits") }
                 let range = limits(child)?
-                if first.is_empty() { first = range.0.clone() }
+                if i == 0 { first = range.0.clone() }
                 else if last >= range.0 { fail latech.pdf.pdfmark.error("pdfmark /IDTree /Kids ranges for $name must be ascending and disjoint") }
                 last = range.1
                 pending.push(n)
@@ -43,7 +89,13 @@ pub fn validate(t: latech.pdf.pdfmark.structure.StructureTree, root: str, move i
         }
         if d.has("Limits") {
             let bounds = limits(d)?
-            if bounds.0 != first || bounds.1 != last { fail latech.pdf.pdfmark.error("pdfmark /IDTree /Limits for $name disagree with /$kind") }
+            if values.is_empty() || bounds.0 != first || bounds.1 != last { fail latech.pdf.pdfmark.error("pdfmark /IDTree /Limits for $name disagree with /$kind") }
+        }
+        if kind == "Names" {
+            for i in 0..(values.len()/2) {
+                let id = values[2*i]
+                check_owner(t, id, values[2*i+1].reference()?, identifiers.remove(key(id)?))?
+            }
         }
     }
     let missing = identifiers.values()

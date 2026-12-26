@@ -342,7 +342,7 @@ pub fn MarkWriter.write(mut w: MarkWriter, mut doc: latech.pdf.Pdf, pages: [u32]
     for outline in w.outlines {
         if outline.fields.get("SE") is .Some(.Ref(n)) {
             if !w.catalog.has("StructTreeRoot") { fail error("pdfmark /OUT /SE requires a catalog /StructTreeRoot") }
-            if !hierarchy.contains(n) { fail error("pdfmark /OUT /SE target $n must reference a linked /StructElem") }
+            w.structure.check_target(n, hierarchy, "pdfmark /OUT /SE target")?
             doc.require_version(.V1_6, "PDF outline /SE")?
         }
         latech.pdf.pdfmark.structure.collect(outline.fields, mut roots)
@@ -351,6 +351,7 @@ pub fn MarkWriter.write(mut w: MarkWriter, mut doc: latech.pdf.Pdf, pages: [u32]
     w.allocate_annotations(mut refs, mut next, mut doc)?
     w.structure.allocate(mut roots, mut refs, mut next)?
     if w.catalog.get("OCProperties") is .Some(v) { latech.pdf.pdfmark.oc.validate(w.structure, v, refs, mut doc)? }
+    latech.pdf.pdfmark.catalog.check_marked(w.catalog, w.structure, coverage)?
     for p in w.pages {
         if p.properties.pairs.is_empty() { continue }
         for item in p.properties.pairs { latech.pdf.pdfmark.oc.property(w.structure, item.1, refs, mut doc)? }
