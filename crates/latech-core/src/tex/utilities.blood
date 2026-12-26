@@ -1,7 +1,7 @@
 namespace latech.core.tex.utilities
 
 @derive(Copy, Eq)
-pub enum Command { Filesize, Strcmp }
+pub enum Command { Filesize, Strcmp, ColorStackInit }
 
 namespace latech.core.tex
 
@@ -84,17 +84,47 @@ priv fn file_size<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, nam
 }
 
 priv fn expand_utility<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, cmd: latech.core.tex.utilities.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
-    let first = utility_string(mut e, at)?
     let text = match cmd {
+        .ColorStackInit => {
+            let index = initialize_color_stack(mut e, at)?
+            "$index"
+        }
         .Strcmp => {
+            let first = utility_string(mut e, at)?
             let second = utility_string(mut e, at)?
             if first == second { "0" } else if first < second { "-1" } else { "1" }
         }
         .Filesize => {
+            let first = utility_string(mut e, at)?
             let name = metadata_name(e, first, at)?
             let .Some(n) = file_size(mut e, name, at)? else { return }
             "$n"
         }
     }
     replay_tokens(mut e, string_tokens(text, at), at, false, false)?
+}
+
+priv fn color_stack_operand<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let previous = e.scanner
+    e.scanner = .Some(.Absorbing(at))
+    defer { e.scanner = previous }
+    scan_conversion_open(mut e, at)?
+    let tokens = collect_body_limited(mut e, at, true, .None, 256)?
+    graphics_text(tokens, 256, INVALID_COLOR) catch {
+        latech.core.pdf_input.Error { message } => fail e.source_map.error(at, message)
+    }
+}
+
+priv fn initialize_color_stack<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> u16 fails { latech.core.source.CompileError } {
+    let page_start = keyword(mut e, "page")?
+    if !keyword(mut e, "direct")? { let _ = keyword(mut e, "page")? }
+    let text = color_stack_operand(mut e, at)?
+    e.page.colors.allocate(page_start, text) catch {
+        latech.core.pdf_input.Error { message } => {
+            if message != "Too many color stacks" || !recovery_active(e) { fail e.source_map.error(at, message) }
+            report_diagnostic(mut e, at, message, .None, false,
+                "The number of color stacks is limited to 32768.\nI'll use the default color stack 0 here.")?
+            0
+        }
+    }
 }

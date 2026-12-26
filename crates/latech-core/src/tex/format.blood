@@ -41,6 +41,7 @@ pub fn TexEngine.capture_format<P>(e: TexEngine<P>) -> TexFormat fails { latech.
         fail e.source_map.error(e.source_map.main_origin(), "format provenance was already drained")
     }
     let dump = e.dump ?? fail e.source_map.error(e.source_map.main_origin(), "initialization did not finish with an enabled \\dump")
+    if !e.page.colors.checkpoint_ready() { fail e.source_map.error(dump, "cannot capture a format with PDF color stacks") }
     if !e.forms.is_empty() { fail e.source_map.error(dump, "cannot capture a format with registered PDF forms") }
     if !e.page.shipped.is_empty() { fail e.source_map.error(dump, "consume shipped initialization pages before capturing a format") }
     let map = e.source_map.clone()

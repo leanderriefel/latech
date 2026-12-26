@@ -11,6 +11,7 @@ priv const BOX_MAX_DEPTH: u32 = 40_013
 
 priv struct Page {
     pending: Builder = Builder {}
+    colors: PdfColorStacks = PdfColorStacks {}
     shipped: Vec<ShippedPage> = []
     marks: Map<u32, PageMarks> = []
     split_marks: Map<u32, PageMarks> = []
@@ -45,6 +46,9 @@ pub struct ShippedPage {
     pub pdf_origins_sp: [Option<i64>; 2] = [.None; 2]
     pub magnification: u32 = 1000
     pub pdf_precision: Option<u8> = .None
+    /// Combined page-start color before processing any graphics or display items.
+    pub initial_color: PdfColor = PdfColor {}
+    pub graphics: Vec<ShippedGraphics> = []
     pub items: Vec<ShippedItem> = []
     priv nodes: u64
 }

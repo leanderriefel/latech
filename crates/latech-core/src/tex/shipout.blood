@@ -6,6 +6,18 @@ pub struct ShippedGlyphComponent {
     pub origin: latech.core.source.Origin
 }
 
+/// Captured at the graphics command's source origin and its current TeX point.
+/// `before` counts preceding display items, before virtual glyph expansion.
+/// Commands at the same boundary stay in execution order. A value equal to
+/// the item count places the operation after the last item.
+@derive(Eq, Show)
+pub struct ShippedGraphics {
+    pub origin: latech.core.source.Origin
+    pub before: u64
+    pub point_sp: [i64; 2]
+    pub operation: PdfGraphicsOperation
+}
+
 @derive(Eq, Show)
 pub enum ShippedItem {
     Glyph {
@@ -79,13 +91,23 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
     }
 }
 
-priv fn render_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u64, origin: latech.core.source.Origin) -> ShippedPage fails { latech.core.source.CompileError } {
+priv fn render_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u64, origin: latech.core.source.Origin, form: bool) -> ShippedPage fails { latech.core.source.CompileError } {
     let pdf_stream_compression = e.pdf_stream_compression()
     validate_level(e, pdf_stream_compression, origin)?
     let pdf_mode = (selected_output(e) ?? 0) > 0
     fix_precision(mut e, pdf_mode)
     let magnification = if e.page.dvi_mag is .Some(mag) { mag } else { prepare_magnification(mut e, origin)? }
+    let initial_color = PdfColor.empty()
     if e.fixed_output_mode() is .Some(mode) && mode.0 == .Dvi { e.page.dvi_mag = .Some(magnification) }
+    else if form {
+        e.page.colors.begin_form() catch {
+            latech.core.pdf_input.Error { message } => fail e.source_map.error(origin, message)
+        }
+    } else {
+        initial_color = e.page.colors.page_start() catch {
+            latech.core.pdf_input.Error { message } => fail e.source_map.error(origin, message)
+        }
+    }
     let width = assigned_number(e.state, .Dimen(PDF_PAGE_WIDTH))
     let height = assigned_number(e.state, .Dimen(PDF_PAGE_HEIGHT))
     let pdf_page_dimensions_sp: Option<[i64; 2]> = if pdf_mode || width.is_some() || height.is_some() {
@@ -94,7 +116,7 @@ priv fn render_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id
     let counts: [i64; 10] = [0; 10]
     for i in 0..10 { counts[i] = slot_value(e, .Count(i.to_u32())) }
     let page = ShippedPage {
-        counts, origin, pdf_stream_compression, magnification, pdf_precision: e.page.digits, pdf_page_dimensions_sp,
+        counts, origin, initial_color, pdf_stream_compression, magnification, pdf_precision: e.page.digits, pdf_page_dimensions_sp,
         pdf_origins_sp: [assigned_number(e.state, .Dimen(PDF_H_ORIGIN)), assigned_number(e.state, .Dimen(PDF_V_ORIGIN))],
         width_sp: e.state.packed[id].width, height_sp: e.state.packed[id].height,
         depth_sp: e.state.packed[id].depth, nodes: e.state.packed[id].nodes.len(),
@@ -108,7 +130,7 @@ priv fn shipout<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u
     if e.page.shipped.len() >= 10_000 { fail e.source_map.error(origin, "shipout page count exceeded") }
     fix_output(mut e, origin)?
     if slot_value(e, .Count(TRACING_OUTPUT)) > 0 { trace_shipout(mut e, id, origin)? }
-    let page = render_box(mut e, id, origin)?
+    let page = render_box(mut e, id, origin, false)?
     let _ = ship_references(mut e, page.items, 0)?
     e.page.shipped.push(page)
     e.page.deadcycles = 0
@@ -123,6 +145,7 @@ pub struct ShippedForm {
     pub pdf_stream_compression: PdfStreamCompression
     pub pdf_attributes: latech.core.pdf_input.objects.PdfEntries
     pub pdf_resources: latech.core.pdf_input.objects.PdfEntries
+    pub graphics: Vec<ShippedGraphics> = []
     priv content: Vec<ShippedItem>
 }
 
@@ -152,7 +175,7 @@ priv fn ship_pdf_form<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
     let resources = std.mem.take(mut e.forms[slot].resources)
     let pdf_attributes = expand_entries(mut e, attrs, origin)?
     let pdf_resources = expand_entries(mut e, resources, origin)?
-    let page = render_box(mut e, id, origin)?
+    let page = render_box(mut e, id, origin, true)?
     let nesting = ship_references(mut e, page.items, depth + 1)? + 1
     if nesting > 32 { fail e.source_map.error(origin, "PDF form nesting limit exceeded") }
     let height_sp = page.height_sp + page.depth_sp
@@ -160,7 +183,7 @@ priv fn ship_pdf_form<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
     e.forms[slot].nesting = nesting
     e.forms[slot].shipped = .Some(ShippedForm {
         slot, origin, width_sp: page.width_sp, height_sp, pdf_stream_compression: page.pdf_stream_compression,
-        pdf_attributes, pdf_resources, content: page.items
+        pdf_attributes, pdf_resources, graphics: page.graphics, content: page.items
     })
 }
 

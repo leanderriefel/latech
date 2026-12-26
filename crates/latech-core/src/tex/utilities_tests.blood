@@ -59,3 +59,48 @@ test "strcmp expands both braced strings and reports TeX's three comparison valu
     let job = TexEngine.new(r"\def\item{b}\pdfstrcmp{a}{\item}:\strcmp\relax{\item}{b}:\ifnum\pdfstrcmp{bb}{b}>0 Y\fi")
     assert drain(mut job)? == "-1:0:Y"
 }
+
+test "pdfcolorstackinit expands into an integer and combines only page stacks" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \def\opacity{/opacity1 gs}\count0=\numexpr\pdfcolorstackinit page direct {\opacity}\relax \edef\hidden{\pdfcolorstackinit direct {1 0 0 rg}}\count1=\hidden \count2=\pdfcolorstackinit PAGE page \relax{.25 G}\shipout\hbox{}\shipout\hbox{}\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.shipped_pages().len() == 2
+    for page in job.shipped_pages() {
+        assert page.counts[0] == 1 && page.counts[1] == 2 && page.counts[2] == 3
+        assert page.initial_color == PdfColor.parse("/opacity1 gs .25 G")?
+        assert page.graphics.is_empty() && page.items.is_empty()
+    }
+}
+
+test "color stacks do not seed DVI output or change form display lists" {
+    let dvi = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \pdfoutput=0 \count0=\pdfcolorstackinit page{.5 g}\shipout\hbox{}\end")
+    dvi.run_format_initialization()?
+    assert dvi.shipped_pages()[0].initial_color == PdfColor.empty()
+    let job = pdf_job(r"\catcode123=1 \catcode125=2 \pdfoutput=1 \count0=\pdfcolorstackinit page{.5 g}\setbox1=\hbox{}\immediate\pdfxform1 \shipout\hbox{\pdfrefxform1}\end")?
+    assert job.shipped_pages()[0].initial_color == PdfColor.parse(".5 g")?
+    let form = job.shipped_form(0) ?? fail NotFound {}
+    assert form.graphics.is_empty() && form.items().is_empty()
+}
+
+test "color stack aliases persist but live stack state blocks format capture" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \let\stack=\pdfcolorstackinit\dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\stack page direct{0 g 0 G}:\stack{}\end", "job.tex")?
+    assert drain(mut job)? == "1:2"
+    let active = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \count0=\pdfcolorstackinit page direct{0 g}\dump")
+    active.enable_format_capture()?
+    active.run_format_initialization()?
+    assert (try active.capture_format()) is .Err(err) && err.message.contains("PDF color stacks")
+}
+
+test "color stack operands fail at their originating primitive and stop after 256 expanded tokens" {
+    let bad = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \count0=\pdfcolorstackinit page direct{1 bogus}")
+    assert (try bad.run_format_initialization()) is .Err(err) && err.message.contains("unsupported PDF color stack operand") && bad.source_map.source_slice(err.span) == .Some(r"\pdfcolorstackinit")
+    let source = r"\catcode123=1 \catcode125=2 \def\pair{00}\count0=\pdfcolorstackinit{"
+    for _ in 0..129 { source.push(r"\pair") }
+    source.push("}")
+    let huge = TexEngine.new_initialization(source)
+    assert (try huge.run_format_initialization()) is .Err(err) && err.message == "token list budget exceeded"
+}

@@ -125,6 +125,10 @@ priv fn collect_list<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, 
 }
 
 priv fn collect_body<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, expand: bool, definition: Option<(Key, u64)>) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+    collect_body_limited(mut e, at, expand, definition, MAX_WHATSIT_TOKENS)?
+}
+
+priv fn collect_body_limited<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, expand: bool, definition: Option<(Key, u64)>, limit: u64) -> Vec<TexToken> fails { latech.core.source.CompileError } {
     // Only the scanner collecting this list suppresses protected macros. A
     // nested numeric scan or explicit expandafter still performs expansion.
     let previous = e.literal_depth
@@ -141,7 +145,7 @@ priv fn collect_body<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, 
         let next = if expand { expanded(mut e)? } else { read_raw(mut e)? }
         let .Some(t) = next else { fail e.source_map.error(at, "unclosed token list") }
         if t.kind is .Character(_, .Parameter) && definition is .Some((key, arity)) && recovery_active(e) {
-            if tokens.len() + 2 > MAX_WHATSIT_TOKENS { fail e.source_map.error(at, "token list budget exceeded") }
+            if tokens.len() + 2 > limit { fail e.source_map.error(at, "token list budget exceeded") }
             let following = if expand { expanded(mut e)? } else { read_raw(mut e)? }
             let item = following ?? fail e.source_map.error(at, "unclosed token list")
             if item.kind is .Character(_, .Parameter) {
@@ -172,7 +176,7 @@ priv fn collect_body<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, 
             }
             _ => ()
         }
-        if tokens.len() >= MAX_WHATSIT_TOKENS { fail e.source_map.error(at, "token list budget exceeded") }
+        if tokens.len() >= limit { fail e.source_map.error(at, "token list budget exceeded") }
         tokens.push(t)
     }
 }
