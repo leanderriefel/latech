@@ -587,7 +587,10 @@ priv fn write_annotation(mut out: std.bytes.Bytes, mark: latech.core.tex.Shipped
                     keyed = .Some(id)
                 }
                 out.push_str(" /A ")
-                out.push_str(action_text(link.target, keyed, link.action_structure, link.action_next, plan, objects, mut state, 0)?)
+                let action = action_text(link.target, keyed, link.action_structure, link.action_next, plan, objects, mut state, 0)?
+                // Hyperref emits /Type /Action on URI links, leaving internal navigation untyped.
+                if link.target is .Uri(_) { out.push_str(typed_action(action, true)) }
+                else { out.push_str(action) }
             }
             additional(mut out, link.additional_actions, plan, objects, mut state)?
         }

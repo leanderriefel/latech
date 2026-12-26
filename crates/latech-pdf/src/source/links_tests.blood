@@ -132,9 +132,9 @@ test "byte URI links, explicit page actions and remote page views survive packed
     ])?
     let output = job.pages.paint_with_objects(square_page(), objects)?
     let d = output.pdf.view_of()
-    assert d.find(0, d.len(), "/S /URI /URI <6C696E6B2900FF> /IsMap true") < d.len()
+    assert d.find(0, d.len(), "/A << /Type /Action /S /URI /URI <6C696E6B2900FF> /IsMap true >>") < d.len()
     assert d.find(0, d.len(), "/H /P /F 4 /Contents <6F70656E>") < d.len()
-    assert d.find(0, d.len(), "/S /GoTo /D [3 0 R /FitV 9]") < d.len()
+    assert d.find(0, d.len(), "/A << /S /GoTo /D [3 0 R /FitV 9] >>") < d.len()
     assert d.find(0, d.len(), "/F <782E706466> /NewWindow true /S /GoToR /D [0 /FitV 9]") < d.len()
     job.pages.settings.object_compression = 2
     let packed = job.pages.paint_with_objects(square_page(), objects)?

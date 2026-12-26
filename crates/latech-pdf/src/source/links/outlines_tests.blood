@@ -61,7 +61,7 @@ test "TeX page links, annotations and outline children share the rendered destin
     source.push(r"\pdfoutline goto name{second} count 1 {Top}\pdfoutline goto num7 count 0 {Child}")
     source.push(r"\shipout\hbox{\kern5bp\pdfstartlink attr{/Border [0 0 0]} goto name{second}")
     source.push(r"\vrule height 5bp depth 0bp width 20bp\pdfendlink\kern5bp\pdfannot width 10bp height 5bp depth 0bp {/Subtype /Text /Contents (Note)}}")
-    source.push(r"\shipout\hbox{\pdfdest name{second} xyz \pdfdest num7 fit \pdfstartlink user{/Subtype /Link /A << /S /URI /URI (https://example.org/rain) >>}")
+    source.push(r"\shipout\hbox{\pdfdest name{second} xyz \pdfdest num7 fit \pdfstartlink user{/Subtype /Link /A << /Type /Action /S /URI /URI (https://example.org/rain) >>}")
     source.push(r"\vrule width 15bp height 8bp depth 0bp\pdfendlink}\end")
     let job = form_job(source)?
     let bytes = job.pages.render(square_page())?
@@ -71,7 +71,7 @@ test "TeX page links, annotations and outline children share the rendered destin
     assert d.find(0, d.len(), "/Annots [ 9 0 R ]") < d.len()
     assert d.find(0, d.len(), "/Subtype /Link /Rect [ 5.0000000000 95.0000000000 25.0000000000 100.0000000000 ]") < d.len()
     assert d.find(0, d.len(), "/Subtype /Text /Contents <4E6F7465> /Rect [ 30.0000000000 95.0000000000 40.0000000000 100.0000000000 ]") < d.len()
-    assert d.find(0, d.len(), "/S /URI /URI <68747470733A2F2F6578616D706C652E6F72672F7261696E>") < d.len()
+    assert d.find(0, d.len(), "/A << /Type /Action /S /URI /URI <68747470733A2F2F6578616D706C652E6F72672F7261696E> >>") < d.len()
     assert d.find(0, d.len(), "10 0 obj\n[5 0 R /Fit]") < d.len()
     assert d.find(0, d.len(), "<7365636F6E64> [5 0 R /XYZ 0.0000000000 92.0000000000 null]") < d.len()
     assert d.find(0, d.len(), "/Outlines 12 0 R") < d.len()
