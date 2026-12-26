@@ -179,3 +179,35 @@ test "user-selected maps allow local companions and reject mismatched PFB names 
     none.supply(.None)?
     assert (try none.supply(.None)) is .Err(e) && e.message.contains("pdftex.map")
 }
+
+test "Type 1 widths and ligature differences follow byte slots even when text sorts in reverse" {
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let job = virtual_job("ABC")?
+    let .Glyph { font, .. } = job.pages.display_list(0)[0] else { fail NotFound {} }
+    let slots = Vec.filled<str>(256, ".notdef")
+    slots[65] = "o"
+    slots[66] = "ffi"
+    slots[67] = "c"
+    let mapping = Type1Mapping { encoding: .Some(.Custom(slots)), pdftex_unicode: true }
+    job.pages.bind_type1([font], latech.core.type1.Type1Font.parse_pfb(program)?, mapping)?
+    let result = job.pages.render(.{})?
+    let d = result.view_of()
+    verify_xref(d, 9)
+    assert d.find(0, d.len(), "/FirstChar 65 /LastChar 67 /Widths [ 500.00000000 833.00000000 444.00000000 ]") < d.len()
+    assert d.find(0, d.len(), "/Differences [65 /o /ffi /c]") < d.len()
+    assert d.find(0, d.len(), "<41> <006F>\n<42> <006600660069>\n<43> <0063>") < d.len()
+}
+
+test "nonadjacent logical histories for one Type 1 slot share its width and use ActualText" {
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let job = virtual_job("ABA")?
+    let .Glyph { font, character, x_sp, baseline_sp, advance_sp, size_sp, origin, .. } = job.pages.display_list(0)[2] else { fail NotFound {} }
+    let parts: Vec<latech.core.tex.ShippedGlyphComponent> = [.{ character: 'B', origin }, .{ character: 'A', origin }]
+    job.pages.shipped[0].items[2] = .Glyph { font, character, x_sp, baseline_sp, advance_sp, size_sp, origin, expansion: 0, components: .Some(parts) }
+    job.pages.bind_type1([font], latech.core.type1.Type1Font.parse_pfb(program)?, .{})?
+    let result = job.pages.render(.{})?
+    let d = result.view_of()
+    assert d.find(0, d.len(), "/FirstChar 65 /LastChar 66 /Widths [ 750.00000000 708.00000000 ]") < d.len()
+    assert d.find(0, d.len(), "/Differences [65 /A /B]") < d.len()
+    assert d.find(0, d.len(), "/ActualText <FEFF00420041>") < d.len()
+}

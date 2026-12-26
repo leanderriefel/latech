@@ -765,7 +765,12 @@ priv fn simple_cmap(keys: [GlyphKey]) -> Vec<u8> {
 priv fn embed_type1_face(mut doc: Pdf, binding: Type1Binding, program: EmbeddedType1, keys: Set<GlyphKey>, generate: bool)
     -> PaintedFace fails { Error } {
     let all = keys.items()
-    all.sort()
+    // /Widths is indexed by the encoded byte, irrespective of how a
+    // ligature's logical text sorts. Keep all histories for a slot adjacent.
+    all.sort_by { a, b =>
+        if a.glyph_id == b.glyph_id { a.text.cmp(b.text) }
+        else { a.glyph_id.cmp(b.glyph_id) }
+    }
     let unique: Vec<GlyphKey> = []
     let codes: Map<GlyphKey, u16> = []
     for key in all {
