@@ -46,9 +46,9 @@ priv fn scan_grouped_replay<P>(mut e: TexEngine<P>, mut output: Vec<TexToken>, d
             .Active(_) => if scan.expand || (check_outer && is_outer(e, kind)) { break }
             _ => ()
         }
-        let n = output.len()
-        output.push(tokens[pos])
-        if trace.is_some() { output[n].origin.expansion = trace }
+        let token = tokens[pos]
+        if trace.is_some() { token.origin.expansion = trace }
+        output.push(token)
         pos += 1
     }
     // The next scalar read resets temporary flags. Each literal result from

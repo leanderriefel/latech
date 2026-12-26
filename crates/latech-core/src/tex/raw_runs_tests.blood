@@ -74,3 +74,14 @@ test "expanded runs keep character origins and physical spans" {
     }
     assert job.next()?.is_none()
 }
+
+test "returning from chained empty replacements clears the previous origin at file and EOF" {
+    let source = r"\catcode123=1 \catcode125=2 \def\empty{}\def\one{A\empty}\def\two{\one\empty}\two!\empty\end"
+    let job = TexEngine.new_initialization(source)
+    let first = job.next()? ?? fail NotFound {}
+    assert first.kind == .Character('A', .Letter) && first.origin.expansion.is_some()
+    let last = job.next()? ?? fail NotFound {}
+    assert last.kind == .Character('!', .Other) && last.origin.expansion.is_none()
+    assert job.source_map.source_slice(last.origin.span) == .Some("!")
+    assert job.next()?.is_none()
+}

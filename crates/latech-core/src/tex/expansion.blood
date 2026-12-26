@@ -428,8 +428,11 @@ priv fn expanded<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) -> O
     }
     e.expansion_depth += 1
     defer { e.expansion_depth -= 1 }
+    // Keep one output slot through chained expansions. A failed replay probe
+    // always falls through to the complete reader before the token is used.
+    let t = PENDING_TOKEN
     loop {
-        let t = read_plain_replay(mut e, .Scan) ?? (read_raw_slow(mut e, .Scan)? ?? return .None)
+        if !read_plain_replay(mut e, .Scan, mut t) { t = read_raw_slow(mut e, .Scan)? ?? return .None }
         if e.frozen || e.raw_noexpand || !(t.kind is .Control(_) | .Active(_)) {
             e.expansion.unproductive = 0
             return .Some(t)
