@@ -231,6 +231,7 @@ priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: 
                 display_list_tokens(e, mut d, tokens)
             }
         }
+        .PdfSavePos => d.text.push("pdfsavepos")
         .PdfLink(slot) => d.text.push(link_name(link_command(e.pdf.links.operations[slot])))
         .Object(id) => {
             d.text.push("pdfrefobj")

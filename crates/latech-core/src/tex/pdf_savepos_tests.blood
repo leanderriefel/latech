@@ -1,0 +1,103 @@
+namespace latech.core.tex
+
+priv const SAVED_SETUP: str = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfpagewidth=300bp \pdfpageheight=200bp \pdfhorigin=20bp \pdfvorigin=30bp "
+
+test "position nodes run at page or form assembly and writes see earlier nodes" {
+    let source = SAVED_SETUP.clone()
+    source.push(r"\def\pos{\the\pdflastxpos,\the\pdflastypos}\message{INIT=\pos}\immediate\openout0=savepos.aux ")
+    source.push(r"\setbox0=\hbox{\kern11bp\write0{BEFORE=\pos}\pdfsavepos\write0{AFTER=\pos}\kern13bp}\shipout\box0\immediate\closeout0 \message{PAGE=\pos}")
+    source.push(r"\setbox0=\vbox{\kern4bp\hbox{\kern5bp\pdfsavepos}\kern6bp}\shipout\box0\message{VBOX=\pos}")
+    source.push(r"\setbox0=\hbox{\kern7bp\pdfsavepos\kern5bp}\pdfxform0 \message{FORMREG=\pos}\shipout\hbox{\kern4bp\pdfrefxform\pdflastxform}\message{FORMSHIP=\pos}")
+    source.push(r"\setbox1=\vbox{\kern9bp\hbox{\kern5bp\pdfsavepos}}\immediate\pdfxform1 \message{IMM=\pos}\end")
+    let job = pdf_job(source)?
+    let messages: Vec<str> = []
+    for w in job.source_map.warnings {
+        if w.message.starts_with("TeX message:") { messages.push(w.message.clone()) }
+    }
+    let expected: Vec<str> = [
+        "TeX message: INIT=0,0", "TeX message: PAGE=2039234,11182900", "TeX message: VBOX=1644543,10919773",
+        "TeX message: FORMREG=1644543,10919773", "TeX message: FORMSHIP=460472,0", "TeX message: IMM=328908,0"
+    ]
+    assert messages == expected
+    assert job.source_map.generated_files[0].text == "BEFORE=0,0\nAFTER=2039234,11182900\n"
+    assert job.shipped_pages()[0].items.is_empty()
+}
+
+test "DVI origins include offsets and ignore PDF origins" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=0 \pdfpagewidth=300bp \pdfpageheight=200bp \hoffset=5bp \voffset=7bp \pdfhorigin=2pt \pdfvorigin=4pt "
+    source.push(r"\shipout\hbox{\kern11bp\pdfsavepos\kern13bp}\message{DVIH=\number\pdflastxpos,\number\pdflastypos}")
+    source.push(r"\shipout\vbox{\kern9bp\hbox{\kern5bp\pdfsavepos}}\message{DVIV=\the\pdflastxpos,\the\pdflastypos}\end")
+    let e = pdf_job(source)?
+    assert e.source_map.warnings[0].message == "TeX message: DVIH=5788793,7959594"
+    assert e.source_map.warnings[1].message == "TeX message: DVIV=5394102,7367559"
+}
+
+test "legacy geometry has an A4 fallback and explicit PDF uses an automatic extent" {
+    for (mode, expected) in [("", "50644703"), (r"\pdfoutput=1 ", "4736287")] {
+        let source = "\\catcode123=1 \\catcode125=2 $mode"
+        source.push(r"\shipout\hbox{\kern11bp\pdfsavepos}\edef\saved{\the\pdflastxpos,\the\pdflastypos}\message{\saved}\end")
+        let e = pdf_job(source)?
+        assert e.source_map.warnings[0].message == "TeX message: 5459886,$expected"
+    }
+}
+
+test "saved boxes preserve positions, and jobs reset their previous result" {
+    let source = SAVED_SETUP.clone()
+    source.push(r"\setbox0=\hbox{\kern11bp\pdfsavepos}\dump")
+    let init = TexEngine.new_initialization(source)
+    init.set_input_mode(.ClassicBytes)?
+    init.enable_pdftex_compatibility()?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    for _ in 0..2 {
+        let job = fmt.start_job(r"\message{INIT=\the\pdflastxpos,\the\pdflastypos}\shipout\box0\message{AFTER=\the\pdflastxpos,\the\pdflastypos}\end", "job.tex")?
+        job.run_format_initialization()?
+        assert job.source_map.warnings[0].message == "TeX message: INIT=0,0"
+        assert job.source_map.warnings[1].message == "TeX message: AFTER=2039234,11182900"
+    }
+    assert fmt.to_bytes()? == bytes
+}
+
+test "saved position queries are read-only and standalone use follows error recovery" {
+    let source = r"\catcode123=1 \catcode125=2 \setbox0=\hbox{\pdflastxpos\kern2pt}\message{W=\the\wd0}\end"
+    assert (try pdf_job(source)) is .Err(err) && err.message == r"You can't use `\pdflastxpos' in restricted horizontal mode"
+    let job = TexEngine.new_initialization(source)
+    job.set_input_mode(.ClassicBytes)?
+    job.enable_pdftex_compatibility()?
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 1
+    assert job.source_map.warnings.any { w => w.message == "TeX message: W=2.0pt" }
+}
+
+test "a saved position in math passes through to shipout without painting" {
+    let job = inline_job(r"\pdfoutput=1 \pdfpagewidth=300bp \pdfpageheight=200bp \pdfhorigin=20bp \pdfvorigin=30bp \setbox0=\hbox{$\pdfsavepos$}\shipout\box0\message{MATH=\the\pdflastxpos,\the\pdflastypos}\end")?
+    job.set_input_mode(.ClassicBytes)?
+    job.enable_pdftex_compatibility()?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: MATH=1315635,11182900"
+    assert job.shipped_pages()[0].items.is_empty()
+}
+test "math position queries keep their mode and preserve subsequent math tokens on recovery" {
+    let source = r"\setbox0=\hbox{$\pdflastypos A$}\message{V=\the\wd0}\end"
+    let strict = inline_job(source)?
+    strict.set_input_mode(.ClassicBytes)?
+    strict.enable_pdftex_compatibility()?
+    assert (try strict.run_format_initialization()) is .Err(err) && err.message == r"You can't use `\pdflastypos' in math mode"
+    let job = inline_job(source)?
+    job.set_input_mode(.ClassicBytes)?
+    job.enable_pdftex_compatibility()?
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 1
+    assert job.source_map.warnings.any { w => w.message == "TeX message: V=5.0pt" }
+}
+
+test "pdfTeX compatibility gates saved position commands and the pixel parameter" {
+    let source = r"\catcode123=1 \catcode125=2 \ifdefined\pdfsavepos\errmessage{savepos}\fi\ifdefined\pdflastxpos\errmessage{xpos}\fi\ifdefined\pdflastypos\errmessage{ypos}\fi\ifdefined\pdfpxdimen\errmessage{px}\fi\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.source_map.warnings.is_empty()
+}

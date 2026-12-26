@@ -71,6 +71,8 @@ pub enum Command {
     Errorstopmode
     End
     Dump
+    PdfLastXPos
+    PdfLastYPos
     Pdftexversion
     Pdftexrevision
     Pdftexbanner
@@ -332,6 +334,7 @@ priv enum Primitive {
     Mark(latech.core.tex.marks.Command)
     Hyphenation(latech.core.tex.hyphenation.Command)
     PdfGraphics(latech.core.tex.pdf_graphics.Command)
+    PdfSavePos(latech.core.tex.pdf_savepos.Command)
     PdfLink(latech.core.tex.pdf_links.Command)
     Image(latech.core.tex.images.Command)
     Font(latech.core.tex.fonts.Command)
@@ -402,6 +405,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "pdfgentounicode" => .Parameter(.Count(PDF_GEN_TO_UNICODE))
         "pdflinkmargin" => .Parameter(.Dimen(PDF_LINK_MARGIN))
         "pdfdestmargin" => .Parameter(.Dimen(PDF_DEST_MARGIN))
+        "pdfpxdimen" => .Parameter(.Dimen(PDF_PX_DIMEN))
         "pdfthreadmargin" => .Parameter(.Dimen(PDF_THREAD_MARGIN))
         "pdfpagewidth" => .Parameter(.Dimen(PDF_PAGE_WIDTH))
         "pdfpageheight" => .Parameter(.Dimen(PDF_PAGE_HEIGHT))
@@ -483,6 +487,9 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "errorstopmode" => .Runtime(.Errorstopmode)
         "end" => .Runtime(.End)
         "dump" => .Runtime(.Dump)
+        "pdfsavepos" => .PdfSavePos(.SavePos)
+        "pdflastxpos" => .Runtime(.PdfLastXPos)
+        "pdflastypos" => .Runtime(.PdfLastYPos)
         "pdftexversion" => .Runtime(.Pdftexversion)
         "pdftexrevision" => .Runtime(.Pdftexrevision)
         "pdftexbanner" => .Runtime(.Pdftexbanner)

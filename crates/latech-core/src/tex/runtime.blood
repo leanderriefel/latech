@@ -12,6 +12,8 @@ priv fn runtime_integer<P>(e: TexEngine<P>, op: latech.core.tex.runtime.Command,
             if top.pending { 0 } else if top.in_else { -1 } else { 1 }
         }
         .Etexversion => 2
+        .PdfLastXPos => e.pdf.last_position[0]
+        .PdfLastYPos => e.pdf.last_position[1]
         .Pdftexversion => 140
         .Shellescape => 0
         .Randomseed => e.random.seed

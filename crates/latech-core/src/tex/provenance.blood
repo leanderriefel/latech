@@ -13,7 +13,7 @@ priv fn retain_deferred_traces(mut captured: Set<u32>, node: Node) {
     let tokens: [TexToken] = match node.kind {
         .Mark(list) | .Special(list) | .Deferred(.Write(_, list)) => list.view_of()
         .ColorStack(_, .Set(list) | .Push(list)) | .Graphics(.SetMatrix(list) | .ShipoutLiteral(_, list)) => list.view_of()
-        .ColorStack(_, _) | .Graphics(_) | .Object(_) | .PdfLink(_) | .Deferred(.Open(_, _) | .Close(_)) => []
+        .ColorStack(_, _) | .Graphics(_) | .Object(_) | .PdfSavePos | .PdfLink(_) | .Deferred(.Open(_, _) | .Close(_)) => []
         _ => return
     }
     if node.origin.expansion is .Some(id) { let _ = captured.insert(id) }

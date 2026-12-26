@@ -64,7 +64,7 @@ priv fn vertical_break<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, target: i64
                 .MathBoundary(_) => fail e.source_map.error(nodes[i].origin, "math boundaries cannot be split as vertical TeX list material")
                 .Character { .. } => fail e.source_map.error(nodes[i].origin, "glyph nodes cannot be split as a vertical TeX list")
                 .Discretionary => fail e.source_map.error(nodes[i].origin, "discretionary nodes cannot be split as a vertical TeX list")
-                .Language(_) | .Mark(_) | .Adjustment(_, _) | .Insertion(_) | .Deferred(_) | .Object(_) | .PdfLink(_) | .Graphics(_) | .ColorStack(_, _) | .Special(_) => ()
+                .Language(_) | .Mark(_) | .Adjustment(_, _) | .Insertion(_) | .Deferred(_) | .Object(_) | .PdfSavePos | .PdfLink(_) | .Graphics(_) | .ColorStack(_, _) | .Special(_) => ()
             }
         }
         if penalty < 10_000 {

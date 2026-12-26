@@ -80,3 +80,28 @@ test "nested dimexpr with an alphabetic coefficient extracts both hex digits as 
     let job = TexEngine.new_initialization(source)
     assert drain(mut job)? == "4:12:2:5"
 }
+
+test "pdfTeX pixel dimensions follow scoped values and the scaled coefficient before division" {
+    let source = r"\catcode123=1 \catcode125=2 \count0=\pdfpxdimen \count1=\dimexpr.7px\relax \count2=\dimexpr1.5px\relax \count3=\dimexpr.001px\relax \count4=\dimexpr123.456789PX\relax "
+    source.push(r"\pdfpxdimen=2pt {\pdfpxdimen=3sp \global\count5=\dimexpr2px\relax}\count6=\dimexpr2px\relax \pdfpxdimen=1in \divide\pdfpxdimen by96 \count7=\dimexpr1200px\relax \count8=\dimexpr.7px\relax \shipout\hbox{}\end")
+    let e = pdf_job(source)?
+    let counts = e.shipped_pages()[0].counts
+    assert counts[0] == 65782 && counts[1] == 46047 && counts[2] == 98673 && counts[3] == 66 && counts[4] == 8121234
+    assert counts[5] == 6 && counts[6] == 4 * UNITY && counts[7] == 59203200 && counts[8] == 34535
+    let plain = TexEngine.new_initialization(r"\dimen0=1px \end")
+    assert (try plain.run_format_initialization()) is .Err(err) && err.message.contains("unsupported dimension unit")
+}
+
+test "image geometry parameters survive a format round trip" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \pdfpagebox=4 \pdfpxdimen=2pt \dump")
+    init.set_input_mode(.ClassicBytes)?
+    init.enable_pdftex_compatibility()?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    assert fmt.to_bytes()? == bytes
+    let job = fmt.start_job(r"\message{\the\pdfpagebox,\the\pdfpxdimen,\number\dimexpr 2px\relax}\end", "job.tex")?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 4,2.0pt,262144"
+}

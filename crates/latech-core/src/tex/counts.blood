@@ -96,6 +96,7 @@ priv fn scan_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: 
 
 priv fn slot_value<P>(e: TexEngine<P>, key: Slot) -> i64 {
     match key {
+        .Dimen(PDF_PX_DIMEN) => number(e.state, key, 65_782)
         .Dimen(BOX_MAX_DEPTH) if e.native_bootstrap => number(e.state, key, MAX_DIMENSION)
         .Skip(_) => glue_value(e.state, key).width
         .Count(TOLERANCE) => number(e.state, key, 10000)

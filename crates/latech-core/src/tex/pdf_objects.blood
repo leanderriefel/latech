@@ -36,6 +36,7 @@ priv struct PdfRegistrations {
     last_object: u32 = 0
     last_match: PdfMatch = PdfMatch {}
     last_form: u32 = 0
+    last_position: [i64; 2] = [0, 0]
     no_builtin: Set<u16> = []
 }
 

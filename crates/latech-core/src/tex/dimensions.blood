@@ -141,6 +141,7 @@ priv fn dimension_unit<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
             "em" if !absolute => (e.em, UNITY)
             "ex" if !absolute => (e.ex ?? fail e.source_map.error(at, "font has no known x-height for ex units"), UNITY)
             "pt" => (1, 1)
+            "px" if e.pdftex => (slot_value(e, .Dimen(PDF_PX_DIMEN)), UNITY)
             "sp" => (1, UNITY)
             "pc" => (12, 1)
             "in" => (7227, 100)
@@ -160,7 +161,7 @@ priv fn dimension_unit<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
         if (name == "em" || name == "ex") && (amount > MAX_TEX_INTEGER || amount < -MAX_TEX_INTEGER) {
             fail e.source_map.error(at, "dimension too large")
         }
-        amount = amount * n / d
+        amount = (amount.checked_mul(n) ?? fail e.source_map.error(at, "dimension too large")) / d
         optional_space(mut e)?
     }
     scanned_dimension(mut e, amount, at)?

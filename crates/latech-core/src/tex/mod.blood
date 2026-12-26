@@ -520,6 +520,14 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 execute_box(mut e, op, at)?
                 continue
             }
+            .Primitive(.PdfSavePos(.SavePos)) => {
+                append_node(mut e, Node { kind: .PdfSavePos, origin: at })?
+                continue
+            }
+            .Primitive(.Runtime(op)) if op is .PdfLastXPos | .PdfLastYPos => {
+                standalone_position(mut e, at, op == .PdfLastXPos)?
+                continue
+            }
             .Primitive(.PdfLink(cmd)) => {
                 execute_pdf_link(mut e, cmd, at)?
                 continue

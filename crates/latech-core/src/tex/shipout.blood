@@ -126,6 +126,10 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
                 }
                 if vertical { top += w } else { left += w }
             }
+            .PdfSavePos => {
+                let dvi = e.fixed_output_mode() is .Some(mode) && mode.0 == .Dvi
+                e.pdf.last_position = saved_position(page, form, dvi, left, top) ?? fail e.source_map.error(origin, "PDF saved position overflow")
+            }
             .Object(object) => ship_pdf_object(mut e, object, origin)?
             .PdfLink(slot) => {
                 if form { fail e.source_map.error(origin, "PDF links, annotations and destinations are not allowed in a PDF form") }

@@ -23,6 +23,7 @@ pub enum NodeKind {
     Object(u32)
     ColorStack(u16, ColorStackCommand)
     Graphics(PdfGraphicsOperand)
+    PdfSavePos
     PdfLink(u64)
     MathBoundary(bool)
     Language(Language)
@@ -152,7 +153,7 @@ priv fn last_node_type<P>(e: TexEngine<P>) -> i64 {
         .Insertion(_) => 4
         .Adjustment(_, _) => 6
         .Discretionary => 8
-        .Language(_) | .Special(_) | .Deferred(_) | .Form(_) | .Image(_) | .Object(_) | .ColorStack(_, _) | .Graphics(_) | .PdfLink(_) => 9
+        .Language(_) | .Special(_) | .Deferred(_) | .Form(_) | .Image(_) | .Object(_) | .ColorStack(_, _) | .Graphics(_) | .PdfSavePos | .PdfLink(_) => 9
         .Glue(_, _) => 11
         .MathBoundary(_) => 10
         .Kern | .FontKern | .MarginKern(_) => 12
