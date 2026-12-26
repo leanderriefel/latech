@@ -36,9 +36,12 @@ normal warm format cache; set `LATECH_CACHE_DIR` to isolate it.
 The Blood runner uses the PDF package for document structure. For comparisons
 it runs Poppler's `pdftoppm` and `pdftotext -layout` on temporary copies of
 fixture PDFs, records both versions and compares results from the same
-tools. They run only in the verification script. The old Python runner and
-`verify_document_matrix.py` still cover the PyMuPDF baseline. Its extraction
+tools. They run only in the verification script. The older
+`check-document-matrix.py` retains the PyMuPDF baseline. Its extraction
 order, page coordinates and pixel hashes can differ from Poppler's.
+The Blood self-checks exercise the tracked manifest, filesystem boundaries,
+comparison tolerances, summary fields and strict exit behavior without
+requiring a TeX installation.
 
 Selection and bounds are explicit:
 
@@ -144,6 +147,36 @@ timeouts stop the owned process group. Reports record the actual output PDF
 hash; a document that embeds the job clock, such as the ACM XMP creation date,
 can change raw PDF bytes between runs while every checked page, text, geometry,
 link, font and render observation stays identical.
+
+## Measured Blood results
+
+The Linux release CLI at `351150fe` ran all 137 cases in isolated workspaces
+with TeX Live 2025, pdfTeX 1.40.28, Poppler 26.01.0 and 72 dpi renders.
+The initial run used the indexed `texmf-var` and `texmf-dist` trees. It
+passed 27 cases, confirmed both rejection contracts and failed 108 cases.
+There were no skips. The strict command exited 1.
+
+| Group | Passed | Expected rejection | Failed |
+| --- | ---: | ---: | ---: |
+| Real documents | 2 | 0 | 13 |
+| Base classes | 1 | 0 | 20 |
+| Packages | 23 | 0 | 71 |
+| Native documents | 1 | 0 | 4 |
+| Rejections | 0 | 2 | 0 |
+
+Of the 50 cases that reached the reference engine, 24 matched all checks,
+two matched with the documented color exceptions and one confirmed the
+expected rejection. The other 23 differed only in rendered pixels. Another
+79 cases stopped during native compilation. Six more produced PDFs that
+failed their local expectations. Four differed from archived byte hashes,
+`package-listings` had extra spaces in the extracted code and
+`package-needspace` produced one page instead of two.
+
+A second complete run added an indexed tree with the CM-Super and Latin
+Modern fonts through `--texmf-tree`. Only `package-paralist` changed its
+failure reason. It found `sfrm1000.pfb`, compiled successfully and differed
+from the reference only in its rendered pixels. This raised the number
+of reference comparisons to 51 and left all case statuses unchanged.
 
 ## Current coverage and limits
 

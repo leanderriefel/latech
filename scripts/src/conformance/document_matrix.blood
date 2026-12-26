@@ -198,8 +198,8 @@ priv fn validate_matrix(doc: Matrix, root: str) needs { std.sys.Fs } fails { Pro
         let dir = within(root, item.workspace)?
         let path = within(root, item.path)?
         if dir == root || !path.ends_with(".tex") || (std.path.parent(path) ?? "") != dir ||
-            !(std.sys.Fs.stat(std.path.join(root, item.workspace))?.kind is .Dir) ||
-            !(std.sys.Fs.stat(std.path.join(root, item.path))?.kind is .File) {
+            !(std.sys.Fs.lstat(std.path.join(root, item.workspace))?.kind is .Dir) ||
+            !(std.sys.Fs.lstat(std.path.join(root, item.path))?.kind is .File) {
             fail Problem { message: "case $id requires a .tex file directly inside a nonsymlink workspace" }
         }
         if checked.insert(dir.clone()) { scan_workspace(dir, 0)? }
@@ -446,6 +446,32 @@ priv fn matrix_counts_text(c: MatrixCounts) -> str {
     "total=${c.total} pass=${c.passed} reject=${c.rejected} skip=${c.skipped} fail=${c.failed}"
 }
 
+priv fn matrix_case_line(result: MatrixResult) -> str {
+    let text = "  ${result.status} ${result.id}"
+    let ignored = ""
+    if result.reference is .Some(record) && !record.ignored.is_empty() {
+        let names = record.ignored.keys()
+        names.sort()
+        text.push(" (reference ignored: ${std.text.join(names, ", ")})")
+        for name in names {
+            if record.ignored.get_view(name) is .Some(item) {
+                ignored.push("    ignored $name: ${item.reason} (${item.difference})\n")
+            }
+        }
+    }
+    if result.status == "FAIL" || result.status == "SKIP" {
+        let details: Vec<str> = []
+        if result.reason is .Some(reason) { details.push(reason.clone()) }
+        for i in 0..std.num.min(3, result.errors.len()) { details.push(result.errors[i].clone()) }
+        text.push(": ${std.text.join(details, "; ")}")
+    }
+    "$text\n$ignored"
+}
+
+priv fn reference_counts_text(counts: MatrixReferenceCounts) -> str {
+    "requested=${counts.requested} matched=${counts.matched} matched-with-ignored=${counts.matched_with_ignored} rejected=${counts.rejected} different=${counts.different} failed=${counts.failed} skipped=${counts.skipped} ignored-checks=${counts.ignored_checks}"
+}
+
 priv fn matrix_directory(path: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let dir = std.path.resolve(path)?
     if !(std.sys.Fs.stat(dir)?.kind is .Dir) { fail Problem { message: "missing TeX tree: $path" } }
@@ -459,6 +485,7 @@ priv fn run_matrix(mut args: CheckDocumentMatrix) -> u8
     if !valid_timeout(timeout) || timeout > 600.0 { fail Problem { message: "--timeout must be in (0, 600]" } }
     if args.render_dpi < 1 || args.render_dpi > 600 { fail Problem { message: "--render-dpi must be in 1..600" } }
     if args.limit == .Some(0) { fail Problem { message: "--limit must be at least 1" } }
+    if !std.sys.Fs.exists(args.manifest)? { fail Problem { message: "missing manifest: ${args.manifest}" } }
     let text = read_text(args.manifest, 16777216)?.replace("\r\n", "\n")
     let doc = std.json.decode<Matrix>(text) catch { std.json.Bad { .. } => fail Problem { message: "invalid document matrix manifest: ${args.manifest}" } }
     let root = std.path.resolve(".")?
@@ -466,6 +493,9 @@ priv fn run_matrix(mut args: CheckDocumentMatrix) -> u8
     args.binary = std.path.resolve(args.binary)?
     let binary = std.sys.Fs.stat(args.binary)?
     if !(binary.kind is .File) { fail Problem { message: "missing Latech binary: ${args.binary}" } }
+    if std.sys.which(args.binary, .BinaryOnly).is_none() {
+        fail Problem { message: "Latech binary is not executable: ${args.binary}" }
+    }
     if args.texlive_root is .Some(path) { args.texlive_root = .Some(matrix_directory(path)?) }
     for tree in mut args.texmf_tree { tree = matrix_directory(tree)? }
     let selected = select_matrix(doc, args)?
@@ -530,30 +560,24 @@ priv fn run_matrix(mut args: CheckDocumentMatrix) -> u8
     w.field("cases", results)
     save_report(args.output, mut w)?
     let summary = "Document matrix\nManifest: $label sha256=$manifest_hash\nBinary: ${args.binary} sha256=$bin_hash\n"
-    summary.push("Reference: ${tools.info.version ?? tools.info.reason ?? "unavailable"}\n")
+    if tools.info.available {
+        summary.push("Reference: ${tools.info.path ?? ""} sha256=${tools.info.sha256 ?? ""} version='${tools.info.version ?? ""}'\n")
+    } else {
+        summary.push("Reference: unavailable (${tools.info.reason ?? ""})\n")
+    }
     if tools.info.renderer is .Some(name) { summary.push("Renderer: $name\n") }
     if tools.info.pdftotext is .Some(name) { summary.push("Layout: $name\n") }
-    summary.push("Selected: ${ids.len()} of ${doc.cases.len()} cases\nCounts: ${matrix_counts_text(totals)}\n")
-    summary.push("Reference counts: requested=${ref_count.requested} matched=${ref_count.matched} matchedWithIgnored=${ref_count.matched_with_ignored} rejected=${ref_count.rejected} different=${ref_count.different} failed=${ref_count.failed} skipped=${ref_count.skipped} ignoredChecks=${ref_count.ignored_checks}\nGroups:\n")
+    let filter = if args.filter is .Some(value) { "'$value'" } else { "None" }
+    let limit = if args.limit is .Some(n) { "$n" } else { "None" }
+    let trees = if args.texmf_tree.is_empty() { "[]" } else { "['${std.text.join(args.texmf_tree, "', '")}']" }
+    summary.push("TeX Live: root=${args.texlive_root ?? "None"} trees=$trees\n")
+    summary.push("Selected: ${ids.len()} of ${doc.cases.len()} cases (filter=$filter, limit=$limit)\nCounts: ${matrix_counts_text(totals)}\n")
+    summary.push("Reference counts: ${reference_counts_text(ref_count)}\nGroups:\n")
     let keys = groups.keys()
     keys.sort()
     for key in keys { summary.push("  $key: ${matrix_counts_text(groups.lookup(key) ?? MatrixCounts {})}\n") }
     summary.push("Cases:\n")
-    for result in results {
-        summary.push("  ${result.status} ${result.id}")
-        if result.reason is .Some(reason) { summary.push(": $reason") }
-        if !result.errors.is_empty() { summary.push(": ${std.text.join(result.errors, ", ")}") }
-        summary.push("\n")
-        if result.reference is .Some(record) {
-            let ignored = record.ignored.keys()
-            ignored.sort()
-            for name in ignored {
-                if record.ignored.get_view(name) is .Some(item) {
-                    summary.push("    ignored $name: ${item.reason} (${item.difference})\n")
-                }
-            }
-        }
-    }
+    for result in results { summary.push(matrix_case_line(result)) }
     std.sys.Fs.write_atomic(std.path.join(args.output, "summary.txt"), summary)?
     std.sys.Stdio.write_out(summary)?
     if totals.failed != 0 || (args.strict && totals.skipped != 0) { 1 } else { 0 }

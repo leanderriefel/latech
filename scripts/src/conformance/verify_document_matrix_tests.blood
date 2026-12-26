@@ -51,6 +51,16 @@ test "matrix success and rejection require disjoint evidence" {
     assert (try validate_reference(ref, false)).is_err()
     ref.ignore.insert("text", "intentional whitespace")
     validate_reference(ref, false)?
+    ref.ignore.insert("unknown", "why")
+    assert (try validate_reference(ref, false)).is_err()
+    let bad = std.json.decode<MatrixReference>(r#"{"engine":"pdftex","passes":1}"#)?
+    assert (try validate_reference(bad, false)).is_err()
+    let nonzero = std.json.decode<MatrixReference>(r#"{"engine":"pdflatex","expect_exit":"nonzero","patterns":["bad"]}"#)?
+    assert (try validate_reference(nonzero, false)).is_err()
+    nonzero.passes = .Some(2)
+    assert (try validate_reference(nonzero, true)).is_err()
+    let no_pattern = std.json.decode<MatrixExpectation>(r#"{"exit":"nonzero"}"#)?
+    assert (try validate_matrix_expect(no_pattern)).is_err()
 }
 
 test "matrix summary keeps expected rejections out of passes" {
@@ -202,5 +212,207 @@ test "reference recorder admits project files and checked tree inputs only" {
         std.sys.write_text(log, "INPUT ./main.tex\n")?
         let empty: Option<Map<str, str>> = try recorder_inputs(dir, tree, "main")
         assert empty.is_none()
+    }
+}
+
+test "the checked matrix still covers the reviewed classes, package set and comparison policies" {
+    provide { std.sys.Host } {
+        let doc = std.json.decode_bytes<Matrix>(std.sys.Fs.read("conformance/document-matrix.json")?)?
+        validate_matrix(doc, std.path.resolve(".")?)?
+        let groups: Set<str> = []
+        let reviewed: Set<str> = []
+        let thermal = false
+        for c in doc.cases {
+            let _ = groups.insert(c.group.clone())
+            if c.id == "document-thermal-ring" {
+                let .Some(reference) = c.reference else { fail Problem { message: "missing REVTeX comparison" } }
+                thermal = !(reference.ignore.lookup("text") ?? "").trim().is_empty()
+            }
+            if c.group != "package" && c.group != "base-class" { continue }
+            assert c.profile == "build"
+            let .Some(reference) = c.reference else { fail Problem { message: "missing comparison for ${c.id}" } }
+            assert reference.engine == "pdflatex" && reference.ignore.is_empty() && !reference.bibtex
+            assert reference.passes == .Some(if c.id == "package-longtable" { 3u64 } else { 2u64 })
+            let _ = reviewed.insert(c.id.clone())
+        }
+        assert thermal
+        for name in ["real-document", "base-class", "package", "native-document", "rejection"] {
+            assert groups.contains(name)
+        }
+        let classes = "article report book letter proc minimal slides ltxdoc ltxguide ltnews article-options amsart amsbook amsproc extarticle extreport scrartcl memoir standalone IEEEtran llncs"
+        for name in classes.split_whitespace() { assert reviewed.contains("class-$name") }
+        let packages = [
+            "amsmath array babel booktabs-siunitx booktabs-siunitx-ls geometry graphicx hyperref longtable multicol",
+            "tabularx verbatim xcolor caption enumitem fancyhdr url afterpage calc color hhline latex-lab-metadata",
+            "latex-lab-table rotating varioref alltt amsthm bm colortbl dcolumn enumerate float indentfirst lscape",
+            "makecell multirow shortvrb trig theorem xspace fix-cm ifthen upref etoolbox parskip setspace fancyvrb",
+            "listings titlesec tocloft subcaption cleveref threeparttable xurl braket appendix comment lastpage",
+            "tabulary supertabular xtab cellspace arydshln dashrule fancybox framed mdframed tcolorbox tocbibind",
+            "titletoc titling subfig wrapfig natbib cite epigraph csquotes datetime chngcntr paralist ragged2e",
+            "needspace emptypage endnotes footmisc textcase xstring ifthenx blindtext lipsum adjustbox acronym doi flafter"
+        ]
+        for row in packages {
+            for name in row.split_whitespace() { assert reviewed.contains("package-$name") }
+        }
+    }
+}
+
+test "matrix rejects broken manifests, invalid options and redirected workspaces before execution" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src/proj")?
+        std.sys.write_text("/src/proj/main.tex", "test")?
+        std.sys.write_text("/src/proj/bad.tex", "invalid")?
+        let original = matrix_fixture()?
+        let doc = original.clone()
+        doc.version = 2
+        let wrong: Option<()> = try validate_matrix(doc, "/src")
+        assert wrong.is_none()
+        doc.version = 1
+        doc.cases.clear()
+        let empty: Option<()> = try validate_matrix(doc, "/src")
+        assert empty.is_none()
+        for bad in ["missing input", "missing directory", "id", "group", "profile", "timeout", "flag", "text", "pages", "sha256", "pattern"] {
+            doc = original.clone()
+            match bad {
+                "missing input" => doc.cases[0].path = "proj/missing.tex",
+                "missing directory" => doc.cases[0].workspace = "missing",
+                "id" => doc.cases[0].id = "bad id",
+                "group" => doc.cases[0].group = "Bad",
+                "profile" => doc.cases[0].profile = "fly",
+                "timeout" => doc.cases[0].timeout = 0.0,
+                "flag" => doc.cases[0].options = ["-o", "other.pdf"],
+                "text" => doc.cases[0].expect.text = .None,
+                "pages" => doc.cases[0].expect.pages = .Some(0),
+                "sha256" => doc.cases[0].expect.sha256 = .Some("abc"),
+                _ => doc.cases[0].expect.patterns = [".*"],
+            }
+            let accepted: Option<()> = try validate_matrix(doc, "/src")
+            assert accepted.is_none()
+        }
+        assert (try std.json.decode<Matrix>(r#"{"version":1,"extra":1,"cases":[]}"#)).is_err()
+        assert (try std.json.decode<Matrix>(r#"{"version":1,"cases":[{"id":"case"}]}"#)).is_err()
+        std.sys.Fs.symlink("/src/proj", "/src/alias")?
+        doc = original.clone()
+        doc.cases[0].workspace = "alias"
+        doc.cases[0].path = "alias/main.tex"
+        let linked: Option<()> = try validate_matrix(doc, "/src")
+        assert linked.is_none()
+        std.sys.Fs.symlink("/src/proj/main.tex", "/src/proj/other.tex")?
+        let nested: Option<()> = try validate_matrix(original, "/src")
+        assert nested.is_none()
+    }
+}
+
+priv fn matrix_observation() -> MatrixEvidence {
+    let boxes: Map<str, Vec<f64>> = []
+    for key in ["mediabox", "cropbox", "bleedbox", "trimbox", "artbox"] {
+        boxes.insert(key.clone(), [0.0, 0.0, 612.0, 792.0])
+    }
+    let face = MatrixFont { name: "CMR10", kind: "Type1", embedded: true }
+    let page = MatrixPage { width: 612.0, height: 792.0, rotation: 0, boxes,
+        text_length: 5, text_sha256: "text", text_excerpt: "Hello", link_count: 0, fonts: [face.clone()] }
+    MatrixEvidence {
+        info: PdfObservation { pages: 2, text: "Hello Page two", embedded_font: true, rules: 0, bytes: 100, sha256: "test" },
+        measurements: PageMeasurements { sizes: [[612.0,792.0],[612.0,792.0]], rotations: [0,0], links: [0,0] },
+        report: .Null, pages: [page.clone(), page], text: ["Hello", "Page two"],
+        renders: [.{ width: 612, height: 792, sha256: "first" }, .{ width: 612, height: 792, sha256: "second" }],
+        fonts: [face], links: [[], []], outlines: []
+    }
+}
+
+test "matrix checks every expected observation and reports the failed fields" {
+    let actual = matrix_observation()
+    let spec = std.json.decode<MatrixExpectation>(r#"{"pages":2,"geometry":{"page_size_pt":[612,792],"rotations":[0,0]},"links":0,"bookmarks":0,"fonts_embedded":true,"text":["Hello","Page two"]}"#)?
+    let result = MatrixResult { id: "doc", group: "docs", profile: "compile", description: "" }
+    check_matrix_values(actual.info, actual.measurements, spec, mut result)?
+    assert result.status == "PASS"
+    spec.pages = .Some(1)
+    spec.text = .Some(["missing"])
+    spec.sha256 = .Some("different")
+    actual.measurements.fonts_embedded = false
+    actual.measurements.rotations[1] = 90
+    actual.measurements.sizes[0][0] = 595.0
+    let bad = MatrixResult { id: "doc", group: "docs", profile: "compile", description: "" }
+    check_matrix_values(actual.info, actual.measurements, spec, mut bad)?
+    assert bad.status == "FAIL" && bad.reason == .Some("output expectation mismatch")
+    let detail = std.text.join(bad.errors, "\n")
+    for fragment in ["expected 1 pages, observed 2", "missing expected PDF text", "PDF sha256", "all fonts embedded", "rotations", "page 1 size"] {
+        assert detail.contains(fragment)
+    }
+}
+
+test "matrix reference differences distinguish text, rendering, geometry, fonts, links and outlines" {
+    let source = matrix_observation()
+    let spec = std.json.decode<MatrixReference>(r#"{"engine":"pdflatex","passes":1}"#)?
+    for key in ["same", "pages", "geometry", "text", "render", "fonts", "links", "toc"] {
+        let other = matrix_observation()
+        match key {
+            "pages" => other.info.pages = 1,
+            "geometry" => other.pages[1].width = 595.0,
+            "text" => other.text[1] = "New text",
+            "render" => other.renders[1].sha256 = "new pixels",
+            "fonts" => other.fonts[0].embedded = false,
+            "links" => other.links[0].push(.{ bounds: [1.0,2.0,3.0,4.0], target: .{ page: .Some(0) } }),
+            "toc" => other.outlines.push(.{ level: 1, title: "title", page: 1, dest: .{ name: .Some("section.1") } }),
+            _ => (),
+        }
+        let record = ReferenceStatus { status: "failed" }
+        let errors: Vec<str> = []
+        compare_matrix(source, other, spec, mut record, mut errors)
+        if key == "same" {
+            assert record.status == "matched" && errors.is_empty()
+        } else {
+            assert record.status == "different" && record.diffs.contains(key)
+            assert std.text.join(errors, "\n").contains("reference $key differs")
+        }
+    }
+}
+
+test "matrix summaries identify ignored checks, rejection, failed compilation and output mismatches" {
+    let record = ReferenceStatus { status: "matched-ignoring" }
+    record.ignored.insert("text", .{ reason: "documented", difference: "ligature" })
+    let row = MatrixResult { id: "doc", group: "docs", profile: "build", description: "", status: "PASS", reference: .Some(record) }
+    assert matrix_case_line(row) == "  PASS doc (reference ignored: text)\n    ignored text: documented (ligature)\n"
+    let ignored = MatrixReferenceCounts { requested: 1, matched_with_ignored: 1, ignored_checks: 1 }
+    assert reference_counts_text(ignored).contains("matched-with-ignored=1")
+    row.reference = .None
+    row.status = "REJECTED"
+    assert matrix_case_line(row) == "  REJECTED doc\n"
+    row.status = "FAIL"
+    row.reason = .Some("latech exited with status 1")
+    assert matrix_case_line(row) == "  FAIL doc: latech exited with status 1\n"
+    row.reason = .Some("output expectation mismatch")
+    row.errors = ["expected 1 pages, observed 2", "missing text", "missing font", "detail in JSON only"]
+    assert matrix_case_line(row) == "  FAIL doc: output expectation mismatch; expected 1 pages, observed 2; missing text; missing font\n"
+}
+
+test "matrix unknown inputs produce no output and missing references skip before execution" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("latech-matrix-validation")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let out = temp.join("output")?
+        // An empty fixture can be checked and hashed but cannot compile a job.
+        let binary = temp.join("fixture${std.os.EXE_SUFFIX}")?
+        let fd = std.sys.Fs.open(binary, .CreateNew)?
+        defer std.sys.Fs.close_quiet(move fd)
+        if !std.os.windows() { std.sys.set_file_mode(fd, 448)? }
+        let args = cli.parse<CheckDocumentMatrix>(["--binary", binary, "--output", out.clone(), "--quiet"])?
+        args.ids = ["not-in-catalog"]
+        let invalid: Option<u8> = try run_matrix(mut args)
+        assert invalid.is_none() && !std.sys.Fs.exists(out)?
+        args.ids = ["class-article"]
+        args.manifest = temp.join("missing.json")?
+        let missing: Option<u8> = try run_matrix(mut args)
+        assert missing.is_none() && !std.sys.Fs.exists(out)?
+        args.manifest = "conformance/document-matrix.json"
+        assert run_matrix(mut args)? == 0
+        assert !std.sys.Fs.exists("$out/cases")?
+        let summary = std.sys.Fs.read_text("$out/summary.txt")?
+        assert summary.contains("SKIP class-article: reference tool unavailable")
+        assert summary.contains("Counts: total=1 pass=0 reject=0 skip=1 fail=0")
+        let report = std.json.Value.parse(std.sys.Fs.read_text("$out/report.json")?)?
+        assert report.get("referenceCounts")?.get("skipped")?.as_u64() == .Some(1)
+        args.strict = true
+        assert run_matrix(mut args)? == 1
     }
 }

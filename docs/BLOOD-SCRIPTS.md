@@ -37,6 +37,7 @@ for `blood test scripts/src/conformance/<file> --engine native`.
 | `check-cross-platform.py` | `check_cross_platform` | Run the [15 local host checks](CONFORMANCE.md#cross-platform-regression-checks) |
 | `test_check_cross_platform.py` | `cross_platform_tests.blood` | Host plans, report accounting and executable validation |
 | `check-trip.py` | `check_trip`, `trip_filters.blood` | TRIP and e-TRIP protocol evidence, filters and transcript comparison |
+| `verify_document_matrix.py` | `verify_document_matrix_tests.blood` | Check the [matrix](DOCUMENT-MATRIX.md) inventory, manifest validation, PDF comparisons, summaries, selection and strict exits |
 
 ## Checks still in transition
 
@@ -48,7 +49,6 @@ A skipped or unsupported case cannot establish compatibility.
 | `conformance.py` | `conformance` | The older process tests import this module. Blood covers local contracts, reference comparisons, PNG signatures, plain l3build and [one- to four-pass format suites](CONFORMANCE.md#running-the-format-suites-in-blood). |
 | `verify_conformance.py` | `verify_conformance_tests.blood`, `l3build_tests.blood`, `raster_tests.blood` | Native process ownership tests including failed Windows Job Object assignment |
 | `check-document-matrix.py` | `check_document_matrix` | Original PyMuPDF extraction and pixel baseline. Blood runs [reference jobs and full-page comparisons](DOCUMENT-MATRIX.md) with explicit local tools. |
-| `verify_document_matrix.py` | `verify_document_matrix_tests.blood` | PyMuPDF-specific and process lifecycle regression coverage |
 | `showcase.py` | `showcase` | New four-engine timing runs. Use `--verify-run` for a stored run. |
 | `showcase_pdf.py` | `showcase` | Live measurement with PyMuPDF. Blood can replay full structure, text layout and RGB checks with `--renderer` and `--pdftotext` and generate previews with `--preview-dir`. |
 | `publish-showcase.py` | `showcase` | Independent verification of historic PyMuPDF hashes. Blood can verify and publish archived repetitions with byte changes after matching fresh observations to each recorded warmup. |
