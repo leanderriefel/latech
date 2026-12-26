@@ -11,6 +11,7 @@ priv struct InputFrame {
     end: u64 = 0
     raw_end: u64 = 0
     line_number: i64 = 0
+    line_start: u64 = 0
     next: u64 = 0
     endline: i64 = 13
     replay_depth: u64 = 0
@@ -39,6 +40,7 @@ priv fn prepare_line(mut frame: InputFrame, bytes: [u8], endline: i64) -> bool {
     let end = raw
     while end > frame.cursor && bytes[end - 1] == ' ' { end -= 1 }
     frame.line_number += 1
+    frame.line_start = frame.cursor
     frame.end = end
     frame.raw_end = raw
     frame.next = next

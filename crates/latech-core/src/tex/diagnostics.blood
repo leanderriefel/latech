@@ -56,3 +56,263 @@ priv fn insert_left_brace<P>(mut e: TexEngine<P>, t: TexToken) fails { latech.co
     report_error(mut e, t.origin, "Missing { inserted")?
     unread(mut e, t)
 }
+
+priv const MAX_DIAGNOSTIC_BYTES: u64 = 1_048_576
+
+priv struct ShowPrinter {
+    text: str = ""
+    newline: i64
+    bytes: bool
+    column: u64 = 0
+    width: u64
+}
+
+priv fn diagnostic_escape<P>(e: TexEngine<P>) -> str {
+    let n = number(e.state, .EscapeChar, 92)
+    if n >= 0 && n <= 255 { std.text.from_scalar(n.to_u32()) } else { "" }
+}
+
+priv fn printable(ch: u32, bytes: bool) -> str {
+    if ch < 32 || ch == 127 {
+        let c = std.text.from_scalar(ch ^ 64)
+        return "^^$c"
+    }
+    if bytes && ch >= 128 && ch <= 255 {
+        let hex = "0123456789abcdef"
+        let text = "^^"
+        text.push_scalar(hex.byte(ch.to_u64() >> 4).to_u32())
+        text.push_scalar(hex.byte(ch.to_u64() & 15).to_u32())
+        return text
+    }
+    std.text.from_scalar(ch)
+}
+
+priv fn ShowPrinter.line(mut p: ShowPrinter) { p.text.push("\n"); p.column = 0 }
+
+priv fn ShowPrinter.glyph(mut p: ShowPrinter, ch: u32) {
+    p.text.push_scalar(ch)
+    p.column += 1
+    if p.column == p.width { p.line() }
+}
+
+priv fn ShowPrinter.write(mut p: ShowPrinter, text: str) {
+    for ch in text.chars() {
+        // Match newlinechar before escaping a byte. A literal token with
+        // code 10 is distinct from a structural line break in a report.
+        if ch.to_i64() == p.newline { p.line() }
+        else if ch >= 32 && ch < 127 { p.glyph(ch) }
+        else { for c in printable(ch, p.bytes).chars() { p.glyph(c) } }
+    }
+}
+
+priv fn diagnostic_tokens<P>(e: TexEngine<P>, list: [TexToken], at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let text = ""
+    for item in list {
+        if item.kind is .Font(id) {
+            let name = if id == 0 { "nullfont" } else { e.state.fonts.instances[id.to_u64() - 1].identifier.clone() }
+            text.push(diagnostic_escape(e))
+            text.push(name)
+            text.push(" ")
+        } else {
+            if item.kind is .Character(c, .Parameter) { text.push_scalar(c) }
+            append_token_text(mut text, e, item.kind, true)
+        }
+        if text.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(at, "TeX diagnostic exceeds 1 MiB") }
+    }
+    text
+}
+
+priv fn show_tokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let previous = e.scanner
+    e.scanner = .Some(.Absorbing(at))
+    defer { e.scanner = previous }
+    loop {
+        let t = next_nonspace(mut e)? ?? fail e.source_map.error(at, "missing token list after \\showtokens")
+        if e.raw_noexpand || meaning(e, t.kind) is .Primitive(.Relax | .NoexpandRelax) { continue }
+        if !(t.kind is .Character(_, .BeginGroup)) { insert_left_brace(mut e, t)? }
+        break
+    }
+    let list = collect_list(mut e, at, false)?
+    diagnostic_tokens(e, list, at)?
+}
+
+priv fn show_internal_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let first = next_nonspace(mut e)? ?? fail e.source_map.error(at, "missing internal value after \\showthe")
+    if !e.raw_noexpand && meaning(e, first.kind) is .Token(.Font(_)) | .Primitive(.Font(.Font | .MathFamily(_) | .Nullfont)) {
+        unread(mut e, first)
+        let id = font_reference(mut e, at)?
+        return diagnostic_tokens(e, [TexToken { kind: .Font(id), origin: at }], at)?
+    }
+    let list = internal_tokens(mut e, first, at)?
+    diagnostic_tokens(e, list, at)?
+}
+
+priv fn execute_show<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: latech.core.tex.primitives.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let p = ShowPrinter { newline: number(e.state, .NewLineChar, -1), bytes: !e.native_bootstrap || e.mode == .ClassicBytes, width: e.max_print_line }
+    p.write("> ")
+    match op {
+        .Show => {
+            let token = read_raw(mut e)? ?? fail e.source_map.error(at, "missing token after \\show")
+            if key_of(token.kind).is_some() { p.write(token_text(e, [token], false)); p.write("=") }
+            let description = token_meaning(e, token)?
+            if current_raw_meaning(e, token.kind) is .Macro(_) && (try description.split_once("macro:")) is .Ok(parts) {
+                p.write(parts.before)
+                p.write("macro:")
+                p.line()
+                p.write(parts.after)
+            } else { p.write(description) }
+        }
+        .Showtokens => p.write(show_tokens(mut e, at)?)
+        .Showthe => p.write(show_internal_value(mut e, at)?)
+        _ => fail e.source_map.error(at, "invalid diagnostic command")
+    }
+    p.write(".")
+    p.line()
+    append_show_context(e, mut p, at)?
+    if p.text.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(at, "TeX diagnostic exceeds 1 MiB") }
+    let batch = e.interaction == .Batch
+    let label = if batch { "TeX diagnostic (log): " } else { "TeX diagnostic: " }
+    label.push(p.text)
+    e.notice_bytes += label.len()
+    if e.notice_bytes > 16 * 1024 * 1024 { fail e.source_map.error(at, "TeX diagnostic byte budget exceeded") }
+    let diagnostic = e.source_map.error(at, label)
+    if batch { e.source_map.push_log_message(move diagnostic) } else { e.source_map.warnings.push(move diagnostic) }
+    e.diagnostic_reports += 1
+}
+
+priv struct ShowContext {
+    label: str
+    before: str = ""
+    after: str = ""
+}
+
+priv fn pseudo_text(text: str, bytes: bool) -> str {
+    let output = ""
+    for ch in text.chars() {
+        if ch >= 32 && ch < 127 { output.push_scalar(ch) } else { output.push(printable(ch, bytes)) }
+    }
+    output
+}
+
+// TeX clips input context at half_error_line (50) and error_line (79)
+// before applying the normal output printer and its separate line width.
+priv fn append_context_lines(mut p: ShowPrinter, frame: ShowContext, last: bool) {
+    let label = pseudo_text(frame.label, p.bytes)
+    let before = pseudo_text(frame.before, p.bytes)
+    let after = pseudo_text(frame.after, p.bytes)
+    let prefix: u64 = 0
+    for ch in label.chars() { if ch.to_i64() != p.newline { prefix += 1 } }
+    let count = prefix + before.char_count()
+    let indent = std.num.min(count, 50)
+    p.write(label)
+    if count > 50 {
+        p.write("...")
+        let tail = ""
+        let i: u64 = 0
+        for ch in before.chars() {
+            if i >= count - 47 { tail.push_scalar(ch) }
+            i += 1
+        }
+        p.write(tail)
+    } else { p.write(before) }
+    p.line()
+    let continuation = ""
+    for _ in 0..indent { continuation.push(" ") }
+    if indent + after.char_count() > 79 {
+        let i = indent
+        for ch in after.chars() {
+            if i >= 76 { break }
+            continuation.push_scalar(ch)
+            i += 1
+        }
+        continuation.push("...")
+    } else { continuation.push(after) }
+    p.write(continuation)
+    if last || p.column != 0 { p.line() }
+}
+
+priv fn input_context<P>(e: TexEngine<P>, frame: InputFrame, at: latech.core.source.Origin) -> ShowContext fails { latech.core.source.CompileError } {
+    let file: view latech.core.source.SourceFile = e.source_map.sources[frame.index]
+    let cursor = std.num.min(frame.cursor, frame.end)
+    let start = std.num.max(frame.line_start, cursor.saturating_sub(256))
+    let end = std.num.min(frame.end, cursor + 384)
+    let line = frame.line_number
+    let context = ShowContext { label: "l.$line " }
+    if e.mode == .ClassicBytes {
+        let bytes = e.source_map.source_bytes(file.span) ?? fail e.source_map.error(at, "missing input snapshot")
+        for i in start..cursor { context.before.push_scalar(bytes[i].to_u32()) }
+        for i in cursor..end { context.after.push_scalar(bytes[i].to_u32()) }
+    } else {
+        while start < cursor && !file.text.is_char_boundary(start) { start += 1 }
+        while end > cursor && !file.text.is_char_boundary(end) { end -= 1 }
+        context.before = file.text[start..cursor].clone()
+        context.after = file.text[cursor..end].clone()
+    }
+    if frame.endline >= 0 && frame.endline <= 255 && frame.endline != number(e.state, .EndLineChar, 13) {
+        if frame.prepared { context.after.push_scalar(frame.endline.to_u32()) }
+        else { context.before.push_scalar(frame.endline.to_u32()) }
+    }
+    context
+}
+
+priv fn macro_context<P>(e: TexEngine<P>, frame: Replay, trace: u32, mut contexts: Vec<ShowContext>) -> bool fails { latech.core.source.CompileError } {
+    let .Some(info) = e.source_map.expansions.get(trace.to_u64()) else { return false }
+    let .Macro(id) = meaning(e, .Control(info.name)) else { return false }
+    let m: view Macro = e.state.definitions[id]
+    if m.definition != info.definition { return false }
+    let label = ""
+    append_token_text(mut label, e, .Control(info.name), true)
+    let description = macro_meaning(e, m, diagnostic_escape(e))?
+    let .Ok(pair) = try description.split_once("macro:") else { return false }
+    let i: u64 = 0
+    let consumed: u64 = 0
+    while i < m.body.len() && consumed < frame.pos {
+        let item = m.body[i]
+        i += 1
+        if item.kind is .Character(_, .Parameter) && i < m.body.len() {
+            let operand = m.body[i]
+            i += 1
+            if digit(operand.kind, 10) is .Some(index) && index >= 1 && index <= 9 {
+                let end = consumed + frame.argument_lengths[index.to_u64() - 1].to_u64()
+                if end > frame.tokens.len() { return false }
+                if frame.pos <= end {
+                    contexts.push(ShowContext { label: "<argument> ",
+                        before: token_text(e, frame.tokens[consumed..frame.pos], true),
+                        after: token_text(e, frame.tokens[frame.pos..end], true) })
+                }
+                consumed = end
+                continue
+            }
+        }
+        consumed += 1
+    }
+    let after = token_text(e, m.body[i..], true)
+    let before = pair.after.strip_suffix(after) ?? return false
+    contexts.push(ShowContext { label, before, after })
+    true
+}
+
+priv fn append_show_context<P>(e: TexEngine<P>, mut p: ShowPrinter, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let contexts: Vec<ShowContext> = []
+    let limit = slot_value(e, .Count(41_035))
+    let visible = std.num.max(0, limit).to_u64() + 1
+    let omitted = for k in 0..e.replay.len() - replay_floor(e) {
+        if contexts.len() >= visible { break true }
+        let frame: view Replay = e.replay[e.replay.len() - 1 - k]
+        if frame.tokens.is_empty() { continue }
+        if frame.body_trace is .Some(trace) && macro_context(e, frame, trace, mut contexts)? { continue }
+        let label = if frame.unread || frame.noexpand {
+            if frame.pos == 0 { "<to be read again> " } else { "<recently read> " }
+        } else { "<inserted text> " }
+        let before = ""
+        if frame.noexpand { before.push(diagnostic_escape(e)); before.push("notexpanded: ") }
+        before.push(diagnostic_tokens(e, frame.tokens[..frame.pos], at)?)
+        contexts.push(ShowContext { label, before, after: diagnostic_tokens(e, frame.tokens[frame.pos..], at)? })
+    } else { contexts.len() > visible }
+    for i in 0..std.num.min(visible, contexts.len()) { append_context_lines(mut p, contexts[i], false) }
+    if omitted && limit >= 0 { p.write("..."); p.line() }
+    if !e.input.is_empty() {
+        let line = input_context(e, e.input[e.input.len() - 1], at)?
+        append_context_lines(mut p, line, true)
+    }
+}

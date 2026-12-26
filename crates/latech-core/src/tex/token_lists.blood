@@ -9,6 +9,7 @@ priv struct Replay {
     frozen: bool = false
     noexpand: bool = false
     body_trace: Option<u32> = .None
+    argument_lengths: [u32; 9] = [0; 9]
     unread: bool = false
     close_frontend: Option<(latech.core.source.Origin, u64)> = .None
 }
@@ -164,7 +165,11 @@ priv fn append_token_text<P>(mut text: str, e: TexEngine<P>, kind: TexTokenKind,
             let name = e.name(id)
             let escape = number(e.state, .EscapeChar, 92)
             if escape >= 0 && escape <= 255 { text.push_scalar(escape.to_u32()) }
-            text.push(name)
+            if name.is_empty() {
+                text.push("csname")
+                if escape >= 0 && escape <= 255 { text.push_scalar(escape.to_u32()) }
+                text.push("endcsname")
+            } else { text.push(name) }
             if delimit && (name.is_empty() || name.char_count() > 1 || category(e, std.text.scalar_at(name, 0)) == .Letter) {
                 text.push(" ")
             }

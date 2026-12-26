@@ -432,6 +432,10 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 continue
             }
             .Primitive(.Extra(.Char)) => t.kind = .Character(character_code(mut e, at)?, .Other)
+            .Primitive(.Extra(op)) if op is .Show | .Showtokens | .Showthe => {
+                execute_show(mut e, op, at)?
+                continue
+            }
             .Primitive(.Extra(.Message | .Errmessage)) => {
                 let list = group_tokens(mut e, at, true)?
                 let text = token_text(e, list, true)

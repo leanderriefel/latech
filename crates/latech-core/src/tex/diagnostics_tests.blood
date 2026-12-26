@@ -55,3 +55,24 @@ test "registering cancellation checks the next token even after scanning started
     job.set_cancellation_check(stop_now)
     assert (try job.next()) is .Err(err) && err.message == "TeX execution cancelled" && err.span.start == 1
 }
+
+test "the nine diagnostic fixtures reproduce their entire reference event streams" {
+    let count: u64 = 0
+    for name in ["contexts", "macros", "meanings", "noexpand", "outer", "printing", "spaces", "tokens", "values"] {
+        let path = "conformance/fixtures/diagnostics/$name"
+        let source = provide { std.sys.Host } { std.sys.Fs.read_text("$path.tex")? }
+        let expected = provide { std.sys.Host } { std.sys.Fs.read_text("$path.expected.txt")? }
+        let job = TexEngine.new_initialization(source)
+        job.run_format_initialization()?
+        count += job.diagnostic_count()
+        assert job.source_map.recovered_errors.is_empty()
+        let transcript = ""
+        for (_, message) in job.source_map.execution_diagnostics() {
+            let item = message.message.split_once(": ")?
+            transcript.push(item.after)
+            transcript.push("\n")
+        }
+        assert transcript == expected.replace("\r\n", "\n")
+    }
+    assert count == 105
+}

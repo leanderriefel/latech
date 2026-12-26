@@ -154,12 +154,18 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
     }
     if !output.is_empty() {
         replay_tokens(mut e, move output, at, false, false)?
-        e.replay[e.replay.len() - 1].body_trace = .Some(trace)
+        let frame = e.replay.len() - 1
+        e.replay[frame].body_trace = .Some(trace)
+        for k in 0..args.len() { e.replay[frame].argument_lengths[k] = args[k].len().to_u32() }
     }
 }
 
 priv fn the_tokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Vec<TexToken> fails { latech.core.source.CompileError } {
     let t = required(mut e, at)?
+    internal_tokens(mut e, t, at)?
+}
+
+priv fn internal_tokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken, at: latech.core.source.Origin) -> Vec<TexToken> fails { latech.core.source.CompileError } {
     let font = font_identity_value(mut e, t)?
     if font is .Some(id) { return [TexToken { kind: .Font(id), origin: t.origin }] }
     if internal_glue(mut e, t)? is .Some((glue, mu)) { return string_tokens(print_glue(glue, mu), at) }
@@ -377,9 +383,10 @@ priv fn token_meaning<P>(e: TexEngine<P>, token: TexToken) -> str fails { latech
     let n = number(e.state, .EscapeChar, 92)
     let escape = if n >= 0 && n <= 255 { std.text.from_scalar(n.to_u32()) } else { "" }
     match current_raw_meaning(e, token.kind) {
-        .Undefined => "undefined"
+        .Undefined => if token.kind is .Control(id) && e.name(id) == " " { "$escape " } else { "undefined" }
         .Primitive(op) => {
             if op is .Relax | .NoexpandRelax { return "${escape}relax" }
+            if op is .Font(.Nullfont) { return "select font nullfont" }
             if op is .Mark(cmd) && !(cmd is .Mark | .Marks) && !plural_mark(cmd) {
                 let name = singular_mark_name(cmd)
                 let tokens = mark_tokens(e, cmd, 0, token.origin)?
