@@ -125,10 +125,11 @@ without running TeX. Use
 `LATECH_TIMINGS=1` to see where time goes.
 
 **Render gallery.** Compare [16 PDFs from four engines](docs/showcase/README.md).
-At [e93ebab](https://github.com/leanderriefel/latech/commit/e93ebab), Latech
-matched pdfLaTeX on all nine rendered pages at 144 dpi. The REVTeX
-paper differed in text extraction. On this desktop pdfLaTeX finished the
-PGFPlots and Beamer builds fastest. [See the measured ranges and first-use cost](docs/showcase/README.md#build-times).
+On 2026-12-26, [Latech `e260d363`](https://github.com/leanderriefel/latech/commit/e260d36358b19cbe5035303fdfff345d8eb233f2)
+matched pdfLaTeX pixel for pixel on all nine pages at 144 dpi. All 124
+links and 14 bookmarks matched. [REVTeX text extraction](docs/DOCUMENT-MATRIX.md#revtex-text-extraction)
+differed. pdfLaTeX finished fastest on all four projects on the Linux host.
+[See the measured ranges and first-use cost](docs/showcase/README.md#build-times).
 
 **Editor.** Go to Definition now follows computed command names, arguments
 and replacement text observed during successful execution of the root.

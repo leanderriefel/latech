@@ -38,6 +38,7 @@ for `blood test scripts/src/conformance/<file> --engine native`.
 | `test_check_cross_platform.py` | `cross_platform_tests.blood` | Host plans, report accounting and executable validation |
 | `check-trip.py` | `check_trip`, `trip_filters.blood` | TRIP and e-TRIP protocol evidence, filters and transcript comparison |
 | `verify_document_matrix.py` | `verify_document_matrix_tests.blood` | Check the [matrix](DOCUMENT-MATRIX.md) inventory, manifest validation, PDF comparisons, summaries, selection and strict exits |
+| `showcase.py` | `showcase` | [Four-engine gallery runs](showcase/README.md#run-the-four-engines), timing, verification and local publication |
 
 ## Checks still in transition
 
@@ -49,7 +50,6 @@ A skipped or unsupported case cannot establish compatibility.
 | `conformance.py` | `conformance` | The older process tests import this module. Blood covers local contracts, reference comparisons, PNG signatures, plain l3build and [one- to four-pass format suites](CONFORMANCE.md#running-the-format-suites-in-blood). |
 | `verify_conformance.py` | `verify_conformance_tests.blood`, `l3build_tests.blood`, `raster_tests.blood`, `host_tests.blood` | Windows process ownership checks, including failed Job Object assignment |
 | `check-document-matrix.py` | `check_document_matrix` | Original PyMuPDF extraction and pixel baseline. Its [Beamer link count](DOCUMENT-MATRIX.md#beamer-link-counts) omits named actions that the current manifest requires. |
-| `showcase.py` | `showcase` | Blood supports [four-engine runs](showcase/README.md#run-the-four-engines). The saved-format gallery checks below cover compilation and output comparisons. A new measured run and publication remain open. |
 | `showcase_pdf.py` | `showcase` | Historical PyMuPDF measurements. Blood records a separate structure, text layout and RGB baseline with `--renderer` and `--pdftotext` and generates previews with `--preview-dir`. |
 | `publish-showcase.py` | `showcase` | Independent verification of historic PyMuPDF hashes. Blood can verify and publish archived repetitions with byte changes after matching fresh observations to each recorded warmup. |
 | `check-memory.py` | `check_memory` | Windows-only fallback for peak working set and private commit counters. Use Blood for Linux and macOS memory measurements. |
@@ -66,6 +66,53 @@ directories and a bounded sleeper. Windows Job Object behavior still needs
 verification on Windows.
 
 ## Gallery reference verification
+
+### Four-engine run on 2026-12-26
+
+The [published gallery](showcase/README.md) contains 16 PDFs and previews
+from the release CLI at `e260d36358b19cbe5035303fdfff345d8eb233f2` and
+three TeX Live engines. Blood 0.0.23 (`304e45c1`) built the release CLI and
+gallery runner from tree `bdd2cf3ae0d83bd9763e75152a1872c4d5763c84`.
+The CLI SHA-256 was
+`a07479c1049b8ac9928e4655b8f7bf8feb52ea2b1acd92ce38fe8e23dfea2e7f`.
+The [raw results](showcase/results.json) include executable hashes, six
+input hashes, page observations and every measured build time.
+
+All 97 builds succeeded. The runner verified 16 warmups, 80 measured
+builds and a separate first use with an empty Latech format cache. That
+PGFPlots build took 54.39 seconds and produced the same format bytes as
+the initial warmup. `--verify-run` inspected 81 distinct PDFs, including
+65 that differed in bytes from their warmup. Each repeated build matched
+its own engine's page structure, layout and full-page RGB. After
+`--from-run`, `--check` with both Poppler tools verified all 16 published
+PDFs and their previews against the recorded hashes.
+
+Latech matched pdfLaTeX on all nine pages at 144 dpi and on all 124 links
+and 14 bookmarks. Independent `pdftoppm -cropbox` renders confirmed every
+RGB hash for those two engines. `pdftotext -layout` matched except for the
+[REVTeX delimiters, accents and diagram](DOCUMENT-MATRIX.md#revtex-text-extraction).
+The Beamer PDFs used the same six font names. Latech embedded two CMSS8
+objects and pdfLaTeX embedded one. For the ACM paper, all four engines
+warned that Libertine, Inconsolata and NewTX Math were unavailable.
+Latech and pdfLaTeX used Computer Modern. XeLaTeX and LuaLaTeX used
+Latin Modern for text.
+
+pdfLaTeX had the shortest [build times](showcase/README.md#build-times)
+on each project. After the warmups the runner rotated the starting engine
+across five rounds. The Linux runner and its children shared vCPU 5 at nice 19 on
+an eight-vCPU AMD EPYC-Rome KVM guest with 15.2 GiB of RAM, Ubuntu
+26.04.1 LTS and Linux 7.0.0-38-generic. Other work ran on the host.
+One-minute load went from 2.88 to 3.16 over 12:35:45–12:43:49 UTC.
+The complete run used 99% of one CPU and incurred 162 major page faults.
+
+A separate warm Beamer profile with `LATECH_TIMINGS=1` traced 9.45 of
+9.62 seconds to the two execution passes (98.3%). Setup took 109 ms
+and rendering and publication took 14 ms. Latech and pdfLaTeX each used
+99% of one CPU and reproduced their warmup layout and all five rasters.
+The [historical Windows run](https://github.com/leanderriefel/latech/tree/2b7a526f9bfb12d4ea802ffcea203a1fbaa6cf5a/docs/showcase)
+used another host, TeX Live 2026 and PyMuPDF.
+
+### Earlier compatibility checks
 
 The Linux `--references-only --private-xelatex` run verified all 12 reference
 warmups on the four pinned projects. Each engine produced 1, 5, 1 and 2
@@ -131,19 +178,24 @@ and REVTeX pages that previously differed. All 11 REVTeX links matched.
 The only remaining gallery exception covers REVTeX text extraction.
 The ACM PDF again varied only in XMP metadata between builds.
 
-These are local compatibility checks. The published four-engine gallery
-and its timings remain unchanged.
+These earlier checks used saved formats and did not update the gallery.
+
+### Local reference installation
 
 The reference warmups used TeX Live 2025, pdfTeX 1.40.28, XeTeX 0.999997,
 xdvipdfmx 20250410, LuaHBTeX 1.22.0, BibTeX 0.99d and Poppler 26.01.0.
-Blood records executable hashes and versions in the private run report.
+The measured run used the same reference versions and private setup.
+`TEXMFCNF` selected a temporary TeX tree with indexed `texmf-dist` and
+`texmf-var` directories, Latin Modern fonts and the Lua font loader.
+pdfLaTeX and LuaLaTeX used prebuilt formats from `texmf-var`.
+Blood records executable hashes and versions in the published report.
 The installed distribution lacked the XeLaTeX format and Lua font loader.
 The private format used `xelatex.ini` with SHA-256
 `f5899dd0570a114b89e6e78f48b885e78fe26857376c26cc4c394eb5c607e6bc`.
 The Lua reference used data extracted from the signed-index Ubuntu package
 `texlive-luatex=2025.20260124-1` (36,639,996 bytes, SHA-256
 `e4f16717b3a249eb5d6e5cec0a2a63120367172a9b1e7404581b8b642a835059`).
-The verification ran as an unprivileged user in a temporary TeX tree.
+The verification ran as an unprivileged user.
 The gallery command never downloads or installs a package. These external
 programs and data serve only as explicit local comparisons, outside the
 compiler and document libraries.

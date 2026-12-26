@@ -287,9 +287,11 @@ test "new gallery measurements retain sizes, text, destinations and per-page ras
     provide { std.sys.Host } {
         let report = published()?
         report.inspection = .Some(GALLERY_METHOD.clone())
+        report.pymupdf = .Some("1.28.0")
         let mixed: Option<()> = try validate(report)
         assert mixed.is_none()
         report.pymupdf = .None
+        let _ = report.tools_sha256.remove("pdftotext")
         let incomplete: Option<()> = try validate(report)
         assert incomplete.is_none()
     }

@@ -1,6 +1,6 @@
 # Latech render gallery
 
-Built 2026-12-12 with [Latech `e93ebab`](https://github.com/leanderriefel/latech/commit/e93ebaba0ea13e91736b583c506ae9f633da5a9c) and three TeX Live engines. Open a preview to inspect its complete PDF. Each project uses identical source files across all four engines.
+Built 2026-12-26 with [Latech `e260d36`](https://github.com/leanderriefel/latech/commit/e260d36358b19cbe5035303fdfff345d8eb233f2) and three TeX Live engines. Open a preview to inspect its complete PDF. Each project uses identical source files across all four engines.
 
 [Build times](#build-times) · [Method](#method) · [Raw measurements](results.json)
 
@@ -64,7 +64,7 @@ How each complete document compares with Latech
 | --- | ---: | --- | --- | --- | --- | --- |
 | pdfLaTeX | 5 | Same | Same | Same | Same | Same |
 | XeLaTeX | 5 | Different | Different | Different | Different | Same |
-| LuaLaTeX | 5 | Same | Different | Same | Different | Same |
+| LuaLaTeX | 5 | Same | Different | Different | Different | Same |
 
 ## PGFPlots · Measurements from a CSV file
 
@@ -92,31 +92,46 @@ Median seconds per complete build, with the full range in parentheses. Each cell
 
 | Document | Latech | pdfLaTeX | XeLaTeX | LuaLaTeX |
 | --- | ---: | ---: | ---: | ---: |
-| [PGFPlots](../../examples/charging-curve) | 6.34 (6.13–6.51) | 3.72 (3.60–3.91) | 5.98 (5.71–6.34) | 5.44 (5.35–6.01) |
-| [Beamer](../../examples/charging-slides) | 9.17 (8.66–10.00) | 4.50 (4.38–4.81) | 6.39 (6.29–6.95) | 6.71 (5.30–6.91) |
+| [PGFPlots](../../examples/charging-curve) | 7.39 (7.10–7.53) | 1.12 (1.09–1.17) | 1.30 (1.26–1.35) | 2.00 (1.97–2.02) |
+| [Beamer](../../examples/charging-slides) | 9.43 (9.34–9.59) | 1.47 (1.38–1.49) | 1.59 (1.55–1.88) | 2.35 (2.31–2.45) |
+| [ACM](../../examples/lost-sample) | 6.20 (6.10–6.27) | 1.16 (1.13–1.17) | 5.97 (5.79–6.51) | 7.12 (7.04–7.24) |
+| [REVTeX](../../examples/thermal-ring) | 3.48 (3.35–3.56) | 0.88 (0.82–0.89) | 1.19 (1.17–1.27) | 2.48 (2.45–2.49) |
 
 **pdfLaTeX was fastest on every timed project.** Its slowest run on each project finished before any of the other engines on that project.
 
-**First use.** Starting with an empty Latech format cache, the PGFPlots paper took 60.28 seconds in a separate run. This includes creating the reusable LaTeX format. The reference distribution ships prebuilt formats.
+**First use.** Starting with an empty Latech format cache, the PGFPlots paper took 54.39 seconds in a separate run. This includes creating the reusable LaTeX format. The reference distribution ships prebuilt formats.
 
-Windows-10-10.0.26300-SP0, AMD Ryzen 9 3900X 12-Core Processor, 24 logical CPUs. Results apply to this machine and these documents. Other fonts, line breaks and graphics backends can change the work each engine does.
+linux, AMD EPYC-Rome Processor, 8 logical CPUs. Results apply to this machine and these documents. Other fonts, line breaks and graphics backends can change the work each engine does.
 
 ## Method
 
 - All engines read identical files with LF line endings. Each build started a new process in a fresh directory. TeX formats and font caches were warm. Each project had one untimed build per engine, then the starting engine rotated.
 - Wall time includes process startup, all passes and writing the PDF. It excludes source copying, inspecting outputs, first-time format creation and package installation. The reference commands ran with shell escape disabled. REVTeX used three TeX passes and two BibTeX runs to mirror the native driver. The other jobs used two TeX passes. Only projects listed in the timing table ran measured rounds.
 - Every timed build had to reproduce its engine’s untimed page sizes, text, links, outlines and RGB hashes. A failed command or unstable result stops publication. Downloads come from the untimed runs.
-- PyMuPDF 1.28.0 compared each full page at 144 dpi. Portrait previews trim outer white space. Text comparison preserves extraction order. Links include positions and destinations returned by `get_links()`. Viewer commands outside that API are excluded. Object IDs and timestamps are ignored.
+- Blood inspected page boxes, fonts, links (including viewer commands) and outlines. Poppler extracted text in layout order and rendered each CropBox in RGB at 144 dpi. Portrait previews trim outer white space.
+- Each XeTeX pass includes a separate xdvipdfmx conversion. XeLaTeX used a private format built before timing.
+- Previews use pdftoppm version 26.01.0 (pdftoppm -png -singlefile). Full-page comparisons remain those of the measured run.
 - Pixel differences can come from different default fonts or positioning. Visual agreement alone cannot establish accessibility, metadata or full TeX compatibility.
 
 ### Versions
 
-- pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)
-- XeTeX 3.141592653-2.6-0.999998 (TeX Live 2026)
-- This is LuaHBTeX, Version 1.24.0 (TeX Live 2026)
-- BibTeX 0.99e (TeX Live 2026)
+- latech 0.1.0
+- kpathsea version 6.4.1
+- BibTeX 0.99d (TeX Live 2025/Debian)
+- pdfTeX 3.141592653-2.6-1.40.28 (TeX Live 2025/Debian)
+- pdftoppm version 26.01.0
+- pdftotext version 26.01.0
+- This is LuaHBTeX, Version 1.22.0 (TeX Live 2025/Debian)
+- XeTeX 3.141592653-2.6-0.999997 (TeX Live 2025/Debian)
+- This is xdvipdfmx Version 20250410 by the DVIPDFMx project team,
+- XeTeX 3.141592653-2.6-0.999997 (TeX Live 2025/Debian) (private XeLaTeX format)
 
 ### Refresh locally
+
+See the [Linux run notes](../BLOOD-SCRIPTS.md#gallery-reference-verification)
+for the measured source tree, binary hash, host load, TeX Live setup and
+PDF differences. The [2026-12-12 Windows gallery](https://github.com/leanderriefel/latech/tree/2b7a526f9bfb12d4ea802ffcea203a1fbaa6cf5a/docs/showcase)
+preserves the historical TeX Live 2026 timings and PyMuPDF comparisons.
 
 Verify the dated gallery with Blood. To inspect newly rendered previews in
 a separate directory, select a local Poppler `pdftoppm` binary. The renderer
@@ -149,10 +164,12 @@ and fonts. Run from a clean compiler revision and choose a new output directory.
 
 ```sh
 blood build --release latech.cli.main -o target/gallery-latech
-blood run latech.scripts.showcase.main -- --cli target/gallery-latech \
+blood build --release latech.scripts.showcase.main -o target/gallery-runner
+target/gallery-runner --cli target/gallery-latech \
   --output target/gallery-run --texlive-bin /usr/bin \
   --renderer /usr/bin/pdftoppm --pdftotext /usr/bin/pdftotext \
-  --rounds 5 --benchmark charging-curve charging-slides --timeout 150
+  --rounds 5 --benchmark charging-curve charging-slides lost-sample thermal-ring \
+  --timeout 300
 ```
 
 For split installations without an `xelatex` launcher, add
@@ -161,8 +178,8 @@ from the reviewed [initialization file](../../scripts/src/conformance/gallery_to
 Both XeLaTeX modes produce XDV and explicitly run `xdvipdfmx` after
 each pass. The format is built outside the measured rounds.
 
-To check the reference installation while a native build is blocked, replace
-`--rounds 5 --benchmark charging-curve charging-slides` with
+To check the reference installation before a measured run, replace the
+`--rounds` and `--benchmark` options and their arguments with
 `--references-only`. This still records the selected compiler version and
 hash. It runs only the twelve reference warmups, writes `partial.json` and
 cannot publish measurements.
@@ -198,15 +215,10 @@ blood run latech.scripts.showcase.main -- --check
 The publish command only updates local gallery files and requires matching
 compiler inputs. Review the files before committing.
 
-The original four-engine timing runner requires Python 3.10+, PyMuPDF,
-a complete TeX Live installation on PATH, a clean revision and a new run
-directory. It looks for the first-use cache directly in `empty-cache`.
-Blood stores formats in `empty-cache/formats`, so the original runner cannot
-yet complete a fresh Blood measurement. The Blood verifier accepts either
-layout. The historical command for a compatible compiler is
-
-```sh
-python scripts/showcase.py --cli target/release/latech --output target/gallery-run
-```
+`--check` compares compiler inputs against the recorded revision. After
+compiler changes, use `--artifacts-only` with both Poppler tools to check
+the published gallery independently of the current compiler. Blood accepts
+the historical `empty-cache` format location and the current
+`empty-cache/formats` layout.
 
 For other native workloads see [performance notes](../PERFORMANCE.md).

@@ -1,26 +1,41 @@
 {
-  "date": "2026-12-12",
+  "revision": "e260d36358b19cbe5035303fdfff345d8eb233f2",
+  "date": "2026-12-26",
   "machine": {
-    "os": "Windows-10-10.0.26300-SP0",
-    "arch": "AMD64",
-    "cpu": "AMD64 Family 23 Model 113 Stepping 0, AuthenticAMD",
-    "logical_cpus": 24,
-    "model": "AMD Ryzen 9 3900X 12-Core Processor"
+    "os": "linux",
+    "arch": "x86_64",
+    "cpu": "x86_64",
+    "logical_cpus": 8,
+    "model": "AMD EPYC-Rome Processor"
   },
   "versions": {
-    "pdflatex": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
-    "xelatex": "XeTeX 3.141592653-2.6-0.999998 (TeX Live 2026)",
-    "lualatex": "This is LuaHBTeX, Version 1.24.0 (TeX Live 2026)",
-    "bibtex": "BibTeX 0.99e (TeX Live 2026)"
+    "latech": "latech 0.1.0",
+    "kpsewhich": "kpathsea version 6.4.1",
+    "bibtex": "BibTeX 0.99d (TeX Live 2025/Debian)",
+    "pdflatex": "pdfTeX 3.141592653-2.6-1.40.28 (TeX Live 2025/Debian)",
+    "pdftoppm": "pdftoppm version 26.01.0",
+    "pdftotext": "pdftotext version 26.01.0",
+    "lualatex": "This is LuaHBTeX, Version 1.22.0 (TeX Live 2025/Debian)",
+    "xetex": "XeTeX 3.141592653-2.6-0.999997 (TeX Live 2025/Debian)",
+    "xdvipdfmx": "This is xdvipdfmx Version 20250410 by the DVIPDFMx project team,",
+    "xelatex": "XeTeX 3.141592653-2.6-0.999997 (TeX Live 2025/Debian) (private XeLaTeX format)"
   },
   "tools_sha256": {
-    "latech": "a6d45d9f15ff1ad4cfa16cdcd3a2c8dc65b7cff59d94f8c38e3d3a40621fefe1",
-    "pdflatex": "4b582d0be712b74ae5090aba2d7338f185082f6446cbee7b26115e8ab6e21184",
-    "xelatex": "fb567aa4245111d930f7936d08a8d59a07259aacd4ffb1718ba618720f84330f",
-    "lualatex": "cc944a1db010b47fcf5ccb5d1b184cba208fe7fea9f18bec414940e6fd3e24a6",
-    "bibtex": "e8a0481e3e826ea889b973caff79f5f298628afe1fc022ea07002db81f438264"
+    "latech": "a07479c1049b8ac9928e4655b8f7bf8feb52ea2b1acd92ce38fe8e23dfea2e7f",
+    "kpsewhich": "77034e32f02c448c700fc9bdcf0fb0b9d080a2d3de15c09da448cc831ddb900d",
+    "bibtex": "7e288eda89cf6dae504ea22b81c0177499110fe3915c1c41096aa735daac7649",
+    "pdflatex": "66e620849de29cac371189d60d7a74a00c4f294b4dc5a8ea6668afcf8d33e9cd",
+    "pdftoppm": "925ad4988c1fc776a829424094900473cd68d189fe8e84c15c1221ad01a0dbb7",
+    "pdftotext": "4f7ead0d77e5ed9016f7af415eabf65a3a9ff20d72e51c6d1437677895f3100f",
+    "lualatex": "c147b9966cd24d25e4fa35d741907d2575fe710c4685451049b583d63ffa290b",
+    "xetex": "b457bea31831f6d1e2497a68b101cfec76aa5c47419fda1cb582dc414d52cd7d",
+    "xdvipdfmx": "8ac51bdd427674645a5de01240a7ec4e7d8032f5ceb002b358a9d93ad18882a2",
+    "xelatex.ini": "f5899dd0570a114b89e6e78f48b885e78fe26857376c26cc4c394eb5c607e6bc",
+    "xelatex.fmt": "d5720884ca94ef0976e24b717e96c7f34743dbab199463198229ff0e16b9599a",
+    "xelatex": "b457bea31831f6d1e2497a68b101cfec76aa5c47419fda1cb582dc414d52cd7d"
   },
-  "pymupdf": "1.28.0",
+  "inspection": "Blood pdf, pdftotext -layout, pdftoppm -cropbox 144 dpi RGB",
+  "preview_renderer": "pdftoppm version 26.01.0 (pdftoppm -png -singlefile)",
   "rounds": 5,
   "cases": {
     "charging-curve": {
@@ -34,13 +49,14 @@
       "engines": {
         "latech": {
           "pdf": {
+            "structure_sha256": "6ae5a7c4d58a2865edd080899c26442dd0d34b4d73dda74a4e7319ee99267978",
             "pages": 1,
             "links": 2,
             "bookmarks": 1,
-            "text_chars": 350,
-            "text_sha256": "a0bcff7352297ec2c699f197666e0d3600c1154954ead957aed6fc911b2b41eb",
-            "links_sha256": "908adc362cb8b41c23b1df737ce7d04f2ad6f7a56d58a6d141e24cb1dfdf8b61",
-            "outline_sha256": "e4abda0899f066717f4776f8dfd3758ab9f8c1f7ef53651c9919c1e813ce2684",
+            "text_chars": 696,
+            "text_sha256": "80cb3b9715dc683f94d8b661baa0bf8e69cdc35050f73431cfe8c0a946e18721",
+            "links_sha256": "e5ae75a34b61d1368eef18d5112777a0ecd4c922e6c52374b2aeb4c1735174bd",
+            "outline_sha256": "581b758671c0e8aee1bf0cc33469459445299263d1a7cbf78d45a97b984aac78",
             "dpi": 144,
             "page_details": [
               {
@@ -50,30 +66,31 @@
                 ],
                 "width": 1224,
                 "height": 1584,
-                "rgb_sha256": "4d539070ebb3d772d31cef38afb632e648e3795372e7dd6a3e0e8eaa6f43e991"
+                "rgb_sha256": "709862b13a30dd822580f299f13a96da859f2e3971486bd5452dae4bbeff7fd4"
               }
             ]
           },
-          "pdf_sha256": "39efa08d6dc61e0cc91e51c56d7e3a0dad73c05c0ecb56753fef44c8a09019ed",
+          "pdf_sha256": "81aec855024613d17e336b9357b4a9e408f21ade726b1ee278b5cffa9176c082",
           "samples_ms": [
-            6335.718,
-            6126.295,
-            6300.117,
-            6381.664,
-            6513.162
+            7119.278427,
+            7393.073608,
+            7526.848534,
+            7096.135179,
+            7409.782693
           ],
-          "median_ms": 6335.718,
-          "preview_sha256": "940d768652e62b07bf28a96cf078b91488e0e6d858b6a929edf523777154c3d8"
+          "median_ms": 7393.074,
+          "preview_sha256": "54645b1f988777f902052d1b39f95fdc45883d7d08ecd17cb1eb91806ddbc19d"
         },
         "pdflatex": {
           "pdf": {
+            "structure_sha256": "6ae5a7c4d58a2865edd080899c26442dd0d34b4d73dda74a4e7319ee99267978",
             "pages": 1,
             "links": 2,
             "bookmarks": 1,
-            "text_chars": 350,
-            "text_sha256": "a0bcff7352297ec2c699f197666e0d3600c1154954ead957aed6fc911b2b41eb",
-            "links_sha256": "908adc362cb8b41c23b1df737ce7d04f2ad6f7a56d58a6d141e24cb1dfdf8b61",
-            "outline_sha256": "e4abda0899f066717f4776f8dfd3758ab9f8c1f7ef53651c9919c1e813ce2684",
+            "text_chars": 696,
+            "text_sha256": "80cb3b9715dc683f94d8b661baa0bf8e69cdc35050f73431cfe8c0a946e18721",
+            "links_sha256": "e5ae75a34b61d1368eef18d5112777a0ecd4c922e6c52374b2aeb4c1735174bd",
+            "outline_sha256": "581b758671c0e8aee1bf0cc33469459445299263d1a7cbf78d45a97b984aac78",
             "dpi": 144,
             "page_details": [
               {
@@ -83,30 +100,31 @@
                 ],
                 "width": 1224,
                 "height": 1584,
-                "rgb_sha256": "4d539070ebb3d772d31cef38afb632e648e3795372e7dd6a3e0e8eaa6f43e991"
+                "rgb_sha256": "709862b13a30dd822580f299f13a96da859f2e3971486bd5452dae4bbeff7fd4"
               }
             ]
           },
-          "pdf_sha256": "fed333e374278f1b1f2a4b62be59dd92df175f6c07816a5d9055faec606a75e1",
+          "pdf_sha256": "ebd1cb3f57ed4383bfec1c396509f077ab2e2d448cabb48414c46d753900b41c",
           "samples_ms": [
-            3914.268,
-            3601.544,
-            3666.711,
-            3724.522,
-            3839.838
+            1091.656956,
+            1132.12193,
+            1115.533111,
+            1096.664986,
+            1167.080145
           ],
-          "median_ms": 3724.522,
-          "preview_sha256": "940d768652e62b07bf28a96cf078b91488e0e6d858b6a929edf523777154c3d8"
+          "median_ms": 1115.533,
+          "preview_sha256": "54645b1f988777f902052d1b39f95fdc45883d7d08ecd17cb1eb91806ddbc19d"
         },
         "xelatex": {
           "pdf": {
+            "structure_sha256": "68ef5c0403cf16055eff3b94b884985caf4085b7e47e0ad0becb05f3d8fbded3",
             "pages": 1,
             "links": 2,
             "bookmarks": 1,
-            "text_chars": 350,
-            "text_sha256": "a0bcff7352297ec2c699f197666e0d3600c1154954ead957aed6fc911b2b41eb",
-            "links_sha256": "beaf42d2289756afba680ff315890bc5971c4a0a68eef562afde9449e0cccdb5",
-            "outline_sha256": "1d28fb86a7d6cda45016d30fac62fd2e5ddf20ec1b64bc96320a2e8a5884d4b4",
+            "text_chars": 696,
+            "text_sha256": "80cb3b9715dc683f94d8b661baa0bf8e69cdc35050f73431cfe8c0a946e18721",
+            "links_sha256": "99b9e03f54dfcff4161cbcb1ab42ab658f4ecec2bb2eeecf5d22daae4939300d",
+            "outline_sha256": "ad6e91a6506311eba3bef5dff43734f3efa03f6d48f048ca8bc93a0872b3767a",
             "dpi": 144,
             "page_details": [
               {
@@ -116,30 +134,31 @@
                 ],
                 "width": 1224,
                 "height": 1584,
-                "rgb_sha256": "dc9b4928bdb61503b16cb08490a9bb18a9143938e1076a48f506d505bd1e586e"
+                "rgb_sha256": "83742fd1a4465a159ca970a55c2a284e9864ba2d283c52e814ed7cacbff8d3f6"
               }
             ]
           },
-          "pdf_sha256": "9e12e1afcfd4e03e8c589191d688811cb871b38caebbc1f6206f54ef1673bd1d",
+          "pdf_sha256": "94635abc06eb4e310940cf78a6146c0a26cf84f7b00b592763a99ad0acc0ef8e",
           "samples_ms": [
-            5984.439,
-            5950.824,
-            5711.192,
-            5992.715,
-            6335.885
+            1304.994271,
+            1334.365405,
+            1276.203609,
+            1258.801433,
+            1350.444548
           ],
-          "median_ms": 5984.439,
-          "preview_sha256": "2579881f66b3edb70aa0139316c01b6574f983d8e325762a23c3525e19f6216c"
+          "median_ms": 1304.994,
+          "preview_sha256": "cc594dcd880e836ed5baaa04e76fc025bb2385e4a7ab4766aa42e00c297f11bf"
         },
         "lualatex": {
           "pdf": {
+            "structure_sha256": "a1b4e92f6d7993ae9d1bfc19153c12f0dab5ab0ebc72a4f3b949e10191a978a5",
             "pages": 1,
             "links": 2,
             "bookmarks": 1,
-            "text_chars": 350,
-            "text_sha256": "a0bcff7352297ec2c699f197666e0d3600c1154954ead957aed6fc911b2b41eb",
-            "links_sha256": "54aa44afd08d48660e336b8b6fab9134db62747f857f45983ac7ad84abfe3a73",
-            "outline_sha256": "e4abda0899f066717f4776f8dfd3758ab9f8c1f7ef53651c9919c1e813ce2684",
+            "text_chars": 696,
+            "text_sha256": "80cb3b9715dc683f94d8b661baa0bf8e69cdc35050f73431cfe8c0a946e18721",
+            "links_sha256": "cf8defa61655e2c70a26a833a245628f7cc889ac78f1410f533ca66150ee7803",
+            "outline_sha256": "581b758671c0e8aee1bf0cc33469459445299263d1a7cbf78d45a97b984aac78",
             "dpi": 144,
             "page_details": [
               {
@@ -149,20 +168,20 @@
                 ],
                 "width": 1224,
                 "height": 1584,
-                "rgb_sha256": "5a5fd2cbf73c7297142b76078f15365c170f7731538e24fdabb514db59bb21b8"
+                "rgb_sha256": "1d550b56e5f0f18e9e1f1b3ad668c78de8acdac682529598078562c8d4c08cdb"
               }
             ]
           },
-          "pdf_sha256": "34268ec7bc814efb505428fd6ee5c1358fd2b95ea6beb9ef203e78ddc520b9cf",
+          "pdf_sha256": "5a80cc0e5e30cc4cd4606c6164e399d7310d8ca4f67fdae7d96554985fa8fa6d",
           "samples_ms": [
-            5440.142,
-            5756.672,
-            5411.155,
-            5347.164,
-            6006.349
+            1997.048294,
+            2003.270552,
+            1967.136189,
+            2018.061064,
+            2013.455855
           ],
-          "median_ms": 5440.142,
-          "preview_sha256": "ea94fc3caff28db99ee81383dc89376bc37a813f838d38b34163d5fbaa9aed9e"
+          "median_ms": 2003.271,
+          "preview_sha256": "9aabf0e68a9d3f258022c1a44f8fe1efc2017d9c3cbb69139d7e348ceafff832"
         }
       }
     },
@@ -176,279 +195,283 @@
       "engines": {
         "latech": {
           "pdf": {
+            "structure_sha256": "6207585042fa5e3a8ad27dd730b25ff285fbca08d30494d38ec827d44b18ed50",
             "pages": 5,
-            "links": 84,
+            "links": 104,
             "bookmarks": 0,
-            "text_chars": 420,
-            "text_sha256": "d81a1c7eaaeab6cccc13d27111bb0ad2ddb17d2d1211466f2b24e7312ae52169",
-            "links_sha256": "420ee997349d7d8d96ae5554ec1485efffc89174a0e9753e1dc7ca686da16d0d",
+            "text_chars": 671,
+            "text_sha256": "affcea1e6fe114715d6b05963d78158f211b8283c9c4d8d4917cd48ab009dc9c",
+            "links_sha256": "996580715355fd7fe827b27d91f4a0d162c64f6c8143e2eeeb6d6ccf3bf97e2a",
             "outline_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
             "dpi": 144,
             "page_details": [
               {
                 "size_pt": [
-                  453.5429992675781,
-                  255.1179962158203
+                  453.543,
+                  255.118
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "17e01e4ed3fa860df03784bd8fe79b4444135e83f5d204fd534c7b58f9673e0d"
+                "rgb_sha256": "d62cd2258878828b5443ad1d91162b397d490c1c5503b39e8012a2c2a5e71486"
               },
               {
                 "size_pt": [
-                  453.5429992675781,
-                  255.1179962158203
+                  453.543,
+                  255.118
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "c9520c397e8ae527d38058ffbaaa32a2f8af45c4a8485e35997e0aca72bad939"
+                "rgb_sha256": "859f9317a5673c52136b071600ef0cf28025d611508b18169f3b3a83ad76fca0"
               },
               {
                 "size_pt": [
-                  453.5429992675781,
-                  255.1179962158203
+                  453.543,
+                  255.118
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "304a2ad9700aa6dd7078393aa95359e3e72dcab29fa1b0dbce86b7546c6905b5"
+                "rgb_sha256": "27dd3ac848d85a6db42f98e0982bf6e9d489142dcad30fe59fb41c12d7ab2d6d"
               },
               {
                 "size_pt": [
-                  453.5429992675781,
-                  255.1179962158203
+                  453.543,
+                  255.118
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "c03dc2cf0e7d3fc17f9151e6f69652b07c32471b62615d6c4bc46ccd608b794f"
+                "rgb_sha256": "e61f0fb13db8a6f9516b8fb40380c7ff26710237d2a4a68c9463cbc598278ba2"
               },
               {
                 "size_pt": [
-                  453.5429992675781,
-                  255.1179962158203
+                  453.543,
+                  255.118
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "6fd609f0e6f9a6616b53f0d61ed1a4b48708d7a434b5daeebaa72f7f0d406091"
+                "rgb_sha256": "e8d76de235da9e493c7a71d49eb13d662579c5eb1de31445b80666221a9e6e34"
               }
             ]
           },
-          "pdf_sha256": "fd811ca2e09b045bc6905351a3828ec47c12d82188e3ca1d7c81335a11a96424",
+          "pdf_sha256": "fcf97e0104aa7f9a2163f51b925653c6d419bfd33070330fcee4287610521584",
           "samples_ms": [
-            10003.889,
-            9172.517,
-            9485.092,
-            8883.148,
-            8659.609
+            9392.695685,
+            9442.003008,
+            9591.846342,
+            9430.691307,
+            9344.01417
           ],
-          "median_ms": 9172.517,
-          "preview_sha256": "17a32cb41cbaced4ba32b8308544667e2cfff44240468545c52c5c4f976a78c4"
+          "median_ms": 9430.691,
+          "preview_sha256": "fca082cdcf412587c8df70de7c6742a6ba061538ebe376275e577fa5fa415097"
         },
         "pdflatex": {
           "pdf": {
+            "structure_sha256": "6207585042fa5e3a8ad27dd730b25ff285fbca08d30494d38ec827d44b18ed50",
             "pages": 5,
-            "links": 84,
+            "links": 104,
             "bookmarks": 0,
-            "text_chars": 420,
-            "text_sha256": "d81a1c7eaaeab6cccc13d27111bb0ad2ddb17d2d1211466f2b24e7312ae52169",
-            "links_sha256": "420ee997349d7d8d96ae5554ec1485efffc89174a0e9753e1dc7ca686da16d0d",
+            "text_chars": 671,
+            "text_sha256": "affcea1e6fe114715d6b05963d78158f211b8283c9c4d8d4917cd48ab009dc9c",
+            "links_sha256": "996580715355fd7fe827b27d91f4a0d162c64f6c8143e2eeeb6d6ccf3bf97e2a",
             "outline_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
             "dpi": 144,
             "page_details": [
               {
                 "size_pt": [
-                  453.5429992675781,
-                  255.1179962158203
+                  453.543,
+                  255.118
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "17e01e4ed3fa860df03784bd8fe79b4444135e83f5d204fd534c7b58f9673e0d"
+                "rgb_sha256": "d62cd2258878828b5443ad1d91162b397d490c1c5503b39e8012a2c2a5e71486"
               },
               {
                 "size_pt": [
-                  453.5429992675781,
-                  255.1179962158203
+                  453.543,
+                  255.118
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "c9520c397e8ae527d38058ffbaaa32a2f8af45c4a8485e35997e0aca72bad939"
+                "rgb_sha256": "859f9317a5673c52136b071600ef0cf28025d611508b18169f3b3a83ad76fca0"
               },
               {
                 "size_pt": [
-                  453.5429992675781,
-                  255.1179962158203
+                  453.543,
+                  255.118
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "304a2ad9700aa6dd7078393aa95359e3e72dcab29fa1b0dbce86b7546c6905b5"
+                "rgb_sha256": "27dd3ac848d85a6db42f98e0982bf6e9d489142dcad30fe59fb41c12d7ab2d6d"
               },
               {
                 "size_pt": [
-                  453.5429992675781,
-                  255.1179962158203
+                  453.543,
+                  255.118
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "c03dc2cf0e7d3fc17f9151e6f69652b07c32471b62615d6c4bc46ccd608b794f"
+                "rgb_sha256": "e61f0fb13db8a6f9516b8fb40380c7ff26710237d2a4a68c9463cbc598278ba2"
               },
               {
                 "size_pt": [
-                  453.5429992675781,
-                  255.1179962158203
+                  453.543,
+                  255.118
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "6fd609f0e6f9a6616b53f0d61ed1a4b48708d7a434b5daeebaa72f7f0d406091"
+                "rgb_sha256": "e8d76de235da9e493c7a71d49eb13d662579c5eb1de31445b80666221a9e6e34"
               }
             ]
           },
-          "pdf_sha256": "10dcf6e1027a17e20cd660c8d64e5d2ec7ef40378f943d5274e7f00e0614e4b4",
+          "pdf_sha256": "c571366eb290b8f729bb5f4cb285a076a5a2a1d438c05b7e074607605e90414f",
           "samples_ms": [
-            4653.865,
-            4474.322,
-            4495.098,
-            4380.961,
-            4805.114
+            1382.643842,
+            1480.55057,
+            1491.144456,
+            1472.116157,
+            1382.292103
           ],
-          "median_ms": 4495.098,
-          "preview_sha256": "17a32cb41cbaced4ba32b8308544667e2cfff44240468545c52c5c4f976a78c4"
+          "median_ms": 1472.116,
+          "preview_sha256": "fca082cdcf412587c8df70de7c6742a6ba061538ebe376275e577fa5fa415097"
         },
         "xelatex": {
           "pdf": {
+            "structure_sha256": "5b64834464ba5803fb7b3503030cf420674c10a016406f6299b0d1255c2f1f69",
             "pages": 5,
-            "links": 84,
+            "links": 104,
             "bookmarks": 0,
-            "text_chars": 418,
-            "text_sha256": "3f69a448526445f350b4cabdb4f6f9185a02424fe1d0caa2ce9660f1141fc513",
-            "links_sha256": "14031cf064e6e2c29265595d28ab6c660a4cfd3d94c02e3fe1db089a63484d96",
+            "text_chars": 667,
+            "text_sha256": "47dadc31e668983bea0512bf162aac051ac6f9fa1eb119385fb313850f1bb36d",
+            "links_sha256": "471a506dc13e44033781c433c32c0a8fad9fb17519070f127eee35683cf6cc4e",
             "outline_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
             "dpi": 144,
             "page_details": [
               {
                 "size_pt": [
-                  453.5400085449219,
-                  255.1199951171875
+                  453.54,
+                  255.12
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "73f12519c2b0135b655ce98326e208291acd5a435f84404c1e1c501476a340b8"
+                "rgb_sha256": "1eb05caafc59953bb32c412788819d99974e540b6254ce360ed1476440eef2b2"
               },
               {
                 "size_pt": [
-                  453.5400085449219,
-                  255.1199951171875
+                  453.54,
+                  255.12
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "6fd14adad6a443d0e525e923868e626e963d9018727fe93586f0b8c30f9688a2"
+                "rgb_sha256": "8a25af5ad93ea088bff9007fb4005e207426d7f45d34fd37a2714049bd257bbd"
               },
               {
                 "size_pt": [
-                  453.5400085449219,
-                  255.1199951171875
+                  453.54,
+                  255.12
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "24504766e07f91d347b8fc6e123e5e038bfc64691acadc3a9664a0dee8c24dde"
+                "rgb_sha256": "da612dbcc965e3fcb00725f8dfa4f097902648920cac8059ff8f8fad60df0781"
               },
               {
                 "size_pt": [
-                  453.5400085449219,
-                  255.1199951171875
+                  453.54,
+                  255.12
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "f96c9ac82999fb0182c5c19242360556bd67c8d73891cf8c19f651419ca4631e"
+                "rgb_sha256": "ebd1e878656f3df9f9eb2e223e6193d0e02fdc6dc0c24ef67809deb8f2413645"
               },
               {
                 "size_pt": [
-                  453.5400085449219,
-                  255.1199951171875
+                  453.54,
+                  255.12
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "d2bf370fcb61dd88738b54c9b9e23e0653e3a63438131b44e14074c75138c1cb"
+                "rgb_sha256": "987e78419c8f76bf357fa60a29f1cb2a3bc1eae718c4cf2240401a5e969f0fb0"
               }
             ]
           },
-          "pdf_sha256": "05ff4c587a37d675a025d8d4cfc844b03d5bcd6fe337d2a61b83f6acf44ab8f2",
+          "pdf_sha256": "97666ea0b215dfd42c6aefe54b12ef721cf63e769ba49b0cd14710b4544542fb",
           "samples_ms": [
-            6950.857,
-            6903.962,
-            6345.854,
-            6285.9,
-            6393.403
+            1589.652586,
+            1554.098575,
+            1882.755201,
+            1573.530765,
+            1596.29879
           ],
-          "median_ms": 6393.403,
-          "preview_sha256": "c78c50f75c6206f5370d1fb758d083bdba65059e39fe0d127757801b37b351ee"
+          "median_ms": 1589.653,
+          "preview_sha256": "970ae74ff8c5585394f967374552dc6514d89a9724c754f1dde5f34fa68cee01"
         },
         "lualatex": {
           "pdf": {
+            "structure_sha256": "c02e8c61e291223801315b4f972101d1c6a0a8faeddc0f2468cdbcb5e43bd01c",
             "pages": 5,
-            "links": 84,
+            "links": 104,
             "bookmarks": 0,
-            "text_chars": 420,
-            "text_sha256": "d81a1c7eaaeab6cccc13d27111bb0ad2ddb17d2d1211466f2b24e7312ae52169",
-            "links_sha256": "ec272c3bc142351a814db72677c999540886b01a8a63e3d446797b2258131014",
+            "text_chars": 669,
+            "text_sha256": "93187bda3c296de15020755499e47b30f506eb8dade5ccf23b4b99c05d885a96",
+            "links_sha256": "d8376aacafd13c31e4c7f512da542a1e48e5845bc2ad4958772c218e3ac3e30e",
             "outline_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
             "dpi": 144,
             "page_details": [
               {
                 "size_pt": [
-                  453.5429992675781,
-                  255.1179962158203
+                  453.543,
+                  255.118
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "be0b66905cb6ede44a2f25c8019702829ec2ca06320ee8cde385ce099fc12b25"
+                "rgb_sha256": "cc868ad8cd7b2a0ddc9871f91499a5a9c988304277f88859cd43d096ffdc3873"
               },
               {
                 "size_pt": [
-                  453.5429992675781,
-                  255.1179962158203
+                  453.543,
+                  255.118
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "ecc696497d8bf8734c326fcae0465c29afc63101e2e798ecdbbfb1609d46fcd2"
+                "rgb_sha256": "9e36150c1eb634c0f9ab99eff43fa8cf629d68c270cfad7abbb67bc8a6f20224"
               },
               {
                 "size_pt": [
-                  453.5429992675781,
-                  255.1179962158203
+                  453.543,
+                  255.118
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "ff1c6df29eab2de1cf4f30b62ef78abe0e1dead4519842469b23184e5c11c3af"
+                "rgb_sha256": "3595fffef1eb72dcf38af1bee306ab6488d47f4bf0a8cd8112d5d440eb3b51e2"
               },
               {
                 "size_pt": [
-                  453.5429992675781,
-                  255.1179962158203
+                  453.543,
+                  255.118
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "d0e0fa2bfb771c27353896e8744462b2aa233f1fdd02c806ddaa9ecfefbecbf5"
+                "rgb_sha256": "62c74fd91c9ef7e5859c33d1dc650444ebbf037b86d90ecc02624f89fc6a9bad"
               },
               {
                 "size_pt": [
-                  453.5429992675781,
-                  255.1179962158203
+                  453.543,
+                  255.118
                 ],
                 "width": 908,
                 "height": 511,
-                "rgb_sha256": "e9553b0962afcf40bb8076b85f4535e84ebf79c27e4e81b504dab5a6ed6ac53b"
+                "rgb_sha256": "6b9d32c4c0a0d7c256ca59cc30a93eeddc407410c52f880d59d3ab1283fd36d7"
               }
             ]
           },
-          "pdf_sha256": "201f5216ddc831bb9a44ca5573cef1785c5776f07aefcf100cea1be71ad9b529",
+          "pdf_sha256": "e89380312fbc671dddad249ff839e4bc4704394438ab38222f04031560ca2e82",
           "samples_ms": [
-            6707.558,
-            6396.219,
-            6909.283,
-            6751.518,
-            5303.711
+            2346.759247,
+            2327.197987,
+            2312.807011,
+            2451.232532,
+            2452.245886
           ],
-          "median_ms": 6707.558,
-          "preview_sha256": "5acd30eedfeab271e4e4466500444a75a3ded71f34d035d3ff677f628d8f3479"
+          "median_ms": 2346.759,
+          "preview_sha256": "7befe425ed841924f0506cfa312a79bfbe3973cc8956895335637365d37d492c"
         }
       }
     },
@@ -462,13 +485,14 @@
       "engines": {
         "latech": {
           "pdf": {
+            "structure_sha256": "7c946accb36d83cb2b8a1bf20ce9dbd5ef758053572b3d0d90fa6bb12ca87243",
             "pages": 1,
             "links": 7,
             "bookmarks": 6,
-            "text_chars": 2253,
-            "text_sha256": "ff79931d2cfa13dbdb05c03634c393d52bd5645321d3cce6806120cd24199c7d",
-            "links_sha256": "799c8245406935ec0bb1dfdc211139de17e1df6893d3a14efcef8ba9232f9695",
-            "outline_sha256": "4f8c3ea228f6c1a15144bea6068ea614466e94322dc952afb0b569699a25f52f",
+            "text_chars": 4254,
+            "text_sha256": "59baddab710163635730864ce5f03eaa358bcc8eafc213fa7883795d52c5372d",
+            "links_sha256": "bd38c5f4c3e4caee0daff5be61aaa6230ba3f2d08515b977a5b872dbc54e3e12",
+            "outline_sha256": "88094a92d5bc6dcd9394c13116aeeeb63cd345d9d992f9be3b795f10b3347d50",
             "dpi": 144,
             "page_details": [
               {
@@ -478,23 +502,31 @@
                 ],
                 "width": 1224,
                 "height": 1584,
-                "rgb_sha256": "5c92e2348051647bd779b2b8acd827d5e763ebaabe0a3c12859bed3ef2f913ab"
+                "rgb_sha256": "b2d2a04b243297602dd9d80af6b5391357aef61baa27549b32f1df0cf1a71b7b"
               }
             ]
           },
-          "pdf_sha256": "80bb3d4c18a33ae15764bcc8a3f1fcf7df743296c0d2aef1bf5124bb67e72e72",
-          "samples_ms": [],
-          "preview_sha256": "85281e82dfa95fc10e2bc7bf5b0d70c235917415846f164c8bbd8cae1d4c0586"
+          "pdf_sha256": "cd5c9f63fc61a2339a20007cb7e2143756c7aa40aab2429ca04d97faa1934bfa",
+          "samples_ms": [
+            6103.50029,
+            6198.736174,
+            6095.134235,
+            6250.062464,
+            6267.222437
+          ],
+          "median_ms": 6198.736,
+          "preview_sha256": "00803a8bc5765e06be6886548a8ebb6f0767dfaebc53a8b0aeef1c9608ec6bad"
         },
         "pdflatex": {
           "pdf": {
+            "structure_sha256": "7c946accb36d83cb2b8a1bf20ce9dbd5ef758053572b3d0d90fa6bb12ca87243",
             "pages": 1,
             "links": 7,
             "bookmarks": 6,
-            "text_chars": 2253,
-            "text_sha256": "ff79931d2cfa13dbdb05c03634c393d52bd5645321d3cce6806120cd24199c7d",
-            "links_sha256": "799c8245406935ec0bb1dfdc211139de17e1df6893d3a14efcef8ba9232f9695",
-            "outline_sha256": "4f8c3ea228f6c1a15144bea6068ea614466e94322dc952afb0b569699a25f52f",
+            "text_chars": 4254,
+            "text_sha256": "59baddab710163635730864ce5f03eaa358bcc8eafc213fa7883795d52c5372d",
+            "links_sha256": "bd38c5f4c3e4caee0daff5be61aaa6230ba3f2d08515b977a5b872dbc54e3e12",
+            "outline_sha256": "88094a92d5bc6dcd9394c13116aeeeb63cd345d9d992f9be3b795f10b3347d50",
             "dpi": 144,
             "page_details": [
               {
@@ -504,23 +536,31 @@
                 ],
                 "width": 1224,
                 "height": 1584,
-                "rgb_sha256": "5c92e2348051647bd779b2b8acd827d5e763ebaabe0a3c12859bed3ef2f913ab"
+                "rgb_sha256": "b2d2a04b243297602dd9d80af6b5391357aef61baa27549b32f1df0cf1a71b7b"
               }
             ]
           },
-          "pdf_sha256": "2bbaf36daeb0190e0a43061d8de794c95a1eda8de779b004fa0037c4f1449750",
-          "samples_ms": [],
-          "preview_sha256": "85281e82dfa95fc10e2bc7bf5b0d70c235917415846f164c8bbd8cae1d4c0586"
+          "pdf_sha256": "26e68f6f88a1a123d574bbaad810c133ee78da2ad4750f99ce8f606d76db51ea",
+          "samples_ms": [
+            1149.176248,
+            1171.874523,
+            1161.660568,
+            1161.068358,
+            1134.780343
+          ],
+          "median_ms": 1161.068,
+          "preview_sha256": "00803a8bc5765e06be6886548a8ebb6f0767dfaebc53a8b0aeef1c9608ec6bad"
         },
         "xelatex": {
           "pdf": {
+            "structure_sha256": "4bf4f8714baa1cfeb707322591b62e97c7275afe3d7d858bfa3bd8a25b21b079",
             "pages": 1,
             "links": 7,
             "bookmarks": 6,
-            "text_chars": 2264,
-            "text_sha256": "74df3741b029993437ea3ec6880545ccc0a67540e821ba8e2cb7b2cd956aaaf5",
-            "links_sha256": "1a748af025b9c1d4fecc8ea8465fc3b50979aabe5d4420a218cdb69a9513aa7a",
-            "outline_sha256": "c5beb17fb8ec738e3ae18fb2b3853500e31ed22aa813f360eca8b3182f37b346",
+            "text_chars": 4228,
+            "text_sha256": "9ce39b98734bc3968974eb36d2ef5e2a7af2a19fd0fdd4d694626094a9f6e31a",
+            "links_sha256": "5bcf8bb8da3d1e4ffd264c8c29c2702029cfafc412ef6ca48b8cb42110c1f370",
+            "outline_sha256": "2da9cb4760435e19d1b327647642f3451dd38ae65751ef7ba744af808b653979",
             "dpi": 144,
             "page_details": [
               {
@@ -530,23 +570,31 @@
                 ],
                 "width": 1224,
                 "height": 1584,
-                "rgb_sha256": "a423490130882f8f5c3a8dd7cdd93b6da8a1f332157cd30278e0d022f4b702ab"
+                "rgb_sha256": "6246a57190e2577ccc62247c23d570b6371516de57f2bb9b080d469c6cbdaa48"
               }
             ]
           },
-          "pdf_sha256": "619dfa469f4f4f303f76cc590fbb0e5c42944ce19eaa53c7db939058bec4236c",
-          "samples_ms": [],
-          "preview_sha256": "5cadbc01c216ca3ff46e0069eae78a7c7e44811214a1dcdc391bf9089ecf3555"
+          "pdf_sha256": "467a0d82a39245d9adf9b61922263b6fde728de7d81a662e4717e8228fcc3173",
+          "samples_ms": [
+            6509.327709,
+            5786.209645,
+            6031.01563,
+            5919.007427,
+            5966.998932
+          ],
+          "median_ms": 5966.999,
+          "preview_sha256": "7bf5ca1557091e6f86c4e76ee1ae32e191621e3201014658ac0c7a00cadcf2f5"
         },
         "lualatex": {
           "pdf": {
+            "structure_sha256": "920729c7a4ce63847a45eaaec9df19ff8c1e0ff4cecb2d8de6acad4ec87eea2c",
             "pages": 1,
             "links": 7,
             "bookmarks": 6,
-            "text_chars": 2254,
-            "text_sha256": "cae2c847cb5f3ab43bf5c3cf0022ed04fa9acf8f07c1d7addcd472f65691b763",
-            "links_sha256": "08b738b9db8a1f40ff916aeb598591ed4e5dcce6e403f5d7885d3c1fa74ec762",
-            "outline_sha256": "8d32f95c926b586bd8918da13e0569806d06d77807a221f4b51c2fb5d490e76b",
+            "text_chars": 4199,
+            "text_sha256": "1ec65773a3516ee89196457e759a49ae1b95be11ce160bbe015da28baa842910",
+            "links_sha256": "5c61573e72f1fe051f5ff991499bf82545e92c8268ba781ec4bfaa16126ae552",
+            "outline_sha256": "fb2af70190627dd595d83d00963dc6500eaba48819a8f32cb347147457a8495e",
             "dpi": 144,
             "page_details": [
               {
@@ -556,13 +604,20 @@
                 ],
                 "width": 1224,
                 "height": 1584,
-                "rgb_sha256": "bfcc513e595b2265b1ae3a8a0c0ccafb29619dbe6cb7f97cd3231c7d368e22d2"
+                "rgb_sha256": "49fa9725edf930d8d02950a32349288b4ae95475c21ce5f989e4ec6f9bb90c9e"
               }
             ]
           },
-          "pdf_sha256": "fcb80bc19ebc5ef0b01254d7a7b207657b11b0fdc8eee0cd97e9e15188f10cd7",
-          "samples_ms": [],
-          "preview_sha256": "74eb337888a0dd0735188b1883da2f18aec0f2789f100a11160d3f5e83b8b7cc"
+          "pdf_sha256": "d2d7cba7d2cb39c74cff6e37cfb0901200687cb24779a4dd062b883ee052bec3",
+          "samples_ms": [
+            7124.621172,
+            7184.012413,
+            7043.035567,
+            7118.056895,
+            7236.831635
+          ],
+          "median_ms": 7124.621,
+          "preview_sha256": "199742ea84001ca82a876d269558949dbfb8734d267fa2fd977411ed5b077517"
         }
       }
     },
@@ -577,13 +632,14 @@
       "engines": {
         "latech": {
           "pdf": {
+            "structure_sha256": "9994ec0f28c0b5f044dfbc1fe625c676185d994ce3218c5e56835ccd74237ed2",
             "pages": 2,
             "links": 11,
             "bookmarks": 7,
-            "text_chars": 4264,
-            "text_sha256": "c4f744ab9122d23bcf6536379c677d10140904d4260402f6458373d63df513f4",
-            "links_sha256": "642f103e41633d4b74bc41b4a820ccd366e1d763bed19d962a787f0c219c63ce",
-            "outline_sha256": "b45b8d1e21f8497dc5b713da989990278742515752f19abb49fbb97035d8c3a4",
+            "text_chars": 7536,
+            "text_sha256": "c5c7127b9d1feeff89451a601721c5c19694c0937cfe69bf2178ffd5b907a21f",
+            "links_sha256": "5848f58f34deb392b03dcaa2158da8935fa34591fe406bbfeeabf73261a1a4b8",
+            "outline_sha256": "ba933dec9f1a9f53c4cea8595f73b4ccac72de09e5715e5d6b5190f351df08c2",
             "dpi": 144,
             "page_details": [
               {
@@ -593,7 +649,7 @@
                 ],
                 "width": 1224,
                 "height": 1584,
-                "rgb_sha256": "03cf4fa4ec4a38380a19f416d04086b02fa11533389082128fa4ef31bfe29e58"
+                "rgb_sha256": "aa0b172b51c2f09a067038f6486f3e68f743f3c5a07cde6fba61da623289b1d9"
               },
               {
                 "size_pt": [
@@ -602,23 +658,31 @@
                 ],
                 "width": 1224,
                 "height": 1584,
-                "rgb_sha256": "ea023224a28af23feacabb70b24012acfb117c1e75d5593cec9f44d6ea5ae2dd"
+                "rgb_sha256": "5b539fabb2a23ac440da63fc97fe554e1d5c70a40d0669960c4aab48f12c7ac0"
               }
             ]
           },
-          "pdf_sha256": "478519b6408afd13a22797fa3019bae39e1d0180be4881da109b28cf44252827",
-          "samples_ms": [],
-          "preview_sha256": "fd5fa27be7269789bd43215b9a7f3095f923ea8015cb077f070a6253da19292f"
+          "pdf_sha256": "52f71e741ba3524f97a48820de052a480a9d752a8b19064748443b2080d2b868",
+          "samples_ms": [
+            3561.01161,
+            3463.325875,
+            3511.992276,
+            3346.022037,
+            3478.334746
+          ],
+          "median_ms": 3478.335,
+          "preview_sha256": "2381aa8036f1e48def563c8ed5da170d781b1574ac5667ba381fd0f98143900e"
         },
         "pdflatex": {
           "pdf": {
+            "structure_sha256": "9994ec0f28c0b5f044dfbc1fe625c676185d994ce3218c5e56835ccd74237ed2",
             "pages": 2,
             "links": 11,
             "bookmarks": 7,
-            "text_chars": 4286,
-            "text_sha256": "1e3a34a5081215e7ef7d335cd806296e160a11a04111c23cbfc8154479be8d78",
-            "links_sha256": "642f103e41633d4b74bc41b4a820ccd366e1d763bed19d962a787f0c219c63ce",
-            "outline_sha256": "b45b8d1e21f8497dc5b713da989990278742515752f19abb49fbb97035d8c3a4",
+            "text_chars": 7875,
+            "text_sha256": "c73472ff143dfd71a44522a23e9f57a314522a94c32067b19668d01178948d25",
+            "links_sha256": "5848f58f34deb392b03dcaa2158da8935fa34591fe406bbfeeabf73261a1a4b8",
+            "outline_sha256": "ba933dec9f1a9f53c4cea8595f73b4ccac72de09e5715e5d6b5190f351df08c2",
             "dpi": 144,
             "page_details": [
               {
@@ -628,7 +692,7 @@
                 ],
                 "width": 1224,
                 "height": 1584,
-                "rgb_sha256": "03cf4fa4ec4a38380a19f416d04086b02fa11533389082128fa4ef31bfe29e58"
+                "rgb_sha256": "aa0b172b51c2f09a067038f6486f3e68f743f3c5a07cde6fba61da623289b1d9"
               },
               {
                 "size_pt": [
@@ -637,22 +701,30 @@
                 ],
                 "width": 1224,
                 "height": 1584,
-                "rgb_sha256": "ea023224a28af23feacabb70b24012acfb117c1e75d5593cec9f44d6ea5ae2dd"
+                "rgb_sha256": "5b539fabb2a23ac440da63fc97fe554e1d5c70a40d0669960c4aab48f12c7ac0"
               }
             ]
           },
-          "pdf_sha256": "40e9768f9a5f6e77fd0b81b7d5dcc97555f05ccaf25c262c71935eadd3029e13",
-          "samples_ms": [],
-          "preview_sha256": "fd5fa27be7269789bd43215b9a7f3095f923ea8015cb077f070a6253da19292f"
+          "pdf_sha256": "87f572fe51207cf5ace1f8773ebbcd5080f98812956d914613333ad1b325bfa1",
+          "samples_ms": [
+            887.443635,
+            823.664545,
+            881.078942,
+            832.430458,
+            890.628593
+          ],
+          "median_ms": 881.079,
+          "preview_sha256": "2381aa8036f1e48def563c8ed5da170d781b1574ac5667ba381fd0f98143900e"
         },
         "xelatex": {
           "pdf": {
+            "structure_sha256": "97aafb2e2dd2a6d29cf64a9fda7d7db37e0b1b46745d9bc7854128c5f476b73b",
             "pages": 2,
             "links": 11,
             "bookmarks": 0,
-            "text_chars": 4289,
-            "text_sha256": "2bdec4030354597ad49485cfd4f359799af3890374bcbe2a57ebf06bcce5f4b9",
-            "links_sha256": "ca84f0cfd6d18111852a0c1b1b9e16574e055d6c10ba5e677b381ed090b937e0",
+            "text_chars": 7559,
+            "text_sha256": "623aaeb297ee62349ee4ee8d3b3f731405b4062bfd6b07f624b0562937ea5ccf",
+            "links_sha256": "14a22e68dd28e91582f22ff263716eb320e4bb34a89b70144e081101d17e684f",
             "outline_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
             "dpi": 144,
             "page_details": [
@@ -663,7 +735,7 @@
                 ],
                 "width": 1224,
                 "height": 1584,
-                "rgb_sha256": "9a3add70231da74fce5838155fe030d7a24de97ad76dde605a65656adedfecd6"
+                "rgb_sha256": "33c5ba295f74311aacfa1e41146ceb43ccb0b1ea822bd2bf3edd5c214f199f8b"
               },
               {
                 "size_pt": [
@@ -672,23 +744,31 @@
                 ],
                 "width": 1224,
                 "height": 1584,
-                "rgb_sha256": "dd257845447c55987f42260c62e44c62a34db4ac9f75e9f5b83397b00b22c65b"
+                "rgb_sha256": "a592941aab95dae3f737c9a0a0f1e462d7b68f55b40c3e6c21cb2c2732e5546c"
               }
             ]
           },
-          "pdf_sha256": "5b1cacd9d83f2c08f6bff378a35768efacb1b53d8d625359befe0e5478c361d6",
-          "samples_ms": [],
-          "preview_sha256": "3a1772244f51b2388fdf9ad270aae697090f91cbae4d0ae0b67d790c7a6c1126"
+          "pdf_sha256": "9f8a7dc37964a1c8f7d10af192188796fbc26d3c7d651d4c74723dfc144b6dcf",
+          "samples_ms": [
+            1265.412946,
+            1255.3724,
+            1188.709088,
+            1174.361342,
+            1165.377793
+          ],
+          "median_ms": 1188.709,
+          "preview_sha256": "b252c8954d94105536c258a3daa62db7b267eeabec36de487111321c646ac71b"
         },
         "lualatex": {
           "pdf": {
+            "structure_sha256": "5fb98ac88f5f0fdee0c404f906a49f562a97a6ccfee4ae96d2d467e9a57ad822",
             "pages": 2,
             "links": 11,
             "bookmarks": 7,
-            "text_chars": 4286,
-            "text_sha256": "09903fad4e80515265b38d69a622bf0d29611c71494bdae888ddd368ce4378aa",
-            "links_sha256": "27ff31cf269a3bf84332cbc046c56ae1dac4acad5eeb588b1f2301c738244256",
-            "outline_sha256": "69b1f99b203d00b6f638c1b02bcfadd24bdb998c3ce4a447d4c4e3419fe28296",
+            "text_chars": 7789,
+            "text_sha256": "b17a446c2b60f3f6afc5abbcff454553df45132d9da4b35a0cd90bb872f4f708",
+            "links_sha256": "25173c2162b2ef85b84e81a4a0ff36efc2ba05ead0b750abf8d749f34a99c322",
+            "outline_sha256": "7ede44b27d7a3282186e6fc9409468e9a2103cf777cdf45bced0d82cf693c011",
             "dpi": 144,
             "page_details": [
               {
@@ -698,7 +778,7 @@
                 ],
                 "width": 1224,
                 "height": 1584,
-                "rgb_sha256": "a56f3e6d8fe8ce281916ee9c8d793ad7fab93675ada63a32215ea92d515c26af"
+                "rgb_sha256": "20e7ad7e4801779c52b17e6cd436d93ff7caccd1cc2796388501b6f48ff8a385"
               },
               {
                 "size_pt": [
@@ -707,20 +787,26 @@
                 ],
                 "width": 1224,
                 "height": 1584,
-                "rgb_sha256": "ae776cbb6c1478da7deeb6a9a9885ef0848465f069a805a394a805ce2a1357bc"
+                "rgb_sha256": "378a46baa8d05ca52648ff9f13da7b4e621f2c4546bbe504bf829aa96129c106"
               }
             ]
           },
-          "pdf_sha256": "78a881934660ce5875e759214b41171429a54e8371bc71d52d43b5bf8bfa6507",
-          "samples_ms": [],
-          "preview_sha256": "44ba160e5e42f319f9124b2e1dae825bef6bae697135ed0c7a797a2b066a99e2"
+          "pdf_sha256": "e9289ae50a7f204c336f190c058baa513e4df3a1416ee8d17f36acff83f2b96d",
+          "samples_ms": [
+            2481.09628,
+            2450.99054,
+            2484.210473,
+            2491.107284,
+            2446.076685
+          ],
+          "median_ms": 2481.096,
+          "preview_sha256": "62625a15221e1dde4c1420014193503783dd02f0b6484fb551a7de68a6618a55"
         }
       }
     }
   },
   "first_use": {
     "project": "charging-curve",
-    "ms": 60280
-  },
-  "revision": "e93ebaba0ea13e91736b583c506ae9f633da5a9c"
+    "ms": 54390.542616
+  }
 }
