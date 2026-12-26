@@ -419,3 +419,30 @@ test "dvips binds staged managed PostScript and explicit EPS without implicit fi
         assert message.contains("job.tex:2:") && message.contains("MissingProcedure")
     }
 }
+
+test "native shipout failure points at the included macro call and preserves previous publications" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-origin")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("job.tex")?
+        let part = tmp.join("part.tex")?
+        let pdf = tmp.join("job.pdf")?
+        let aux = tmp.join("job.aux")?
+        std.sys.write_text(pdf, "previous PDF")?
+        std.sys.write_text(aux, "previous AUX")?
+        std.sys.write_text(path, r"\catcode123=1 \catcode125=2
+\def\bad{\special{unknown: op}}
+\immediate\openout1=job.aux \immediate\write1{new}\immediate\closeout1
+\shipout\hbox{}\input part \end")?
+        std.sys.write_text(part, r"\shipout\hbox{\special{}
+\bad}")?
+        assert run(["source-pdf", path.clone()]) == 1
+        let log = Recording.take().stderr
+        assert log.contains("part.tex:2:1: error: unsupported source-page special on page 2: unknown: op")
+        assert log.contains("job.tex:2:") && log.contains("note:")
+        std.sys.write_text(part, r"\shipout\hbox{\special{papersize=bad}}")?
+        assert run(["source-pdf", path]) == 1
+        assert Recording.take().stderr.contains("part.tex:1:15: error:")
+        assert std.sys.Fs.read_text(pdf)? == "previous PDF" && std.sys.Fs.read_text(aux)? == "previous AUX"
+    }
+}

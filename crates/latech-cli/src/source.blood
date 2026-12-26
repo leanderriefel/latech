@@ -365,7 +365,7 @@ priv fn render_job(options: SourceOptions, mut job: latech.pdf.SourceExecution, 
         }
     } catch {
         e => {
-            if location is .Some(origin) {
+            if e.with_origin(location).origin is .Some(origin) {
                 let diagnostic = job.map.error(origin, e.message)
                 source_messages(options, job.map, .Some(diagnostic), .Some(files))
                 return .None
