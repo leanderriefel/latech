@@ -63,3 +63,27 @@ test "local binding probes tolerate colliding keys and sparsely assigned late na
     assert meaning(job, .Control(a)) == .Character(17)
     assert meaning(job, .Control(b)) == .Character(47)
 }
+
+test "indexed controls survive map growth, builtin overrides and assignments beyond the index" {
+    let job = TexEngine.new_initialization("")
+    let relax = intern(mut job, "relax")
+    let later = intern(mut job, "later")
+    let first = intern(mut job, "first")
+    let second = intern(mut job, "second")
+    bind(mut job.state, .Control(first), .Character(17), true)
+    bind(mut job.state, .Control(second), .Character(27), true)
+    index_job_controls(mut job)
+    assert meaning(job, .Control(relax)) == .Primitive(.Relax)
+    assert meaning(job, .Control(later)) == .Undefined
+    bind(mut job.state, .Control(relax), .Character(37), true)
+    for n in 0..65_536 {
+        let id = intern(mut job, "extra$n")
+        bind(mut job.state, .Control(id), .Character(47), true)
+    }
+    bind(mut job.state, .Control(first), .Character(57), true)
+    bind(mut job.state, .Control(later), .Character(67), true)
+    assert meaning(job, .Control(relax)) == .Character(37)
+    assert meaning(job, .Control(second)) == .Character(27)
+    assert meaning(job, .Control(first)) == .Character(57)
+    assert meaning(job, .Control(later)) == .Character(67)
+}

@@ -57,7 +57,8 @@ priv struct State {
     outer_definitions: u64 = 0
     free_definitions: Vec<u64> = []
     base: Registers = Registers {}
-    controls: Vec<Option<Meaning>> = []
+    controls: Vec<ControlSlot> = []
+    builtins: Vec<Primitive> = []
     groups: Vec<Group> = []
     saved_entries: u64 = 0
 }

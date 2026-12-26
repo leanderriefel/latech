@@ -128,6 +128,7 @@ pub fn TexEngine.enable_latex<P: latech.core.project.InputProvider>(mut e: TexEn
     if e.latex.enabled { fail e.source_map.error(origin, "native LaTeX kernel initialized twice") }
     // Native LaTeX adds primitives to the fallback meanings of existing names.
     e.state.controls = []
+    e.state.builtins = []
     e.latex.enabled = true
     let callbacks: Vec<str> = [
         "title", "author", "date", "textbf", "textit", "emph", "textrm", "textnormal", "bfseries", "itshape",

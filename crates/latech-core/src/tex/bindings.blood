@@ -22,21 +22,37 @@ priv fn key_of(kind: TexTokenKind) -> Option<Key> {
     }
 }
 
-// Format jobs repeatedly consult the same control IDs. Bound the direct
-// index by both the name count and the number of global bindings. Sparse
-// IDs, active characters and controls interned later keep using the map.
+// The global map only inserts and replaces. Its dense positions therefore
+// stay in insertion order, including across growth. Local groups may remove
+// bindings and are always consulted separately.
+@derive(Copy)
+priv enum ControlSlot { Global(u16), Builtin(u16), Undefined, Unindexed }
+
+priv const CONTROL_INDEX_LIMIT: u64 = 65_536
+
+priv fn global_slot(pos: u64) -> ControlSlot {
+    if pos < CONTROL_INDEX_LIMIT { .Global(pos.to_u16()) } else { .Unindexed }
+}
+
+// Bound the job index by the number of names and global bindings. Sparse IDs,
+// active characters and controls interned later keep using the map.
 priv fn index_job_controls<P>(mut e: TexEngine<P>) {
-    let count = std.num.min(65_536, std.num.min(e.source_map.names.len(), 2 * e.state.base.bindings.len()))
-    let controls: Vec<Option<Meaning>> = Vec.filled(count, .None)
+    let count = std.num.min(CONTROL_INDEX_LIMIT, std.num.min(e.source_map.names.len(), 2 * e.state.base.bindings.len()))
+    let controls: Vec<ControlSlot> = Vec.filled(count, .Undefined)
+    let builtins: Vec<Primitive> = []
     let keys = e.state.base.bindings.keys_view()
-    let values = e.state.base.bindings.values_view()
     for i in 0..keys.len() {
-        if keys[i] is .Control(id) && id.to_u64() < count { controls[id] = .Some(values[i]) }
+        if keys[i] is .Control(id) && id.to_u64() < count { controls[id] = global_slot(i) }
     }
     for i in 0..count {
-        if controls[i].is_none() { controls[i] = .Some(initial_meaning(e, e.name(i.to_u32()))) }
+        if controls[i] is .Undefined && initial_meaning(e, e.name(i.to_u32())) is .Primitive(op) {
+            // At most one fallback primitive per indexed control.
+            controls[i] = .Builtin(builtins.len().to_u16())
+            builtins.push(op)
+        }
     }
     e.state.controls = move controls
+    e.state.builtins = move builtins
     e.definition_index = latech.core.source.DefinitionIndex.for_format(count, e.source_map.expansions.len())
 }
 
@@ -49,7 +65,11 @@ priv fn binding_bit(key: Key) -> u64 {
 
 priv fn meaning<P>(e: TexEngine<P>, kind: TexTokenKind) -> Meaning {
     if kind == .Control(CONDITIONAL_RELAX) { return .Primitive(.Relax) }
-    let .Some(key) = key_of(kind) else { return .Token(kind) }
+    let key: Key = match kind {
+        .Control(id) => .Control(id)
+        .Active(ch) => .Active(ch)
+        _ => return .Token(kind)
+    }
     if !e.alignment.frames.is_empty() {
         let n = e.alignment.frames.len() - 1
         if e.alignment.frames[n].ending && kind == e.alignment.frames[n].terminator { return .Primitive(.Alignment(.EndTemplate)) }
@@ -60,7 +80,14 @@ priv fn meaning<P>(e: TexEngine<P>, kind: TexTokenKind) -> Meaning {
         if e.state.groups[n].binding_mask & bit == 0 { continue }
         if e.state.groups[n].saved.bindings.lookup(key) is .Some(value) { return value }
     }
-    if key is .Control(id) && id.to_u64() < e.state.controls.len() && e.state.controls[id] is .Some(value) { return value }
+    if key is .Control(id) && id.to_u64() < e.state.controls.len() {
+        match e.state.controls[id] {
+            .Global(pos) => return e.state.base.bindings.values_view()[pos]
+            .Builtin(pos) => return .Primitive(e.state.builtins[pos])
+            .Undefined => return .Undefined
+            .Unindexed => ()
+        }
+    }
     if e.state.base.bindings.lookup(key) is .Some(value) { return value }
     if key is .Control(id) { return initial_meaning(e, e.name(id)) }
     .Undefined
@@ -114,7 +141,9 @@ priv fn bind(mut state: State, key: Key, value: Meaning, global: bool) {
             if state.groups[i].saved.bindings.remove(key) is .Some(old) { release_binding(mut state, old) }
         }
         if state.base.bindings.lookup(key) is .Some(old) { release_binding(mut state, old) }
-        if key is .Control(id) && id.to_u64() < state.controls.len() { state.controls[id] = .Some(value) }
+        else if key is .Control(id) && id.to_u64() < state.controls.len() {
+            state.controls[id] = global_slot(state.base.bindings.len())
+        }
         state.base.bindings.insert(key, value)
     } else {
         let n = state.groups.len() - 1
