@@ -52,7 +52,8 @@ priv fn baseline_program(explicit: Option<str>, name: str) -> Option<str>
     let .Some(given) = explicit else { return std.sys.which(name, .BinaryOnly) }
     // Preserve the executable name when a TeX installation uses symlinks to
     // select the format. Resolving pdflatex to pdftex changes its behavior.
-    let path = if std.path.is_abs(given) { given.clone() } else { std.path.join(std.path.resolve(".")?, given) }
+    let flavor = std.path.host_flavor()
+    let path = if std.path.is_abs_in(flavor, given) { given.clone() } else { std.path.join_in(flavor, std.path.resolve(".")?, given) }
     if !std.sys.Fs.exists(path)? { return .None }
     let file = if std.sys.Fs.stat(std.path.resolve(path)?)?.kind is .Dir { std.path.join(path, "$name${std.os.EXE_SUFFIX}") } else { path }
     if std.sys.Fs.exists(file)? && std.sys.Fs.stat(std.path.resolve(file)?)?.kind is .File { .Some(file) } else { .None }
@@ -115,7 +116,7 @@ priv fn compare_job(c: Contract, catalog: bool, reference_bin: Option<str>, nati
     }
     let cwd = std.path.join(dir, "reference")
     let (source, workspace) = stage_workspace(c, catalog, cwd)?
-    let name = std.path.file_name(source) ?? fail Problem { message: "missing reference source filename" }
+    let name = std.path.file_name_in(std.path.host_flavor(), source) ?? fail Problem { message: "missing reference source filename" }
     let stem = std.path.with_extension_in(std.path.host_flavor(), name, "") ?? name.clone()
     let argv: Vec<str> = [program, "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape"]
     let evidence = ReferenceReport {}
@@ -127,7 +128,7 @@ priv fn compare_job(c: Contract, catalog: bool, reference_bin: Option<str>, nati
             let file = within(".", c.init ?? "")?
             if !under(file, workspace) { fail Problem { message: "format initialization must be inside the copied workspace" } }
             attempt.append_cloned(["-ini", "-etex", "-jobname=reference-format"])
-            attempt.push(std.path.join(cwd, std.path.relative(workspace, file)))
+            attempt.push(staged_path(cwd, workspace, file))
         } else {
             if stages == 2 { attempt.push("-fmt=${std.path.join(cwd, "reference-format.fmt")}") }
             if c.profile == "source-initex" { attempt.append_cloned(["-ini", "-etex"]) }

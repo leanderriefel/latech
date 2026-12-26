@@ -123,6 +123,13 @@ priv fn serialize(item: Case, result: Outcome) -> str {
     w.finish()
 }
 
+// The manifest uses '/', but resolved workspace paths are native, including
+// the drive and backslashes on Windows. Rebase only the contained suffix.
+priv fn staged_path(dest: str, workspace: str, original: str) -> str {
+    let flavor = std.path.host_flavor()
+    std.path.join_in(flavor, dest, std.path.relative_in(flavor, workspace, original))
+}
+
 priv fn stage_workspace(c: Contract, catalog: bool, dest: str) -> (str, str)
     needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let source = within(".", c.path)?
@@ -143,17 +150,19 @@ priv fn stage_workspace(c: Contract, catalog: bool, dest: str) -> (str, str)
         let extra = within(".", original)?
         let target = within(dest, name)?
         if std.sys.Fs.exists(target)? { fail Problem { message: "extra staged input would overwrite workspace contents: $name" } }
-        let parent = std.path.parent(target) catch { NotFound {} => fail Problem { message: "missing target parent" } }
+        let parent = std.path.parent_in(std.path.host_flavor(), target) catch { NotFound {} => fail Problem { message: "missing target parent" } }
         std.sys.Fs.make_dir_all(parent)?
         let _ = std.sys.Fs.copy_file(extra, target)?
     }
-    (std.path.join(dest, std.path.relative(workspace, source)), workspace)
+    (staged_path(dest, workspace, source), workspace)
 }
 
 priv fn prepare_staged_pdf(dest: str, source: str, name: str) -> str
     needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let output = std.path.join(dest, name)
-    if output == source { fail Problem { message: "PDF output would overwrite the staged input" } }
+    if std.path.relative_in(std.path.host_flavor(), source, output) == "." {
+        fail Problem { message: "PDF output would overwrite the staged input" }
+    }
     if std.sys.Fs.exists(output)? { std.sys.Fs.remove(output)? }
     output
 }
@@ -170,9 +179,9 @@ priv fn native_command(c: Contract, catalog: bool, args: Conformance, binary: st
         "source-format" => {
             let init = within(".", c.init ?? "")?
             if !under(init, workspace) { fail Problem { message: "format initialization must be inside the copied workspace" } }
-            let staged = std.path.join(dest, std.path.relative(workspace, init))
+            let staged = staged_path(dest, workspace, init)
             let run: Vec<str> = [binary.clone(), "run-format", staged, source.clone()]
-            let parent = std.path.parent(source) ?? dest.clone()
+            let parent = std.path.parent_in(std.path.host_flavor(), source) ?? dest.clone()
             for name in c.managed_outputs {
                 let _ = within(parent, name)?
                 run.push("--managed-output")

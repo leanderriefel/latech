@@ -118,8 +118,10 @@ host. Testing platform plans on Linux cannot verify native executables or
 process cleanup.
 
 - **Windows** requires a native PE build such as `target\release\latech.exe`,
-  Blood and Node. The legacy `scripts/check-memory.py` remains a Windows-only
-  fallback for peak working set and private commit counters.
+  Blood and Node. Run `latech.scripts.check_memory.main` for [peak working
+  set and private commit](PERFORMANCE.md#windows-blood-memory-budgets).
+  The [native process tests](BLOOD-SCRIPTS.md#native-process-verification)
+  cover assignment failure and cleanup independently of the full host suite.
 - **macOS** requires a native Mach-O build, Blood and Node. Run
   `latech.scripts.check_memory.main` with BSD time and an explicit `--rss-mib`.
 - On each host, run `latech.scripts.check_allocations.main` with explicit

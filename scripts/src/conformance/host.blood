@@ -74,20 +74,39 @@ priv struct Execution {
     timed_out: bool
     log_limit: bool
     elapsed_ms: u64
+    windows_peaks: Option<WindowsPeaks> = .None
 }
 
 priv fn run_logged(command: Vec<str>, cwd: str, env: Option<Vec<str>>, timeout: f64, stdout: str, stderr: str, max_log: u64)
     -> Execution needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     if !valid_timeout(timeout) { fail std.sys.io(.Invalid, "timeout must be finite and positive") }
+    let start = std.sys.Clock.now()
+    let child = start_logged(command, cwd, env, stdout, stderr)?
+    finish_logged(move child, start, timeout, stdout, stderr, max_log)?
+}
+
+priv fn start_logged(command: Vec<str>, cwd: str, env: Option<Vec<str>>, stdout: str, stderr: str)
+    -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    launch_owned(command, cwd, env, stdout, stderr) { cmd, options => std.sys.spawn_io(cmd, options)? }?
+}
+
+priv fn launch_owned(command: Vec<str>, cwd: str, env: Option<Vec<str>>, stdout: str, stderr: str,
+    spawn: (std.sys.Command, std.sys.SpawnOptions) -> std.sys.IoChild fails E)
+    -> std.sys.IoChild fails E {
     let cmd = std.sys.command(command[0])
     cmd.args = command.slice(1, command.len())
     cmd.cwd = cwd.clone()
     cmd.env = env.clone()
-    let start = std.sys.Clock.now()
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+    // Blood creates a suspended Windows process. With own_group, assignment
+    // to the kill-on-close Job Object must succeed before ResumeThread.
+    spawn(cmd, std.sys.SpawnOptions {
         stdin: .Null, stdout: .File { path: stdout.clone() }, stderr: .File { path: stderr.clone() },
         own_group: true, reset_sigpipe: true
     })?
+}
+
+priv fn finish_logged(move child: std.sys.IoChild, start: u64, timeout: f64, stdout: str, stderr: str, max_log: u64)
+    -> Execution needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let pid = child.pid()
     let budget = std.num.max(1, (timeout * 1000000000.0).to_u64())
     let status: Option<std.sys.Exit> = .None

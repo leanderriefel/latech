@@ -1,0 +1,62 @@
+namespace latech.scripts.conformance
+
+@derive(Copy)
+priv struct WindowsPeaks { working_set: u64, private_commit: u64 }
+
+// PROCESS_MEMORY_COUNTERS on 64-bit Windows. PeakPagefileUsage is the
+// process commit high-water mark, independent of the working-set peak.
+@repr(C)
+priv struct ProcessMemoryCounters {
+    cb: u32 = 72
+    faults: u32 = 0
+    peak_working_set: u64 = 0
+    working_set: u64 = 0
+    peak_paged_pool: u64 = 0
+    paged_pool: u64 = 0
+    peak_nonpaged_pool: u64 = 0
+    nonpaged_pool: u64 = 0
+    commit: u64 = 0
+    peak_commit: u64 = 0
+}
+
+priv extern service WinProcess {
+    fn open(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess"
+    fn memory(handle: u64, mut counters: ProcessMemoryCounters, bytes: u32) -> i32 = "K32GetProcessMemoryInfo"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn wait(handle: u64, millis: u32) -> u32 = "WaitForSingleObject"
+    fn last_error() -> u32 = "GetLastError"
+}
+
+priv fn release_process(handle: u64) needs { WinProcess } {
+    let _ = WinProcess.close(handle)
+}
+
+priv layer WindowsBudgetProcess: BudgetProcess needs { std.sys.Fs, std.sys.Process, std.sys.Clock, WinProcess } {
+    fn run(command: Vec<str>, dir: str, env: Vec<str>, timeout: f64) -> Execution fails { std.sys.IoError } {
+        if !valid_timeout(timeout) { fail std.sys.io(.Invalid, "invalid deadline") }
+        let stdout = std.path.join_in(.Windows, dir, "stdout.log")
+        let stderr = std.path.join_in(.Windows, dir, "stderr.log")
+        let start = std.sys.Clock.now()
+        let child = start_logged(command, dir, .Some(env.clone()), stdout, stderr)?
+        // Keep a query-only handle before reaping. The spawn handle still
+        // pins the PID even if the child has already returned.
+        let handle = WinProcess.open(0x1000, 0, child.pid())
+        if handle == 0 {
+            child.abort()
+            fail std.sys.io(.Denied, "OpenProcess for memory accounting")
+        }
+        defer release_process(handle)
+        let result = finish_logged(move child, start, timeout, stdout, stderr, 16777216)?
+        if result.timed_out || result.log_limit { return result }
+        let counters = ProcessMemoryCounters {}
+        if WinProcess.memory(handle, mut counters, 72) == 0 {
+            fail std.sys.io(.Invalid, "GetProcessMemoryInfo")
+        }
+        result.windows_peaks = .Some(WindowsPeaks {
+            working_set: counters.peak_working_set, private_commit: counters.peak_commit
+        })
+        result
+    }
+}
+
+pub layer WindowsBudgetHost = { std.sys.Host, WinProcess, WindowsBudgetProcess }

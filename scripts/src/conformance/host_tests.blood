@@ -78,3 +78,77 @@ test "Linux timeout stops and reaps the owned process group" {
 test "Linux successful parent exit still stops the owned descendant" {
     provide { std.sys.Host } { check_owned_group(false)? }
 }
+
+@target(os: "windows")
+test "Windows assignment denial never retries the command outside its job" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("latech-job-denied")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let cmd = std.sys.which("cmd.exe", .BinaryOnly) ?? ""
+        assert !cmd.is_empty()
+        let argv: Vec<str> = [cmd, "/d", "/c", "echo started>started.txt"]
+        let stdout = temp.join("stdout")?
+        let stderr = temp.join("stderr")?
+        let attempts: u64 = 0
+        // The standard library exposes creation + assignment as one operation.
+        // Fail just that operation. An unowned retry would run the real marker.
+        let denied = try {
+            let child = launch_owned(argv, temp.path(), .None, stdout, stderr) { spec, options =>
+                attempts += 1
+                if options.own_group { fail std.sys.io(.Denied, "job assignment") }
+                std.sys.spawn_io(spec, options)?
+            }?
+            child.abort()
+            false
+        } catch { std.sys.IoError { path, kind } => kind is .Denied && path == "job assignment" }
+        assert denied && attempts == 1 && !std.sys.Fs.exists(temp.join("started.txt")?)?
+        let control = run_logged(argv, temp.path(), .None, 5.0, stdout, stderr, 4096)?
+        assert control.exit == 0 && std.sys.Fs.exists(temp.join("started.txt")?)?
+    }
+}
+
+priv fn windows_stopped(pid: u32) -> bool needs { WinProcess } {
+    let process = WinProcess.open(0x100000, 0, pid) // SYNCHRONIZE
+    if process == 0 { return WinProcess.last_error() == 87 } // PID no longer exists
+    defer release_process(process)
+    WinProcess.wait(process, 2000) == 0
+}
+
+priv fn check_windows_job(wait_for_child: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, WinProcess }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad } {
+    let temp = std.r#test.TempDir.with_prefix("latech-job")?
+    defer std.r#test.TempDir.close_quiet(move temp)
+    let shell = std.sys.which("powershell.exe", .BinaryOnly) ?? ""
+    assert !shell.is_empty()
+    let program = r#"$p = New-Object System.Diagnostics.ProcessStartInfo
+$p.FileName = (Get-Process -Id $PID).Path
+$p.Arguments = '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 15'
+$p.UseShellExecute = $false
+$child = [System.Diagnostics.Process]::Start($p)
+[Console]::WriteLine("$PID $($child.Id)")"#
+    if wait_for_child { program.push("\n"); program.push(r"$child.WaitForExit()") }
+    let argv: Vec<str> = [shell, "-NoProfile", "-NonInteractive", "-Command", program]
+    let timeout = if wait_for_child { 3.0 } else { 6.0 }
+    let run = recorded_process(argv, temp.path(), temp.path(), "owned", timeout, environment([], []))?
+    let pids = std.sys.Fs.read_text(run.stdout_path)?.trim().split(" ")
+    assert pids.len() == 2 && std.num.parse_u64(pids[0])? == run.pid.to_u64()
+    let child = std.num.parse_u64(pids[1])?
+    assert child > 0 && child <= 4294967295 && child != run.pid.to_u64()
+    assert windows_stopped(run.pid) && windows_stopped(child.to_u32())
+    assert run.stopped && run.owned_tree_stopped && !run.log_limit
+    assert run.timed_out == wait_for_child && (run.exit != 0) == wait_for_child
+    let record = std.json.decode<ProcessLog>(std.sys.Fs.read_text(temp.join("owned.process.json")?)?)?
+    assert record.pid == run.pid && record.exit == run.exit && record.timed_out == wait_for_child
+    assert record.stopped && record.owned_tree_stopped
+}
+
+@target(os: "windows")
+test "Windows Job Object stops both PIDs on timeout" {
+    provide { std.sys.Host, WinProcess } { check_windows_job(true)? }
+}
+
+@target(os: "windows")
+test "Windows Job Object stops a descendant even when the parent succeeds" {
+    provide { std.sys.Host, WinProcess } { check_windows_job(false)? }
+}

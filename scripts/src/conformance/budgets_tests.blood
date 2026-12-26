@@ -53,16 +53,17 @@ test "allocation job removes cache, timing and implicit TeX settings" {
     }
 }
 
-test "memory defaults preserve Linux RSS, Windows working set and private commit" {
+test "memory defaults cover Linux RSS, Windows working set and private commit" {
     let mib: u64 = 1048576
     assert memory_limits("linux", false, .None, .None)?.get("peakRssBytes")? == 12 * mib
     assert memory_limits("linux", true, .None, .None)?.get("peakRssBytes")? == 101 * mib
     assert memory_limits("linux", true, .Some(7), .None)?.get("peakRssBytes")? == 7 * mib
     let win = memory_limits("win32", false, .None, .None)?
-    assert win.get("peakWorkingSetBytes")? == 10 * mib
-    assert win.get("peakPrivateCommitBytes")? == 3 * mib
+    assert win.get("peakWorkingSetBytes")? == 13 * mib
+    assert win.get("peakPrivateCommitBytes")? == 12 * mib
+    assert memory_limits("win32", true, .None, .None)?.get("peakPrivateCommitBytes")? == 464 * mib
     let restored = memory_limits("win32", true, .None, .Some(27))?
-    assert restored.get("peakWorkingSetBytes")? == 264 * mib
+    assert restored.get("peakWorkingSetBytes")? == 398 * mib
     assert restored.get("peakPrivateCommitBytes")? == 27 * mib
     assert (try memory_limits("linux", true, .Some(7), .Some(4))).is_err()
 }
@@ -168,7 +169,8 @@ priv layer TrialProcess(probe: Probe): BudgetProcess needs { std.sys.Fs } {
         }
         if probe == .NewBinary { std.sys.write_text(command[0], "replaced")? }
         Execution { pid: 123, exit: if probe == .Failed { 1 } else { 0 }, timed_out: probe == .Timeout,
-                    log_limit: probe == .LogLimit, elapsed_ms: 10 }
+                    log_limit: probe == .LogLimit, elapsed_ms: 10,
+                    windows_peaks: .Some(WindowsPeaks { working_set: 11534336, private_commit: 9437184 }) }
     }
 }
 
@@ -177,9 +179,15 @@ priv layer TrialHost = { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null }
 priv fn trial(allocation: bool, extra: Vec<str>) -> Report
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, BudgetProcess }
     fails { cli.Usage, Problem, std.sys.IoError, std.json.Bad, std.Malformed, std.NotFound } {
+    trial_on(allocation, extra, "linux")?
+}
+
+priv fn trial_on(allocation: bool, extra: Vec<str>, platform: str) -> Report
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, BudgetProcess }
+    fails { cli.Usage, Problem, std.sys.IoError, std.json.Bad, std.Malformed, std.NotFound } {
     let argv: Vec<str> = ["--runs", "2", "--binary", "observer"]
     argv.append_cloned(extra)
-    let settings = plan(allocation, argv, "linux")?
+    let settings = plan(allocation, argv, platform)?
     std.sys.write_text("observer", "observer")?
     if settings.format.is_some() {
         std.sys.write_text("stock.ltf", "snapshot")?
@@ -270,5 +278,23 @@ test "memory and allocation reports retain the last sample on timeout or output 
             assert !report.complete && !report.passed && report.samples.len() == 1
             assert report.samples[0].errors.len() == 1
         }
+    }
+}
+
+test "Windows runs the compiler directly and checks working set and private commit independently" {
+    let report = provide { TrialHost, TrialProcess(Probe.Normal) } { trial_on(false, [], "win32")? }
+    assert report.complete && report.passed && report.samples.len() == 14
+    for sample in report.samples {
+        assert sample.pid == .Some(123) && sample.time_pid.is_none()
+        assert sample.command[1] == "compile" && sample.peak_rss_bytes.is_none()
+        assert sample.windows_peaks.is_some()
+    }
+    for (flag, n, expected) in [("--rss-mib", "10", "peakWorkingSetBytes=11534336 outside 1..10485760"),
+            ("--commit-mib", "3", "peakPrivateCommitBytes=9437184 outside 1..3145728")] {
+        let over = provide { TrialHost, TrialProcess(Probe.Normal) } {
+            trial_on(false, [flag.clone(), n.clone()], "win32")?
+        }
+        assert over.complete && !over.passed && over.samples.len() == 14
+        for sample in over.samples { assert sample.errors == [expected.clone()] }
     }
 }

@@ -67,8 +67,9 @@ priv fn memory_limits(os: str, restore: bool, rss: Option<i64>, commit: Option<i
     }
     let limits: Map<str, u64> = []
     if os == "win32" {
-        limits.insert("peakWorkingSetBytes", (rss ?? (if restore { 264 } else { 10 })).to_u64() * 1048576)
-        limits.insert("peakPrivateCommitBytes", (commit ?? (if restore { 264 } else { 3 })).to_u64() * 1048576)
+        // Five Windows release rounds, plus 25% rounded up. See docs/PERFORMANCE.md.
+        limits.insert("peakWorkingSetBytes", (rss ?? (if restore { 398 } else { 13 })).to_u64() * 1048576)
+        limits.insert("peakPrivateCommitBytes", (commit ?? (if restore { 464 } else { 12 })).to_u64() * 1048576)
     } else {
         if commit.is_some() || (os != "linux" && rss.is_none()) {
             fail Problem { message: "supply --rss-mib only, private commit is unavailable on this OS" }
@@ -136,6 +137,7 @@ priv enum Metric {
 }
 
 priv struct Plan {
+    platform: str
     metric: Metric
     jobs: Vec<Job>
     binary: str
@@ -178,7 +180,7 @@ priv fn plan(allocation: bool, argv: Vec<str>, os: str) -> Plan
     if under(output, std.path.resolve("examples")?) { fail Problem { message: "keep measurement artifacts outside examples" } }
     let format: Option<str> = if args.format is .Some(path) { .Some(std.path.resolve(path)?) } else { .None }
     let texlive_root: Option<str> = if args.texlive_root is .Some(path) { .Some(std.path.resolve(path)?) } else { .None }
-    Plan { metric, jobs: list, binary, format, texlive_root, runs: args.runs, timeout, output }
+    Plan { platform: os.clone(), metric, jobs: list, binary, format, texlive_root, runs: args.runs, timeout, output }
 }
 
 priv struct Sample {
@@ -192,6 +194,7 @@ priv struct Sample {
     pid: Option<u32> = .None
     exit: Option<i64> = .None
     peak_rss_bytes: Option<u64> = .None
+    windows_peaks: Option<WindowsPeaks> = .None
     requests: Option<u64> = .None
     bytes: Option<u64> = .None
     pdf_sha256: Option<str> = .None
@@ -289,10 +292,16 @@ priv fn inspect_sample(plan: Plan, job: Job, dir: str, expected: str, mut sample
             }
         }
         .Memory(limits) => {
-            let path = if host_os() == "linux" { "rss-kib.txt" } else { "stderr.log" }
-            let peak = rss_bytes(host_os(), read_text(std.path.join(dir, path), 16777216)?)?
-            sample.peak_rss_bytes = .Some(peak)
-            check_limit(mut sample, "peakRssBytes", peak, limits.lookup("peakRssBytes") ?? 0)
+            if plan.platform == "win32" {
+                let .Some(peaks) = sample.windows_peaks else { fail Problem { message: "missing Windows memory counters" } }
+                check_limit(mut sample, "peakWorkingSetBytes", peaks.working_set, limits.lookup("peakWorkingSetBytes") ?? 0)
+                check_limit(mut sample, "peakPrivateCommitBytes", peaks.private_commit, limits.lookup("peakPrivateCommitBytes") ?? 0)
+            } else {
+                let path = if plan.platform == "linux" { "rss-kib.txt" } else { "stderr.log" }
+                let peak = rss_bytes(plan.platform, read_text(std.path.join(dir, path), 16777216)?)?
+                sample.peak_rss_bytes = .Some(peak)
+                check_limit(mut sample, "peakRssBytes", peak, limits.lookup("peakRssBytes") ?? 0)
+            }
         }
     }
     if sample.exit is .Some(code) && code != 0 {
@@ -325,15 +334,18 @@ priv fn measure(plan: Plan, job: Job, dir: str, mut sample: Sample, mut history:
     let expected = prepare(plan, job, dir, mut sample)?
     let report: Option<str> = if plan.metric is .Allocations(_) {
         .Some(std.path.join(dir, "allocation-report.txt"))
-    } else {
-        let prefix: Vec<str> = if host_os() == "linux" { ["/usr/bin/time", "-q", "-f", "%M", "-o", "rss-kib.txt"] }
+    } else if plan.platform == "win32" { .None } else {
+        let prefix: Vec<str> = if plan.platform == "linux" { ["/usr/bin/time", "-q", "-f", "%M", "-o", "rss-kib.txt"] }
             else { ["/usr/bin/time", "-l"] }
         prefix.append_move(std.mem.take(mut sample.command))
         sample.command = prefix
         .None
     }
     let result = BudgetProcess.run(sample.command, dir, job_environment(report), plan.timeout)?
-    if host_os() == "win32" { sample.pid = .Some(result.pid) }
+    if plan.platform == "win32" {
+        sample.pid = .Some(result.pid)
+        sample.windows_peaks = result.windows_peaks
+    }
     else if report.is_some() { sample.process_pid = .Some(result.pid) }
     else { sample.time_pid = .Some(result.pid) }
     sample.exit = .Some(result.exit)
@@ -362,7 +374,7 @@ priv struct Report {
 priv fn write_report(path: str, plan: Plan, report: Report) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let w = std.json.Writer.new()
     w.begin_object()
-    w.field_str("platform", host_os())
+    w.field_str("platform", plan.platform)
     w.field_str("architecture", architecture())
     w.field_u64("runs", plan.runs)
     w.field_f64("timeout", plan.timeout)
@@ -387,6 +399,10 @@ priv fn write_report(path: str, plan: Plan, report: Report) needs { std.sys.Fs, 
         w.field_opt("pid", s.pid)
         w.field_opt("exit", s.exit)
         w.field_opt("peakRssBytes", s.peak_rss_bytes)
+        if s.windows_peaks is .Some(peaks) {
+            w.field_u64("peakWorkingSetBytes", peaks.working_set)
+            w.field_u64("peakPrivateCommitBytes", peaks.private_commit)
+        }
         w.field_opt("allocation_requests", s.requests)
         w.field_opt("requested_bytes", s.bytes)
         w.field_opt("pdfSha256", s.pdf_sha256)
@@ -466,10 +482,6 @@ pub fn budget(allocation: bool) -> u8
         std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); return 2 },
         usage => return cli.report(usage)
     }
-    if host_os() == "win32" && !allocation {
-        std.sys.Stdio.eprintln("Windows peak working set and private commit counters are unavailable in this build")
-        return 2
-    }
     std.sys.Fs.make_dir_all(settings.output)?
     let temp = std.r#test.TempDir.new_in(settings.output, "run-")?
     let dir = temp.keep()
@@ -487,5 +499,8 @@ pub fn main() -> u8 fails { std.sys.IoError } {
 namespace latech.scripts.check_memory
 
 pub fn main() -> u8 fails { std.sys.IoError } {
+    if std.os.target() is .Windows {
+        return provide { latech.scripts.conformance.WindowsBudgetHost } { latech.scripts.conformance.budget(false)? }
+    }
     provide { latech.scripts.conformance.BudgetHost } { latech.scripts.conformance.budget(false)? }
 }

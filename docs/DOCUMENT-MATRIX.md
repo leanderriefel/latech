@@ -75,8 +75,8 @@ and its [matching manifest](https://github.com/leanderriefel/latech/blob/3f0caf6
 preserve the PyMuPDF baseline. Its text order, page coordinates, pixel
 hashes and [link counts](#beamer-link-counts) can differ. The old Windows
 timeout path invoked `taskkill.exe /T /F`. The Blood runner owns a process
-group and aborts it on timeout. Windows Job Object cleanup still needs
-[native verification](BLOOD-SCRIPTS.md#checks-still-in-transition).
+group and aborts it on timeout. [Native process tests](BLOOD-SCRIPTS.md#native-process-verification)
+verified Windows Job Object cleanup on timeout and after normal parent exit.
 The Blood self-checks exercise the tracked manifest, filesystem boundaries,
 comparison tolerances, summary fields and strict exit behavior without
 requiring a TeX installation.

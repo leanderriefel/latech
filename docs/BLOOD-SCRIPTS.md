@@ -28,12 +28,15 @@ for `blood test scripts/src/conformance/<file> --engine native`.
 | `check-packages.py` | `packages` | Local packaging and import probes |
 | `check-frontends.py` | `check_frontends` | Framed LSP sessions and Node checks of a supplied WASM build |
 | `check-kernel.py` | `check_kernel` | Kernel contracts using a supplied TeX tree |
+| `conformance.py` | `conformance` | Stage local and upstream inputs, run bounded jobs and validate compatibility contracts |
+| `verify_conformance.py` | `verify_conformance_tests.blood`, `l3build_tests.blood`, `raster_tests.blood`, `host_tests.blood` | Verify staging, job ownership, comparisons, reports and exit status |
 | `conformance-corpus.py` | `conformance_corpus` | Explicit fetch, offline verification and catalog generation from pinned checkouts |
 | `compare-engines.py` | `compare` | [Paired warm builds](PERFORMANCE.md#reproduce-the-comparison) of pinned local examples and offline archive replay |
 | `compare_oracle.py` | `compare` | Blood PDF structure, Poppler layout and full-page RGB fingerprints at 72 and 144 dpi |
 | `check-allocations.py` | `check_allocations` | Measure restored-build allocation requests and bytes |
 | `test_check_allocations.py` | `budgets_tests.blood -k allocation` | Allocation report and budget contracts |
-| `test_check_memory.py` | `budgets_tests.blood -k memory` | Peak memory accounting and limit checks |
+| `check-memory.py` | `check_memory` | [Peak RSS or Windows working set and private commit](PERFORMANCE.md#native-cli-memory-and-allocation-budgets) |
+| `test_check_memory.py` | `budgets_tests.blood` | Peak memory accounting and limit checks |
 | `check-cross-platform.py` | `check_cross_platform` | Run the [15 local host checks](CONFORMANCE.md#cross-platform-regression-checks) |
 | `test_check_cross_platform.py` | `cross_platform_tests.blood` | Host plans, report accounting and executable validation |
 | `check-trip.py` | `check_trip`, `trip_filters.blood` | TRIP and e-TRIP protocol evidence, filters and transcript comparison |
@@ -44,27 +47,24 @@ for `blood test scripts/src/conformance/<file> --engine native`.
 | `publish-showcase.py` | `showcase` | [Verify archived rounds and publish locally](showcase/README.md#verify-and-publish-locally) with `--verify-run` and `--from-run` |
 | `build-wasm.ps1` | `web` | [Build browser modules](WEB.md) with `build workbench`, `build fast` or `build all` |
 
-## Checks still in transition
-
-These three Python files still cover Windows behavior that needs a native
-Windows run. The Linux tests cannot establish those results.
-
-| Script or helper | Blood command or test | Coverage still requiring the older implementation |
-| --- | --- | --- |
-| [`conformance.py`](../scripts/conformance.py) | `conformance` | The process tests import its Windows Job Object launcher. Child execution waits for successful assignment. |
-| [`verify_conformance.py`](../scripts/verify_conformance.py) | `verify_conformance_tests.blood`, `l3build_tests.blood`, `raster_tests.blood`, `host_tests.blood` | Inject failed assignment on Windows and prove the requested command never starts. Check descendant termination on timeout. |
-| [`check-memory.py`](../scripts/check-memory.py) | `check_memory` | Blood still lacks Windows peak working set and private commit counters. Linux uses GNU time. The macOS BSD time path needs a native run with explicit `--rss-mib`. |
+## Native process verification
 
 See [conformance](CONFORMANCE.md), [pinned corpus inputs](../conformance/UPSTREAMS.md),
 [gallery refresh](showcase/README.md#refresh-locally) and [package checks](PACKAGES.md)
 for tool-specific setup and evidence requirements.
 
-On Linux, `blood test scripts/src/conformance/host_tests.blood --engine native`
-checks the process runner with `/bin/sh`, `/bin/sleep` and procfs. It verifies
-timeout and log limits and checks the recorded parent and descendant PIDs
-after a timeout and a successful parent exit. The tests use temporary
-directories and a bounded sleeper. Windows Job Object behavior still needs
-verification on Windows.
+Run `blood test scripts/src/conformance/host_tests.blood --engine native`
+on each host. Linux uses `/bin/sh`, `/bin/sleep` and procfs. Windows uses
+PowerShell to start a bounded child, then checks both PIDs independently of
+the runner's report. Both platforms passed the timeout and successful-parent
+exit cases on 2026-12-26. Linux also checks the log limits.
+
+On Windows, Blood creates a suspended process and assigns it to a Job Object
+before resuming it. The denial test injects a failure at the standard
+library's combined spawn and assignment boundary. It checks that the command
+leaves no marker, then runs the same command successfully as a control.
+The cleanup tests use real Job Objects. The denial test simulates the OS error.
+Native macOS memory measurements still need a run with `--rss-mib`.
 
 ## Web build and remaining package failures
 

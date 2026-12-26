@@ -14,8 +14,8 @@ counts 3 of 7 migration milestones and 71 of 101 overall. The saved-format
 [gallery](BLOOD-SCRIPTS.md#gallery-reference-verification) pass on the
 documented inputs, but full LaTeX and PDF compatibility still requires
 remaining TeX, math/layout, font and PDF features beyond that bounded matrix.
-The port also needs verification on Windows and macOS and replacements for
-the [remaining Python tools](BLOOD-SCRIPTS.md#checks-still-in-transition).
+The [verification tools](BLOOD-SCRIPTS.md#native-process-verification) have
+moved to Blood. Full Windows and macOS verification remains open.
 
 - **Linux [conformance](CONFORMANCE.md#fetch-the-upstream-corpus).** With
   fresh formats, the strict run at `4f0faa3f` passed all 140 pinned l3kernel

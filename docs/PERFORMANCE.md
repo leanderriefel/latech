@@ -3607,10 +3607,10 @@ one document. Single-pass execution and other compilers were outside its scope.
 ## Native CLI memory and allocation budgets
 
 Run the [Blood budget checks](../scripts/src/conformance/budgets.blood) from
-the repository root. They retain the historical release thresholds below so
-regressions remain visible. The thresholds have yet to be calibrated for the
-Blood toolchain. Each run keeps its report, projects, logs and outputs under
-`target/memory` or `target/allocations`.
+the repository root. Windows memory limits use a measured Blood release.
+Linux RSS and allocation limits retain their historical calibration.
+Each run keeps its report, projects, logs and outputs under `target/memory`
+or `target/allocations`.
 
 ```sh
 blood build --release latech.cli.main -o target/release/latech
@@ -3619,10 +3619,12 @@ blood test scripts/src/conformance/budgets_tests.blood --engine native
 ```
 
 The memory checker reads peak RSS from GNU time on Linux and BSD time on
-macOS. macOS requires an explicit `--rss-mib`. On Windows, keep using the
-[Windows memory checker](../scripts/check-memory.py) for peak working set and
-private commit. It holds the original process handle through exit. Those
-Windows counters remain unavailable in the Blood command.
+macOS. macOS requires an explicit `--rss-mib`. On Windows, append `.exe` to
+the build output path. The [Windows implementation](../scripts/src/conformance/windows_memory.blood)
+opens a query handle while the launcher still owns the compiler process.
+It reads [peak working set and private commit](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters)
+after exit. Each sample measures the compiler process alone. Process cleanup
+also covers its descendants.
 
 The default profile runs seven bundled projects serially in fresh directories.
 To measure format loading, [save a pdflatex format](NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format)
@@ -3659,16 +3661,41 @@ accepted the two restored fixture jobs.
 
 The native host check passed on Linux. It marked Windows and macOS
 `BLOCKED`. Tests exercised macOS RSS parsing and Windows limit selection
-with supplied values. Windows process handling, including scheduling
-priority, and native macOS measurements remain unverified. These results
-cover the checkers only. The historical measurements below used Rust.
+with supplied values. Native macOS measurements remain open.
+
+### Windows Blood memory budgets
+
+On 2026-12-26, a Windows x64 release built with Blood 0.0.23 and the Windows
+stock-format cache change integrated at `b131fa2d` ran five rounds with TeX
+Live 2026. Each default limit allows 25% above its own measured peak, rounded
+up to the next whole MiB. The two counters can peak at different times.
+
+| Calibration profile | Counter | Median bytes | Range in bytes | Default |
+| --- | --- | ---: | ---: | ---: |
+| 35 bundled compilations | Working set | 10,584,064 | 10,375,168 to 10,862,592 | 13 MiB |
+| 35 bundled compilations | Private commit | 8,855,552 | 8,830,976 to 9,453,568 | 12 MiB |
+| 10 restored builds | Working set | 332,644,352 | 332,111,872 to 333,402,112 | 398 MiB |
+| 10 restored builds | Private commit | 388,724,736 | 388,587,520 to 389,009,408 | 464 MiB |
+
+A second five-round run passed all 45 samples at these defaults. For a
+negative control, two rounds with the earlier Rust limits rejected all 14
+bundled compilations (`--rss-mib 10 --commit-mib 3`) and all four restored
+builds (`--rss-mib 264 --commit-mib 264`). Both checks returned status 1.
+The compiler exited successfully in every case and repeated PDF hashes
+matched. The restored runs used `--timeout 120` and an explicit saved format.
+
+| Input or tool | SHA-256 |
+| --- | --- |
+| Release CLI | `5bdbd9b18b5b69eb958dc557640eb5f468859bfe007942aac0671418c301cc8b` |
+| Saved format from `cd7905de` | `00115db098f8b65fd33cfe716d1f1d4b7fea49527d903875e12ac107a35136c3` |
+| Release memory checker for the repeat and controls | `711f0da02f024f33f202a786c8b88e3771e547f54b8c06605631f94b83a8b2da` |
 
 ### Windows measurements on 2026-12-12
 
-The stock release at `8c52896` passed all 45 jobs on Windows x64 with TeX Live
+The historical Rust release at `8c52896` passed all 45 jobs on Windows x64 with TeX Live
 2026. Windows reports peak working set and peak private commit separately.
-The table gives medians and ranges in bytes. Windows defaults allow 25% above
-the measured maxima, rounded up to whole MiB. Both restored-build limits use
+The table gives medians and ranges in bytes. Windows defaults allowed 25% above
+the measured maxima, rounded up to whole MiB. Both restored-build limits used
 the larger peak.
 
 | Profile | Counter | Median bytes | Range in bytes | Limit |

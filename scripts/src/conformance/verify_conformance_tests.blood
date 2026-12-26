@@ -287,5 +287,11 @@ test "catalog identity and extra staged file checks run before a job can replace
         let collision: Option<(str, str)> = try stage_workspace(c, true, dest)
         assert collision.is_none()
         assert sha(std.path.join(dest, "contexts.tex"))? == sha(c.path)?
+        c.extra_files.insert("conformance/fixtures/scopes.tex", "included/scopes.tex")
+        let work = tmp.join("clean")?
+        let (source, _) = stage_workspace(c, true, work)?
+        assert std.path.resolve(source)? == within(work, "contexts.tex")?
+        assert sha(source)? == sha(c.path)?
+        assert sha(within(work, "included/scopes.tex")?)? == sha("conformance/fixtures/scopes.tex")?
     }
 }
