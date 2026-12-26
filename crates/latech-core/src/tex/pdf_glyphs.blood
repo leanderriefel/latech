@@ -38,11 +38,7 @@ priv fn define_glyph_mapping(mut g: GlyphMappings, name: str, text: str) -> bool
 }
 
 priv fn execute_pdf_no_builtin_to_unicode<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
-    if selected_output(e) is .Some(mode) && mode <= 0 {
-        fail e.source_map.error(at, "\\pdfnobuiltintounicode is unavailable in DVI mode (\\pdfoutput <= 0)")
-    }
-    let id = font_reference(mut e, at)?
-    if id == 0 { fail e.source_map.error(at, "\\pdfnobuiltintounicode: invalid font identifier") }
+    let id = pdf_font_identity(mut e, at, "pdfnobuiltintounicode")?
     let _ = e.pdf.no_builtin.insert(id)
 }
 

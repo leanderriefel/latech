@@ -45,7 +45,7 @@ pub fn TexEngine.capture_format<P>(e: TexEngine<P>) -> TexFormat fails { latech.
     if e.pdf.catalog is .Some(c) && c.metadata.is_some() {
         fail e.source_map.error(dump, "cannot capture a format containing a PDF catalog /Metadata reference")
     }
-    if e.pdf.mark_registrations != 0 || !e.pdf.images.slots.is_empty() {
+    if e.pdf.mark_registrations != 0 || !e.pdf.images.slots.is_empty() || !e.pdf.font_attributes.is_empty() {
         fail e.source_map.error(dump, "cannot capture a format containing registered images, PDF forms or PDF objects")
     }
     if !e.pdf.links.operations.is_empty() {

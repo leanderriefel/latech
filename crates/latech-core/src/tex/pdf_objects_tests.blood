@@ -85,3 +85,63 @@ test "resident box rendering rejects native-only object nodes at their reference
         a.message == "pdfTeX object references require the native source PDF backend"
     assert e.take_pdf_objects().is_empty()
 }
+test "font attributes replace fields globally and refer to numbered streams after expansion" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \font\f=single \f\immediate\pdfobj stream file{letters.cmap}"
+    source.push(r"\pdffontattr\f{/Old 1}\let\setfield\pdffontattr \def\put{\setfield\font{/ToUnicode \the\pdflastobj\space 0 R}}\def\space{ }{\put}\pdfnobuiltintounicode\f\end")
+    let files = single_metric_files()?
+    files.insert_binary("letters.cmap", b"1 beginbfrange\n<61> <7A> <D835DC4E>\nendbfrange")?
+    let job = TexEngine.initialization_with_provider(source, "attr.tex", move files)
+    job.set_input_mode(.ClassicBytes)?
+    job.enable_pdftex_compatibility()?
+    job.run_format_initialization()?
+    assert job.take_pdf_no_builtin_to_unicode().contains(1)
+    let objects = job.take_pdf_objects()
+    assert objects.len() == 1
+    let fields = job.take_pdf_font_attributes()
+    assert fields.len() == 1 && job.take_pdf_font_attributes().is_empty()
+    let entry = fields.get_view(1) ?? fail NotFound {}
+    assert entry.indirect_reference(b"ToUnicode") == .Some(objects[0].id) && !entry.contains(b"Old")
+    assert entry.origin() is .Some(at) && at.expansion.is_some()
+}
+
+test "empty font attributes clear the global setting and allow primitive aliases in formats" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \font\f=single \let\attr=\pdffontattr \attr\f{/Foo 2}{\attr\f{ }}\dump"
+    let init = TexEngine.initialization_with_provider(source, "font.tex", single_metric_files()?)
+    init.set_input_mode(.ClassicBytes)?
+    init.enable_pdftex_compatibility()?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    assert init.take_pdf_font_attributes().is_empty()
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\attr\f{/Foo /New}\end", "job.tex")?
+    job.run_format_initialization()?
+    let fields = job.take_pdf_font_attributes()
+    assert fields.get_view(1) is .Some(entry) && entry.contains(b"Foo")
+    let fresh = fmt.start_job(r"\end", "fresh.tex")?
+    fresh.run_format_initialization()?
+    assert fresh.take_pdf_font_attributes().is_empty()
+}
+
+test "font attributes reject invalid PDF fields, DVI output and the null font" {
+    for (body, expected) in [(r"\pdfoutput=0 \pdffontattr\font{}", "is unavailable in DVI mode"),
+                             (r"\pdfoutput=1 \pdffontattr\nullfont{}", "invalid font identifier"),
+                             (r"\pdfoutput=1 \font\f=single \pdffontattr\f{/Bad [}", r"\pdffontattr: ")] {
+        let source = r"\catcode123=1 \catcode125=2 "
+        source.push(body)
+        let job = TexEngine.initialization_with_provider(source, "bad.tex", single_metric_files()?)
+        job.set_input_mode(.ClassicBytes)?
+        job.enable_pdftex_compatibility()?
+        assert (try job.run_format_initialization()) is .Err(err) && err.message.contains(expected)
+    }
+}
+test "live font dictionaries require pdfTeX compatibility and stay outside format snapshots" {
+    let source = r"\catcode123=1 \catcode125=2 \ifdefined\pdffontattr\errmessage{exposed}\fi\end"
+    let plain = TexEngine.new_initialization(source)
+    plain.run_format_initialization()?
+    let init = TexEngine.initialization_with_provider(r"\catcode123=1 \catcode125=2 \font\f=single \pdffontattr\f{/Foo 2}\dump", "font.tex", single_metric_files()?)
+    init.set_input_mode(.ClassicBytes)?
+    init.enable_pdftex_compatibility()?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    assert (try init.capture_format()) is .Err(err) && err.message.contains("cannot capture a format")
+}

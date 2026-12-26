@@ -38,10 +38,38 @@ priv struct PdfRegistrations {
     last_form: u32 = 0
     last_position: [i64; 2] = [0, 0]
     no_builtin: Set<u16> = []
+    font_attributes: Map<u16, latech.core.pdf_input.objects.PdfEntries> = []
 }
 
 pub fn TexEngine.take_pdf_objects<P>(mut e: TexEngine<P>) -> Vec<ShippedPdfObject> {
     std.mem.take(mut e.pdf.emitted)
+}
+
+pub fn TexEngine.take_pdf_font_attributes<P>(mut e: TexEngine<P>) -> Map<u16, latech.core.pdf_input.objects.PdfEntries> {
+    std.mem.take(mut e.pdf.font_attributes)
+}
+
+priv fn pdf_font_identity<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, name: str) -> u16 fails { latech.core.source.CompileError } {
+    if selected_output(e) is .Some(mode) && mode <= 0 {
+        fail e.source_map.error(at, "\\$name is unavailable in DVI mode (\\pdfoutput <= 0)")
+    }
+    let id = font_reference(mut e, at)?
+    if id == 0 { fail e.source_map.error(at, "\\$name: invalid font identifier") }
+    id
+}
+
+priv fn execute_pdf_font_attr<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let font = pdf_font_identity(mut e, at, "pdffontattr")?
+    let bytes = pdf_attribute_text(mut e, at)?
+    let entries = latech.core.pdf_input.objects.PdfEntries.parse_with_budget(bytes, mut e.pdf_budget, .Some(at)) catch {
+        latech.core.pdf_input.Error { message } => fail e.source_map.error(at, "\\pdffontattr: $message")
+    }
+    if entries.keys().is_empty() {
+        let _ = e.pdf.font_attributes.remove(font)
+    } else {
+        if at.expansion is .Some(id) { let _ = e.deferred_traces.insert(id) }
+        e.pdf.font_attributes.insert(font, move entries)
+    }
 }
 
 /// This mapping remains available after take_shipped_forms drains the form bodies.

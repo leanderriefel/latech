@@ -82,6 +82,7 @@ pub enum Command {
     PdfMapFile
     PdfGlyphToUnicode
     PdfNoBuiltinToUnicode
+    PdfFontAttr
     Etexversion
     Etexrevision
 }
@@ -499,6 +500,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "pdfmapfile" => .Runtime(.PdfMapFile)
         "pdfglyphtounicode" => .Runtime(.PdfGlyphToUnicode)
         "pdfnobuiltintounicode" => .Runtime(.PdfNoBuiltinToUnicode)
+        "pdffontattr" => .Runtime(.PdfFontAttr)
         "eTeXversion" => .Runtime(.Etexversion)
         "eTeXrevision" => .Runtime(.Etexrevision)
         "immediate" => .Stream(.Immediate)

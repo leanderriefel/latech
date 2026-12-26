@@ -584,6 +584,10 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 execute_pdf_glyph_to_unicode(mut e, at)?
                 continue
             }
+            .Primitive(.Runtime(.PdfFontAttr)) => {
+                execute_pdf_font_attr(mut e, at)?
+                continue
+            }
             .Primitive(.Runtime(.PdfNoBuiltinToUnicode)) => {
                 execute_pdf_no_builtin_to_unicode(mut e, at)?
                 continue
