@@ -64,9 +64,16 @@ The Linux `--references-only --private-xelatex` run verified all 12 reference
 warmups on the four pinned projects. Each engine produced 1, 5, 1 and 2
 pages respectively for the PGFPlots paper, Beamer slides, ACM paper and
 REVTeX paper. The 42 commands included 27 TeX passes, six BibTeX passes
-and nine XDV conversions. These checks cover the references only. The
-native CLI at `e6eb217b` stopped during stock format initialization at
-`glyphtounicode.tex` line 7. The published timings remain unchanged.
+and nine XDV conversions. These checks cover the references only.
+
+The native CLI at `e6eb217b` stopped during stock format initialization
+at `glyphtounicode.tex` line 7. The [document matrix](DOCUMENT-MATRIX.md#measured-blood-results)
+at `606a1c1a` replayed a stock format successfully. All six gallery
+input files matched the reference run's SHA-256 hashes. The PGFPlots paper
+and Beamer slides stopped at `\pdfcolorstack` in `xcolor.sty` line 1461.
+The ACM paper stopped at a number or dimension scan in `microtype.cfg`
+line 70 and the REVTeX paper at `\pdfcatalog`. None produced a native
+PDF. The published timings remain unchanged.
 
 The verification used TeX Live 2025, pdfTeX 1.40.28, XeTeX 0.999997,
 xdvipdfmx 20250410, LuaHBTeX 1.22.0, BibTeX 0.99d and Poppler 26.01.0.

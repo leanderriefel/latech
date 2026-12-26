@@ -16,9 +16,59 @@ test "matrix rejects duplicate cases, workspace escapes and option overrides" {
         doc.cases[1].id = "test-two"
         doc.cases[0].options = ["--output=overwrite.pdf"]
         assert try { validate_matrix(doc, "/src")?; false } catch { Problem { .. } => true, _ => ? }
+        doc.cases[0].profile = "build"
+        for flag in ["--format=other.ltf", "--format"] {
+            doc.cases[0].options = [flag.clone(), "other.ltf"]
+            assert try { validate_matrix(doc, "/src")?; false } catch { Problem { .. } => true, _ => ? }
+        }
         doc.cases[0].options = []
         doc.cases[0].path = "../proj/main.tex"
         assert try { validate_matrix(doc, "/src")?; false } catch { Problem { .. } => true, _ => ? }
+    }
+}
+
+test "matrix saved formats affect build commands only and are never selected by default" {
+    let doc = matrix_fixture()?
+    doc.cases[0].profile = "build"
+    let args = cli.parse<CheckDocumentMatrix>(["--binary", "latech", "--format", "glyph.ltf",
+        "--texlive-root", "tree", "--texmf-tree", "extra"])?
+    assert matrix_command(doc.cases[0], args, "main.tex") == [
+        "latech", "build", "main.tex", "-o", "latech.pdf", "--format", "glyph.ltf",
+        "--texlive-root", "tree", "--texmf-tree", "extra"
+    ]
+    assert matrix_command(doc.cases[1], args, "bad.tex") == ["latech", "compile", "bad.tex", "-o", "latech.pdf"]
+    let cold = cli.parse<CheckDocumentMatrix>(["--binary", "latech"])?
+    assert matrix_command(doc.cases[0], cold, "main.tex") == ["latech", "build", "main.tex", "-o", "latech.pdf"]
+}
+
+test "matrix validates the snapshot envelope and hashes the complete file" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cache")?
+        let path = "/cache/test.ltf"
+        let writer = std.bytes.Writer.new()
+        writer.push_bytes(b"LTBLOOD\n")
+        writer.push_u32_le(1)
+        writer.push_u32_le(4)
+        writer.push_bytes(b"test")
+        let checksum = std.hash.blake3(writer.view_of())
+        writer.push_bytes(checksum)
+        let bytes = writer.into_vec()
+        std.sys.Fs.write_atomic(path, bytes)?
+        let snap = matrix_format(path)?
+        assert snap.path == path && snap.bytes == 52 && snap.sha256 == std.enc.hex_32(std.crypto.sha256(bytes))
+        std.sys.Fs.symlink(path, "/cache/alias.ltf")?
+        let redirected: Option<MatrixFormat> = try matrix_format("/cache/alias.ltf")
+        assert redirected.is_none()
+        for index in [0u64, 8u64, 12u64, 16u64, 51u64] {
+            let bad = bytes.clone()
+            bad[index] = bad[index] ^ 1
+            std.sys.Fs.write_atomic(path, bad)?
+            let invalid: Option<MatrixFormat> = try matrix_format(path)
+            assert invalid.is_none()
+        }
+        std.sys.Fs.write_atomic(path, b"LTFMT")?
+        let truncated: Option<MatrixFormat> = try matrix_format(path)
+        assert truncated.is_none()
     }
 }
 
@@ -405,6 +455,12 @@ test "matrix unknown inputs produce no output and missing references skip before
         let missing: Option<u8> = try run_matrix(mut args)
         assert missing.is_none() && !std.sys.Fs.exists(out)?
         args.manifest = "conformance/document-matrix.json"
+        let invalid_format = temp.join("invalid.ltf")?
+        std.sys.Fs.write_atomic(invalid_format, b"wrong format")?
+        args.format = .Some(invalid_format)
+        let failed: Option<u8> = try run_matrix(mut args)
+        assert failed.is_none() && !std.sys.Fs.exists(out)?
+        args.format = .None
         assert run_matrix(mut args)? == 0
         assert !std.sys.Fs.exists("$out/cases")?
         let summary = std.sys.Fs.read_text("$out/summary.txt")?
@@ -412,6 +468,7 @@ test "matrix unknown inputs produce no output and missing references skip before
         assert summary.contains("Counts: total=1 pass=0 reject=0 skip=1 fail=0")
         let report = std.json.Value.parse(std.sys.Fs.read_text("$out/report.json")?)?
         assert report.get("referenceCounts")?.get("skipped")?.as_u64() == .Some(1)
+        assert !summary.contains("Format: ")
         args.strict = true
         assert run_matrix(mut args)? == 1
     }

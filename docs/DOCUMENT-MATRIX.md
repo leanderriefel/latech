@@ -31,7 +31,35 @@ report records the binary and reference paths, SHA-256 hashes and the reference
 version. `--texlive-root` passes an explicit TeX Live root to `build` cases.
 Use repeatable `--texmf-tree` options for split installations where fonts or
 classes live in an additional indexed tree. `latech build` can reuse its
-normal warm format cache; set `LATECH_CACHE_DIR` to isolate it.
+normal warm format cache. Set `LATECH_CACHE_DIR` to isolate it.
+
+To replay a trusted [Blood snapshot](NATIVE-FORMAT.md) from the same
+TeX installation, pass `--format` to the runner with the same TeX trees
+used to create it. This option applies only to native `build` jobs.
+Native `compile` and reference commands keep their usual arguments.
+
+```sh
+blood run latech.scripts.check_document_matrix.main -- \
+  --binary target/release/latech --format target/pdflatex.ltf \
+  --texlive-root /path/to/texlive --reference-bin /path/to/pdflatex \
+  --renderer /path/to/pdftoppm --pdftotext /path/to/pdftotext \
+  --case package-needspace --strict --output target/matrix-saved
+```
+
+Only the command line can supply a snapshot. Matrix entries cannot override
+it. The runner checks the version, payload length and checksum before any
+job starts. The CLI validates the saved TeX state when it loads the file.
+The report records the resolved snapshot path, size, SHA-256 and exact
+per-case commands. The runner checks the snapshot hash again before
+writing the report. Omit `--format` for the default build path.
+
+The snapshot retains original source paths, including the path to its
+initialization file. A copy of the snapshot alone cannot grant access
+to those paths. Run with an account that can traverse the recorded
+directories and read the files, or create a fresh snapshot in an accessible
+tree. In the Linux replay, a separate unprivileged account could read the
+copied snapshot but failed to resolve the original `pdflatex.ini`. The
+successful replay used the original account with a temporary home and cache.
 
 The Blood runner uses the PDF package for document structure. For comparisons
 it runs Poppler's `pdftoppm` and `pdftotext -layout` on temporary copies of
@@ -184,6 +212,34 @@ standalone TikZ graph and `tcolorbox` stopped during PGF resource setup
 with an assignment error after `\global`. Both LaTeX Lab cases reached
 `\pdfglyphtounicode` in `tagpdf.sty`. All six still failed during
 compilation, before any comparison with the reference.
+
+The cold `package-needspace` job at `275a2a84` and the saved-format
+job at `606a1c1a` used identical release binaries. Each produced the
+expected two pages in two passes and an identical 27,078-byte PDF
+(SHA-256 `2d5e3dd70ed7b94de1bbe907f5d40940e6a1fbd8fa784eb9081e5db837cdd47f`).
+The saved format was 27,419,101 bytes with SHA-256
+`f6cb800f20b37b946ab240811d4a352247a70bd31be6be8095f1afe74c07bf9d`.
+Both runs passed the local expectations and differed from pdfTeX in
+rendered pixels on page 1. Both therefore remained strict failures.
+
+The full `606a1c1a` rerun used the saved format for all 131 `build`
+commands. The six `compile` commands ran without it. All 137 case statuses
+held at 27 passes, two expected rejections and 108 failures, with no skips.
+The strict run exited 1. Of the 108 failures, 77 stopped in compilation,
+four failed archived PDF byte checks and one failed the listings text
+check. The remaining 26 differed only in rendered pixels.
+
+Two more cases reached reference comparison than in the earlier run with
+the additional font tree. Alongside `package-needspace`, the two-column
+`class-article-options` now produced a PDF that passed all local checks.
+Of 53 reference comparisons, 24 matched, two matched with documented
+exceptions, one confirmed an expected rejection and 26 differed.
+
+The four PGF cases passed resource setup and stopped at `\pdfcolorstack`.
+The LaTeX Lab metadata case reached `\tex_pdfrunninglinkoff:D` and the
+table case stopped on unsupported box material. Six jobs advanced from
+`\pdflinkmargin` to `\pdfcatalog`, including the research paper and REVTeX
+paper.
 
 ## Current coverage and limits
 

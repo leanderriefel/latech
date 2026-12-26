@@ -12,6 +12,8 @@ priv struct CheckDocumentMatrix {
     pdftotext: Option<str>
     texlive_root: Option<str>
     texmf_tree: Vec<str>
+    @cli.Command(help: "Saved Blood snapshot for native build cases only")
+    format: Option<str>
     @cli.Command(default: "target/document-matrix")
     output: str
     @cli.Command(long: "case")
@@ -332,6 +334,26 @@ priv fn compare_size(page: u64, expected: Vec<f64>, actual: Vec<f64>, mut errors
     }
 }
 
+priv fn matrix_command(item: MatrixCase, args: CheckDocumentMatrix, main_file: str) -> Vec<str> {
+    let command: Vec<str> = [args.binary.clone(), item.profile.clone(), main_file.clone(), "-o", "latech.pdf"]
+    if item.profile == "build" {
+        if args.format is .Some(snapshot) {
+            command.push("--format")
+            command.push(snapshot.clone())
+        }
+        if args.texlive_root is .Some(root) {
+            command.push("--texlive-root")
+            command.push(root.clone())
+        }
+        for tree in args.texmf_tree {
+            command.push("--texmf-tree")
+            command.push(tree.clone())
+        }
+    }
+    command.append_cloned(item.options)
+    command
+}
+
 priv fn run_matrix_case(item: MatrixCase, args: CheckDocumentMatrix, tools: MatrixTools, timeout: f64, mut result: MatrixResult)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env }
     fails { Problem, std.sys.IoError, std.json.Bad } {
@@ -352,18 +374,7 @@ priv fn run_matrix_case(item: MatrixCase, args: CheckDocumentMatrix, tools: Matr
     copy_tree(source, work, [], 0)?
     let main_file = std.path.file_name(item.path) ?? item.path.clone()
     let path = prepare_staged_pdf(work, std.path.join(work, main_file), "latech.pdf")?
-    let command: Vec<str> = [args.binary.clone(), item.profile.clone(), main_file.clone(), "-o", "latech.pdf"]
-    if item.profile == "build" {
-        if args.texlive_root is .Some(root) {
-            command.push("--texlive-root")
-            command.push(root.clone())
-        }
-        for tree in args.texmf_tree {
-            command.push("--texmf-tree")
-            command.push(tree.clone())
-        }
-    }
-    command.append_cloned(item.options)
+    let command = matrix_command(item, args, main_file)
     let stdout = std.path.join(artifacts, "latech.stdout.log")
     let stderr = std.path.join(artifacts, "latech.stderr.log")
     for path in [stdout.clone(), stderr.clone()] {
@@ -478,6 +489,23 @@ priv fn matrix_directory(path: str) -> str needs { std.sys.Fs } fails { Problem,
     dir
 }
 
+@derive(std.Json)
+priv struct MatrixFormat { path: str, bytes: u64, sha256: str }
+
+// Check the public snapshot envelope once. The selected Latech binary owns
+// the payload decoder and all validation of the saved TeX state.
+priv fn matrix_format(path: str) -> MatrixFormat needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, 256 * 1024 * 1024)?
+    let bytes = data.view_of()
+    if bytes.len() <= 48 || !bytes.starts_with(b"LTBLOOD\n") || bytes.load_u32_le(8) != 1 ||
+        bytes.load_u32_le(12).to_u64() != bytes.len() - 48 {
+        fail Problem { message: "expected a version 1 Blood format snapshot: $path" }
+    }
+    let end = bytes.len() - 32
+    if !bytes[end..].eq(std.hash.blake3(bytes[..end])) { fail Problem { message: "format checksum mismatch: $path" } }
+    MatrixFormat { path: std.path.resolve(path)?, bytes: bytes.len(), sha256: std.enc.hex_32(std.crypto.sha256(bytes)) }
+}
+
 priv fn run_matrix(mut args: CheckDocumentMatrix) -> u8
     needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Stdio }
     fails { Problem, std.sys.IoError } {
@@ -499,6 +527,15 @@ priv fn run_matrix(mut args: CheckDocumentMatrix) -> u8
     if args.texlive_root is .Some(path) { args.texlive_root = .Some(matrix_directory(path)?) }
     for tree in mut args.texmf_tree { tree = matrix_directory(tree)? }
     let selected = select_matrix(doc, args)?
+    let format: Option<MatrixFormat> = .None
+    if args.format is .Some(path) {
+        if !selected.any({ index => doc.cases[index].profile == "build" }) {
+            fail Problem { message: "--format requires a selected build case" }
+        }
+        let snapshot = matrix_format(path)?
+        args.format = .Some(snapshot.path.clone())
+        format = .Some(move snapshot)
+    }
     let tools = matrix_tools(args)?
     args.output = std.path.resolve(args.output)?
     std.sys.Fs.make_dir_all(args.output)?
@@ -548,6 +585,10 @@ priv fn run_matrix(mut args: CheckDocumentMatrix) -> u8
         b.field_str("sha256", bin_hash)
         b.field_u64("bytes", binary.len)
     }
+    if format is .Some(snapshot) {
+        if sha(snapshot.path)? != snapshot.sha256 { fail Problem { message: "format changed during the matrix run" } }
+        w.field("format", snapshot)
+    }
     w.field("reference", tools.info)
     w.field_object("texlive") { mut t =>
         t.field("root", args.texlive_root)
@@ -560,6 +601,7 @@ priv fn run_matrix(mut args: CheckDocumentMatrix) -> u8
     w.field("cases", results)
     save_report(args.output, mut w)?
     let summary = "Document matrix\nManifest: $label sha256=$manifest_hash\nBinary: ${args.binary} sha256=$bin_hash\n"
+    if format is .Some(snapshot) { summary.push("Format: ${snapshot.path} sha256=${snapshot.sha256}\n") }
     if tools.info.available {
         summary.push("Reference: ${tools.info.path ?? ""} sha256=${tools.info.sha256 ?? ""} version='${tools.info.version ?? ""}'\n")
     } else {
