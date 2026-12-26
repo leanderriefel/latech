@@ -1,0 +1,138 @@
+namespace latech.pdf.source.links
+
+priv struct FieldTree {
+    active: Set<u32> = []
+    terminal: Map<u32, bool> = []
+}
+
+priv fn check_parent(id: u32, expected: Option<u32>, actual: Option<u32>) fails { latech.pdf.Error } {
+    if actual == expected { return }
+    if expected is .Some(parent) {
+        if actual is .Some(found) {
+            fail error("/Fields child field $id 0 R /Parent $found 0 R does not match containing field $parent 0 R")
+        }
+        fail error("/Fields child field $id 0 R requires /Parent $parent 0 R")
+    }
+    if actual is .Some(found) { fail error("/Fields top-level reference $id 0 R must not have /Parent $found 0 R") }
+}
+
+priv fn check_field(mut tree: FieldTree, id: u32, parent: Option<u32>, plan: Plan,
+    objects: latech.pdf.source_objects.NumberedObjects, depth: u64) fails { latech.pdf.Error } {
+    if depth >= 32 { fail error("/Fields tree depth exceeds 32 levels") }
+    if tree.active.contains(id) { fail error("/Fields field tree contains a cycle at reference $id 0 R") }
+    if tree.terminal.contains(id) { fail error("/Fields repeats field reference $id 0 R") }
+    if tree.active.len() + tree.terminal.len() >= 4096 { fail error("/Fields exceeds 4096 field tree nodes") }
+    if plan.annotation_parents.get_cloned(id) is .Some(actual) {
+        check_parent(id, parent, actual)?
+        tree.terminal.insert(id, true)
+        return
+    }
+    let body = objects.source_object(id) ?? fail error("PDF reference $id 0 R does not describe an emitted annotation or field dictionary")
+    let field = body.acro_form_field() catch {
+        e => fail error("PDF reference $id 0 R does not describe a valid field dictionary: ${e.message}")
+    }
+    check_parent(id, parent, field.parent)?
+    tree.active.insert(id)
+    for child in field.kids { check_field(mut tree, child, .Some(id), plan, objects, depth + 1)? }
+    let _ = tree.active.remove(id)
+    tree.terminal.insert(id, field.kids.is_empty())
+}
+
+priv fn field_ids(list: latech.core.pdf_input.catalog.PdfAcroFormFields, order: bool,
+    objects: latech.pdf.source_objects.NumberedObjects) -> Vec<u32> fails { latech.pdf.Error } {
+    match list {
+        .Direct(ids) => ids.clone()
+        .Object(id) => {
+            if order {
+                source_object(objects, id)?.acro_form_calculation_order() catch { e => fail error("/CO reference $id 0 R: ${e.message}") }
+            } else {
+                source_object(objects, id)?.acro_form_fields() catch { e => fail error("/Fields reference $id 0 R: ${e.message}") }
+            }
+        }
+    }
+}
+
+priv fn field_array(list: latech.core.pdf_input.catalog.PdfAcroFormFields,
+    objects: latech.pdf.source_objects.NumberedObjects) -> str fails { latech.pdf.Error } {
+    match list {
+        .Direct(ids) => references(ids, objects)?
+        .Object(id) => reference(objects, id)?
+    }
+}
+
+priv fn packet_stream(id: u32, i: u64, objects: latech.pdf.source_objects.NumberedObjects) -> str fails { latech.pdf.Error } {
+    if !(objects.source_object(id) is .Some(object) && object.is_stream()) {
+        fail error("/XFA packet $i reference $id 0 R does not describe an emitted PDF stream")
+    }
+    reference(objects, id)?
+}
+
+priv fn xfa_text(xfa: latech.core.pdf_input.catalog.PdfAcroFormXfa, objects: latech.pdf.source_objects.NumberedObjects)
+    -> str fails { latech.pdf.Error } {
+    match xfa {
+        .Object(id) => {
+            let value = source_object(objects, id)?.acro_form_xfa() catch { e => fail error("/XFA reference $id 0 R: ${e.message}") }
+            if value is .Packets(ids) {
+                for i in 0..ids.len() { let _ = packet_stream(ids[i], i, objects)? }
+            }
+            reference(objects, id)?
+        }
+        .Packets(packets) => {
+            let out = "["
+            for i in 0..packets.len() {
+                let stream = packet_stream(packets[i].stream, i, objects)?
+                out.push(" ${latech.pdf.pdfmark.hex(packets[i].name)} $stream")
+            }
+            out.push(" ]")
+            out
+        }
+    }
+}
+
+priv fn form_bytes(form: latech.core.pdf_input.catalog.PdfAcroForm, plan: Plan, objects: latech.pdf.source_objects.NumberedObjects)
+    -> Vec<u8> fails { latech.pdf.Error } {
+    let ids = field_ids(form.fields, false, objects)?
+    let tree = FieldTree {}
+    for id in ids { check_field(mut tree, id, .None, plan, objects, 0)? }
+    let out = std.bytes.Bytes.new()
+    out.push_str("<< /Fields ${field_array(form.fields, objects)?}")
+    if form.calculation_order is .Some(order) {
+        let values = field_ids(order, true, objects)?
+        for id in values {
+            let leaf = tree.terminal.get_cloned(id) ?? fail error("/CO field reference $id 0 R is not in the /Fields tree")
+            if !leaf { fail error("/CO entry $id 0 R must reference a terminal field") }
+        }
+        out.push_str(" /CO ${field_array(order, objects)?}")
+    }
+    if form.default_resources is .Some(entries) {
+        for key in entries.keys() {
+            let .Some(id) = entries.indirect_reference(key) else { continue }
+            let name = std.text.from_utf8_lossy(key)
+            source_object(objects, id)?.acro_form_resource_category(name) catch {
+                e => fail error("/DR /$name reference $id 0 R: ${e.message}")
+            }
+        }
+        out.push_str(" /DR <<")
+        objects.ids().append(mut out, entries)?
+        out.push_str(" >>")
+    }
+    if form.default_appearance is .Some(appearance) { out.push_str(" /DA ${latech.pdf.pdfmark.hex(appearance)}") }
+    if form.need_appearances is .Some(flag) { out.push_str(" /NeedAppearances $flag") }
+    if form.sig_flags is .Some(flags) { out.push_str(" /SigFlags $flags") }
+    if form.quadding is .Some(q) { out.push_str(" /Q $q") }
+    if form.xfa is .Some(xfa) { out.push_str(" /XFA ${xfa_text(xfa, objects)?}") }
+    out.push_str(" >>")
+    out.into_vec()
+}
+
+priv fn acro_form(source: latech.core.pdf_input.catalog.PdfAcroFormSource, plan: Plan,
+    objects: latech.pdf.source_objects.NumberedObjects) -> Vec<u8> fails { latech.pdf.Error } {
+    match source {
+        .Direct(form) => form_bytes(form, plan, objects)?
+        .Object(id) => {
+            let form = source_object(objects, id)?.acro_form() catch { e => fail error("reference $id 0 R: ${e.message}") }
+            let _ = form_bytes(form, plan, objects)?
+            std.bytes.of_str(reference(objects, id)?)
+        }
+    }
+}

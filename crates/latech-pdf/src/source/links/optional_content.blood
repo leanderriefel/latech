@@ -1,0 +1,177 @@
+namespace latech.pdf.source.links
+
+// Resolve indirect lists for validation while retaining the original references
+// in the catalog. Each registry entry is checked against its emitted OCG once.
+priv fn oc_members(ids: [u32], members: Set<u32>, field: str) fails { latech.pdf.Error } {
+    for id in ids {
+        if !members.contains(id) { fail error("$field references OCG $id 0 R not listed in /OCGs") }
+    }
+}
+
+priv fn references(ids: [u32], objects: latech.pdf.source_objects.NumberedObjects) -> str fails { latech.pdf.Error } {
+    let result = "["
+    for id in ids { result.push(" ${reference(objects, id)?}") }
+    result.push(" ]")
+    result
+}
+
+priv fn oc_list(list: latech.core.pdf_input.catalog.ocg.PdfOcReferenceList, members: Set<u32>, field: str,
+    objects: latech.pdf.source_objects.NumberedObjects) -> str fails { latech.pdf.Error } {
+    match list {
+        .Direct(ids) => {
+            oc_members(ids, members, field)?
+            references(ids, objects)?
+        }
+        .Object(id) => {
+            let ids = source_object(objects, id)?.oc_reference_array() catch { e => fail error("$field reference $id 0 R: ${e.message}") }
+            oc_members(ids, members, field)?
+            reference(objects, id)?
+        }
+    }
+}
+
+priv fn oc_order(mut out: str, items: [latech.core.pdf_input.catalog.ocg.PdfOcOrderEntry], members: Set<u32>,
+    field: str, objects: latech.pdf.source_objects.NumberedObjects, depth: u64) fails { latech.pdf.Error } {
+    if depth > 8 { fail error("$field nesting exceeds 8") }
+    out.push(" [")
+    for item in items {
+        match item {
+            .Group(id) => {
+                oc_members([id], members, field)?
+                out.push(" ${reference(objects, id)?}")
+            }
+            .Array(nested) => oc_order(mut out, nested, members, field, objects, depth + 1)?
+        }
+    }
+    out.push(" ]")
+}
+
+priv fn oc_names(names: [Vec<u8>]) -> str {
+    let out = "["
+    for name in names { out.push(" /${latech.pdf.pdf_name(name)}") }
+    out.push(" ]")
+    out
+}
+
+priv fn oc_usage(items: [latech.core.pdf_input.catalog.ocg.PdfOcUsageApplication], members: Set<u32>,
+    field: str, objects: latech.pdf.source_objects.NumberedObjects) -> str fails { latech.pdf.Error } {
+    let out = "["
+    for app in items {
+        let groups = oc_list(app.groups, members, "$field /AS /OCGs", objects)?
+        out.push(" << /Event /${app.event.name()} /OCGs $groups")
+        if app.categories is .Some(names) { out.push(" /Category ${oc_names(names)}") }
+        out.push(" >>")
+    }
+    out.push(" ]")
+    out
+}
+
+priv fn oc_config(config: latech.core.pdf_input.catalog.ocg.PdfOcConfiguration, members: Set<u32>, field: str,
+    objects: latech.pdf.source_objects.NumberedObjects) -> str fails { latech.pdf.Error } {
+    let out = "<<"
+    if config.name is .Some(name) { out.push(" /Name ${latech.pdf.pdfmark.hex(name)}") }
+    if config.intent is .Some(intent) {
+        match intent {
+            .Name(name) => out.push(" /Intent /${latech.pdf.pdf_name(name)}")
+            .Array(names) => out.push(" /Intent ${oc_names(names)}")
+        }
+    }
+    if config.base_state is .Some(state) { out.push(" /BaseState /${state.name()}") }
+    if config.on is .Some(list) { out.push(" /ON ${oc_list(list, members, "$field /ON", objects)?}") }
+    if config.off is .Some(list) { out.push(" /OFF ${oc_list(list, members, "$field /OFF", objects)?}") }
+    if config.order is .Some(order) {
+        out.push(" /Order")
+        match order {
+            .Direct(entries) => oc_order(mut out, entries, members, "$field /Order", objects, 0)?
+            .Object(id) => {
+                let items = source_object(objects, id)?.oc_order_array() catch { e => fail error("$field /Order reference $id 0 R: ${e.message}") }
+                let scratch = ""
+                oc_order(mut scratch, items, members, "$field /Order", objects, 0)?
+                out.push(" ${reference(objects, id)?}")
+            }
+        }
+    }
+    if config.rb_groups is .Some(groups) {
+        out.push(" /RBGroups ")
+        match groups {
+            .Direct(rows) => {
+                out.push("[")
+                for row in rows {
+                    oc_members(row, members, "$field /RBGroups group")?
+                    out.push(" ${references(row, objects)?}")
+                }
+                out.push(" ]")
+            }
+            .Object(id) => {
+                let rows = source_object(objects, id)?.oc_rb_groups() catch { e => fail error("$field /RBGroups reference $id 0 R: ${e.message}") }
+                for row in rows { oc_members(row, members, "$field /RBGroups group")? }
+                out.push(reference(objects, id)?)
+            }
+        }
+    }
+    if config.locked is .Some(list) { out.push(" /Locked ${oc_list(list, members, "$field /Locked", objects)?}") }
+    if config.list_mode is .Some(mode) { out.push(" /ListMode /${mode.name()}") }
+    if config.usage is .Some(usage) {
+        out.push(" /AS ")
+        match usage {
+            .Direct(apps) => out.push(oc_usage(apps, members, field, objects)?)
+            .Object(id) => {
+                let apps = source_object(objects, id)?.oc_usage_applications() catch { e => fail error("$field /AS reference $id 0 R: ${e.message}") }
+                let _ = oc_usage(apps, members, field, objects)?
+                out.push(reference(objects, id)?)
+            }
+        }
+    }
+    out.push(" >>")
+    out
+}
+
+priv fn oc_configuration(config: latech.core.pdf_input.catalog.ocg.PdfOcConfigurationSource,
+    members: Set<u32>, field: str, objects: latech.pdf.source_objects.NumberedObjects) -> str fails { latech.pdf.Error } {
+    match config {
+        .Direct(value) => oc_config(value.view(), members, field, objects)?
+        .Object(id) => {
+            let value = source_object(objects, id)?.oc_configuration() catch { e => fail error("$field reference $id 0 R: ${e.message}") }
+            let _ = oc_config(value, members, field, objects)?
+            reference(objects, id)?
+        }
+    }
+}
+
+priv fn oc_properties(props: latech.core.pdf_input.catalog.ocg.PdfOcProperties,
+    objects: latech.pdf.source_objects.NumberedObjects) -> str fails { latech.pdf.Error } {
+    let registry = match props.groups {
+        .Direct(ids) => ids.clone()
+        .Object(id) => source_object(objects, id)?.oc_registry_array() catch { e => fail error("/OCGs reference $id 0 R: ${e.message}") }
+    }
+    let members: Set<u32> = []
+    for id in registry {
+        if !members.insert(id) { fail error("/OCGs repeats OCG reference $id 0 R") }
+        source_object(objects, id)?.ocg() catch { e => fail error("/OCGs reference $id 0 R: ${e.message}") }
+    }
+    let groups = if props.groups is .Object(id) { reference(objects, id)? } else { references(registry, objects)? }
+    let default_config = oc_configuration(props.default_config, members, "/D", objects)?
+    let out = "<< /OCGs $groups /D $default_config"
+    if props.configs is .Some(configs) {
+        out.push(" /Configs [")
+        for i in 0..configs.len() {
+            let config = oc_configuration(configs[i], members, "/Configs[$i]", objects)?
+            out.push(" $config")
+        }
+        out.push(" ]")
+    }
+    out.push(" >>")
+    out
+}
+
+priv fn optional_content(source: latech.core.pdf_input.catalog.ocg.PdfOcPropertiesSource,
+    objects: latech.pdf.source_objects.NumberedObjects) -> str fails { latech.pdf.Error } {
+    match source {
+        .Direct(props) => oc_properties(props.view(), objects)?
+        .Object(id) => {
+            let props = source_object(objects, id)?.oc_properties() catch { e => fail error("reference $id 0 R: ${e.message}") }
+            let _ = oc_properties(props, objects)?
+            reference(objects, id)?
+        }
+    }
+}

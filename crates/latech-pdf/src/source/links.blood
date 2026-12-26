@@ -70,6 +70,7 @@ priv enum Slot {
 priv struct Plan {
     slots: Map<u32, Slot> = []
     used: Set<u32> = []
+    annotation_parents: Map<u32, Option<u32>> = []
     named: latech.pdf.pdfmark.MarkWriter
     numeric: Map<u32, u32> = []
     structure: Map<latech.core.pdf_input.links.PdfDestinationKey, u32> = []
@@ -140,11 +141,18 @@ priv fn append_page(mut plan: Plan, page: u64, marks: [latech.core.tex.ShippedPd
             }
             .Link { link, rect_sp, .. } => {
                 let id = annotation_id(mut plan, objects, link.source_id)?
+                if link.subtype == .Widget && objects.reserved_link(link.source_id) == .Some(id) {
+                    let parent: Option<u32> = if link.entries is .Some(entries) { entries.indirect_reference("Parent") } else { .None }
+                    plan.annotation_parents.insert(link.source_id, parent)
+                }
                 links.push(id)
                 plan.slots.insert(id, .Annotation { page, index: i, rect: rectangle(g, rect_sp)? })
             }
             .Annotation { annotation, rect_sp, .. } => {
                 let id = annotation_id(mut plan, objects, annotation.source_id)?
+                if objects.reserved_link(annotation.source_id) == .Some(id) {
+                    plan.annotation_parents.insert(annotation.source_id, annotation.entries.indirect_reference("Parent"))
+                }
                 annotations.push(id)
                 plan.slots.insert(id, .Annotation { page, index: i, rect: rectangle(g, rect_sp)? })
             }

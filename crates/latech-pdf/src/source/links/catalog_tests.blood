@@ -85,3 +85,94 @@ test "invalid native dictionary values and broken references stop the writer" {
     objects.info = .Some(info)
     assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.message.contains("requires a PDF date")
 }
+
+test "optional content retains indirect configurations and validates membership through indirect arrays" {
+    let job = graphics_job()?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.define(12, latech.core.pdf_input.objects.PdfObject.parse("<< /Type /OCG /Name (red) >>")?, .{})?
+    objects.define(13, latech.core.pdf_input.objects.PdfObject.parse("<< /Type /OCG /Name (blue) >>")?, .{})?
+    objects.define(14, latech.core.pdf_input.objects.PdfObject.parse("[12 0 R 13 0 R]")?, .{})?
+    objects.define(15, latech.core.pdf_input.objects.PdfObject.parse("<< /Name (hidden) /OFF [12 0 R] /Order 16 0 R >>")?, .{})?
+    objects.define(16, latech.core.pdf_input.objects.PdfObject.parse("[12 0 R [13 0 R]]")?, .{})?
+    objects.catalog = .Some(native_catalog(job, "/PageMode /UseOC /OCProperties << /OCGs 14 0 R /D << /Name (main) /BaseState /OFF /ListMode /AllPages /Order [12 0 R [13 0 R]] /Intent [/View /Design] /RBGroups [[12 0 R 13 0 R]] /ON [12 0 R] /Locked 14 0 R /AS [<< /Event /View /OCGs [13 0 R] /Category [/View /Zoom] >>] >> /Configs [15 0 R] >>")?)
+    let output = job.pages.paint_with_objects(square_page(), objects)?
+    let d = output.pdf.view_of()
+    verify_xref(d, 10)
+    assert d.find(0, d.len(), "/OCProperties << /OCGs 7 0 R /D << /Name <6D61696E>") < d.len()
+    assert d.find(0, d.len(), "/Order [ 5 0 R [ 6 0 R ] ] /RBGroups [ [ 5 0 R 6 0 R ] ] /Locked 7 0 R") < d.len()
+    assert d.find(0, d.len(), "/Event /View /OCGs [ 6 0 R ] /Category [ /View /Zoom ]") < d.len()
+    assert d.find(0, d.len(), "/Configs [ 8 0 R ]") < d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 1
+    objects.catalog = .Some(native_catalog(job, "/OCProperties << /OCGs [12 0 R] /D 15 0 R >>")?)
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.message.contains("/Order references OCG 13 0 R not listed in /OCGs")
+}
+
+test "indirect OCProperties require emitted OCG dictionaries and a sufficient PDF version" {
+    let job = graphics_job()?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.define(20, latech.core.pdf_input.objects.PdfObject.parse("<< /OCGs [21 0 R] /D << /ON [21 0 R] >> >>")?, .{})?
+    objects.define(21, latech.core.pdf_input.objects.PdfObject.parse("<< /Type /OCG /Name (annotation) >>")?, .{})?
+    objects.catalog = .Some(native_catalog(job, "/OCProperties 20 0 R")?)
+    let output = job.pages.paint_with_objects(square_page(), objects)?
+    let d = output.pdf.view_of()
+    assert d.find(0, d.len(), "/OCProperties 5 0 R") < d.len()
+    job.pages.settings.version = .Some(.V1_4)
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.message.contains("requires PDF 1.5")
+    job.pages.settings.version = .None
+    objects.catalog = .Some(native_catalog(job, "/OCProperties << /OCGs [20 0 R] /D << >> >>")?)
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.message.contains("/OCGs reference 20 0 R")
+}
+
+test "AcroForm fields bind shipped widgets, resource categories, XFA streams and calculation order" {
+    let job = graphics_job()?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    let origin = job.map.main_origin()
+    let budget = latech.core.pdf_input.Budget.new()
+    let annotation = latech.core.pdf_input.annotations.PdfAnnotation.parse("/Subtype /Widget /Parent 10 0 R /T (child)", 11, mut budget, .Some(origin))?
+    objects.reserve_link(11)?
+    objects.set_marks(0, [.Annotation { annotation, rect_sp: [0, 0, 1000000, 1000000], origin }])?
+    objects.define(10, latech.core.pdf_input.objects.PdfObject.parse("<< /FT /Tx /T (name) /Kids [11 0 R] >>")?, .{})?
+    objects.define(12, latech.core.pdf_input.objects.PdfObject.parse("[10 0 R]")?, .{})?
+    objects.define(13, latech.core.pdf_input.objects.PdfObject.parse("<< /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>")?, .{})?
+    objects.define(14, latech.core.pdf_input.objects.PdfObject.stream("", "<form/>")?, .{})?
+    objects.catalog = .Some(native_catalog(job, "/AcroForm << /Fields 12 0 R /CO [11 0 R] /DR << /Font 13 0 R >> /DA (/F 10 Tf) /NeedAppearances true /Q 1 /XFA [(template) 14 0 R] >>")?)
+    let output = job.pages.paint_with_objects(square_page(), objects)?
+    let d = output.pdf.view_of()
+    verify_xref(d, 10)
+    assert d.find(0, d.len(), "/AcroForm << /Fields 6 0 R /CO [ 9 0 R ] /DR << /Font 7 0 R >>") < d.len()
+    assert d.find(0, d.len(), "/DA <2F46203130205466> /NeedAppearances true /Q 1 /XFA [ <74656D706C617465> 8 0 R ]") < d.len()
+    assert d.find(0, d.len(), "/Subtype /Widget /Parent 5 0 R") < d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 1
+    objects.catalog = .Some(native_catalog(job, "/AcroForm << /Fields 12 0 R /CO [10 0 R] >>")?)
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.message.contains("terminal field")
+    objects.catalog = .Some(native_catalog(job, "/AcroForm << /Fields [11 0 R] >>")?)
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.message.contains("must not have /Parent")
+}
+
+test "indirect AcroForm validation catches cyclic fields, missing parents and nonstream XFA packet IDs" {
+    let job = graphics_job()?
+    for choice in 0..4 {
+        let objects = latech.pdf.source_objects.SourceObjects.new()
+        objects.define(20, latech.core.pdf_input.objects.PdfObject.parse("<< /Fields [21 0 R] /XFA 23 0 R >>")?, .{})?
+        objects.define(21, latech.core.pdf_input.objects.PdfObject.parse("<< /FT /Tx /Kids [22 0 R] >>")?, .{})?
+        let target = match choice {
+            0 => "<< /T (node) /Kids [21 0 R] /Parent 21 0 R >>"
+            1 => "<< /T (node) >>"
+            _ => "<< /T (node) /Parent 21 0 R >>"
+        }
+        objects.define(22, latech.core.pdf_input.objects.PdfObject.parse(target)?, .{})?
+        objects.define(23, latech.core.pdf_input.objects.PdfObject.parse(if choice == 2 { "[(form) 22 0 R]" } else { "[(form) 24 0 R]" })?, .{})?
+        objects.define(24, latech.core.pdf_input.objects.PdfObject.stream("", "<form/>")?, .{})?
+        objects.catalog = .Some(native_catalog(job, "/AcroForm 20 0 R")?)
+        if choice == 3 {
+            let result = job.pages.paint_with_objects(square_page(), objects)?
+            assert result.pdf.view_of().find(0, result.pdf.len(), "/AcroForm 5 0 R") < result.pdf.len()
+        } else {
+            let .Err(e) = try job.pages.paint_with_objects(square_page(), objects) else { fail NotFound {} }
+            let messages: [str; 3] = ["contains a cycle", "requires /Parent", "emitted PDF stream"]
+            assert e.message.contains(messages[choice])
+        }
+    }
+}

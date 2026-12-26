@@ -80,7 +80,14 @@ priv fn write_catalog(mut doc: latech.pdf.Pdf, catalog: latech.core.pdf_input.ca
     }
     if catalog.page_labels is .Some(labels) { write_labels(mut body, labels, plan.pages.len())? }
     if catalog.open_action is .Some(action) { body.push_str(" /OpenAction ${open_action(mut doc, action, plan, objects)?}") }
-    if catalog.optional_content.is_some() { fail error("unsupported native PDF catalog /OCProperties") }
-    if catalog.acro_form.is_some() { fail error("unsupported native PDF catalog /AcroForm") }
+    if catalog.optional_content is .Some(content) {
+        let value = optional_content(content, objects) catch { e => fail error("\\pdfcatalog: /OCProperties ${e.message}") }
+        body.push_str(" /OCProperties $value")
+    }
+    if catalog.acro_form is .Some(source) {
+        let form = acro_form(source, plan, objects) catch { e => fail error("\\pdfcatalog: /AcroForm ${e.message}") }
+        body.push_str(" /AcroForm ")
+        body.push_bytes(form)
+    }
     doc.extend_object(1, body)?
 }
