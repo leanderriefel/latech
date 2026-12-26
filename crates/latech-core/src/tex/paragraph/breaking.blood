@@ -75,7 +75,7 @@ priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P
     let nodes = list.nodes
     if nodes[nodes.len() - 1].kind is .Glue(_, _) { nodes.truncate(nodes.len() - 1) }
     nodes.push(Node { kind: .Penalty(10_000), origin: at })
-    nodes.push(glue_node(glue_value(e.state, .Skip(43_010)), at))
+    nodes.push(glue_node(glue_value(e.state, .Skip(43_010)), at, 43_010))
     let reported = false
     let left = glue_value(e.state, .Skip(43_005))
     let right = glue_value(e.state, .Skip(43_006))
@@ -111,7 +111,7 @@ priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P
         let b = breaks[line.breakpoint]
         let content = Builder { vertical: false }
         let marks: Vec<Node> = []
-        if left.width != 0 || left.stretch.value != 0 || left.shrink.value != 0 { content.nodes.push(glue_node(left, at)) }
+        if left.width != 0 || left.stretch.value != 0 || left.shrink.value != 0 { content.nodes.push(glue_node(left, at, 43_005)) }
         let prefix = std.mem.take(mut post)
         for node in move prefix { content.nodes.push(move node) }
         let stop = if !b.hyphenated && b.at < nodes.len() && nodes[b.at].kind is .Penalty(_) { b.at + 1 } else { b.at }
@@ -123,7 +123,7 @@ priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P
             for node in move choice.pre { content.nodes.push(move node) }
             post = move choice.post
         }
-        content.nodes.push(glue_node(right, at))
+        content.nodes.push(glue_node(right, at, 43_006))
         let id = pack(mut e, move content, .Some(line.geometry.width), 0, at)?
         emit_box(mut e, id, line.geometry.indent, at)?
         for mark in move marks { append_node(mut e, move mark)? }

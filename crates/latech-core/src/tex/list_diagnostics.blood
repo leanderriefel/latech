@@ -1,0 +1,209 @@
+namespace latech.core.tex
+
+priv const TRACING_OUTPUT: u32 = 41_026
+
+priv struct ListDisplay {
+    text: str
+    escape: str
+    depth: i64
+    breadth: u64
+    origin: latech.core.source.Origin
+}
+
+priv fn skip_name(key: u32) -> Option<str> {
+    match key {
+        40_010 => .Some("baselineskip")
+        40_011 => .Some("lineskip")
+        43_000 => .Some("parskip")
+        43_005 => .Some("leftskip")
+        43_006 => .Some("rightskip")
+        43_007 => .Some("topskip")
+        43_008 => .Some("splittopskip")
+        43_010 => .Some("parfillskip")
+        _ => .None
+    }
+}
+
+priv fn display_dimension(n: i64) -> str { if n == RUNNING { "*" } else { print_scaled(n) } }
+
+priv fn box_dimensions(mut text: str, height: i64, depth: i64, width: i64) {
+    text.push("(")
+    text.push(display_dimension(height))
+    text.push("+")
+    text.push(display_dimension(depth))
+    text.push(")x")
+    text.push(display_dimension(width))
+}
+
+priv fn flex_unit(order: u64) -> str {
+    match order { 1 => "fil", 2 => "fill", 3 => "filll", _ => "" }
+}
+
+// Packing stores cumulative rounded movements alongside each natural width.
+// Their sum gives the amount actually set, including saturated normal shrink.
+priv fn display_glue_set(mut text: str, nodes: [Node]) {
+    let plus: [i64; 4] = [0; 4]
+    let minus: [i64; 4] = [0; 4]
+    let delta: i64 = 0
+    for node in nodes {
+        if node.kind is .Glue(stretch, shrink) {
+            plus[stretch.order] += stretch.value
+            minus[shrink.order] += shrink.value
+            if node.natural_width_sp is .Some(natural) { delta += node.width - natural }
+        }
+    }
+    if delta == 0 { return }
+    let totals = if delta < 0 { minus } else { plus }
+    let order: u64 = 3
+    while order > 0 && totals[order] == 0 { order -= 1 }
+    if totals[order] == 0 { return }
+    text.push(", glue set ")
+    if delta < 0 { text.push("- ") }
+    let ratio = delta.abs().to_f64() / totals[order].to_f64()
+    if ratio > 20000.0 { text.push(">"); ratio = 20000.0 }
+    else if ratio < -20000.0 { text.push("< -"); ratio = 20000.0 }
+    text.push(print_scaled((ratio * 65536.0).round().to_i64()))
+    text.push(flex_unit(order))
+}
+
+priv fn display_list_tokens<P>(e: TexEngine<P>, mut d: ListDisplay, tokens: [TexToken]) {
+    d.text.push("{")
+    let left = e.max_print_line
+    let piece = ""
+    for t in tokens {
+        piece.clear()
+        append_conversion_token(mut piece, e, t.kind)
+        if piece.len() > left {
+            d.text.push(d.escape)
+            d.text.push("ETC.")
+            break
+        }
+        d.text.push(piece)
+        left -= piece.len()
+    }
+    d.text.push("}")
+}
+
+priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: i64) fails { latech.core.source.CompileError } {
+    if node.kind is .Box(child) {
+        display_box(e, mut d, child, node.shift, level)?
+        return
+    }
+    d.text.push(d.escape)
+    match node.kind {
+        .Box(_) => ()
+        .Character { font, character } => {
+            if font == 0 { d.text.push("nullfont") }
+            else { d.text.push(e.state.fonts.instances[font.to_u64() - 1].identifier) }
+            d.text.push(" ")
+            d.text.push_scalar(character)
+            if node.components is .Some(parts) {
+                d.text.push(" (ligature ")
+                if node.left_boundary_hit { d.text.push("|") }
+                for part in parts { d.text.push_scalar(part.character) }
+                if node.right_boundary_hit { d.text.push("|") }
+                d.text.push(")")
+            }
+        }
+        .Rule | .Form(_) => {
+            d.text.push(if node.kind is .Rule { "rule" } else { "pdfrefxform" })
+            box_dimensions(mut d.text, node.height, node.depth, node.width)
+        }
+        .Kern | .FontKern => {
+            d.text.push(if node.kind is .Kern { "kern " } else { "kern" })
+            d.text.push(print_scaled(node.width))
+        }
+        .Penalty(value) => { d.text.push("penalty "); d.text.push_i64(value) }
+        .Glue(stretch, shrink) => {
+            d.text.push("glue")
+            if node.glue_parameter is .Some(key) && skip_name(key) is .Some(name) {
+                d.text.push("(")
+                d.text.push(d.escape)
+                d.text.push(name)
+                d.text.push(")")
+            }
+            d.text.push(" ")
+            d.text.push(print_scaled(node.natural_width_sp ?? node.width))
+            for (label, f) in [(" plus ", stretch), (" minus ", shrink)] {
+                if f.value == 0 { continue }
+                d.text.push(label)
+                d.text.push(print_scaled(f.value))
+                d.text.push(flex_unit(f.order))
+            }
+        }
+        .Mark(tokens) => {
+            d.text.push("mark")
+            if node.mark_class > 0 { d.text.push("s"); d.text.push_u64(node.mark_class.to_u64()) }
+            display_list_tokens(e, mut d, tokens)
+        }
+        .Language(value) => {
+            let code = value.language
+            let l = value.left_min
+            let r = value.right_min
+            d.text.push("setlanguage$code (hyphenmin $l,$r)")
+        }
+        .Special(tokens) => { d.text.push("special"); display_list_tokens(e, mut d, tokens) }
+        .Deferred(command) => match command {
+            .Open(index, name) => d.text.push("openout$index=$name")
+            .Close(index) => d.text.push("closeout$index")
+            .Write(index, tokens) => {
+                d.text.push("write")
+                if index < 0 { d.text.push("-") }
+                else if index > 15 { d.text.push("*") }
+                else { d.text.push_i64(index) }
+                display_list_tokens(e, mut d, tokens)
+            }
+        }
+    }
+}
+
+priv fn display_box<P>(e: TexEngine<P>, mut d: ListDisplay, id: u64, shift: i64, level: i64) fails { latech.core.source.CompileError } {
+    let value: view PackedBox = e.state.packed[id]
+    d.text.push(d.escape)
+    d.text.push(if value.vertical { "vbox" } else { "hbox" })
+    box_dimensions(mut d.text, value.height, value.depth, value.width)
+    display_glue_set(mut d.text, value.nodes)
+    if shift != 0 { d.text.push(", shifted "); d.text.push(print_scaled(shift)) }
+    if value.nodes.is_empty() { return }
+    if level >= d.depth { d.text.push(" []"); return }
+    for i in 0..value.nodes.len() {
+        d.text.push("\n")
+        for _ in 0..(level + 1).to_u64() { d.text.push(".") }
+        if i >= d.breadth { d.text.push("etc."); break }
+        display_node(e, mut d, value.nodes[i], level + 1)?
+        if d.text.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(d.origin, "TeX list diagnostic exceeds 1 MiB") }
+    }
+}
+
+priv fn display_single_box<P>(e: TexEngine<P>, header: str, id: Option<u64>, origin: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let n = slot_value(e, .Count(41_041))
+    let d = ListDisplay { text: header.clone(), escape: diagnostic_escape(e), origin,
+        breadth: if n > 0 { n.to_u64() } else { 5 }, depth: std.num.min(64, slot_value(e, .Count(41_042))) }
+    if id is .Some(index) {
+        if d.depth < 0 { d.text.push(" []") }
+        else { d.text.push("\n"); display_box(e, mut d, index, 0, 0)? }
+    } else { d.text.push("void") }
+    d.text
+}
+
+priv fn show_register<P>(mut e: TexEngine<P>, index: u32, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let body = display_single_box(e, "> \\box$index=", box_id(e.state, index), at)?
+    report_box(mut e, body, at, true)?
+}
+
+priv fn trace_shipout<P>(mut e: TexEngine<P>, id: u64, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let counts: [i64; 10] = [0; 10]
+    let last: u64 = 0
+    for i in 0..10 {
+        counts[i] = slot_value(e, .Count(i.to_u32()))
+        if counts[i] != 0 { last = i }
+    }
+    let text = "Completed box being shipped out ["
+    for i in 0..(last + 1) {
+        if i != 0 { text.push(".") }
+        text.push_i64(counts[i])
+    }
+    text.push("]")
+    let body = display_single_box(e, text, .Some(id), at)?
+    report_box(mut e, body, at, false)?
+}

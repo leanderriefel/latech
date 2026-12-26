@@ -76,6 +76,7 @@ priv fn format_parameter(name: str) -> Option<Slot> {
         "delimiterfactor" => .Count(41_018)
         "looseness" => .Count(41_019)
         "tracingonline" => .Count(TRACING_ONLINE)
+        "tracingoutput" => .Count(TRACING_OUTPUT)
         "tracingscantokens" => .Count(TRACING_SCAN_TOKENS)
         "tracingnesting" => .Count(TRACING_NESTING)
         "tracingrestores" => .Count(TRACING_RESTORES)

@@ -33,6 +33,8 @@ pub struct Node {
     pub kind: NodeKind
     pub mark_class: u32 = 0
     pub natural_width_sp: Option<i64> = .None
+    // Preserve the parameter that introduced implicit spacing in list diagnostics.
+    glue_parameter: Option<u32> = .None
     pub components: Option<Vec<ShippedGlyphComponent>> = .None
     pub left_boundary_hit: bool = false
     pub right_boundary_hit: bool = false
@@ -514,7 +516,7 @@ priv fn split_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at:
                 let height = if node.height == RUNNING { 0 } else { node.height }
                 let skip = glue_value(e.state, .Skip(SPLIT_TOP_SKIP))
                 let width = checked_vertical(e, std.num.max(0, skip.width - height), at)?
-                tail.nodes.push(Node { kind: .Glue(skip.stretch, skip.shrink), width, origin: at })
+                tail.nodes.push(Node { kind: .Glue(skip.stretch, skip.shrink), width, origin: at, glue_parameter: .Some(SPLIT_TOP_SKIP) })
                 prune = false
             }
             tail.nodes.push(move node)

@@ -27,6 +27,7 @@ pub enum Command {
     Show
     Showthe
     Showtokens
+    Showbox
 }
 
 namespace latech.core.tex.expansion
@@ -386,6 +387,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "show" => .Extra(.Show)
         "showthe" => .Extra(.Showthe)
         "showtokens" => .Extra(.Showtokens)
+        "showbox" => .Extra(.Showbox)
         "ignorespaces" => .Extra(.Ignorespaces)
         "expanded" => .Expansion(.Expanded)
         "detokenize" => .Expansion(.Detokenize)

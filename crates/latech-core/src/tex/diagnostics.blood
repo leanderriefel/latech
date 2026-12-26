@@ -385,3 +385,34 @@ priv fn report_nesting<P>(mut e: TexEngine<P>, message: str, tracing: i64, at: l
     let log = e.interaction == .Batch
     queue_diagnostic(mut e, at, move p.text, log)?
 }
+
+priv fn report_box<P>(mut e: TexEngine<P>, body: str, at: latech.core.source.Origin, show: bool) fails { latech.core.source.CompileError } {
+    let p = ShowPrinter { newline: number(e.state, .NewLineChar, -1), bytes: !e.native_bootstrap || e.mode == .ClassicBytes, width: e.max_print_line }
+    let batch = e.interaction == .Batch
+    let log = batch || slot_value(e, .Count(TRACING_ONLINE)) <= 0
+    let first = true
+    for line in body.split("\n") {
+        if !first { p.line() }
+        first = false
+        p.write(line)
+    }
+    if p.text.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(at, "TeX list diagnostic exceeds 1 MiB") }
+    if !show {
+        queue_diagnostic(mut e, at, move p.text, log)?
+        return
+    }
+    if log {
+        let listing = std.mem.replace(mut p.text, "")
+        queue_diagnostic(mut e, at, move listing, true)?
+        p.column = 0
+    } else {
+        p.line()
+        p.line()
+    }
+    p.write(if log && !batch { "! OK (see the transcript file)." } else { "! OK." })
+    p.line()
+    append_show_context(e, mut p, at)?
+    if p.text.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(at, "TeX list diagnostic exceeds 1 MiB") }
+    queue_diagnostic(mut e, at, move p.text, batch)?
+    e.diagnostic_reports += 1
+}

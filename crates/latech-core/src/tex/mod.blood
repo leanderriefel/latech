@@ -440,6 +440,11 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 continue
             }
             .Primitive(.Extra(.Char)) => t.kind = .Character(character_code(mut e, at)?, .Other)
+            .Primitive(.Extra(.Showbox)) => {
+                let index = register_index(mut e, at)?
+                show_register(mut e, index, at)?
+                continue
+            }
             .Primitive(.Extra(op)) if op is .Show | .Showtokens | .Showthe => {
                 execute_show(mut e, op, at)?
                 continue

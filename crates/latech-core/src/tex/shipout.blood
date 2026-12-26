@@ -107,6 +107,7 @@ priv fn render_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id
 priv fn shipout<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u64, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     if e.page.shipped.len() >= 10_000 { fail e.source_map.error(origin, "shipout page count exceeded") }
     fix_output(mut e, origin)?
+    if slot_value(e, .Count(TRACING_OUTPUT)) > 0 { trace_shipout(mut e, id, origin)? }
     let page = render_box(mut e, id, origin)?
     let _ = ship_references(mut e, page.items, 0)?
     e.page.shipped.push(page)

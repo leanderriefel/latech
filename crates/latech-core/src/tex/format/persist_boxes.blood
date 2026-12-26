@@ -55,7 +55,12 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                 }
                 .Form(_) => fail bad_format("cannot store PDF forms in a Blood snapshot")
                 .Glue(plus, minus) => {
-                    if node.natural_width_sp is .Some(width) {
+                    if node.glue_parameter is .Some(parameter) {
+                        put_byte(mut w, 16)?
+                        put_word(mut w, parameter.to_u64())?
+                        put_flag(mut w, node.natural_width_sp.is_some())?
+                        if node.natural_width_sp is .Some(width) { put_signed(mut w, width)? }
+                    } else if node.natural_width_sp is .Some(width) {
                         put_byte(mut w, 12)?
                         put_signed(mut w, width)?
                     } else { put_byte(mut w, 3)? }
@@ -136,6 +141,7 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
             let shift = read_measure(mut r)?
             let mark_class: u32 = 0
             let natural_width_sp: Option<i64> = .None
+            let glue_parameter: Option<u32> = .None
             let components: Option<Vec<ShippedGlyphComponent>> = .None
             let left_boundary_hit = false
             let right_boundary_hit = false
@@ -168,7 +174,13 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
                     if nesting > MAX_PACKED_BOX_DEPTH { fail bad_format("packed box nesting depth exceeded") }
                     .Box(id)
                 }
-                3 | 12 => {
+                3 | 12 | 16 => {
+                    if tag == 16 {
+                        let key = read_word(mut r)?
+                        if key > 65_535 || skip_name(key.to_u32()).is_none() { fail bad_format("invalid stored glue parameter") }
+                        glue_parameter = .Some(key.to_u32())
+                        if read_flag(mut r)? { natural_width_sp = .Some(read_measure(mut r)?) }
+                    }
                     if tag == 12 { natural_width_sp = .Some(read_measure(mut r)?) }
                     let plus = read_flex(mut r)?
                     .Glue(plus, read_flex(mut r)?)
@@ -208,7 +220,7 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
                 let limit = (n.to_i64() + 2) * MAX_DIMENSION
                 if !(kind is .Glue(_, _)) || w < -limit || w > limit { fail bad_format("invalid stored node width") }
             }
-            nodes.push(Node { kind, mark_class, natural_width_sp, components, left_boundary_hit, right_boundary_hit,
+            nodes.push(Node { kind, mark_class, natural_width_sp, glue_parameter, components, left_boundary_hit, right_boundary_hit,
                               origin: at, width: w, height: h, depth: d, shift })
         }
         state.packed.push(PackedBox { origin, vertical, nodes, width, height, depth, nesting })

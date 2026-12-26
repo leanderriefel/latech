@@ -88,7 +88,7 @@ priv fn append_node<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, m
         if !e.page.started {
             let top = glue_value(e.state, .Skip(TOP_SKIP))
             let skip = std.num.max(0, top.width - node.height)
-            e.page.pending.nodes.push(Node { kind: .Glue(top.stretch, top.shrink), width: skip, origin: at })
+            e.page.pending.nodes.push(Node { kind: .Glue(top.stretch, top.shrink), width: skip, origin: at, glue_parameter: .Some(TOP_SKIP) })
             e.page.total = skip
             e.page.started = true
         }

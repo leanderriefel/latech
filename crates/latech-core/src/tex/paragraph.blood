@@ -54,8 +54,8 @@ priv fn set_prev_depth<P>(mut e: TexEngine<P>, depth: i64) {
     if vertical_parent(e) is .Some(i) { e.builders[i].prev_depth = depth } else { e.page.pending.prev_depth = depth }
 }
 
-priv fn glue_node(glue: Glue, origin: latech.core.source.Origin) -> Node {
-    Node { kind: .Glue(glue.stretch, glue.shrink), width: glue.width, origin }
+priv fn glue_node(glue: Glue, origin: latech.core.source.Origin, parameter: u32) -> Node {
+    Node { kind: .Glue(glue.stretch, glue.shrink), width: glue.width, origin, glue_parameter: .Some(parameter) }
 }
 
 priv fn paragraph_indent<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, indent: bool, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
@@ -67,7 +67,7 @@ priv fn paragraph_indent<P: latech.core.project.InputProvider>(mut e: TexEngine<
             else { e.builders[e.builders.len() - 1].nodes.is_empty() }
         if !top {
             let skip = glue_value(e.state, .Skip(43_000))
-            append_node(mut e, glue_node(skip, at))?
+            append_node(mut e, glue_node(skip, at, 43_000))?
         }
         let initial_language = source_language(e, slot_value(e, .Count(LANGUAGE)))
         let body_depth = e.group_depth()
@@ -144,8 +144,9 @@ priv fn emit_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
         if previous > IGNORE_DEPTH {
             let skip = glue_value(e.state, .Skip(40_010))
             skip.width -= previous + node.height
-            if skip.width < slot_value(e, .Dimen(40_012)) { skip = glue_value(e.state, .Skip(40_011)) }
-            append_node(mut e, glue_node(skip, at))?
+            let line_skip = skip.width < slot_value(e, .Dimen(40_012))
+            if line_skip { skip = glue_value(e.state, .Skip(40_011)) }
+            append_node(mut e, glue_node(skip, at, if line_skip { 40_011 } else { 40_010 }))?
         }
         set_prev_depth(mut e, node.depth)
     }

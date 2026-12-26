@@ -1,0 +1,53 @@
+namespace latech.core.tex
+
+test "showbox reports the register, glue set and natural components without consuming it" {
+    let source = r"\catcode123=1 \catcode125=2 \tracingonline=1 \showboxdepth=2 \showboxbreadth=10 \setbox7=\hbox to10pt{\vrule width2pt height3pt depth1pt\hfil\kern1pt}\showbox7 \ifhbox7 Y\fi\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "Y"
+    assert job.diagnostic_count() == 1
+    let report = job.source_map.warnings[0].message.clone()
+    assert report.starts_with("TeX diagnostic: > \\box7=\n\\hbox(3.0+1.0)x10.0, glue set 7.0fil\n.\\rule(3.0+1.0)x2.0\n.\\glue 0.0 plus 1.0fil\n.\\kern 1.0\n\n! OK.\nl.1 ")
+}
+
+test "showbox separates log and terminal output and limits depth and breadth" {
+    let source = r"\catcode123=1 \catcode125=2 \showbox6 \setbox3=\hbox{\hbox{\kern2pt}\penalty42\kern6pt}\showboxdepth=1 \showboxbreadth=2 \showbox3 \end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 2
+    assert job.source_map.log_messages[0].diagnostic.message == "TeX diagnostic (log): > \\box6=void"
+    assert job.source_map.warnings[0].message.contains("! OK (see the transcript file).")
+    assert job.source_map.log_messages[1].diagnostic.message == "TeX diagnostic (log): > \\box3=\n\\hbox(0.0+0.0)x8.0\n.\\hbox(0.0+0.0)x2.0 []\n.\\penalty 42\n.etc."
+}
+
+test "tracingoutput names the shipped page and lists the write before expanding it" {
+    let source = r"\catcode123=1 \catcode125=2 \count0=2 \count2=-7 \tracingonline=1 \tracingoutput=1 \showboxdepth=1 \def\name{ready}\shipout\hbox{\write16{\name}}\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 0
+    assert job.source_map.warnings[0].message == "TeX diagnostic: Completed box being shipped out [2.0.-7]\n\\hbox(0.0+0.0)x0.0\n.\\write*{\\name }"
+    assert job.source_map.warnings[1].message == "TeX write: ready"
+    assert job.shipped_pages().len() == 1
+}
+
+test "glue parameters remain distinguishable from explicit skips after a snapshot" {
+    let source = r"\catcode123=1 \catcode125=2 \showboxdepth=4 \showboxbreadth=20 \baselineskip=12pt \setbox0=\vbox{\hbox{}\hbox{}\vskip12pt}\dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    assert fmt.to_bytes()? == bytes
+    let job = fmt.start_job(r"\showbox0 \end", "job.tex")?
+    assert drain(mut job)? == ""
+    let body = job.source_map.log_messages[0].diagnostic.message.clone()
+    assert body.contains("\\glue(\\baselineskip) 12.0")
+    assert body.ends_with("\\glue 12.0")
+}
+
+test "box display expansion of shared subboxes is byte bounded" {
+    let source = r"\catcode123=1 \catcode125=2 \showboxdepth=100 \setbox0=\hbox{\kern0pt}"
+    for _ in 0..16 { source.push(r"\setbox0=\hbox{\copy0\copy0}") }
+    source.push(r"\showbox0 \end")
+    let job = TexEngine.new_initialization(source)
+    assert (try job.run_format_initialization()) is .Err(err) && err.message == "TeX list diagnostic exceeds 1 MiB"
+}
