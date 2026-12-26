@@ -29,7 +29,17 @@ priv fn decimal_fraction(digits: [i64]) -> i64 {
     (rounded + 1) / 2
 }
 
+priv fn starts_coefficient(kind: TexTokenKind) -> bool {
+    digit(kind, 10).is_some() || kind is .Character('.' | ',' | '`' | '\'' | '"', .Other)
+}
+
 priv fn coefficient<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, first: TexToken) -> i64 fails { latech.core.source.CompileError } {
+    if first.kind is .Character('`' | '\'' | '"', .Other) {
+        // Reuse the integer scanner's radix rules, raw alphabetic token,
+        // alignment brace accounting and single optional trailing space.
+        unread(mut e, first)
+        return integer(mut e, first.origin)? * UNITY
+    }
     let whole: i64 = 0
     let fraction = false
     let digits: Vec<i64> = []
@@ -60,7 +70,7 @@ priv fn dimension<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at:
     defer { e.dimension_depth -= 1 }
     let (sign, t) = signed_start(mut e, at)?
     let amount: i64 = 0
-    if digit(t.kind, 10).is_some() || t.kind == .Character('.', .Other) || t.kind == .Character(',', .Other) {
+    if starts_coefficient(t.kind) {
         amount = coefficient(mut e, t)?
     } else {
         let (value, dim) = numeric_value(mut e, t, true)?
@@ -258,7 +268,7 @@ priv fn internal_glue<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
 priv fn glue_component<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, mu: bool, infinite: bool) -> Flex fails { latech.core.source.CompileError } {
     let (sign, token) = signed_start(mut e, at)?
     let amount: i64 = 0
-    if digit(token.kind, 10).is_some() || token.kind == .Character('.', .Other) || token.kind == .Character(',', .Other) {
+    if starts_coefficient(token.kind) {
         amount = coefficient(mut e, token)?
     } else if internal_glue(mut e, token)? is .Some((glue, source_mu)) {
         if mu != source_mu { incompatible_glue(mut e, token.origin)? }
