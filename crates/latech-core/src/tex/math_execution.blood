@@ -327,12 +327,18 @@ priv fn source_math_token<P: latech.core.project.InputProvider>(mut e: TexEngine
         .Token(.Character(_, .Superscript)) => script_target(mut e, .Superscript, at)?
         .Token(.Character(_, .Subscript)) => script_target(mut e, .Subscript, at)?
         .Primitive(.Math(op)) => execute_math_command(mut e, op, t)?
-        .Primitive(.Character(.Mathaccent | .Radical)) => {
+        .Primitive(.Character(.Accent | .Mathaccent | .Radical)) => {
+            if meaning(e, t.kind) is .Primitive(.Character(.Accent)) {
+                if !recovery_active(e) { fail e.source_map.error(at, r"Please use \mathaccent for accents in math mode") }
+                let escape = diagnostic_escape(e)
+                report_diagnostic(mut e, at, "Please use ${escape}mathaccent for accents in math mode", .None, false,
+                    "I'm changing \\accent to \\mathaccent here; wish me luck.\n(Accents are not the same in formulas as they are in text.)")?
+            }
             // Expansion while reading the code must see the newly appended noad.
             push_math_field(mut e, .Empty, .Some(.Ord), at)?
             let tail = e.page.math.frames[i].atoms.len() - 1
             let code = integer(mut e, at)?
-            let decoration: MathDecoration = if meaning(e, t.kind) is .Primitive(.Character(.Mathaccent)) {
+            let decoration: MathDecoration = if meaning(e, t.kind) is .Primitive(.Character(.Accent | .Mathaccent)) {
                 if code < 0 || code > 0x7fff { fail e.source_map.error(at, "encoded math accent must be in 0..32767") }
                 let fam = slot_value(e, .Count(MATH_FAMILY))
                 let family = if code >= 0x7000 && fam >= 0 && fam < 16 { fam.to_u8() } else { ((code >> 8) & 15).to_u8() }

@@ -16,7 +16,7 @@ priv fn transparent_margin<P>(e: TexEngine<P>, node: Node) -> bool {
     match node.kind {
         .Mark(_) | .Adjustment(_, _) | .Insertion(_) | .Discretionary | .Penalty(_) | .Deferred(_) | .Special(_) | .Object(_) |
         .ColorStack(_, _) | .Graphics(_) | .PdfSavePos | .PdfLink(_) | .Language(_) | .FontKern => true
-        .Kern | .MathBoundary(_) | .MarginKern(_) => node.width == 0
+        .Kern | .AccentKern | .MathBoundary(_) | .MarginKern(_) => node.width == 0
         .Glue(plus, minus) => node.glue_parameter.is_some() && node.width == 0 && plus.value == 0 && minus.value == 0 && plus.order == 0 && minus.order == 0
         .Box(id) => !e.state.packed[id].vertical && node.width == 0 && node.height == 0 && node.depth == 0 &&
                     e.state.packed[id].nodes.is_empty()
@@ -108,7 +108,7 @@ priv fn paragraph_protrusion<P>(e: TexEngine<P>, nodes: [Node], breaks: [latech.
         } else { left }
     }
     let first: u64 = 0
-    while first < nodes.len() && nodes[first].kind is .Glue(_, _) | .Penalty(_) | .MathBoundary(_) | .Kern | .FontKern {
+    while first < nodes.len() && nodes[first].kind is .Glue(_, _) | .Penalty(_) | .MathBoundary(_) | .Kern | .AccentKern | .FontKern {
         first += 1
     }
     plan.first = search_margin(e, nodes[first..], true, mut work)? ?? 0

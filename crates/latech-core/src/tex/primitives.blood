@@ -162,6 +162,7 @@ pub enum Command {
     Uppercase
     Mathchar
     Mathchardef
+    Accent
     Mathaccent
     Delimiter
     Radical
@@ -605,6 +606,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "atopwithdelims" => .Math(.Fraction { kind: .Atop, delimited: true })
         "mathchar" => .Character(.Mathchar)
         "mathchardef" => .Character(.Mathchardef)
+        "accent" => .Character(.Accent)
         "mathaccent" => .Character(.Mathaccent)
         "delimiter" => .Character(.Delimiter)
         "radical" => .Character(.Radical)

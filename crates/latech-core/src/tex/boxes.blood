@@ -35,6 +35,7 @@ pub enum NodeKind {
     Insertion(Box<Insertion>)
     Penalty(i64)
     FontKern
+    AccentKern
     MarginKern(bool)
     Glue(Flex, Flex)
     Kern
@@ -156,7 +157,7 @@ priv fn last_node_type<P>(e: TexEngine<P>) -> i64 {
         .Language(_) | .Special(_) | .Deferred(_) | .Form(_) | .Image(_) | .Object(_) | .ColorStack(_, _) | .Graphics(_) | .PdfSavePos | .PdfLink(_) => 9
         .Glue(_, _) => 11
         .MathBoundary(_) => 10
-        .Kern | .FontKern | .MarginKern(_) => 12
+        .Kern | .AccentKern | .FontKern | .MarginKern(_) => 12
         .Penalty(_) => 13
     }
 }
@@ -231,7 +232,7 @@ priv fn pack<P>(mut e: TexEngine<P>, move list: Builder, target: Option<i64>, ma
                     depth = std.num.max(depth, node.depth + node.shift)
                 }
             }
-            .Glue(_, _) | .Kern | .FontKern | .MarginKern(_) | .MathBoundary(_) => {
+            .Glue(_, _) | .Kern | .AccentKern | .FontKern | .MarginKern(_) | .MathBoundary(_) => {
                 if node.leaders is .Some(leader) {
                     let dims = match leader.view().body {
                         .Box(id) => {

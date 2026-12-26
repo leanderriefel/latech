@@ -234,7 +234,7 @@ priv fn alignment_display_waiting<P>(e: TexEngine<P>) -> bool {
 priv fn finish_alignment_display<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) fails { latech.core.source.CompileError } {
     if t.kind == .Space || current_raw_meaning(e, t.kind) is .Primitive(.Relax | .NoexpandRelax) { return }
     let at = t.origin
-    if (key_of(t.kind).is_some() || t.kind is .Font(_)) && execute_assignment(mut e, t)? { return }
+    if (key_of(t.kind).is_some() || t.kind is .Font(_)) && execute_assignment(mut e, t, false)? { return }
     if t.kind is .Character(_, .MathShift) { require_display_shift(mut e, at)? }
     else {
         if !recovery_active(e) { fail e.source_map.error(at, "display alignment must be followed by assignments and two math shifts") }

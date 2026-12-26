@@ -166,7 +166,7 @@ priv fn contribute_node<P: latech.core.project.InputProvider>(mut e: TexEngine<P
     }
     let penalty = match node.kind {
         .Penalty(p) => p
-        .Glue(_, _) if count != 0 && !(e.page.pending.nodes[count - 1].kind is .Kern | .FontKern | .Glue(_, _) | .Penalty(_)) => 0
+        .Glue(_, _) if count != 0 && !(e.page.pending.nodes[count - 1].kind is .Kern | .AccentKern | .FontKern | .Glue(_, _) | .Penalty(_)) => 0
         _ => 10_000
     }
     if penalty < 10_000 && consider_page_break(mut e, count, penalty, at)? {

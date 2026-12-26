@@ -209,7 +209,7 @@ pub fn TexEngine.set_input_mode<P>(mut e: TexEngine<P>, mode: TexInputMode) fail
     e.mode = mode
 }
 
-priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, first: TexToken) -> bool fails { latech.core.source.CompileError } {
+priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, first: TexToken, accent: bool) -> bool fails { latech.core.source.CompileError } {
     let t = first
     let global = false
     let long = false
@@ -321,14 +321,18 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
                 e.builders[index].spacefactor = factor
             }
             .Primitive(.Box(.Setbox)) => {
-                if alignment_display_waiting(e) {
-                    if !recovery_active(e) { fail e.source_map.error(at, r"Improper \setbox") }
-                    report_diagnostic(mut e, at, r"Improper \setbox", .None, false,
-                        "Sorry, \\setbox is not allowed after \\halign in a display,\nor between \\accent and an accented character.")?
-                    return true
-                }
                 let index = register_index(mut e, at)?
                 optional_equals(mut e)?
+                if accent || alignment_display_waiting(e) {
+                    if !recovery_active(e) {
+                        if accent { fail e.source_map.error(at, "setbox is not allowed between an accent and its base character") }
+                        fail e.source_map.error(at, r"Improper \setbox")
+                    }
+                    report_diagnostic(mut e, at, r"Improper \setbox", .None, false,
+                        "Sorry, \\setbox is not allowed after \\halign in a display,\nor between \\accent and an accented character.")?
+                    complete_assignment(mut e)
+                    return true
+                }
                 // A constructed box receives the callback inside its group, before
                 // the box hook. A callback installed by its body belongs to a later assignment.
                 let callback = e.after_assignment
@@ -363,11 +367,15 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
             _ => return false
         }
     }
+    complete_assignment(mut e)
+    true
+}
+
+priv fn complete_assignment<P>(mut e: TexEngine<P>) {
     if e.after_assignment is .Some(item) {
         e.after_assignment = .None
         unread(mut e, item)
     }
-    true
 }
 
 priv fn check_finished_page<P>(e: TexEngine<P>, nodes: [Node]) fails { latech.core.source.CompileError } {
@@ -409,7 +417,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
         if alignment_display_waiting(e) { finish_alignment_display(mut e, t)?; continue }
         if prepare_paragraph_token(mut e, t)? { continue }
         if source_math_token(mut e, t)? { continue }
-        if (key_of(t.kind).is_some() || t.kind is .Font(_)) && execute_assignment(mut e, t)? { continue }
+        if (key_of(t.kind).is_some() || t.kind is .Font(_)) && execute_assignment(mut e, t, false)? { continue }
         match meaning(e, t.kind) {
             .Primitive(.Begingroup | .Endgroup) => {
                 let open = meaning(e, t.kind) == .Primitive(.Begingroup)
@@ -472,6 +480,10 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                     fail e.source_map.error(at, "TeX primitive $name requires an active source math list")
                 }
                 if op is .Choice { t.kind = .Control(intern(mut e, "mathchoice")) }
+            }
+            .Primitive(.Character(.Accent)) => {
+                make_text_accent(mut e, at)?
+                continue
             }
             .Primitive(.Character(.Mathchar)) => t.kind = .MathCharacter(math_character(mut e, at)?)
             .Primitive(.Character(op)) if op is .Mathaccent | .Delimiter | .Radical => {

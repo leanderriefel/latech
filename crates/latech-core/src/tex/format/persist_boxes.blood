@@ -126,6 +126,7 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                     put_flag(mut w, after)?
                 }
                 .FontKern => put_byte(mut w, 14)?
+                .AccentKern => put_byte(mut w, 30)?
                 .MarginKern(left) => put_byte(mut w, if left { 22 } else { 23 })?
                 .Penalty(n) => {
                     put_byte(mut w, 5)?
@@ -226,6 +227,7 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
                 0 => .Rule
                 17 => .MathBoundary(read_flag(mut r)?)
                 14 => .FontKern
+                30 => .AccentKern
                 22 | 23 => .MarginKern(tag == 22)
                 1 | 15 | 20 | 21 => {
                     if tag == 20 || tag == 21 {

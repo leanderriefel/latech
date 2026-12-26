@@ -11,7 +11,7 @@ pub struct Discretionary {
 }
 
 priv fn legal_fragment(kind: NodeKind) -> bool {
-    kind is .Character { .. } | .Box(_) | .Rule | .Kern | .FontKern | .MarginKern(_)
+    kind is .Character { .. } | .Box(_) | .Rule | .Kern | .AccentKern | .FontKern | .MarginKern(_)
 }
 
 priv fn discretionary_fragment<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Vec<Node> fails { latech.core.source.CompileError } {

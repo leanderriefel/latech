@@ -72,7 +72,7 @@ priv fn Painter.paint<P>(mut p: Painter, engine: latech.core.tex.TexEngine<P>, i
                 let dy = if vertical { 0 } else { node.shift }
                 p.paint(engine, child, left + dx, baseline - dy, nesting + 1, doing_leaders, mut total)?
             }
-            .Glue(_, _) | .Kern | .FontKern | .MarginKern(_) | .MathBoundary(_) => {
+            .Glue(_, _) | .Kern | .AccentKern | .FontKern | .MarginKern(_) | .MathBoundary(_) => {
                 if node.leaders is .Some(boxed) {
                     let leader = boxed.view()
                     match leader.body {

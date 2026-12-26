@@ -1,0 +1,77 @@
+namespace latech.core.tex
+
+// A is half an em wide and a quarter em high.
+priv fn accent_job(body: str) -> TexEngine<latech.core.project.MemoryFiles> fails { latech.core.project.InputError } {
+    let bytes: Vec<u8> = []
+    let sizes: [u16; 12] = [20, 2, 65, 65, 2, 2, 1, 1, 0, 0, 0, 5]
+    let words: [u32; 14] = [5, 10 << 20, 0x01100000, 0, 1 << 19, 0, 1 << 18, 0, 0, 0, 0, 0, 0, 0]
+    for v in sizes { bytes.push_u16_be(v) }
+    for v in words { bytes.push_u32_be(v) }
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("accent.tfm", bytes)?
+    let source = r"\catcode123=1 \catcode125=2 \font\f=accent \font\b=accent at 20pt \f "
+    source.push(body)
+    TexEngine.initialization_with_provider(source, "accent.tex", move files)
+}
+
+test "text accents snapshot the mark before assignments, shift it, and preserve both glyph origins" {
+    let job = accent_job(r"\fontdimen5\f=4pt \fontdimen1\f=.25pt \fontdimen1\b=.5pt \shipout\hbox{\spacefactor=3000 \accent65 \relax\fontdimen5\f=0pt \global\count0=42 \b\char65 \message{\the\spacefactor:\the\count0}}\end")?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 1000:42"
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.width_sp == 10 * UNITY && page.height_sp == 5 * UNITY && page.items.len() == 2
+    let .Glyph { x_sp, baseline_sp, size_sp, origin, .. } = page.items[0] else { fail NotFound {} }
+    assert size_sp == 10 * UNITY && x_sp == 4 * UNITY && baseline_sp == 4 * UNITY
+    assert job.source_map.source_slice(origin.span) == .Some(r"\accent")
+    assert page.items[1] is .Glyph { x_sp, baseline_sp, size_sp, origin, .. } &&
+        size_sp == 20 * UNITY && x_sp == 0 && baseline_sp == 5 * UNITY && job.source_map.source_slice(origin.span) == .Some(r"\char")
+}
+
+test "saved accent kerns keep their diagnostic subtype and do not add advance" {
+    let init = accent_job(r"\let\make=\accent \chardef\base=65 \fontdimen5\f=2.5pt \setbox7=\hbox{\afterassignment\base\make65 \count0=4}\showboxbreadth=10 \showboxdepth=4 \tracingonline=1 \dump")?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    assert fmt.to_bytes()? == bytes
+    let job = fmt.start_job(r"\showbox7 \shipout\box7 \end", "job.tex")?
+    job.run_format_initialization()?
+    assert job.shipped_pages()[0].width_sp == 5 * UNITY && job.shipped_pages()[0].items.len() == 2
+    assert job.source_map.warnings[0].message.contains(r"\kern 0.0 (for accent)")
+    assert job.source_map.warnings[0].message.contains(r"\kern -5.0 (for accent)")
+}
+
+test "a missing mark leaves the base unread, a missing base leaves the mark, and a non-character stays in input" {
+    let job = accent_job(r"\shipout\hbox{\accent66 A\accent65 B\accent65\kern1pt A}\end")?
+    job.run_format_initialization()?
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.width_sp == 21 * UNITY && page.items.len() == 4
+    assert page.items[0] is .Glyph { origin, .. } && job.source_map.source_slice(origin.span) == .Some("A")
+    assert page.items[1] is .Glyph { origin, .. } && job.source_map.source_slice(origin.span) == .Some(r"\accent")
+    assert page.items[3] is .Glyph { x_sp, .. } && x_sp == 16 * UNITY
+}
+
+test "an expanded accent base can start a source paragraph and survive a forced line break" {
+    let job = accent_job(r"\hsize=50pt \vsize=100pt \baselineskip=12pt \parindent=0pt \parfillskip=0pt plus1fil \def\base{A}\accent65\base\hfil\penalty-10000 \accent65 A\par\end")?
+    job.enable_source_typesetting()?
+    assert job.next()?.is_none()
+    assert job.paragraph_statistics().lines == 2
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.items.len() == 4
+    for item in page.items { assert item is .Glyph { x_sp, .. } && x_sp == 0 }
+}
+
+test "accent diagnostics reject invalid slots, intervening setbox and ordinary accents in math" {
+    for (source, message) in [(r"\hbox{\accent256 A}", "Bad character code (256)"),
+            (r"\hbox{\accent65 \global\setbox7=\hbox{A}A}", "setbox is not allowed between an accent and its base character"),
+            (r"\accent65 A", r"\accent requires a source paragraph or horizontal TeX box")] {
+        let job = accent_job(source)?
+        assert (try job.next()) is .Err(err) && err.message.contains(message)
+    }
+    let strict = inline_job(r"\hbox{$\accent65 A$}\end")?
+    assert (try strict.next()) is .Err(err) && err.message.contains(r"Please use \mathaccent")
+    let recover = inline_job(r"\shipout\hbox{$\accent321 A$}\end")?
+    recover.enable_error_recovery(.Nonstop)?
+    recover.run_format_initialization()?
+    assert recover.diagnostic_count() == 1 && recover.shipped_pages()[0].items.len() == 2
+}

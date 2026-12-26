@@ -94,7 +94,7 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
                 }
                 if vertical { top += h + d } else { left += w }
             }
-            .Glue(_, _) | .Kern | .FontKern | .MarginKern(_) | .MathBoundary(_) => {
+            .Glue(_, _) | .Kern | .AccentKern | .FontKern | .MarginKern(_) | .MathBoundary(_) => {
                 if node.leaders is .Some(boxed) {
                     let leader = boxed.view()
                     match leader.body {

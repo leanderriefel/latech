@@ -1,0 +1,63 @@
+namespace latech.core.tex
+
+// TeX's make_accent builds individual glyphs without running the ligature program.
+priv fn accent_glyph<P>(mut e: TexEngine<P>, character: u32, origin: latech.core.source.Origin) -> Option<Node> fails { latech.core.source.CompileError } {
+    let font = e.selected_font_identity()
+    let .Some(m) = glyph_metrics(mut e, font, character, origin)? else {
+        report_missing_character(mut e, font, character, origin)?
+        return .None
+    }
+    .Some(Node { kind: .Character { font, character }, origin, width: m[0], height: m[1], depth: m[2] })
+}
+
+priv fn scan_accent_base<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) -> Option<Node> fails { latech.core.source.CompileError } {
+    while next_nonspace_nonrelax(mut e)? is .Some(t) {
+        if e.raw_noexpand { continue }
+        if (key_of(t.kind).is_some() || t.kind is .Font(_)) && execute_assignment(mut e, t, true)? { continue }
+        let character = match meaning(e, t.kind) {
+            .Token(.Character(ch, .Letter | .Other)) | .Character(ch) => ch
+            .Primitive(.Extra(.Char)) => scan_font_code(mut e, t.origin)?
+            _ => {
+                unread(mut e, t)
+                return .None
+            }
+        }
+        return accent_glyph(mut e, character, t.origin)?
+    }
+    .None
+}
+
+priv fn make_text_accent<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if e.builders.is_empty() || e.builders[e.builders.len() - 1].vertical {
+        fail e.source_map.error(origin, r"\accent requires a source paragraph or horizontal TeX box")
+    }
+    let slot = scan_font_code(mut e, origin)?
+    let .Some(mark) = accent_glyph(mut e, slot, origin)? else { return }
+    // Intervening assignments can change either the font or its parameters.
+    let font = e.selected_font_identity()
+    let x_height = e.source_font_parameter(font, 5) ?? 0
+    let slant = e.source_font_parameter(font, 1) ?? 0
+    if scan_accent_base(mut e)? is .Some(base) {
+        let base_slant = e.source_font_parameter(e.selected_font_identity(), 1) ?? 0
+        let width = mark.width
+        let delta = ((base.width - width).to_f64() / 2.0 +
+            base.height.to_f64() * base_slant.to_f64() / 65536.0 -
+            x_height.to_f64() * slant.to_f64() / 65536.0).round().to_i64()
+        let shift = x_height - base.height
+        append_node(mut e, Node { kind: .AccentKern, width: delta, origin })?
+        if shift != 0 {
+            let id = pack(mut e, Builder { vertical: false, nodes: [move mark] }, .None, MAX_DIMENSION, origin)?
+            let raised = math_box_node(e, id, origin)
+            raised.shift = shift
+            append_node(mut e, move raised)?
+        } else {
+            append_node(mut e, move mark)?
+        }
+        append_node(mut e, Node { kind: .AccentKern, width: -width - delta, origin })?
+        append_node(mut e, move base)?
+    } else {
+        append_node(mut e, move mark)?
+    }
+    let index = horizontal_builder(e, origin)?
+    e.builders[index].spacefactor = 1000
+}

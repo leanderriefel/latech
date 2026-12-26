@@ -318,6 +318,11 @@ priv fn glyph_metrics<P>(mut e: TexEngine<P>, id: u16, character: u32, at: latec
         (raw[2] * size / unit).round().to_i64(), 0])
 }
 
+priv fn report_missing_character<P>(mut e: TexEngine<P>, font: u16, character: u32, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if !e.native_bootstrap && slot_value(e, .Count(TRACING_LOST_CHARS)) <= 0 { return }
+    transcript(mut e, at, "warning", "Missing character: $character in font $font")?
+}
+
 priv fn append_text<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) fails { latech.core.source.CompileError } {
     let origin = t.origin
     let font = e.selected_font_identity()
@@ -333,8 +338,7 @@ priv fn append_text<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
         }
         let .Some(m) = glyph_metrics(mut e, font, character, origin)? else {
             finish_text_word(mut e, false)?
-            if !e.native_bootstrap && slot_value(e, .Count(TRACING_LOST_CHARS)) <= 0 { return }
-            transcript(mut e, origin, "warning", "Missing character: $character in font $font")?
+            report_missing_character(mut e, font, character, origin)?
             return
         }
         if e.source_font_is_tfm(font) {
