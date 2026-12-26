@@ -3564,36 +3564,62 @@ one document. Single-pass execution and other compilers were outside its scope.
 
 ## Native CLI memory and allocation budgets
 
-The [memory check](../scripts/check-memory.py) compares each process's peak
-memory with a limit after exit. It leaves the compiler and allocator unchanged.
-From the repository root, run the seven bundled examples with Python 3 and an
-optimized CLI. Windows and Linux use fixed release defaults calibrated below;
-macOS requires an explicit `--rss-mib`.
+Run the [Blood budget checks](../scripts/src/conformance/budgets.blood) from
+the repository root. They retain the historical release thresholds below so
+regressions remain visible. The thresholds have yet to be calibrated for the
+Blood toolchain. Each run keeps its report, projects, logs and outputs under
+`target/memory` or `target/allocations`.
 
-```powershell
-cargo build --release --locked -p latech-cli
-python scripts/check-memory.py
+```sh
+blood build --release latech.cli.main -o target/release/latech
+blood run latech.scripts.check_memory.main -- --runs 5
+blood test scripts/src/conformance/budgets_tests.blood --engine native
 ```
 
-For the installed kernel, first [save a pdflatex format](NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format).
-Supply its path and the same TeX Live installation to measure the one-page
-article and the 13-page book. Both run two passes. This check includes format
-loading and excludes format capture.
+The memory checker reads peak RSS from GNU time on Linux and BSD time on
+macOS. macOS requires an explicit `--rss-mib`. On Windows, keep using the
+[Windows memory checker](../scripts/check-memory.py) for peak working set and
+private commit. It holds the original process handle through exit. Those
+Windows counters remain unavailable in the Blood command.
 
-```powershell
-python scripts/check-memory.py --format D:/formats/pdflatex.ltf --texlive-root D:/texlive/2026
+The default profile runs seven bundled projects serially in fresh directories.
+To measure format loading, [save a pdflatex format](NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format)
+first, then pass the same installation. The restored profile expects two passes
+for a one-page article and a 13-page book.
+
+```sh
+blood run latech.scripts.check_memory.main -- --format stock.ltf --texlive-root "$texlive"
 ```
 
-Each example runs five times in fresh directories. The script checks the
-reported page counts, PDF headers and trailers, and two generated text streams.
-It compares each repeat's inputs and PDF bytes with the first run. A timeout,
-failed job, missing counter, output mismatch or budget overrun returns a nonzero
-exit code. Each invocation keeps its report, projects, logs and outputs under
-`target/memory` by default. Use `--binary` to select a frozen executable and
-`--timeout` to change the 30-second limit per process. Run
-`python scripts/test_check_memory.py` for the checker's contract tests covering
-default and override limits, passing runs, over-budget rejection, changed PDF
-detection and CLI validation errors.
+Both checkers validate page and pass counts, PDF headers and trailers, and
+two generated streams. They compare repeated inputs and PDFs by SHA-256.
+A failed job, missing counter, output mismatch or budget overrun fails the
+run. A timeout or log overflow stops it and preserves the incomplete report.
+Use `--binary` to select a frozen executable, `--timeout` to change the
+30-second per-process limit and `--output` to change the report directory.
+
+### Linux checker verification on 2026-12-26
+
+At `94dfc438`, the Python and Blood checkers each ran the same release CLI
+and allocation observer twice per bundled project. With explicit limits of
+256 MiB RSS, 50 million requests and 2 billion requested bytes, both reported
+the same job exits and matching input and successful PDF hashes. Only
+`project` and `execution` compiled successfully. The kernel fixture failed at
+`\latech@PassOptionsToClass`, boxes and splitting at `\newbox`, measurements at
+`\newmuskip` and expansion while scanning a macro argument. Each checker
+finished all 14 samples and returned failure.
+
+Allocation totals varied across staging paths. The Python run also recorded
+a 192-byte difference between repeats of `project`. The counters must agree
+exactly within a run. With controlled, stable output both checkers accepted
+all seven jobs. Both allocation runners rejected an explicit overrun and
+accepted the two restored fixture jobs.
+
+The native host check passed on Linux. It marked Windows and macOS
+`BLOCKED`. Tests exercised macOS RSS parsing and Windows limit selection
+with supplied values. Windows process handling, including scheduling
+priority, and native macOS measurements remain unverified. These results
+cover the checkers only. The historical measurements below used Rust.
 
 ### Windows measurements on 2026-12-12
 
@@ -3652,50 +3678,29 @@ saved format or measured corpus changes materially.
 
 ### Native CLI allocation budgets
 
-The [allocation checker](../scripts/check-allocations.py) compares cumulative
-Rust allocation requests and requested bytes with fixed per-job limits after
-exit. The audited `latech-alloc-observer` target in
-`crates/latech-alloc-observer` links the shared `latech-cli` library entry
-point with a counted `GlobalAlloc` proxy. The crate denies unsafe Rust and
-allows one `#[allow(unsafe_code)]` module around the delegating allocator;
-every other workspace crate keeps `unsafe_code = "forbid"`. The observer counts
-each `alloc`, `alloc_zeroed` and `realloc` request before delegation, charges
-allocation requests `Layout::size()` and reallocations the full new size, and
-does not charge deallocation. Failed attempts still count. The totals exclude
-allocations outside Rust's global allocator and do not measure live memory,
-peak memory or elapsed time. With `LATECH_ALLOCATION_REPORT` set, the observer
-writes the stable two-line `allocation_requests=<n>` and `requested_bytes=<n>`
-report after the CLI returns; it returns the CLI exit code, or failure if the
-report cannot be written.
-
-From the repository root, build the observer once and check the seven bundled
-compile examples with Python 3:
+The [allocation observer](../crates/latech-alloc-observer/src/lib.blood)
+uses Blood's `std.perf.heap_allocs()` and `std.perf.heap_bytes()` around
+the shared CLI entry point. They count cumulative allocation requests and
+requested bytes on the calling thread. Worker-thread allocations, peak
+resident memory and elapsed time fall outside these counters.
 
 ```sh
-cargo build --release --locked -p latech-alloc-observer
-python scripts/check-allocations.py
+blood build --release latech.alloc_observer.main -o target/release/latech-alloc-observer
+blood run latech.scripts.check_allocations.main -- --runs 5
+blood run latech.scripts.check_allocations.main -- --format stock.ltf --texlive-root "$texlive"
 ```
 
-For restored article and book builds, pass the saved format and installation:
+On Windows append `.exe` to the build output path. Outside Linux supply
+both `--requests` and `--bytes`. On Linux either option independently
+overrides the corresponding limit. The checker disables the disk cache
+with `LATECH_CACHE_DIR=""` and clears `LATECH_BUILD_CACHE`, `LATECH_TIMINGS`
+and `LATECH_TEXLIVE_ROOT`. It sets `LATECH_ALLOCATION_REPORT` to a fresh path
+per job and requires two newline-terminated fields, `allocation_requests`
+and `requested_bytes`. The observer preserves the CLI exit status and
+returns failure if writing the report fails. The checker fails if either
+counter is missing, malformed, zero, over budget or changes across repeats.
 
-```sh
-python scripts/check-allocations.py --format D:/formats/pdflatex.ltf --texlive-root D:/texlive/2026
-```
-
-Each example or restored job runs five times in fresh directories by default.
-The checker disables disk caches (`LATECH_CACHE_DIR=""`) and clears
-`LATECH_BUILD_CACHE`, `LATECH_TIMINGS` and `LATECH_TEXLIVE_ROOT` so counts do not
-depend on host cache or instrumentation state. It compares each report's
-counters against the per-job limits, validates the expected page/pass line,
-PDF header, trailer and generated streams, and rejects changed inputs or PDFs
-and changed counts across repeats. Missing or malformed reports, timeouts,
-nonzero exits and over-budget counts fail with exit status 1. Reports, project
-copies, logs and outputs stay under `target/allocations` by default. Use
-`--binary`, `--runs`, `--timeout`, `--requests`, `--bytes` or `--output` to
-override the defaults; other platforms require both `--requests` and `--bytes`.
-Run `python scripts/test_check_allocations.py -v` for the checker's contract
-tests; the cross-platform runner also executes `python.allocations-selftest`
-and `python.check-allocations-help`.
+### Historical Rust allocation calibration
 
 Calibration on Linux x86_64 (kernel 7.0.0-38-generic, glibc 2.43, Rust 1.92.0)
 used the release observer with SHA-256
@@ -3730,7 +3735,7 @@ The stock `latech` binary and observer produced byte-identical PDFs, generated
 streams and normalized diagnostics for all seven compile examples and both
 restored jobs during verification. Limits: the observer counts Rust global
 allocation requests, not OS peak memory, live memory or allocations outside
-Rust; use `scripts/check-memory.py` for resident or private memory. Reallocation
+Rust. For peak memory use the [memory checker](#native-cli-memory-and-allocation-budgets). Reallocation
 charges the full new size, failed requests still count, and longer absolute
 workspace paths slightly increase path-string allocation bytes, so keep the
 5% headroom when recalibrating. Linux defaults were calibrated with disk caches

@@ -4,10 +4,13 @@ test "Linux, macOS and Windows plans never verify a different host" {
     let win = platforms("win32", "AMD64")?
     assert win[1].target == "x86_64-pc-windows-msvc" && win[1].planned_binary == "target\\release\\latech.exe"
     assert win[1].archive_format == "zip" && win[1].binary_format == "PE" && win[1].path_separator == "\\"
+    assert win[1].process_plan.creation_flags == "CREATE_NO_WINDOW" && win[1].process_plan.stop_method == "Windows Job Object"
     let mac = platforms("darwin", "arm64")?
     assert mac[2].status == "HOST_EXECUTED" && mac[2].target == "aarch64-apple-darwin"
     assert mac[2].binary_format == "Mach-O" && mac[2].planned_binary == "target/release/latech"
     assert mac[0].status == "BLOCKED" && mac[1].status == "BLOCKED"
+    assert mac[2].process_plan.own_group && mac[2].process_plan.stop_method == "killpg SIGKILL"
+    for plan in mac { assert !plan.process_plan.shell && plan.process_plan.stdin == "DEVNULL" }
     assert (try platforms("unknown", "x86_64")).is_err()
     assert (try platforms("linux", "i386")).is_err()
 }
@@ -88,4 +91,57 @@ test "script checks require nonempty successful Blood trials and mark missing No
         }
     }
     assert ids.contains("blood.document-matrix-selftest") && ids.contains("blood.package-release-selftest")
+}
+
+test "Blood test summaries must match all three counts with no skipped or refused trials" {
+    let success = "ok listed=0 picked=14 executed=14 passed=14 failed=0 skipped=0 refused=0"
+    assert complete_blood_tests("compiling\n$success\r\n")
+    for bad in ["executed=13", "passed=1", "picked=15", "failed=1", "skipped=1", "refused=1"] {
+        let key = bad.split("=")[0]
+        let n = if key == "failed" || key == "skipped" || key == "refused" { "0" } else { "14" }
+        assert !complete_blood_tests(success.replace("$key=$n", bad))
+    }
+    assert !complete_blood_tests("prefix $success")
+    assert !complete_blood_tests("$success extra")
+}
+
+test "host probes require help tokens on the right streams and reject signalled exits" {
+    let plans = check_plans("latech", "blood", .Some("node"))
+    for plan in plans {
+        if plan.required.is_empty() { continue }
+        assert plan.skip.is_none()
+        let text = std.text.join(plan.required, "\n")
+        let err = plan.id == "node.web-invalid"
+        let status: i64 = if plan.nonzero { 1 } else { 0 }
+        let errors: Vec<str> = []
+        let _ = check_platform_text(plan, status, if err { "" } else { text.clone() }, if err { text.clone() } else { "" }, mut errors)?
+        assert errors.is_empty()
+        let _ = check_platform_text(plan, status, if err { text.clone() } else { "" }, if err { "" } else { text.clone() }, mut errors)?
+        assert !errors.is_empty()
+        errors.clear()
+        let _ = check_platform_text(plan, -9, text, text, mut errors)?
+        assert !errors.is_empty()
+    }
+}
+
+test "host probes pass the pinned binary and locale without dropping unrelated variables" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("LATECH_RELEASE_BINARY", "stale")
+        std.sys.Env.Test.set("LANG", "de")
+        std.sys.Env.Test.set("BLOOD_THREADS", "12")
+        std.sys.Env.Test.set("KEEP_ME", "yes")
+        let env = platform_env("our binary")
+        assert env.contains("LATECH_RELEASE_BINARY=our binary") && !env.contains("LATECH_RELEASE_BINARY=stale")
+        assert env.contains("LANG=C") && env.contains("LC_ALL=C") && !env.contains("LANG=de")
+        assert env.contains("BLOOD_THREADS=1") && !env.contains("BLOOD_THREADS=12")
+        assert env.contains("BLOOD_NO_VERDICT_CACHE=1") && env.contains("KEEP_ME=yes")
+    }
+}
+
+test "bounded output evidence keeps the tail and normalizes CRLF" {
+    let text = "discard"
+    for _ in 0..3996 { text.push("x") }
+    text.push("\r\nok")
+    let tail = log_excerpt(text)
+    assert tail.len() == 3999 && tail.ends_with("\nok") && !tail.contains("discard")
 }

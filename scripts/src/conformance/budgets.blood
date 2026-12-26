@@ -157,6 +157,9 @@ priv fn plan(allocation: bool, argv: Vec<str>, os: str) -> Plan
     }
     let restored = args.format.is_some()
     if restored != args.texlive_root.is_some() { fail Problem { message: "supply --format and --texlive-root together" } }
+    if os != "linux" && os != "darwin" && os != "win32" {
+        fail Problem { message: "no supported measurement counters on this OS" }
+    }
     let timeout = std.num.parse_f64(args.timeout) ?? 0.0
     if args.runs < 2 || !valid_timeout(timeout) {
         fail Problem { message: "at least two runs and a finite positive timeout are required" }
@@ -306,8 +309,19 @@ priv fn inspect_sample(plan: Plan, job: Job, dir: str, expected: str, mut sample
     verify_baseline(mut sample, mut history, std.enc.hex_32(std.crypto.sha256(pdf)))
 }
 
+priv service BudgetProcess {
+    fn run(command: Vec<str>, dir: str, env: Vec<str>, timeout: f64) -> Execution fails { std.sys.IoError }
+}
+
+priv layer NativeBudgetProcess: BudgetProcess needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    fn run(command: Vec<str>, dir: str, env: Vec<str>, timeout: f64) -> Execution fails { std.sys.IoError } {
+        run_logged(command, dir, .Some(env.clone()), timeout, std.path.join(dir, "stdout.log"),
+                   std.path.join(dir, "stderr.log"), 16777216)?
+    }
+}
+
 priv fn measure(plan: Plan, job: Job, dir: str, mut sample: Sample, mut history: Map<str, Baseline>) -> bool
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, Problem } {
+    needs { std.sys.Fs, BudgetProcess, std.sys.Env } fails { std.sys.IoError, Problem } {
     let expected = prepare(plan, job, dir, mut sample)?
     let report: Option<str> = if plan.metric is .Allocations(_) {
         .Some(std.path.join(dir, "allocation-report.txt"))
@@ -318,8 +332,7 @@ priv fn measure(plan: Plan, job: Job, dir: str, mut sample: Sample, mut history:
         sample.command = prefix
         .None
     }
-    let result = run_logged(sample.command, dir, .Some(job_environment(report)), plan.timeout,
-                            std.path.join(dir, "stdout.log"), std.path.join(dir, "stderr.log"), 16777216)?
+    let result = BudgetProcess.run(sample.command, dir, job_environment(report), plan.timeout)?
     if host_os() == "win32" { sample.pid = .Some(result.pid) }
     else if report.is_some() { sample.process_pid = .Some(result.pid) }
     else { sample.time_pid = .Some(result.pid) }
@@ -391,7 +404,7 @@ priv fn write_report(path: str, plan: Plan, report: Report) needs { std.sys.Fs, 
 }
 
 priv fn run_jobs(plan: Plan, dir: str, report_path: str, mut report: Report)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+    needs { std.sys.Fs, BudgetProcess, std.sys.Env, std.sys.Stdio }
     fails { std.sys.IoError, Problem } {
     report.binary_hash = .Some(sha(plan.binary)?)
     if plan.format is .Some(format) && plan.texlive_root is .Some(root) {
@@ -431,8 +444,23 @@ priv fn run_jobs(plan: Plan, dir: str, report_path: str, mut report: Report)
     report.passed = success
 }
 
+priv fn budget_report(settings: Plan, dir: str) -> Report
+    needs { std.sys.Fs, BudgetProcess, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let path = std.path.join(dir, "report.json")
+    let report = Report {}
+    try { run_jobs(settings, dir, path, mut report)? } catch {
+        Problem { message } => report.error = .Some(message.clone()),
+        std.sys.IoError { path, kind } => report.error = .Some("$path: $kind")
+    }
+    if report.error is .Some(message) { std.sys.Stdio.eprintln(message) }
+    write_report(path, settings, report)?
+    report
+}
+
+pub layer BudgetHost = { std.sys.Host, NativeBudgetProcess }
+
 pub fn budget(allocation: bool) -> u8
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { std.sys.Fs, BudgetProcess, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let settings = plan(allocation, std.os.args(), host_os()) catch {
         Problem { message } => { std.sys.Stdio.eprintln(message); return 2 },
         std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); return 2 },
@@ -447,25 +475,17 @@ pub fn budget(allocation: bool) -> u8
     let dir = temp.keep()
     let label = if allocation { "Allocation" } else { "Memory" }
     std.sys.Stdio.write_out("$label report and artifacts in $dir\n")?
-    let path = std.path.join(dir, "report.json")
-    let report = Report {}
-    try { run_jobs(settings, dir, path, mut report)? } catch {
-        Problem { message } => report.error = .Some(message.clone()),
-        std.sys.IoError { path, kind } => report.error = .Some("$path: $kind")
-    }
-    if report.error is .Some(message) { std.sys.Stdio.eprintln(message) }
-    write_report(path, settings, report)?
-    if report.passed { 0 } else { 1 }
+    if budget_report(settings, dir)?.passed { 0 } else { 1 }
 }
 
 namespace latech.scripts.check_allocations
 
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host } { latech.scripts.conformance.budget(true)? }
+    provide { latech.scripts.conformance.BudgetHost } { latech.scripts.conformance.budget(true)? }
 }
 
 namespace latech.scripts.check_memory
 
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host } { latech.scripts.conformance.budget(false)? }
+    provide { latech.scripts.conformance.BudgetHost } { latech.scripts.conformance.budget(false)? }
 }

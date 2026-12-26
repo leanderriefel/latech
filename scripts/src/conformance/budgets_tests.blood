@@ -120,3 +120,155 @@ test "out of range measurements always fail even when the process succeeds" {
     check_limit(mut sample, "peakRssBytes", 101, 100)
     assert sample.errors == ["allocation_requests=0 outside 1..1", "requested_bytes=200 outside 1..100", "peakRssBytes=101 outside 1..100"]
 }
+
+@derive(Copy, Eq)
+priv enum Probe {
+    Normal
+    Missing
+    Malformed
+    NewCount
+    NewPdf
+    BadStream
+    Failed
+    Timeout
+    LogLimit
+    NewBinary
+}
+
+priv layer TrialProcess(probe: Probe): BudgetProcess needs { std.sys.Fs } {
+    fn run(command: Vec<str>, dir: str, env: Vec<str>, _timeout: f64) -> Execution fails { std.sys.IoError } {
+        let work = std.path.file_name(dir) ?? ""
+        let second = work.starts_with("run-0002-") || work.starts_with("2-")
+        let bytes: u64 = if probe == .NewCount && second { 9000 } else { 1000 }
+        let report = std.path.join(dir, "allocation-report.txt")
+        if env.contains("LATECH_ALLOCATION_REPORT=$report") {
+            if probe != .Missing {
+                let body = if probe == .Malformed { "allocation_requests=oops\n" }
+                    else { "allocation_requests=10\nrequested_bytes=$bytes\n" }
+                std.sys.write_text(report, body)?
+            }
+        } else {
+            std.sys.write_text(std.path.join(dir, "rss-kib.txt"), "5120\n")?
+            std.sys.write_text(std.path.join(dir, "stderr.log"), " 5242880 maximum resident set size\n")?
+        }
+        let status = if work.ends_with("-main") { "Wrote result.pdf (1 page, 2 passes)." }
+            else if work.ends_with("-book") { "Wrote result.pdf (13 pages, 2 passes)." }
+            else if work.ends_with("-project") { "Compiled 2 page(s) to result.pdf (" }
+            else { "Compiled 1 page(s) to result.pdf (" }
+        std.sys.write_text(std.path.join(dir, "stdout.log"), status)?
+        let version = if probe == .NewPdf && second { "1.5" } else { "1.7" }
+        std.sys.write_text(std.path.join(dir, "result.pdf"), "%PDF-$version\n%%EOF\n")?
+        if work.ends_with("-execution") {
+            let text = if probe == .BadStream { "wrong" }
+                else { "Package journal: an expanded token list.\nCase table: uppercase a maps to 65.\n" }
+            std.sys.write_text(std.path.join(dir, "target/execution-journal.txt"), text)?
+        }
+        if work.ends_with("-expansion") {
+            std.sys.write_text(std.path.join(dir, "target/expansion-generated.tex"), "\\def\\GeneratedText{the rewritten source snapshot}\n")?
+        }
+        if probe == .NewBinary { std.sys.write_text(command[0], "replaced")? }
+        Execution { pid: 123, exit: if probe == .Failed { 1 } else { 0 }, timed_out: probe == .Timeout,
+                    log_limit: probe == .LogLimit, elapsed_ms: 10 }
+    }
+}
+
+priv layer TrialHost = { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null }
+
+priv fn trial(allocation: bool, extra: Vec<str>) -> Report
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, BudgetProcess }
+    fails { cli.Usage, Problem, std.sys.IoError, std.json.Bad, std.Malformed, std.NotFound } {
+    let argv: Vec<str> = ["--runs", "2", "--binary", "observer"]
+    argv.append_cloned(extra)
+    let settings = plan(allocation, argv, "linux")?
+    std.sys.write_text("observer", "observer")?
+    if settings.format.is_some() {
+        std.sys.write_text("stock.ltf", "snapshot")?
+        for tree in ["texmf-var", "texmf-dist"] {
+            std.sys.Fs.make_dir_all("texlive/$tree")?
+            std.sys.write_text("texlive/$tree/ls-R", tree)?
+        }
+    }
+    for job in settings.jobs {
+        let name = job.name
+        if settings.format.is_some() {
+            std.sys.Fs.make_dir_all("examples/source-latex")?
+            std.sys.write_text("examples/source-latex/$name.tex", name)?
+        } else {
+            std.sys.Fs.make_dir_all("examples/$name")?
+            std.sys.write_text("examples/$name/main.tex", name)?
+            std.sys.write_text("examples/$name/stale.aux", "ignore")?
+        }
+    }
+    std.sys.Fs.make_dir_all("run")?
+    let report = budget_report(settings, "run")?
+    let data = std.json.Value.parse(std.sys.Fs.read_text("run/report.json")?)?
+    assert data.get("complete")? == .Bool(report.complete)
+    assert data.get("passed")? == .Bool(report.passed)
+    report
+}
+
+test "allocation checker stages all projects and hashes the restored format and indexes" {
+    let report = provide { TrialHost, TrialProcess(Probe.Normal) } { trial(true, [])? }
+    assert report.complete && report.passed && report.samples.len() == 14
+    for sample in report.samples {
+        assert sample.errors.is_empty() && sample.inputs.len() == 1
+        assert sample.requests == .Some(10) && sample.bytes == .Some(1000)
+        assert sample.pdf_sha256.is_some() && sample.command[1] == "compile"
+    }
+    let restored = provide { TrialHost, TrialProcess(Probe.Normal) } { trial(true, ["--format", "stock.ltf", "--texlive-root", "texlive"])? }
+    assert restored.complete && restored.passed && restored.samples.len() == 4
+    assert restored.format_hash == .Some(std.enc.hex_32(std.crypto.sha256("snapshot")))
+    for name in ["texmf-var", "texmf-dist"] {
+        assert restored.indexes.lookup(name) == .Some(std.enc.hex_32(std.crypto.sha256(name)))
+    }
+    for sample in restored.samples {
+        assert sample.command[1] == "build" && (sample.job == "main" || sample.job == "book")
+    }
+}
+
+test "allocation checker records observer failures independently of compiler output" {
+    for (probe, reason) in [(Probe.Missing, "missing allocation report"), (.Malformed, "malformed allocation report"),
+            (.Failed, "compiler or measurement failed with exit 1")] {
+        let report = provide { TrialHost, TrialProcess(probe) } { trial(true, [])? }
+        assert report.complete && !report.passed && report.samples.len() == 14
+        for sample in report.samples { assert sample.errors[0].contains(reason) }
+    }
+    for (flag, reason) in [("--requests", "allocation_requests=10"), ("--bytes", "requested_bytes=1000")] {
+        let report = provide { TrialHost, TrialProcess(Probe.Normal) } { trial(true, [flag.clone(), "1"])? }
+        assert report.complete && !report.passed
+        for sample in report.samples { assert sample.errors[0].contains(reason) }
+    }
+}
+
+test "allocation checker rejects changed counts, PDF, generated streams and binary" {
+    for (probe, reason) in [(Probe.NewCount, "allocation counts differ"), (.NewPdf, "input or PDF differs"),
+            (.BadStream, "unexpected execution-journal.txt")] {
+        let report = provide { TrialHost, TrialProcess(probe) } { trial(true, [])? }
+        assert report.complete && !report.passed
+        assert report.samples.find_index { sample => !sample.errors.is_empty() && sample.errors[0].contains(reason) }.is_some()
+    }
+    let changed = provide { TrialHost, TrialProcess(Probe.NewBinary) } { trial(true, [])? }
+    assert !changed.complete && !changed.passed && changed.error.is_some()
+}
+
+test "memory checker reports each peak and rejects over-budget or changed output" {
+    let report = provide { TrialHost, TrialProcess(Probe.Normal) } { trial(false, [])? }
+    assert report.complete && report.passed && report.samples.len() == 14
+    for sample in report.samples { assert sample.peak_rss_bytes == .Some(5242880) }
+    let large = provide { TrialHost, TrialProcess(Probe.Normal) } { trial(false, ["--rss-mib", "4"])? }
+    assert large.complete && !large.passed && large.samples.len() == 14
+    for sample in large.samples { assert sample.errors[0] == "peakRssBytes=5242880 outside 1..4194304" }
+    let changed = provide { TrialHost, TrialProcess(Probe.NewPdf) } { trial(false, [])? }
+    assert changed.complete && !changed.passed
+    assert changed.samples[7].errors == ["input or PDF differs from the first run"]
+}
+
+test "memory and allocation reports retain the last sample on timeout or output limit" {
+    for allocation in [true, false] {
+        for probe in [Probe.Timeout, .LogLimit] {
+            let report = provide { TrialHost, TrialProcess(probe) } { trial(allocation, [])? }
+            assert !report.complete && !report.passed && report.samples.len() == 1
+            assert report.samples[0].errors.len() == 1
+        }
+    }
+}

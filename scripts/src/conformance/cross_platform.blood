@@ -6,7 +6,6 @@ priv struct CheckCrossPlatform {
     blood: Option<str>
     @cli.Command(help: "Directory containing prebuilt check-trip, check-memory, check-allocations, check-document-matrix and package-release")
     tools_dir: Option<str>
-    python: Option<str>
     node: Option<str>
     @cli.Command(default: "60")
     timeout: str
@@ -14,6 +13,16 @@ priv struct CheckCrossPlatform {
     max_log_bytes: u64
     @cli.Command(default: "target/cross-platform")
     output: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ProcessPlan {
+    shell: bool = false
+    stdin: str = "DEVNULL"
+    own_group: bool = true
+    creation_flags: str
+    stop_method: str
 }
 
 @derive(std.Json)
@@ -30,6 +39,7 @@ priv struct Platform {
     binary_format: str
     status: str
     host_system: str
+    process_plan: ProcessPlan
     reason: Option<str>
     verified: bool = false
 }
@@ -62,6 +72,10 @@ priv fn platforms(system: str, machine: str) -> Vec<Platform> fails { Problem } 
             platform: platform.clone(), display_name: display.clone(), architecture: arch.clone(), target: "$arch-$suffix",
             planned_binary: "target${sep}release${sep}latech$exe", executable_suffix: exe, path_separator: sep,
             archive_format: if windows { "zip" } else { "tar.gz" }, binary_format: format.clone(), host_system: system.clone(),
+            process_plan: ProcessPlan {
+                creation_flags: if windows { "CREATE_NO_WINDOW" } else { "none" },
+                stop_method: if windows { "Windows Job Object" } else { "killpg SIGKILL" }
+            },
             status: if platform == host { "HOST_EXECUTED" } else { "BLOCKED" },
             reason: if platform == host { .None } else { .Some("requires a native $display host, current host is $host") }
         })
@@ -125,6 +139,14 @@ priv struct Attempt {
     elapsed_seconds: f64
     stdout_log: str
     stderr_log: str
+    stdout_bytes: u64 = 0
+    stderr_bytes: u64 = 0
+    @std.Json(rename: "stdoutSha256")
+    stdout_sha256: Option<str> = .None
+    @std.Json(rename: "stderrSha256")
+    stderr_sha256: Option<str> = .None
+    stdout_excerpt: str = ""
+    stderr_excerpt: str = ""
     status: str = "FAIL"
     errors: Vec<str> = []
 }
@@ -198,11 +220,23 @@ priv fn check_plans(binary: str, blood: str, node: Option<str>) -> Vec<CommandPl
     plans
 }
 
+priv fn complete_blood_tests(output: str) -> bool {
+    for line in output.lines() {
+        let fields = line.trim().split(" ")
+        if fields.len() != 8 || fields[0] != "ok" || !fields[1].starts_with("listed=") { continue }
+        let picked = fields[2].strip_prefix("picked=") ?? continue
+        let count = std.num.parse_u64(picked) ?? continue
+        if count > 0 && fields[3] == "executed=$count" && fields[4] == "passed=$count" &&
+            fields[5] == "failed=0" && fields[6] == "skipped=0" && fields[7] == "refused=0" { return true }
+    }
+    false
+}
+
 priv fn check_platform_text(plan: CommandPlan, exit: i64, stdout: str, stderr: str, mut errors: Vec<str>) -> Option<str> fails { Problem } {
     if (plan.nonzero && exit <= 0) || (!plan.nonzero && exit != 0) { errors.push("unexpected exit: $exit") }
     let output = if plan.id == "node.web-invalid" { stderr } else { stdout }
     for token in plan.required { if !output.contains(token) { errors.push("output missing '$token'") } }
-    if plan.unit_test && !matches_pattern("$stdout\n$stderr", r#"^ok .*picked=[1-9]\d* .*passed=[1-9]\d* failed=0 skipped=0 refused=0"#)? {
+    if plan.unit_test && !complete_blood_tests("$stdout\n$stderr") {
         errors.push("missing positive Blood test count with zero failures, skips and refusals")
     }
     if plan.id == "cli.compile" && !matches_pattern(stdout, r#"^Compiled [1-9]\d* page\(s\) to .+"#)? {
@@ -231,6 +265,11 @@ priv struct CrossRun {
     env: Vec<str>
 }
 
+priv fn log_excerpt(data: [u8]) -> str {
+    let start = data.len().saturating_sub(4000)
+    std.text.from_utf8_lossy(data[start..]).replace("\r\n", "\n")
+}
+
 priv fn platform_attempt(run: CrossRun, plan: CommandPlan, label: str, mut check: PlatformCheck)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError, std.json.Bad } {
     let stem = std.path.join(run.run, "logs/${plan.id}-$label")
@@ -244,11 +283,19 @@ priv fn platform_attempt(run: CrossRun, plan: CommandPlan, label: str, mut check
         argv, cwd: run.root.clone(), pid: exec.pid, exit: exec.exit, timed_out: exec.timed_out, log_limit: exec.log_limit,
         elapsed_seconds: exec.elapsed_ms.to_f64() / 1000.0, stdout_log: stdout_log.clone(), stderr_log: stderr_log.clone()
     }
+    attempt.stdout_bytes = std.sys.Fs.stat(stdout_log)?.len
+    attempt.stderr_bytes = std.sys.Fs.stat(stderr_log)?.len
     if exec.timed_out { attempt.errors.push("per-process timeout exceeded") }
     else if exec.log_limit { attempt.errors.push("log size limit exceeded") }
     else {
-        let stdout = std.sys.Fs.read_regular_bounded(stdout_log, run.limit)?.into_str_lossy().replace("\r\n", "\n")
-        let stderr = std.sys.Fs.read_regular_bounded(stderr_log, run.limit)?.into_str_lossy().replace("\r\n", "\n")
+        let out = std.sys.Fs.read_regular_bounded_nofollow(stdout_log, run.limit)?
+        let err = std.sys.Fs.read_regular_bounded_nofollow(stderr_log, run.limit)?
+        attempt.stdout_sha256 = .Some(std.enc.hex_32(std.crypto.sha256(out)))
+        attempt.stderr_sha256 = .Some(std.enc.hex_32(std.crypto.sha256(err)))
+        attempt.stdout_excerpt = log_excerpt(out)
+        attempt.stderr_excerpt = log_excerpt(err)
+        let stdout = out.into_str_lossy().replace("\r\n", "\n")
+        let stderr = err.into_str_lossy().replace("\r\n", "\n")
         if check_platform_text(plan, exec.exit, stdout, stderr, mut attempt.errors)? is .Some(version) {
             check.observations.insert("version", std.json.Value.parse(std.json.encode(version))?)
         }
@@ -305,15 +352,17 @@ priv fn execute_platform_plan(run: CrossRun, plan: CommandPlan) -> PlatformCheck
 
 // Preserve argv[0] for multicall executables and Node shims.
 priv fn local_tool(explicit: Option<str>, name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } fails { Problem, std.sys.IoError } {
-    let path = if explicit is .Some(given) {
-        if std.path.is_abs(given) { given.clone() } else { std.path.join(std.path.resolve(".")?, given) }
-    } else if std.sys.which(name, .BinaryOnly) is .Some(found) { found.clone() }
-    else { return .None }
-    if !(std.sys.Fs.stat(std.path.resolve(path)?)?.kind is .File) { fail Problem { message: "missing $name executable: $path" } }
-    .Some(path)
+    let .Some(given) = explicit else { return std.sys.which(name, .BinaryOnly) }
+    let path = if std.path.is_abs(given) { given.clone() } else { std.path.join(std.path.resolve(".")?, given) }
+    if std.sys.Fs.exists(path)? {
+        if std.sys.which(path, .BinaryOnly).is_none() { fail Problem { message: "$name is not executable: $path" } }
+        return .Some(path)
+    }
+    if std.sys.which(given, .BinaryOnly) is .Some(found) { return .Some(found.clone()) }
+    fail Problem { message: "missing $name executable: $given" }
 }
 
-priv fn prepare_tools(mut plans: Vec<CommandPlan>, directory: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn prepare_tools(mut plans: Vec<CommandPlan>, directory: str) needs { std.sys.Fs, std.sys.Env } fails { Problem, std.sys.IoError } {
     for plan in mut plans {
         let name = match plan.id {
             "blood.trip-selftest" => "check-trip",
@@ -324,9 +373,35 @@ priv fn prepare_tools(mut plans: Vec<CommandPlan>, directory: str) needs { std.s
             _ => continue
         }
         let path = std.path.resolve(std.path.join(directory, "$name${std.os.EXE_SUFFIX}"))?
-        if !(std.sys.Fs.stat(path)?.kind is .File) { fail Problem { message: "missing prebuilt checker: $path" } }
+        if std.sys.which(path, .BinaryOnly).is_none() { fail Problem { message: "missing or non-executable prebuilt checker: $path" } }
         plan.argv = [path, if name == "check-trip" { "--self-test" } else { "--help" }]
     }
+}
+
+priv fn platform_env(binary: str) -> Vec<str> needs { std.sys.Env } {
+    let patch: Map<str, str> = []
+    patch.insert("LANG", "C")
+    patch.insert("LC_ALL", "C")
+    patch.insert("LATECH_RELEASE_BINARY", binary.clone())
+    patch.insert("BLOOD_NO_VERDICT_CACHE", "1")
+    patch.insert("BLOOD_THREADS", "1")
+    environment(patch, [])
+}
+
+priv fn platform_tool_version(run: CrossRun, label: str, tool: str) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let stem = std.path.join(run.run, "logs/$label-version")
+    let out = "$stem.stdout.log"
+    let err = "$stem.stderr.log"
+    let timeout = if run.timeout < 10.0 { run.timeout } else { 10.0 }
+    let result = run_logged([tool.clone(), "--version"], run.root, .Some(run.env.clone()), timeout, out, err, run.limit) ?? return .None
+    if result.exit != 0 || result.timed_out || result.log_limit { return .None }
+    for path in [out, err] {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, run.limit) ?? return .None
+        let text = bytes.into_str_lossy()
+        for line in text.lines() { if !line.trim_view().is_empty() { return .Some(line.trim()) } }
+    }
+    .None
 }
 
 priv fn run_platform(args: CheckCrossPlatform) -> u8
@@ -339,29 +414,29 @@ priv fn run_platform(args: CheckCrossPlatform) -> u8
     let rows = platforms(host_os(), architecture())?
     let host = for row in rows { if row.status == "HOST_EXECUTED" { break row.clone() } } else { fail Problem { message: "unknown host" } }
     let binary = std.path.resolve(args.binary)?
+    if !std.sys.Fs.exists(binary)? { fail Problem { message: "missing binary: $binary" } }
+    if std.sys.which(binary, .BinaryOnly).is_none() { fail Problem { message: "binary is not executable: $binary" } }
     let data = std.sys.Fs.read_regular_bounded(binary, 536870912)?
     let format = binary_format(data)?
     if format != host.binary_format { fail Problem { message: "binary format $format does not match host ${host.platform}" } }
     let digest = std.enc.hex_32(std.crypto.sha256(data))
-    for file in ["examples/project/main.tex", "examples/broken.tex"] {
-        if !(std.sys.Fs.stat(file)?.kind is .File) { fail Problem { message: "missing input: $file" } }
-    }
     let blood = local_tool(args.blood, "blood")? ?? ""
     if blood.is_empty() { fail Problem { message: "Blood toolchain unavailable" } }
     let node = local_tool(args.node, "node")?
     let plans = check_plans(binary, blood, node)
     if args.tools_dir is .Some(path) { prepare_tools(mut plans, path)? }
+    let inputs: Vec<str> = ["examples/project/main.tex", "examples/broken.tex", "scripts/web.mjs"]
+    for plan in plans { if plan.unit_test { inputs.push(plan.argv[2].clone()) } }
+    for file in inputs {
+        if !std.sys.Fs.exists(file)? || !(std.sys.Fs.stat(file)?.kind is .File) { fail Problem { message: "missing input: $file" } }
+    }
     std.sys.Fs.make_dir_all(output)?
     let dir = std.path.join(output, "${std.sys.Clock.wall().ns}-${std.sys.Process.pid()}")
     std.sys.Fs.create_dir(dir)?
     for sub in ["logs", "artifacts"] { std.sys.Fs.create_dir(std.path.join(dir, sub))? }
-    let patch: Map<str, str> = []
-    patch.insert("LANG", "C")
-    patch.insert("LC_ALL", "C")
-    patch.insert("LATECH_RELEASE_BINARY", binary.clone())
-    patch.insert("BLOOD_NO_VERDICT_CACHE", "1")
-    patch.insert("BLOOD_THREADS", "1")
-    let run = CrossRun { root: std.path.resolve(".")?, run: dir, limit: args.max_log_bytes, timeout, env: environment(patch, []) }
+    let run = CrossRun { root: std.path.resolve(".")?, run: dir, limit: args.max_log_bytes, timeout, env: platform_env(binary) }
+    let blood_version = platform_tool_version(run, "blood", blood)
+    let node_version: Option<str> = if node is .Some(path) { platform_tool_version(run, "node", path) } else { .None }
     let checks: Vec<PlatformCheck> = []
     let version: Option<str> = .None
     let lines = ""
@@ -403,8 +478,12 @@ priv fn run_platform(args: CheckCrossPlatform) -> u8
             b.field_str("target", host.target)
             b.field("version", version)
         }
-        t.field_object("blood") { mut b => b.field_str("path", blood) }
-        t.field_object("node") { mut n => n.field_bool("available", node.is_some()); n.field("path", node) }
+        t.field_object("blood") { mut b => b.field_str("path", blood); b.field("version", blood_version) }
+        t.field_object("node") { mut n =>
+            n.field_bool("available", node.is_some())
+            n.field("path", node)
+            n.field("version", node_version)
+        }
     }
     w.field("platforms", rows)
     w.field("checks", checks)
