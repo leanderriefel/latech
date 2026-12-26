@@ -192,7 +192,7 @@ priv fn internal_glue<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
     match meaning(e, t.kind) {
         .Register(key) | .Primitive(.Parameter(key)) if key is .Skip(_) | .Muskip(_) =>
             .Some((glue_value(e.state, key), key is .Muskip(_)))
-        .Primitive(.Box(.Lastskip)) => .Some((last_skip(e), false))
+        .Primitive(.Box(.Lastskip)) => if math_tail(e) is .Some(.MuGlue(g)) { .Some((g, true)) } else { .Some((last_skip(e), false)) }
         .Primitive(.Page(.Topskip)) => .Some((glue_value(e.state, .Skip(TOP_SKIP)), false))
         .Primitive(.Dimension(op)) if op is .Skip | .Muskip => {
             let n = register_index(mut e, t.origin)?

@@ -69,6 +69,10 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                     put_flex(mut w, minus)?
                 }
                 .Kern => put_byte(mut w, 4)?
+                .MathBoundary(after) => {
+                    put_byte(mut w, 17)?
+                    put_flag(mut w, after)?
+                }
                 .FontKern => put_byte(mut w, 14)?
                 .Penalty(n) => {
                     put_byte(mut w, 5)?
@@ -149,6 +153,7 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
             let tag = read_byte(mut r)?
             let kind: NodeKind = match tag {
                 0 => .Rule
+                17 => .MathBoundary(read_flag(mut r)?)
                 14 => .FontKern
                 1 | 15 => {
                     if tag == 15 {

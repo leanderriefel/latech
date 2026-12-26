@@ -20,6 +20,7 @@ pub enum NodeKind {
     Box(u64)
     Form(u64)
     Object(u32)
+    MathBoundary(bool)
     Language(Language)
     Special(Vec<TexToken>)
     Deferred(DeferredOutput)
@@ -119,15 +120,24 @@ priv fn box_measurement(state: State, index: u32, op: latech.core.tex.boxes.Comm
 }
 
 priv fn last_node_type<P>(e: TexEngine<P>) -> i64 {
-    let list: view Builder = if e.builders.is_empty() { e.page.pending } else { e.builders[e.builders.len() - 1] }
-    if list.nodes.is_empty() { return -1 }
-    match list.nodes[list.nodes.len() - 1].kind {
+    if in_source_math(e) {
+        let field = math_tail(e) ?? return -1
+        match field {
+            .MuKern(_) => return 12
+            .MuGlue(_) => return 11
+            .Material(id) if !(e.page.math.material[id].kind is .Box(_)) => ()
+            _ => return 15
+        }
+    }
+    let node = last_node(e) ?? return -1
+    match node.kind {
         .Box(id) => if e.state.packed[id].vertical { 2 } else { 1 }
-        .Character { .. } => if list.nodes[list.nodes.len() - 1].components.is_some() { 7 } else { 0 }
+        .Character { .. } => if node.components.is_some() { 7 } else { 0 }
         .Rule => 3
         .Mark(_) => 5
         .Language(_) | .Special(_) | .Deferred(_) | .Form(_) | .Object(_) => 9
         .Glue(_, _) => 11
+        .MathBoundary(_) => 10
         .Kern | .FontKern => 12
         .Penalty(_) => 13
     }
@@ -198,7 +208,7 @@ priv fn pack<P>(mut e: TexEngine<P>, move list: Builder, target: Option<i64>, ma
                     depth = std.num.max(depth, node.depth + node.shift)
                 }
             }
-            .Glue(_, _) | .Kern | .FontKern => {
+            .Glue(_, _) | .Kern | .FontKern | .MathBoundary(_) => {
                 if vertical {
                     height += depth + node.width
                     depth = 0
@@ -248,7 +258,7 @@ priv fn build_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, ent
     let size: Option<i64> = if keyword(mut e, "to")? { .Some(dimension(mut e, at)?) } else { .None }
     let spread = if size.is_none() && keyword(mut e, "spread")? { dimension(mut e, at)? } else { 0 }
     // TeX installs the box group before expanding the opening delimiter.
-    let vertical = entry is .Vbox | .Vtop
+    let vertical = entry is .Vbox | .Vtop | .Vcenter
     begin_group(mut e, at, entry)
     let open = required(mut e, at)?
     while current_raw_meaning(e, open.kind) is .Primitive(.Relax | .NoexpandRelax) { open = required(mut e, at)? }
@@ -435,15 +445,15 @@ priv fn box_condition<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
     let vertical = !inner || e.builders[e.builders.len() - 1].vertical
     match cmd {
         .Ifvmode => vertical
-        .Ifhmode => !vertical
+        .Ifhmode => !vertical && !in_source_math(e)
         .Ifinner => !in_paragraph(e) && (inner || e.page.in_output)
-        .Ifmmode => false // Source math lists are not executable in the current set of builders.
+        .Ifmmode => in_source_math(e)
         _ => fail e.source_map.error(at, "expected box conditional")
     }
 }
 
 priv fn horizontal_builder<P>(e: TexEngine<P>, at: latech.core.source.Origin) -> u64 fails { latech.core.source.CompileError } {
-    if e.builders.is_empty() || e.builders[e.builders.len() - 1].vertical {
+    if e.builders.is_empty() || e.builders[e.builders.len() - 1].vertical || in_source_math(e) {
         fail e.source_map.error(at, "spacefactor requires horizontal mode")
     }
     e.builders.len() - 1

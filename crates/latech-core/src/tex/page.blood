@@ -36,6 +36,7 @@ priv struct Page {
     header: Option<PdfHeader> = .None
     pk_resolution: Option<u16> = .None
     digits: Option<u8> = .None
+    math: SourceMath = SourceMath {}
 }
 
 pub struct ShippedPage {
@@ -81,6 +82,10 @@ priv fn append_node<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, m
     if e.initialization { retain_deferred_traces(mut e.deferred_traces, node) }
     e.page.node_work += 1
     if e.page.node_work > MAX_NODE_WORK { fail e.source_map.error(at, "box node work limit exceeded") }
+    if in_source_math(e) {
+        math_list_node(mut e, move node)?
+        return
+    }
     if !e.builders.is_empty() {
         let n = e.builders.len() - 1
         if e.builders[n].nodes.len() >= MAX_LIST_NODES { fail e.source_map.error(at, "box node limit exceeded") }

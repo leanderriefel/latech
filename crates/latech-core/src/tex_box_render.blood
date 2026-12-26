@@ -72,7 +72,7 @@ priv fn Painter.paint<P>(mut p: Painter, engine: latech.core.tex.TexEngine<P>, i
                 let dy = if vertical { 0 } else { node.shift }
                 p.paint(engine, child, left + dx, baseline - dy, nesting + 1, mut total)?
             }
-            .Glue(_, _) | .Kern | .FontKern => {
+            .Glue(_, _) | .Kern | .FontKern | .MathBoundary(_) => {
                 let c = if !vertical && node.kind is .Glue(_, _) { ' ' } else { OBJECT }
                 p.invisible(c, origin)
                 pen += if vertical { -width } else { width }

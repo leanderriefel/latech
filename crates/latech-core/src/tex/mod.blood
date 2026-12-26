@@ -394,6 +394,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
         before_word_command(mut e, t)?
         if (e.frozen || e.raw_noexpand) && key_of(t.kind).is_some() { continue }
         if prepare_paragraph_token(mut e, t)? { continue }
+        if source_math_token(mut e, t)? { continue }
         if (key_of(t.kind).is_some() || t.kind is .Font(_)) && execute_assignment(mut e, t)? { continue }
         match meaning(e, t.kind) {
             .Primitive(.Begingroup | .Endgroup) => {

@@ -11,3 +11,312 @@ pub enum MathFenceSide { Left, Middle, Right }
 
 @derive(Copy, Eq)
 pub enum MathStyle { Display, Text, Script, ScriptScript }
+
+namespace latech.core.tex
+
+priv fn source_math_font<P>(e: TexEngine<P>, family: u8, style: latech.core.tex.math_list.MathStyle) -> u16 {
+    let base: u8 = match style { .ScriptScript => 32, .Script => 16, _ => 0 }
+    number(e.state, .MathFamily(base + family), 0).to_u16()
+}
+
+priv fn math_parameter<P>(e: TexEngine<P>, family: u8, style: latech.core.tex.math_list.MathStyle, parameter: u64) -> i64 {
+    e.source_font_parameter(source_math_font(e, family, style), parameter) ?? 0
+}
+
+priv fn math_fonts_available<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> bool fails { latech.core.source.CompileError } {
+    for f in 2..4 {
+        let family = f.to_u8()
+        let required: u64 = if family == 2 { 22 } else { 13 }
+        let sizes: [latech.core.tex.math_list.MathStyle; 3] = [.Text, .Script, .ScriptScript]
+        for style in sizes {
+            if e.source_font_parameter_count(source_math_font(e, family, style)) >= required { continue }
+            let size = match style { .Script => "Script", .ScriptScript => "ScriptScript", _ => "Text" }
+            if !recovery_active(e) { fail e.source_map.error(at, "math family $family in $size size requires at least $required font dimensions") }
+            let kind = if family == 2 { "symbol" } else { "extension" }
+            let help = "Sorry, but I can't typeset math unless \\textfont $family\nand \\scriptfont $family and \\scriptscriptfont $family have all\nthe \\fontdimen values needed in math $kind fonts."
+            report_diagnostic(mut e, at, "Math formula deleted: Insufficient $kind fonts", .None, false, help)?
+            return false
+        }
+    }
+    true
+}
+
+priv fn half_math_dimension(n: i64) -> i64 { n / 2 + (if n % 2 > 0 { 1 } else { 0 }) }
+
+priv fn math_dimension<P>(e: TexEngine<P>, amount: i64, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
+    if amount < -MAX_DIMENSION || amount > MAX_DIMENSION {
+        fail e.source_map.error(at, "source math dimension exceeds TeX's scaled-point range")
+    }
+    amount
+}
+
+priv fn math_mu<P>(e: TexEngine<P>, value: i64, style: latech.core.tex.math_list.MathStyle, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
+    // WEB splits a mu into an integer and a nonnegative fractional part
+    // before scaling. This matters for negative skips and fractional quads.
+    let mu = math_parameter(e, 2, style, 6) / 18
+    let fraction = ((mu % UNITY) + UNITY) % UNITY
+    let whole = (mu - fraction) / UNITY
+    math_dimension(e, whole * value + (value * fraction) / UNITY, at)?
+}
+
+priv fn math_glue<P>(e: TexEngine<P>, glue: Glue, style: latech.core.tex.math_list.MathStyle, at: latech.core.source.Origin) -> Glue fails { latech.core.source.CompileError } {
+    let g = glue
+    g.width = math_mu(e, g.width, style, at)?
+    if g.stretch.order == 0 { g.stretch.value = math_mu(e, g.stretch.value, style, at)? }
+    if g.shrink.order == 0 { g.shrink.value = math_mu(e, g.shrink.value, style, at)? }
+    g
+}
+
+priv fn class_index(class: latech.core.tex.math_list.MathClass) -> u64 {
+    match class { .Ord => 0, .Op => 1, .Bin => 2, .Rel => 3, .Open => 4, .Close => 5, .Punct => 6, .Inner => 7 }
+}
+
+priv fn math_spacing<P>(e: TexEngine<P>, left: latech.core.tex.math_list.MathClass, right: latech.core.tex.math_list.MathClass, style: latech.core.tex.math_list.MathStyle,
+                        at: latech.core.source.Origin) -> Option<Node> fails { latech.core.source.CompileError } {
+    let spacing = "0234000122*4000133**3**344*0400400*000000234000111*1111112341011"
+    let large = style is .Text | .Display
+    let code = spacing.byte(8 * class_index(left) + class_index(right))
+    let parameter: u32 = match code {
+        '0' => return .None
+        '2' => 44_000
+        '1' if large => 44_000
+        '3' if large => 44_001
+        '4' if large => 44_002
+        '1' | '3' | '4' => return .None
+        _ => fail e.source_map.error(at, "invalid source math class spacing after reclassification")
+    }
+    let spec = math_glue(e, glue_value(e.state, .Muskip(parameter)), style, at)?
+    .Some(glue_node(spec, at, parameter))
+}
+
+priv fn reclassify_binary(mut atoms: Vec<MathAtom>) {
+    let previous: Option<u64> = .None
+    for i in 0..atoms.len() {
+        let .Some(class) = atoms[i].class else { continue }
+        let before: latech.core.tex.math_list.MathClass = if previous is .Some(k) { atoms[k].class ?? .Op } else { .Op }
+        if class == .Bin && (before is .Bin | .Op | .Rel | .Open | .Punct) { atoms[i].class = .Some(.Ord) }
+        if (class is .Rel | .Close | .Punct) && before == .Bin && previous is .Some(k) { atoms[k].class = .Some(.Ord) }
+        previous = .Some(i)
+    }
+    if previous is .Some(i) && atoms[i].class == .Some(.Bin) { atoms[i].class = .Some(.Ord) }
+}
+
+priv fn math_box_node<P>(e: TexEngine<P>, id: u64, origin: latech.core.source.Origin) -> Node {
+    let b: view PackedBox = e.state.packed[id]
+    Node { kind: .Box(id), width: b.width, height: b.height, depth: b.depth, origin }
+}
+
+priv fn math_pack<P>(mut e: TexEngine<P>, move nodes: Vec<Node>, vertical: bool, at: latech.core.source.Origin) -> Node fails { latech.core.source.CompileError } {
+    if nodes.len() > MAX_LIST_NODES || nodes.len() > MAX_NODE_WORK - e.page.node_work {
+        fail e.source_map.error(at, "source math node work limit exceeded")
+    }
+    e.page.node_work += nodes.len()
+    let id = pack(mut e, Builder { vertical, nodes }, .None, MAX_DIMENSION, at)?
+    math_box_node(e, id, at)
+}
+
+priv fn math_fetch<P>(mut e: TexEngine<P>, family: u8, ch: u8, style: latech.core.tex.math_list.MathStyle,
+                      origin: latech.core.source.Origin) -> (Option<Node>, i64) fails { latech.core.source.CompileError } {
+    let font = source_math_font(e, family, style)
+    let character = ch.to_u32()
+    if font == 0 {
+        let size: u64 = match style { .Display => 0, .Text => 2, .Script => 4, .ScriptScript => 6 }
+        if !recovery_active(e) { fail e.source_map.error(origin, "undefined source math font family $family at style $size") }
+        let name = match style { .Script => "scriptfont", .ScriptScript => "scriptscriptfont", _ => "textfont" }
+        let letter = std.text.from_scalar(character)
+        report_error(mut e, origin, "\\$name $family is undefined (character $letter)")?
+        return (.None, 0)
+    }
+    if !e.source_font_is_tfm(font) { fail e.source_map.error(origin, "source TeX math requires genuine TFM font metrics") }
+    let .Some(g) = glyph_metrics(mut e, font, character, origin)? else {
+        if slot_value(e, .Count(TRACING_LOST_CHARS)) > 0 { transcript(mut e, origin, "warning", "Missing character: $character in font $font")? }
+        return (.None, 0)
+    }
+    let glyph = Node { kind: .Character { character, font }, width: g[0], height: g[1], depth: g[2], origin }
+    (.Some(move glyph), g[3])
+}
+
+priv fn layout_field<P>(mut e: TexEngine<P>, field: MathField, style: latech.core.tex.math_list.MathStyle, cramped: bool,
+                        depth: u64, at: latech.core.source.Origin) -> (Option<Node>, i64) fails { latech.core.source.CompileError } {
+    let node: Node = match field {
+        .Glyph(family, ch, origin) => return math_fetch(mut e, family, ch, style, origin)?
+        .Empty | .Style(_) => return (.None, 0)
+        .Choice(_) => fail e.source_map.error(at, "unresolved math choice")
+        .List(id, origin) => {
+            let frame = std.mem.replace(mut e.page.math.lists[id], MathFrame {})
+            let nodes = convert_math_list(mut e, move frame, style, cramped, false, depth + 1, origin)?
+            math_pack(mut e, move nodes, false, origin)?
+        }
+        .Center(id, origin) => {
+            let total = e.state.packed[id].height + e.state.packed[id].depth
+            let height = math_dimension(e, math_parameter(e, 2, style, 22) + half_math_dimension(total), origin)?
+            let below = math_dimension(e, total - height, origin)?
+            e.state.packed[id].height = height
+            e.state.packed[id].depth = below
+            math_box_node(e, id, origin)
+        }
+        .Material(id) => std.mem.replace(mut e.page.math.material[id], Node { kind: .Kern, origin: at })
+        .MuKern(value) => Node { kind: .FontKern, width: math_mu(e, value, style, at)?, origin: at }
+        .MuGlue(spec) => {
+            let g = math_glue(e, spec, style, at)?
+            Node { kind: .Glue(g.stretch, g.shrink), width: g.width, origin: at }
+        }
+        .Nonscript => Node { kind: .Glue(Flex {}, Flex {}), origin: at }
+    }
+    (.Some(move node), 0)
+}
+
+priv fn math_script_box<P>(mut e: TexEngine<P>, field: MathField, style: latech.core.tex.math_list.MathStyle,
+                           cramped: bool, depth: u64, at: latech.core.source.Origin) -> Node fails { latech.core.source.CompileError } {
+    let (result, italic) = layout_field(mut e, field, style, cramped, depth, at)?
+    let node = if result is .Some(value) {
+        if value.kind is .Box(_) && value.shift == 0 { value }
+        else { math_pack(mut e, [move value], false, at)? }
+    } else { math_pack(mut e, [], false, at)? }
+    let .Box(id) = node.kind else { fail e.source_map.error(at, "missing source math script box") }
+    // clean_box retains the width of the italic correction while omitting
+    // the redundant trailing kern for a single character.
+    node.width = math_dimension(e, node.width + italic + slot_value(e, .Dimen(42_008)), at)?
+    if e.state.packed[id].nodes.len() == 2 && e.state.packed[id].nodes[0].kind is .Character { .. } &&
+        e.state.packed[id].nodes[1].kind is .FontKern | .Kern {
+        e.state.packed[id].nodes.truncate(1)
+    }
+    e.state.packed[id].width = node.width
+    node
+}
+
+priv fn math_script<P>(mut e: TexEngine<P>, atom: MathAtom, style: latech.core.tex.math_list.MathStyle, cramped: bool,
+                       depth: u64, delta: i64, glyph: bool, height: i64, below: i64) -> Node fails { latech.core.source.CompileError } {
+    let at = atom.origin
+    let size = field_style(style)
+    let up = if glyph { 0 } else { height - math_parameter(e, 2, size, 18) }
+    let down = if glyph { 0 } else { below + math_parameter(e, 2, size, 19) }
+    let x = math_parameter(e, 2, style, 5).abs()
+    if atom.sup is .Empty {
+        let sub = math_script_box(mut e, atom.sub, size, true, depth, at)?
+        down = std.num.max(down, std.num.max(math_parameter(e, 2, style, 16), sub.height - 4 * x / 5))
+        sub.shift = math_dimension(e, down, at)?
+        return sub
+    }
+    let sup = math_script_box(mut e, atom.sup, size, cramped, depth, at)?
+    let index: u64 = if cramped { 15 } else if style == .Display { 13 } else { 14 }
+    up = std.num.max(up, std.num.max(math_parameter(e, 2, style, index), sup.depth + x / 4))
+    if atom.sub is .Empty {
+        sup.shift = math_dimension(e, -up, at)?
+        return sup
+    }
+    let sub = math_script_box(mut e, atom.sub, size, true, depth, at)?
+    down = std.num.max(down, math_parameter(e, 2, style, 17))
+    let clearance = 4 * math_parameter(e, 3, style, 8) - ((up - sup.depth) - (sub.height - down))
+    if clearance > 0 {
+        down += clearance
+        let correction = std.num.max(0, 4 * x / 5 - (up - sup.depth))
+        up += correction
+        down -= correction
+    }
+    let gap = math_dimension(e, (up - sup.depth) - (sub.height - down), at)?
+    sup.shift = delta
+    let kern = Node { kind: .FontKern, width: gap, origin: at }
+    let pair = math_pack(mut e, [move sup, move kern, move sub], true, at)?
+    pair.shift = math_dimension(e, down, at)?
+    pair
+}
+
+priv fn adjacent_math_character(atom: MathAtom, next: MathAtom) -> bool {
+    if atom.class != .Some(.Ord) || !(atom.sup is .Empty) || !(atom.sub is .Empty) { return false }
+    if atom.nucleus is .Glyph(left, _, _) && next.nucleus is .Glyph(right, _, _) {
+        return left == right && next.class != .Some(.Inner)
+    }
+    false
+}
+
+priv fn math_skip_or_kern<P>(e: TexEngine<P>, field: MathField) -> bool {
+    match field {
+        .MuKern(_) | .MuGlue(_) | .Nonscript => true
+        .Material(id) => e.page.math.material[id].kind is .Glue(_, _) | .Kern | .FontKern
+        _ => false
+    }
+}
+
+priv fn convert_math_list<P>(mut e: TexEngine<P>, move frame: MathFrame, initial: latech.core.tex.math_list.MathStyle, initial_cramped: bool,
+                             penalties: bool, depth: u64, at: latech.core.source.Origin) -> Vec<Node> fails { latech.core.source.CompileError } {
+    if depth >= MAX_MATH_DEPTH { fail e.source_map.error(at, "source math list depth exceeded") }
+    let atoms = frame.atoms
+    for i in 0..atoms.len() {
+        if atoms[i].nucleus is .Choice(_) { select_math_choices(mut e, mut atoms, initial)?; break }
+    }
+    reclassify_binary(mut atoms)
+    let nodes: Vec<Node> = []
+    let previous: Option<latech.core.tex.math_list.MathClass> = .None
+    let style = initial
+    let cramped = initial_cramped
+    let suppress = false
+    for i in 0..atoms.len() {
+        let atom = std.mem.replace(mut atoms[i], MathAtom { class: .None, origin: at })
+        let origin = atom.origin
+        if suppress {
+            suppress = false
+            if math_skip_or_kern(e, atom.nucleus) { continue }
+        }
+        if atom.nucleus is .Style(next) { style = next; cramped = false; continue }
+        if atom.nucleus is .Nonscript { suppress = style is .Script | .ScriptScript }
+        if atom.class is .Some(class) {
+            if previous is .Some(left) && math_spacing(e, left, class, style, origin)? is .Some(skip) { nodes.push(move skip) }
+            previous = .Some(class)
+        }
+        let (result, delta) = layout_field(mut e, atom.nucleus, style, cramped, depth, origin)?
+        let glyph = false
+        let height: i64 = 0
+        let below: i64 = 0
+        if result is .Some(node) {
+            if node.kind is .Character { font, .. } {
+                glyph = true
+                if i + 1 < atoms.len() && adjacent_math_character(atom, atoms[i + 1]) && (e.source_font_parameter(font, 2) ?? 0) != 0 { delta = 0 }
+            }
+            height = std.num.max(0, node.height - node.shift)
+            below = std.num.max(0, node.depth + node.shift)
+            nodes.push(move node)
+            if delta != 0 && atom.sub is .Empty {
+                nodes.push(Node { kind: .FontKern, width: delta, origin })
+                delta = 0
+            }
+        }
+        if !(atom.sub is .Empty) || !(atom.sup is .Empty) {
+            nodes.push(math_script(mut e, atom, style, cramped, depth, delta, glyph, height, below)?)
+        }
+        if penalties && i + 1 < atoms.len() && atom.class is .Some(.Bin | .Rel) && atoms[i + 1].class != .Some(.Rel) {
+            let next = atoms[i + 1].nucleus
+            if !(next is .Material(id) && e.page.math.material[id].kind is .Penalty(_)) {
+                let key: u32 = if atom.class == .Some(.Bin) { 41_009 } else { 41_010 }
+                let value = slot_value(e, .Count(key))
+                if value < 10_000 { nodes.push(Node { kind: .Penalty(value), origin }) }
+            }
+        }
+        if nodes.len() > MAX_LIST_NODES { fail e.source_map.error(origin, "source math node limit exceeded") }
+    }
+    if !nodes.is_empty() { e.page.last_badness = 0 }
+    nodes
+}
+
+// All four branches have already executed. Splice only the selected branch
+// into the current list so its atoms participate in neighboring class spacing.
+priv fn select_math_choices<P>(mut e: TexEngine<P>, mut atoms: Vec<MathAtom>, initial: latech.core.tex.math_list.MathStyle) fails { latech.core.source.CompileError } {
+    let pending = std.mem.take(mut atoms)
+    pending.reverse()
+    let style = initial
+    loop {
+        let atom = pending.pop() ?? break
+        if atom.nucleus is .Style(next) { style = next }
+        if atom.nucleus is .Choice(ids) {
+            let branch: u64 = match style { .Display => 0, .Text => 1, .Script => 2, .ScriptScript => 3 }
+            let chosen = std.mem.take(mut e.page.math.lists[ids[branch]].atoms)
+            if chosen.len() + pending.len() + atoms.len() >= MAX_LIST_NODES {
+                fail e.source_map.error(atom.origin, "selected math choice node limit exceeded")
+            }
+            chosen.reverse()
+            for branch_atom in move chosen { pending.push(move branch_atom) }
+            atom.nucleus = .Empty
+        }
+        atoms.push(atom)
+    }
+}

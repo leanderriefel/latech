@@ -16,12 +16,14 @@ priv fn finite_shrink<P>(mut e: TexEngine<P>, mut shrink: Flex, mut reported: bo
     shrink.order = 0
 }
 
-priv fn discard_at_break(n: Node) -> bool { n.kind is .Glue(_, _) | .Kern | .Penalty(_) }
+priv fn discard_at_break(n: Node) -> bool { n.kind is .Glue(_, _) | .Kern | .Penalty(_) | .MathBoundary(_) }
 
 priv fn paragraph_candidates<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, mut reported: bool,
                                 mut widths: Vec<latech.core.tex.line_break.Widths>, mut breaks: Vec<latech.core.tex.line_break.Breakpoint>) fails { latech.core.source.CompileError } {
     let next: u64 = 0
+    let automatic = true
     for i in 0..nodes.len() {
+        if nodes[i].kind is .MathBoundary(after) { automatic = after }
         let w = latech.core.tex.line_break.Widths { width: nodes[i].width }
         if nodes[i].kind is .Glue(plus, minus) {
             let finite = minus
@@ -32,8 +34,8 @@ priv fn paragraph_candidates<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, mut r
         }
         widths.push(w)
         let penalty: i64 = match nodes[i].kind {
-            .Glue(_, _) if i > 0 && !discard_at_break(nodes[i - 1]) => 0
-            .Kern if i + 1 < nodes.len() && nodes[i + 1].kind is .Glue(_, _) => 0
+            .Glue(_, _) if automatic && i > 0 && !discard_at_break(nodes[i - 1]) => 0
+            .Kern | .MathBoundary(_) if automatic && i + 1 < nodes.len() && nodes[i + 1].kind is .Glue(_, _) => 0
             .Penalty(n) if n < 10000 => n
             _ => continue
         }

@@ -23,6 +23,9 @@ priv fn skip_name(key: u32) -> Option<str> {
         43_008 => .Some("splittopskip")
         43_009 => .Some("tabskip")
         43_010 => .Some("parfillskip")
+        44_000 => .Some("thinmuskip")
+        44_001 => .Some("medmuskip")
+        44_002 => .Some("thickmuskip")
         _ => .None
     }
 }
@@ -111,6 +114,10 @@ priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: 
         .Rule | .Form(_) => {
             d.text.push(if node.kind is .Rule { "rule" } else { "pdfrefxform" })
             box_dimensions(mut d.text, node.height, node.depth, node.width)
+        }
+        .MathBoundary(after) => {
+            d.text.push(if after { "mathoff" } else { "mathon" })
+            if node.width != 0 { d.text.push(", surrounded "); d.text.push(print_scaled(node.width)) }
         }
         .Kern | .FontKern => {
             d.text.push(if node.kind is .Kern { "kern " } else { "kern" })
@@ -251,7 +258,7 @@ priv fn short_box_list<P>(e: TexEngine<P>, mut text: str, nodes: [Node], at: lat
                     text.push(" ")
                 }
             }
-            .Kern | .FontKern | .Penalty(_) => ()
+            .Kern | .FontKern | .Penalty(_) | .MathBoundary(_) => ()
             _ => text.push("[]")
         }
         if text.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(at, "TeX list diagnostic exceeds 1 MiB") }

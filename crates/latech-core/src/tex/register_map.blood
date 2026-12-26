@@ -34,7 +34,7 @@ priv struct Registers {
 }
 
 @derive(Copy, Eq)
-priv enum GroupEntry { Brace, Explicit, Frontend, Hbox, AdjustedHbox, Vbox, Vtop, Alignment, AlignEntry, NoAlign, Output }
+priv enum GroupEntry { Brace, Explicit, Frontend, Hbox, AdjustedHbox, Vbox, Vtop, Alignment, AlignEntry, NoAlign, Output, InlineMath, MathGroup, Vcenter, MathChoice }
 
 priv struct Group {
     origin: latech.core.source.Origin

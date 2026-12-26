@@ -1,6 +1,14 @@
 namespace latech.core.tex
 
+priv fn math_tail<P>(e: TexEngine<P>) -> Option<MathField> {
+    if !in_source_math(e) || e.expanding_output { return .None }
+    let list: view MathFrame = e.page.math.frames[e.page.math.frames.len() - 1]
+    if list.atoms.is_empty() { return .None }
+    .Some(list.atoms[list.atoms.len() - 1].nucleus)
+}
+
 priv fn last_node<P>(e: TexEngine<P>) -> Option<view Node> {
+    if math_tail(e) is .Some(.Material(id)) { return e.page.math.material.get_view(id) }
     let list: view Builder = if e.builders.is_empty() { e.page.pending } else { e.builders[e.builders.len() - 1] }
     if list.nodes.is_empty() { return .None }
     list.nodes.get_view(list.nodes.len() - 1)
@@ -14,6 +22,7 @@ priv fn last_skip<P>(e: TexEngine<P>) -> Glue {
 }
 
 priv fn last_kern<P>(e: TexEngine<P>) -> i64 {
+    if math_tail(e) is .Some(.MuKern(width)) { return width }
     if last_node(e) is .Some(node) && (node.kind is .Kern | .FontKern) { return node.width }
     0
 }
@@ -26,6 +35,12 @@ priv fn last_penalty<P>(e: TexEngine<P>) -> i64 {
 priv fn remove_last_node<P>(mut e: TexEngine<P>, cmd: latech.core.tex.boxes.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     let target: i64 = match cmd { .Unskip => 11, .Unkern => 12, _ => 13 }
     if last_node_type(e) != target { return }
+    if in_source_math(e) {
+        let i = e.page.math.frames.len() - 1
+        let n = e.page.math.frames[i].atoms.len()
+        e.page.math.frames[i].atoms.truncate(n - 1)
+        return
+    }
     if e.builders.is_empty() {
         if !e.page.in_output { fail e.source_map.error(at, "cannot remove material from the current page") }
         let n = e.page.pending.nodes.len()
@@ -38,6 +53,7 @@ priv fn remove_last_node<P>(mut e: TexEngine<P>, cmd: latech.core.tex.boxes.Comm
 }
 
 priv fn remove_last_box<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Option<u64> fails { latech.core.source.CompileError } {
+    if in_source_math(e) { fail e.source_map.error(at, r"You can't use `\lastbox' in math mode") }
     if e.builders.is_empty() && e.page.in_output {
         let n = e.page.pending.nodes.len()
         if n > 0 && e.page.pending.nodes[n - 1].kind is .Box(id) {

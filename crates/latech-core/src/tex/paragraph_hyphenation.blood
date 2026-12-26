@@ -220,12 +220,14 @@ priv fn add_hyphenation_breaks<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, ini
     if patterns == 0 && exceptions == 0 { return }
     let language = initial
     let plan = HyphenPlan { scan: nodes.len(), size: nodes.len() }
+    let automatic = true
     for i in 0..nodes.len() {
         if i % 1024 == 0 && e.cancelled is .Some(check) && check() {
             fail e.source_map.error(nodes[i].origin, "TeX execution cancelled")
         }
         if nodes[i].kind is .Language(value) { language = value }
-        if nodes[i].kind is .Glue(_, _) { hyphenate_word(mut e, nodes, i + 1, language, mut plan)? }
+        if nodes[i].kind is .MathBoundary(after) { automatic = after }
+        if automatic && nodes[i].kind is .Glue(_, _) { hyphenate_word(mut e, nodes, i + 1, language, mut plan)? }
     }
     if plan.replacements.is_empty() { return }
 

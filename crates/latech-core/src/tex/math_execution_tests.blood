@@ -34,3 +34,104 @@ test "native article math still passes fences, styles, classes, fractions and co
     assert latech.core.tex.plain_math.tokenize(r"\nonscript").is_none()
     assert latech.core.tex.plain_math.tokenize(r"\leqno").is_none()
 }
+
+// A TFM with a 5pt-wide 'A' at design size and enough parameters to
+// serve as the symbol and extension font at each of the three sizes.
+priv fn inline_job(body: str) -> TexEngine<latech.core.project.MemoryFiles> fails { latech.core.project.InputError } {
+    let bytes: Vec<u8> = []
+    let sizes: [u16; 12] = [36, 2, 65, 65, 2, 1, 1, 1, 0, 0, 0, 22]
+    let words: [u32; 8] = [5, 10 << 20, 1 << 24, 0, 1 << 19, 0, 0, 0]
+    for v in sizes { bytes.push_u16_be(v) }
+    for v in words { bytes.push_u32_be(v) }
+    for _ in 0..22 { bytes.push_u32_be(0) }
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", bytes)?
+    let source = r"\catcode123=1 \catcode125=2 \catcode36=3 \catcode94=7 \catcode95=8 \font\f=single \font\s=single at 6pt \font\ss=single at 4pt "
+    source.push(r"\textfont1=\f \scriptfont1=\s \scriptscriptfont1=\ss \textfont2=\f \scriptfont2=\s \scriptscriptfont2=\ss \textfont3=\f \scriptfont3=\s \scriptscriptfont3=\ss ")
+    source.push(r"\fontdimen6\f=18pt \fontdimen14\f=3pt \fontdimen16\f=2pt \fontdimen17\f=2pt \fontdimen22\f=1pt \scriptspace=1pt ")
+    source.push(body)
+    TexEngine.initialization_with_provider(source, "math.tex", move files)
+}
+
+test "inline math sees the correct mode, everymath and local assignments before expanding lookahead" {
+    let job = inline_job(r"\fam=8 \let\shift=$\everymath{\mathsurround=2pt \ifmmode\ifinner\message{\the\currentgrouptype:\the\fam}\fi\fi}\shipout\hbox{\shift\ifhmode\errmessage{horizontal}\else A\fi\shift\message{\the\lastnodetype:\the\fam:\the\mathsurround}}\end")?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 15:-1"
+    assert job.source_map.warnings[1].message == "TeX message: 10:8:0.0pt"
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.width_sp == 9 * UNITY && page.items.len() == 1
+    let .Glyph { x_sp, character, origin, .. } = page.items[0] else { fail NotFound {} }
+    assert x_sp == 2 * UNITY && character == 'A' && job.source_map.source_slice(origin.span) == .Some("A")
+}
+
+test "math spacing reclassifies binary atoms, scales mu glue and honors nonscript" {
+    let job = inline_job(r"\medmuskip=2mu \thickmuskip=3mu \mathchardef\b=8513 \mathchardef\r=12609 \shipout\hbox{$\b A\b A\r A\b$}\shipout\hbox{$A\mkern-2mu\mskip3mu \scriptstyle\nonscript\kern8pt A\b A$}\end")?
+    job.run_format_initialization()?
+    let pages = job.shipped_pages()
+    assert pages.len() == 2 && pages[0].width_sp == 45 * UNITY
+    assert pages[0].items[2] is .Glyph { x_sp, .. } && x_sp == 12 * UNITY
+    assert pages[0].items[4] is .Glyph { x_sp, .. } && x_sp == 27 * UNITY
+    assert pages[1].width_sp == 15 * UNITY && pages[1].items.len() == 4
+}
+
+test "scripted fields use smaller family fonts and adjust both baselines" {
+    let job = inline_job(r"\shipout\hbox{$A^A_A$}\shipout\hbox{$A^{A^A}$}\shipout\hbox{$A_A$}\end")?
+    job.run_format_initialization()?
+    let pages = job.shipped_pages()
+    assert pages[0].width_sp == 9 * UNITY && pages[0].height_sp == 3 * UNITY && pages[0].depth_sp == 2 * UNITY
+    assert pages[0].items[0] is .Glyph { baseline_sp, .. } && baseline_sp == 3 * UNITY
+    assert pages[0].items[1] is .Glyph { baseline_sp, x_sp, advance_sp, .. } && baseline_sp == 0 && x_sp == 5 * UNITY && advance_sp == 3 * UNITY
+    assert pages[0].items[2] is .Glyph { baseline_sp, x_sp, .. } && baseline_sp == 5 * UNITY && x_sp == 5 * UNITY
+    assert pages[1].width_sp == 12 * UNITY && pages[1].items[2] is .Glyph { advance_sp, .. } && advance_sp == 2 * UNITY
+    assert pages[2].width_sp == 9 * UNITY && pages[2].depth_sp == 2 * UNITY
+}
+
+test "boxed text suspends source math and vcenter centers an alignment on the math axis" {
+    let job = inline_job(r"\catcode35=6 \catcode38=4 \shipout\hbox{$A\vcenter{\halign{#\cr\vrule width4pt height6pt depth0pt\cr}}\hbox{\ifmmode\errmessage{still in math}\fi $A$}A$}\end")?
+    job.run_format_initialization()?
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.width_sp == 19 * UNITY && page.height_sp == 4 * UNITY && page.depth_sp == 2 * UNITY
+    assert page.items[1] is .Rule { x_sp, y_sp, height_sp, .. } && x_sp == 5 * UNITY && y_sp == 0 && height_sp == 6 * UNITY
+    assert page.items[3] is .Glyph { x_sp, .. } && x_sp == 14 * UNITY
+}
+
+test "saved math boundaries and named math glue survive format capture" {
+    let init = inline_job(r"\mathsurround=1pt \medmuskip=2mu \setbox3=\hbox{$A\mathbin{A}A$}\dump")?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let encoded = init.capture_format()?.to_bytes()?
+    let format = TexFormat.from_bytes(encoded)?
+    assert format.to_bytes()? == encoded
+    let job = format.start_job(r"\shipout\box3\end", "job.tex")?
+    job.run_format_initialization()?
+    assert job.shipped_pages()[0].width_sp == 21 * UNITY
+    assert job.shipped_pages()[0].items[1] is .Glyph { x_sp, .. } && x_sp == 8 * UNITY
+}
+
+test "math fields reject double scripts, missing fonts, unbalanced groups and excess nesting" {
+    let raw = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \catcode36=3 \shipout\hbox{$A$}\end")
+    assert (try raw.run_format_initialization()) is .Err(err) && err.message.contains("math family 2")
+    for body in [r"\hbox{$A^A^A$}", r"\hbox{$A_A_A$}", r"\hbox{${A$}", r"\hbox{$A^$}", r"\hbox{${{{{{{{{{{{{{{{{{{{{{{{{{{{{A$}"] {
+        let job = inline_job(body)?
+        assert (try job.run_format_initialization()).is_err()
+    }
+}
+
+test "mathchoice executes four independent groups but splices only the current style" {
+    let job = inline_job(r"\def\job{\ifnum\currentgrouptype=13 \global\advance\count0 by1 \fi}\def\choice{\mathchoice{\job A}{\job AA}{\job AAA}{\job AAAA}}\shipout\hbox{$\choice A^{\choice}$}\message{\the\count0}\end")?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 8"
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.width_sp == 25 * UNITY && page.items.len() == 6
+}
+
+test "math tail queries see raw mu units and explicit removal operates on atoms" {
+    let source = r"\shipout\hbox{$A\message{\the\lastnodetype}\mskip4mu\message{\the\lastskip:\the\lastnodetype}\unskip\mkern2mu\message{\the\lastkern}\unkern\penalty30\message{\the\lastpenalty}\unpenalty A$}\end"
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 15"
+    assert job.source_map.warnings[1].message == "TeX message: 4.0mu:11"
+    assert job.source_map.warnings[2].message == "TeX message: 2.0pt"
+    assert job.source_map.warnings[3].message == "TeX message: 30"
+    assert job.shipped_pages()[0].width_sp == 10 * UNITY
+}

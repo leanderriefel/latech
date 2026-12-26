@@ -19,3 +19,296 @@ pub enum Command {
     Overline
     Underline
 }
+
+namespace latech.core.tex
+
+priv const MAX_MATH_DEPTH: u64 = 24
+priv const MATH_FAMILY: u32 = 41_040
+
+@derive(Copy)
+priv enum MathField {
+    Empty
+    Glyph(u8, u8, latech.core.source.Origin)
+    List(u64, latech.core.source.Origin)
+    Style(latech.core.tex.math_list.MathStyle)
+    Choice([u64; 4])
+    MuKern(i64)
+    MuGlue(Glue)
+    Nonscript
+    Center(u64, latech.core.source.Origin)
+    Material(u64)
+}
+
+@derive(Copy, Eq)
+priv enum MathTarget { Nucleus, Superscript, Subscript }
+
+priv struct MathAtom {
+    class: Option<latech.core.tex.math_list.MathClass>
+    origin: latech.core.source.Origin
+    nucleus: MathField = .Empty
+    sup: MathField = .Empty
+    sub: MathField = .Empty
+}
+
+// Lists and passthrough material are indexed until the enclosing formula
+// closes. A nested formula in an hbox owns only its suffix of each arena.
+priv struct SourceMath {
+    frames: Vec<MathFrame> = []
+    lists: Vec<MathFrame> = []
+    material: Vec<Node> = []
+    count: u64 = 0
+}
+
+priv struct MathFrame {
+    choice_branch: Option<u64> = .None
+    saved_count: u64 = 0
+    builder_depth: u64 = 0
+    list_start: u64 = 0
+    node_start: u64 = 0
+    target: MathTarget = .Nucleus
+    explicit: Option<latech.core.tex.math_list.MathClass> = .None
+    atoms: Vec<MathAtom> = []
+}
+
+priv fn in_source_math<P>(e: TexEngine<P>) -> bool {
+    !e.page.math.frames.is_empty() && e.page.math.frames[e.page.math.frames.len() - 1].builder_depth == e.builders.len()
+}
+
+priv fn field_style(style: latech.core.tex.math_list.MathStyle) -> latech.core.tex.math_list.MathStyle {
+    if style is .Text | .Display { .Script } else { .ScriptScript }
+}
+
+priv fn push_math_field<P>(mut e: TexEngine<P>, item: MathField, class: Option<latech.core.tex.math_list.MathClass>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let i = e.page.math.frames.len() - 1
+    let n = e.page.math.frames[i].atoms.len()
+    if e.page.node_work >= MAX_NODE_WORK { fail e.source_map.error(at, "source math node work limit exceeded") }
+    e.page.node_work += 1
+    let target = e.page.math.frames[i].target
+    if target != .Nucleus {
+        if n == 0 { fail e.source_map.error(at, "missing source math nucleus") }
+        if target == .Superscript { e.page.math.frames[i].atoms[n - 1].sup = item }
+        else { e.page.math.frames[i].atoms[n - 1].sub = item }
+        e.page.math.frames[i].target = .Nucleus
+        return
+    }
+    if e.page.math.count >= MAX_LIST_NODES { fail e.source_map.error(at, "source math-list node limit exceeded") }
+    e.page.math.count += 1
+    let kind: Option<latech.core.tex.math_list.MathClass> = if e.page.math.frames[i].explicit is .Some(k) { .Some(k) } else { class }
+    e.page.math.frames[i].explicit = .None
+    e.page.math.frames[i].atoms.push(MathAtom { class: kind, origin: at, nucleus: item })
+}
+
+priv fn math_list_node<P>(mut e: TexEngine<P>, move node: Node) fails { latech.core.source.CompileError } {
+    let at = node.origin
+    let index = e.page.math.material.len()
+    let class: Option<latech.core.tex.math_list.MathClass> = if node.kind is .Box(_) { .Some(.Ord) } else { .None }
+    e.page.math.material.push(move node)
+    push_math_field(mut e, .Material(index), class, at)?
+}
+
+priv fn script_target<P>(mut e: TexEngine<P>, target: MathTarget, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let i = e.page.math.frames.len() - 1
+    let n = e.page.math.frames[i].atoms.len()
+    if e.page.math.frames[i].target != .Nucleus || e.page.math.frames[i].explicit.is_some() {
+        fail e.source_map.error(at, "missing field before source math script")
+    }
+    if n == 0 || e.page.math.frames[i].atoms[n - 1].class.is_none() {
+        push_math_field(mut e, .Empty, .Some(.Ord), at)?
+    } else {
+        let atom: view MathAtom = e.page.math.frames[i].atoms[n - 1]
+        if target == .Superscript && !(atom.sup is .Empty) { fail e.source_map.error(at, "Double superscript") }
+        if target == .Subscript && !(atom.sub is .Empty) { fail e.source_map.error(at, "Double subscript") }
+    }
+    e.page.math.frames[i].target = target
+}
+
+priv fn append_math_code<P>(mut e: TexEngine<P>, code: u16, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let variable = code >= 0x7000
+    let fam = slot_value(e, .Count(MATH_FAMILY))
+    let family = if variable && fam >= 0 && fam < 16 { fam.to_u8() } else { ((code >> 8) & 15).to_u8() }
+    let class: latech.core.tex.math_list.MathClass = match code >> 12 {
+        1 => .Op, 2 => .Bin, 3 => .Rel, 4 => .Open, 5 => .Close, 6 => .Punct, _ => .Ord
+    }
+    push_math_field(mut e, .Glyph(family, (code & 255).to_u8(), at), .Some(class), at)?
+}
+
+priv fn append_math_character<P>(mut e: TexEngine<P>, character: u32, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if character > 255 { fail e.source_map.error(at, "source math characters require classic byte math codes") }
+    let code = slot_value(e, .MathCode(character))
+    if code == 0x8000 {
+        replay_tokens(mut e, [TexToken { kind: .Active(character), origin: at }], at, false, false)?
+    } else { append_math_code(mut e, code.to_u16(), at)? }
+}
+
+priv fn open_math_frame<P>(mut e: TexEngine<P>, entry: GroupEntry, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if e.builders.len() >= MAX_BOX_DEPTH { fail e.source_map.error(at, "source math nesting depth exceeded") }
+    if e.page.math.frames.len() >= MAX_MATH_DEPTH { fail e.source_map.error(at, "source math nesting depth exceeded") }
+    begin_group(mut e, at, entry)
+    let body_depth = e.group_depth()
+    let math = MathFrame { builder_depth: e.builders.len() + 1, list_start: e.page.math.lists.len(), node_start: e.page.math.material.len(), saved_count: e.page.math.count }
+    if entry == .InlineMath { e.page.math.count = 0 }
+    e.page.math.frames.push(move math)
+    e.builders.push(Builder { vertical: false, body_depth })
+}
+
+priv fn open_inline_math<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    // Look ahead with get_token. Expanding here would observe the enclosing
+    // horizontal mode and run before everymath has installed the math fonts.
+    let next = read_raw(mut e)? ?? fail e.source_map.error(at, "unclosed source math formula")
+    if in_paragraph(e) && current_raw_meaning(e, next.kind) is .Token(.Character(_, .MathShift)) {
+        fail e.source_map.error(at, "source display math is not yet supported")
+    }
+    open_math_frame(mut e, .InlineMath, at)?
+    set_number(mut e.state, .Count(MATH_FAMILY), -1, false)
+    unread(mut e, next)
+    let hook = token_list(e.state, .Toks(45_004))
+    replay_tokens(mut e, move hook, at, false, false)?
+}
+
+priv fn close_math_frame<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, inline: bool, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let i = e.page.math.frames.len() - 1
+    let level = e.group_depth()
+    let expected: GroupEntry = if inline { .InlineMath } else if e.page.math.frames[i].choice_branch.is_some() { .MathChoice } else { .MathGroup }
+    let b = e.builders.len() - 1
+    if level == 0 || e.builders[b].body_depth != level || e.state.groups[level - 1].entry != expected {
+        if inline { fail e.source_map.error(at, "unfinished field or group before closing math shift") }
+        fail e.source_map.error(at, "mismatched or unfinished math group")
+    }
+    let origin = e.state.groups[level - 1].origin
+    e.builders.truncate(b)
+    let frame = e.page.math.frames.pop() ?? fail e.source_map.error(at, "missing source math list")
+    if frame.target != .Nucleus || frame.explicit.is_some() { fail e.source_map.error(at, "missing math field") }
+    if !inline {
+        end_group(mut e, at, .Brace)?
+        if frame.choice_branch is .Some(branch) {
+            let parent = i - 1
+            let n = e.page.math.frames[parent].atoms.len()
+            let .Choice(ids) = e.page.math.frames[parent].atoms[n - 1].nucleus else { fail e.source_map.error(at, "missing math choice") }
+            let id = e.page.math.lists.len()
+            if id >= MAX_LIST_NODES { fail e.source_map.error(at, "source math list limit exceeded") }
+            ids[branch] = id
+            e.page.math.lists.push(move frame)
+            e.page.math.frames[parent].atoms[n - 1].nucleus = .Choice(ids)
+            if branch < 3 { open_math_choice(mut e, branch + 1, origin)? }
+            return
+        }
+        // TeX unwraps one scriptless ordinary atom. All other fields retain
+        // their list until conversion, after the brace assignments are gone.
+        let field: MathField = if frame.atoms.len() == 1 && frame.atoms[0].class == .Some(.Ord) &&
+            frame.atoms[0].sup is .Empty && frame.atoms[0].sub is .Empty {
+            frame.atoms[0].nucleus
+        } else {
+            let id = e.page.math.lists.len()
+            if id >= MAX_LIST_NODES { fail e.source_map.error(at, "source math list limit exceeded") }
+            e.page.math.lists.push(move frame)
+            .List(id, origin)
+        }
+        push_math_field(mut e, field, .Some(.Ord), origin)?
+        return
+    }
+    let saved_count = frame.saved_count
+    let list_start = frame.list_start
+    let node_start = frame.node_start
+    let surround = slot_value(e, .Dimen(42_001))
+    let penalties = in_paragraph(e)
+    let nodes: Vec<Node> = if math_fonts_available(mut e, at)? {
+        convert_math_list(mut e, move frame, .Text, false, penalties, 0, at)?
+    } else { [] }
+    e.page.math.count = saved_count
+    e.page.math.lists.truncate(list_start)
+    e.page.math.material.truncate(node_start)
+    append_node(mut e, Node { kind: .MathBoundary(false), width: surround, origin })?
+    for node in move nodes { append_node(mut e, move node)? }
+    append_node(mut e, Node { kind: .MathBoundary(true), width: surround, origin: at })?
+    e.builders[b - 1].spacefactor = 1000
+    end_group(mut e, at, .InlineMath)?
+}
+
+priv fn execute_math_command<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: latech.core.tex.math_execution.Command, t: TexToken) fails { latech.core.source.CompileError } {
+    let at = t.origin
+    let i = e.page.math.frames.len() - 1
+    match op {
+        .Choice => {
+            push_math_field(mut e, .Choice([0; 4]), .None, at)?
+            open_math_choice(mut e, 0, at)?
+        }
+        .Class(class) => e.page.math.frames[i].explicit = .Some(class)
+        .Style(style) => push_math_field(mut e, .Style(style), .None, at)?
+        .Mkern => {
+            let mu = glue_component(mut e, at, true, false)?
+            push_math_field(mut e, .MuKern(mu.value), .None, at)?
+        }
+        .Mskip => {
+            let glue = scan_glue(mut e, at, true)?
+            push_math_field(mut e, .MuGlue(glue), .None, at)?
+        }
+        .Nonscript => push_math_field(mut e, .Nonscript, .None, at)?
+        .Vcenter => {
+            let id = build_box(mut e, .Vcenter, at, .None)?
+            push_math_field(mut e, .Center(id, at), .Some(.Ord), at)?
+        }
+        _ => {
+            let name = token_meaning(e, t)?
+            fail e.source_map.error(at, "unsupported source math primitive $name")
+        }
+    }
+}
+
+priv fn source_math_token<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) -> bool fails { latech.core.source.CompileError } {
+    if e.native_bootstrap || e.builders.is_empty() { return false }
+    let at = t.origin
+    if !in_source_math(e) {
+        if e.builders[e.builders.len() - 1].vertical || !(t.kind is .Character(_, .MathShift) | .Active(_) | .Control(_)) { return false }
+        if !(meaning(e, t.kind) is .Token(.Character(_, .MathShift))) { return false }
+        open_inline_math(mut e, at)?
+        return true
+    }
+    let i = e.page.math.frames.len() - 1
+    let m = meaning(e, t.kind)
+    let pending = e.page.math.frames[i].target != .Nucleus || e.page.math.frames[i].explicit.is_some()
+    match m {
+        .Token(.Space) | .Primitive(.Relax | .NoexpandRelax) => ()
+        .Token(.Character(_, .BeginGroup)) => open_math_frame(mut e, .MathGroup, at)?
+        .Token(.Character(_, .EndGroup)) => close_math_frame(mut e, false, at)?
+        .Token(.Character(_, .MathShift)) => close_math_frame(mut e, true, at)?
+        .Token(.Character(ch, .Letter | .Other)) | .Character(ch) => append_math_character(mut e, ch, at)?
+        .Token(.MathCharacter(code)) => append_math_code(mut e, code, at)?
+        .Primitive(.Extra(.Char)) => {
+            let ch = character_code(mut e, at)?
+            append_math_character(mut e, ch, at)?
+        }
+        .Primitive(.Character(.Mathchar)) => {
+            let code = math_character(mut e, at)?
+            append_math_code(mut e, code, at)?
+        }
+        .Primitive(.Character(.Delimiter)) => {
+            let code = integer(mut e, at)?
+            if code < 0 || code > 0x7ffffff { fail e.source_map.error(at, "encoded math delimiter must be in 0..134217727") }
+            append_math_code(mut e, (code >> 12).to_u16(), at)?
+        }
+        _ if pending => fail e.source_map.error(at, "expected a character or braced math field")
+        .Primitive(.Box(.ItalicCorrection)) => append_node(mut e, Node { kind: .FontKern, origin: at })?
+        .Primitive(.Box(.Noboundary | .Noindent)) => ()
+        .Token(.Character(_, .Superscript)) => script_target(mut e, .Superscript, at)?
+        .Token(.Character(_, .Subscript)) => script_target(mut e, .Subscript, at)?
+        .Primitive(.Math(op)) => execute_math_command(mut e, op, t)?
+        .Primitive(.Character(.Mathaccent | .Radical)) => {
+            let name = token_meaning(e, t)?
+            fail e.source_map.error(at, "unsupported encoded source math primitive $name")
+        }
+        .Primitive(.Par | .Runtime(.End | .Dump)) => fail e.source_map.error(at, "Missing $ inserted")
+        _ => return false
+    }
+    true
+}
+
+// The opening token may itself be a macro that tests the current group.
+priv fn open_math_choice<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, branch: u64, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    open_math_frame(mut e, .MathChoice, at)?
+    let i = e.page.math.frames.len() - 1
+    e.page.math.frames[i].choice_branch = .Some(branch)
+    let open = next_nonspace_nonrelax(mut e)? ?? fail e.source_map.error(at, "missing math construction opening brace")
+    if !(meaning(e, open.kind) is .Token(.Character(_, .BeginGroup))) {
+        fail e.source_map.error(open.origin, "expected left brace for math choice")
+    }
+}
