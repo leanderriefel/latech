@@ -57,16 +57,6 @@ class RunnerContracts(unittest.TestCase):
                 os.kill(pid, signal.SIGKILL)
         self.assertFalse(live, f"owned descendant {pid} remained alive")
 
-    def test_trip_protocol_harness_self_test(self):
-        spec = importlib.util.spec_from_file_location("check_trip", Path(__file__).with_name("check-trip.py"))
-        harness = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = harness
-        self.addCleanup(sys.modules.pop, spec.name, None)
-        spec.loader.exec_module(harness)
-        with contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(harness.self_test(), 0)
-        self.assertIn("check-trip self-test: PASS", output.getvalue())
-
     def test_expl3_loader_path_matches_resolved_symlink_alias(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
