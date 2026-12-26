@@ -1,0 +1,208 @@
+namespace latech.scripts.conformance
+
+// Executable DocStrip inputs are pinned independently of the catalog, even
+// when the catalog and its tree digests were regenerated together.
+priv fn driver_pin(name: str) -> str fails { Problem } {
+    match name {
+        "unpack.ins" => "e1eb50bcc3734e9c959267210b3d8290558490ee8885db709c5e9f9a09d56dae",
+        "firstaid.ins" => "1c27f2c97291ac67c95e8e1384075acdcdd2b3125eb3a73ad7a28129a5f06df6",
+        "amsbsy.ins" => "d11ca457194b5b2b631df6e804549d2aa1cbdccb61f0b039099952c586278e21",
+        "amscd.ins" => "42a003719163eddb25e70d4d008004a21cb1b75bae22bc6ce646ff1a5c58755a",
+        "amsgen.ins" => "6cfe89c2b174b1fbdaaf791f9234208cc8391dbfc06776838149ff22a02ba0a1",
+        "amsmath.ins" => "b20106ca525dd0da676a702179819a21461f530883b3956e4994987de49e324a",
+        "amsopn.ins" => "f4a919b5f651bd3adc25ea84004c56c1b63342a0c50b50ddf02f7347d68e2140",
+        "amstext.ins" => "25446108e3c5e2ec887d9ed3f57c9ec1bb54149eb1bfa9da83298a4fd31ad0a7",
+        "amsxtra.ins" => "1e814ecbfe1a50353ee5cd106e27958b8717ee791be855bd127fc2c64213dbd9",
+        "tools.ins" => "e7754d0d0fc5d9673705dc34f91628d4e2aca8ec809ee284574881e82dac008d",
+        "cyrlatex.ins" => "e0594d66b0892d9878068b4f350ac6114a3d8fd8a00c28d60133c6ce436029ce",
+        "graphics.ins" => "e307dbb86c3e038b744e84d76a9ca9aec39c389bb1c236667192436305ebcd64",
+        "graphics-drivers.ins" => "fbcca4b56fc86efe99ddbbb8ad89b0914a3d06b852d36e77b33351056e513e40",
+        "latex-lab.ins" => "1eff3ade92123aa68f3740b1f1b15f70036c7668cb3ff75a26d6659227288888",
+        "l3.ins" => "1799f398448216a9e14c1d419d3992635924ae94f1b58086f84f6a7a1826d5e7",
+        "l3keys2e.ins" => "c8e3619202caf17827d5bb7763c7e09d90183ba0e0b050dcb56bc18cdcc4b2e1",
+        "xfp.ins" => "56086668e7b3b752aead500fe2a4d09f9f8db376e1b617380b73ef8a86ddf2df",
+        "xparse.ins" => "2991fab7b1886b2cfc4e1b73b3fa4cec02472bc484040d98e05fabd89d880a76",
+        "xtemplate.ins" => "2eaf917f621a160bd6b678854d969dc777b3509fc0ad7f5b49e23c60ea7d599b",
+        "xcoffins.ins" => "a346fd6bed91ac022e4f781539dfe10e1ad8e2e77b96d07303a81ce21c1cb108",
+        "l3build.ins" => "c22e82fd8413da0e2cf43a3e25784c1dadf6ad31de4b9e51d5006b3c71e151a1",
+        "simple-flat.ins" => "d7054cb579d2c35d6f60d5f40fcd32ee8730c794d53d32c17f5153be1922392d",
+        "simple-tree.ins" => "d7054cb579d2c35d6f60d5f40fcd32ee8730c794d53d32c17f5153be1922392d",
+        "module-one.ins" => "d7054cb579d2c35d6f60d5f40fcd32ee8730c794d53d32c17f5153be1922392d",
+        "module-two.ins" => "d7054cb579d2c35d6f60d5f40fcd32ee8730c794d53d32c17f5153be1922392d",
+        _ => fail Problem { message: "no reviewed DocStrip driver $name" }
+    }
+}
+
+priv struct PackagePlan {
+    drivers: Vec<str> = []
+    outputs: Vec<str> = []
+    patterns: Vec<str> = []
+}
+
+priv fn package_plan(trees: Vec<CatalogTree>) -> PackagePlan fails { Problem } {
+    let plan = PackagePlan {}
+    for tree in trees {
+        if tree.stage != "package-unpack" { continue }
+        let source = tree.path.strip_prefix("$CORPUS/") ?? fail Problem { message: "expected a pinned package input" }
+        match source {
+            "latex2e/required/amsmath" => {
+                for stem in ["amsbsy", "amscd", "amsgen", "amsmath", "amsopn", "amstext", "amsxtra"] {
+                    plan.drivers.push("$stem.ins")
+                    plan.outputs.push("$stem.sty")
+                }
+            },
+            "latex2e/required/tools" => {
+                plan.drivers.push("tools.ins")
+                plan.outputs.append_cloned([
+                    "afterpage.sty", "array.sty", "bm.sty", "calc.sty", "dcolumn.sty",
+                    "delarray.sty", "e.tex", "enumerate.sty", "fontsmpl.sty", "fontsmpl.tex",
+                    "ftnright.sty", "h.tex", "hhline.sty", "indentfirst.sty", "l3sys-query.sty",
+                    "layout.sty", "longtable.sty", "multicol.sty", "q.tex", "r.tex",
+                    "rawfonts.sty", "rename-to-empty-base.tex", "s.tex", "shellesc.sty",
+                    "showkeys.sty", "somedefs.sty", "tabularx.sty", "thb.sty", "thcb.sty",
+                    "thc.sty", "theorem.sty", "thm.sty", "thmb.sty", "thp.sty", "trace.sty",
+                    "varioref.sty", "verbatim.sty", "verbtest.tex", "x.tex", "xr.sty", "xspace.sty"
+                ])
+            },
+            "latex2e/required/cyrillic" => {
+                plan.drivers.push("cyrlatex.ins")
+                plan.patterns.append_cloned(["*.def", "*.fd", "*.sty", "*.tex"])
+            },
+            "latex2e/required/graphics" => {
+                plan.drivers.append_cloned(["graphics.ins", "graphics-drivers.ins"])
+                plan.outputs.append_cloned([
+                    "graphics.sty", "color.sty", "graphicx.sty", "trig.sty", "keyval.sty",
+                    "epsfig.sty", "lscape.sty", "rotating.sty", "mathcolor.ltx", "dvipdf.def",
+                    "dvipsnam.def", "dvipsone.def", "dviwin.def", "emtex.def", "pctex32.def",
+                    "pctexhp.def", "pctexps.def", "pctexwin.def", "tcidvi.def", "truetex.def"
+                ])
+            },
+            "latex2e/required/latex-lab" => {
+                plan.drivers.push("latex-lab.ins")
+                plan.patterns.append_cloned(["*.sty", "*.ltx", "*.def"])
+            },
+            "latex3/l3packages/xparse" => {
+                plan.drivers.push("xparse.ins")
+                plan.outputs.append_cloned(["xparse.sty", "xparse.ltx", "xparse-generic.tex"])
+            },
+            "latex3/l3packages/l3keys2e" | "latex3/l3packages/xtemplate" | "latex3/l3packages/xfp" |
+                "latex3/l3experimental/xcoffins" => {
+                let stem = std.path.file_name(source) ?? fail Problem { message: "expected a package module name" }
+                plan.drivers.push("$stem.ins")
+                plan.outputs.push("$stem.sty")
+            },
+            "l3build" => {
+                let jobs: Vec<str> = ["l3build.ins"]
+                jobs.append_cloned(plan.drivers)
+                plan.drivers = jobs
+                plan.outputs.push("regression-test.tex")
+            },
+            "l3build/examples/Simple-Flat" | "l3build/examples/Simple-Tree/code" |
+                "l3build/examples/Bundle-Tree/Module-One/code" | "l3build/examples/Bundle-Flat/Module-One" |
+                "l3build/examples/Bundle-Tree/Module-Two/code" | "l3build/examples/Bundle-Flat/Module-Two" => {
+                let name = source.strip_suffix("/code") ?? source.clone()
+                let stem = (std.path.file_name(name) ?? "").lower()
+                plan.drivers.push("$stem.ins")
+                plan.outputs.push("$stem.sty")
+            },
+            _ => fail Problem { message: "no reviewed DocStrip package for $source" }
+        }
+    }
+    plan
+}
+
+priv fn docstrip(s: KernelSession, driver: str, stage: str, mut evidence: SetupEvidence) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let path = within(s.runtime, stage)?
+    let input = within(path, driver)?
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(input, 1048576)?
+    let hash = std.enc.hex_32(std.crypto.sha256(bytes))
+    if hash != driver_pin(driver)? { fail Problem { message: "DocStrip driver differs from its independent pin: $driver" } }
+    evidence.drivers.push(InstalledInput { path: input, sha256: hash })
+    let engine = if stage == "base" || stage == "firstaid" { s.tex.clone() ?? fail Problem { message: "missing tex" } } else { s.pdftex.clone() }
+    let inputs: Vec<str> = match stage {
+        "expl3" => ["."],
+        "base" => [path.clone()],
+        "firstaid" => [path.clone(), std.path.join(s.runtime, "base")],
+        "package-unpack" => {
+            let roots = kernel_roots(s.latex3, s.pdf_output)
+            [path.clone(), std.path.join(s.runtime, roots[0]), std.path.join(s.runtime, roots[1])]
+        },
+        _ => fail Problem { message: "unexpected DocStrip stage $stage" }
+    }
+    let sep = if std.os.target() is .Windows { ";" } else { ":" }
+    let env = plain_environment(std.text.join(inputs, sep), "")
+    let label = if stage == "package-unpack" { driver.strip_suffix(".ins") ?? "" } else { stage.clone() }
+    let run = recorded_process([engine, "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", driver.clone()],
+        path, s.directory, "$label-unpack", s.timeout, env)?
+    let purpose = if stage == "package-unpack" { "pinned package driver $driver" } else { "pinned $stage extraction" }
+    check_setup_step(run, purpose, false, mut evidence)?
+}
+
+priv fn collect_package_files(root: str, plan: PackagePlan, mut evidence: SetupEvidence) -> bool
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let names: Vec<str> = []
+    let matched: Vec<str> = []
+    for entry in std.sys.Fs.list(root)? {
+        if !(entry.kind is .File) { continue }
+        let name = entry.name
+        let include = name.ends_with(".sty") || name.ends_with(".cls") || plan.outputs.contains(name)
+        for pattern in plan.patterns {
+            let suffix = pattern.strip_prefix("*") ?? fail Problem { message: "invalid generated file pattern" }
+            if name.ends_with(suffix) {
+                include = true
+                if !matched.contains(pattern) { matched.push(pattern.clone()) }
+            }
+        }
+        if include { names.push(name.clone()) }
+    }
+    for required in plan.outputs {
+        if !names.contains(required) {
+            setup_failed(mut evidence, "FAIL", "pinned package extraction did not produce $required")
+            return false
+        }
+    }
+    for pattern in plan.patterns {
+        if !matched.contains(pattern) {
+            setup_failed(mut evidence, "FAIL", "pinned package extraction produced no files matching $pattern")
+            return false
+        }
+    }
+    names.sort()
+    for name in names {
+        let path = within(root, name)?
+        let hash = sha(path)?
+        evidence.package_files.push(InstalledInput { path, sha256: hash })
+    }
+    true
+}
+
+priv fn extract_packages(s: KernelSession, config: L3Config, mut evidence: SetupEvidence) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    if s.latex3 {
+        if !docstrip(s, "l3.ins", "expl3", mut evidence)? { return false }
+    } else {
+        if !docstrip(s, "unpack.ins", "base", mut evidence)? { return false }
+        if !docstrip(s, "firstaid.ins", "firstaid", mut evidence)? { return false }
+    }
+    let plan = package_plan(config.runtime_trees)?
+    if plan.drivers.is_empty() { return true }
+    for driver in plan.drivers {
+        if !docstrip(s, driver, "package-unpack", mut evidence)? { return false }
+    }
+    collect_package_files(std.path.join(s.runtime, "package-unpack"), plan, mut evidence)?
+}
+
+priv fn stage_support_file(stage: str, name: str) -> bool {
+    if stage == "expl3" { return staged_support(name) }
+    if name.ends_with(".ltx") || name.ends_with(".sty") { return true }
+    if stage == "firstaid" { return name.ends_with(".tex") }
+    for suffix in [".cfg", ".clo", ".cls", ".def", ".dfu", ".fd", ".lua"] {
+        if name.ends_with(suffix) { return true }
+    }
+    for file in ["checkencodingsubset.tex", "docstrip.tex", "idx.tex", "lablst.tex", "lppl.tex", "ltluatex.tex",
+            "ltxcheck.tex", "nfssfont.tex", "sample2e.tex", "small2e.tex", "testpage.tex", "glyphtounicode-cmex.tex"] {
+        if name == file { return true }
+    }
+    false
+}

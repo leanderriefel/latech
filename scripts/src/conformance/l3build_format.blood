@@ -53,6 +53,8 @@ priv struct SetupEvidence {
     runtime_manifest: str
     installed_metric_inputs: Vec<InstalledInput> = []
     programs: Map<str, BaselineTool> = []
+    @std.Json(omit_empty) drivers: Vec<InstalledInput> = []
+    @std.Json(omit_empty) package_files: Vec<InstalledInput> = []
     processes: Vec<ProcessLog> = []
     status: str = "ERROR"
     reason: Option<str> = .None
@@ -64,6 +66,10 @@ priv struct KernelSession {
     directory: str
     runtime: str
     pdftex: str
+    tex: Option<str> = .None
+    latex3: bool
+    pdf_output: bool
+    packages: Vec<InstalledInput> = []
     texlua: str
     binary: str
     native: str
@@ -76,65 +82,89 @@ priv struct KernelSession {
     timeout: f64
 }
 
-priv struct KernelCache {
-    session: Option<KernelSession> = .None
-    key: str = ""
-    evidence: Option<SetupEvidence> = .None
-}
+priv struct PreparedKernel { session: KernelSession, evidence: SetupEvidence }
+priv struct KernelCache { entries: Map<str, PreparedKernel> = [] }
 
 priv fn check_format_contract(c: Contract, l: L3Case, plan: CatalogPlan) fails { Problem } {
     let source = "$CORPUS/${l.upstream}/${l.source}"
-    if l.upstream != "latex3" || c.profile != "l3build-latex3-format" || c.path != source ||
+    if !c.profile.starts_with("l3build-") || c.profile == "l3build-plain" || c.path != source ||
         !l.source.ends_with(".lvt") || c.max_tokens != .Some(512000000) || c.purpose != "compatibility" {
-        fail Problem { message: "expected a reviewed l3kernel case" }
+        fail Problem { message: "expected a reviewed l3build format case" }
     }
     let stem = source[..source.len()-4]
     if c.expectedfile != .Some("$stem.tlg") && c.expectedfile != .Some("$stem.pdftex.tlg") {
-        fail Problem { message: "use the pinned generic or pdftex l3kernel baseline" }
+        fail Problem { message: "use the pinned generic or pdftex l3build baseline" }
     }
     let config = l.l3build
+    if config.checkruns < 1 || config.checkruns > 4 || (l.upstream == "latex3" && config.pdf_output) {
+        fail Problem { message: "unreviewed pass count or engine mode" }
+    }
     for suite in plan.suites {
         if suite.profile != c.profile || suite.upstream != l.upstream || config.configuration != suite.configuration ||
-            config.checkruns != suite.checkruns || config.checkruns != 1 || config.runtime_trees.len() != suite.trees.len() { continue }
-        for i in 0..suite.trees.len() {
-            if suite.trees[i] >= plan.trees.len() { fail Problem { message: "missing l3kernel runtime selection" } }
+            config.checkruns != suite.checkruns || config.runtime_trees.len() != suite.trees.len() { continue }
+        let matches = for i in 0..suite.trees.len() {
+            if suite.trees[i] >= plan.trees.len() { fail Problem { message: "missing l3build runtime selection" } }
             let tree = config.runtime_trees[i]
             let rule = plan.trees[suite.trees[i]]
             if tree.path != "$CORPUS/${rule.path}" || tree.stage != rule.stage || tree.patterns != rule.patterns {
-                fail Problem { message: "l3kernel runtime selection differs from the review" }
+                break false
             }
-        }
+        } else { true }
+        if !matches { continue }
         for review in suite.cases {
             if review.source != l.source { continue }
             if c.managed_outputs != review.managed_outputs || config.typeset != (review.typeset ?? false)
                 || config.diagnostics != (review.diagnostics ?? false)
                 || config.compare_final_pass != (review.compare_final_pass ?? false)
-                || config.pdf_output != (review.pdf_output ?? false) || config.pdf_output {
-                fail Problem { message: "l3kernel replay flags or output grants differ from the review" }
+                || config.pdf_output != (review.pdf_output ?? false) {
+                fail Problem { message: "l3build replay flags or output grants differ from the review" }
             }
             return
         }
     }
-    fail Problem { message: "no reviewed one-pass l3kernel configuration for ${l.source}" }
+    fail Problem { message: "no reviewed l3build configuration for ${l.source}" }
 }
 
-priv fn kernel_session(base: str, args: Conformance, binary: str, timeout: f64, mut result: Outcome) -> Option<KernelSession>
+priv fn kernel_roots(latex3: bool, pdf_output: bool) -> Vec<str> {
+    if latex3 { return ["expl3", "format-support", "base", "unicode", "pdftex", "pdftex-config", "latex-config"] }
+    let names: Vec<str> = ["base", "firstaid", "expl3", "unicode"]
+    if pdf_output { names.push("pdftex-config") }
+    names
+}
+
+priv fn kernel_mode(latex3: bool, pdf_output: bool) -> Vec<str> {
+    if latex3 { return ["--input-mode", "classic-bytes"] }
+    if pdf_output { ["--pdftex-compat"] } else { [] }
+}
+
+priv fn kernel_session(directory: str, args: Conformance, spec: L3Case, binary: str, timeout: f64, mut result: Outcome) -> Option<KernelSession>
     needs { std.sys.Fs, std.sys.Env } fails { Problem, std.sys.IoError } {
     let .Some(texmf) = args.texmf_root else { return .None }
+    let latex3 = spec.upstream == "latex3"
+    let pdf_output = spec.l3build.pdf_output
+    let names = if latex3 { "pdftex, texlua" } else { "pdftex, tex, texlua" }
+    let message = "requested TeX programs are unavailable: $names"
     let .Some(pdftex) = baseline_program(args.reference_bin, "pdftex")? else {
-        preparation_failure("SKIP", "requested TeX programs are unavailable: pdftex, texlua", mut result)
+        preparation_failure("SKIP", message, mut result)
         return .None
     }
     let bin = std.path.parent(pdftex) ?? fail Problem { message: "reference program has no parent" }
-    let .Some(texlua) = baseline_program(.Some(bin), "texlua")? else {
-        preparation_failure("SKIP", "requested TeX programs are unavailable: pdftex, texlua", mut result)
+    let .Some(texlua) = baseline_program(.Some(bin.clone()), "texlua")? else {
+        preparation_failure("SKIP", message, mut result)
+        return .None
+    }
+    let tex: Option<str> = if latex3 { .None } else { baseline_program(.Some(bin), "tex")? }
+    if !latex3 && tex.is_none() {
+        preparation_failure("SKIP", message, mut result)
         return .None
     }
     let root = std.path.join(std.path.resolve(texmf)?, "fonts/tfm")
     let missing: Vec<str> = []
     let metrics: Vec<str> = []
-    for suffix in ["public/cm", "public/latex-fonts", "public/knuth-lib", "public/amsfonts/cmextra",
-            "public/amsfonts/dummy", "public/amsfonts/euler", "jknappen/ec"] {
+    let suffixes: Vec<str> = ["public/cm", "public/latex-fonts", "public/knuth-lib", "public/amsfonts/cmextra",
+        "public/amsfonts/dummy", "public/amsfonts/euler", "jknappen/ec"]
+    if pdf_output { suffixes.push("public/pdftex") }
+    for suffix in suffixes {
         let path = std.path.join(root, suffix)
         if !std.sys.Fs.exists(path)? || !(std.sys.Fs.stat(path)?.kind is .Dir) { missing.push(suffix.clone()) }
         metrics.push(path)
@@ -143,11 +173,10 @@ priv fn kernel_session(base: str, args: Conformance, binary: str, timeout: f64, 
         preparation_failure("SKIP", "explicit texmf root lacks TFM directories ${std.text.join(missing, ", ")}", mut result)
         return .None
     }
-    let directory = std.path.join(base, "shared-runtime/latex3-format-1")
     let runtime = std.path.join(directory, "runtime")
     let inputs: Vec<str> = ["."]
     let options: Vec<str> = []
-    for name in ["expl3", "format-support", "base", "unicode", "pdftex", "pdftex-config", "latex-config"] {
+    for name in kernel_roots(latex3, pdf_output) {
         let path = std.path.join(runtime, name)
         options.append_cloned(["-I", path.clone()])
         inputs.push(path)
@@ -160,7 +189,7 @@ priv fn kernel_session(base: str, args: Conformance, binary: str, timeout: f64, 
         native: std.path.join(directory, "native-format/latex-native.ltf"),
         reference: std.path.join(directory, "reference-format/latex-reference.fmt"),
         driver: std.path.join(directory, "normalize.lua"), normalizer: std.path.join(runtime, "normalizer"),
-        directory, runtime, pdftex, texlua, binary: binary.clone(), metrics, options, timeout, env
+        directory: directory.clone(), runtime, latex3, pdf_output, pdftex, tex, texlua, binary: binary.clone(), metrics, options, timeout, env
     })
 }
 
@@ -189,17 +218,20 @@ priv fn prepare_kernel(s: KernelSession, config: L3Config, mut evidence: SetupEv
     std.sys.Fs.create_dir(s.runtime)?
     stage_pinned_trees(config.runtime_trees, s.runtime)?
     verify_normalizer(s.normalizer)?
-    for name in ["expl3", "format-support", "base", "unicode", "pdftex", "pdftex-config", "latex-config"] {
+    for name in kernel_roots(s.latex3, s.pdf_output) {
         let path = std.path.join(s.runtime, name)
         if !(std.sys.Fs.stat(path)?.kind is .Dir) { fail Problem { message: "incomplete pinned runtime" } }
     }
-    for (name, path) in [("pdftex", s.pdftex.clone()), ("texlua", s.texlua.clone())] {
+    let programs: Vec<(str, str)> = [("pdftex", s.pdftex.clone()), ("texlua", s.texlua.clone())]
+    if s.tex is .Some(tex) { programs.push(("tex", tex.clone())) }
+    for (name, path) in programs {
         let run = check_process([path.clone(), "--version"], s.directory, s.directory, "$name-version", 10.0)?
         if !check_setup_step(run, "$name version probe", false, mut evidence)? { return }
         let text = log_text(run.stdout_path)?
         text.push(log_text(run.stderr_path)?)
         let version = text.trim().lines().get_cloned(0) ?? ""
-        if name == "pdftex" && !version.lower().contains("pdftex") ||
+        if name == "pdftex" && !version.lower().starts_with("pdftex ") ||
+            name == "tex" && !version.lower().starts_with("tex ") ||
             name == "texlua" && !version.lower().contains("luatex") {
             fail Problem { message: "unexpected $name version: $version" }
         }
@@ -218,23 +250,24 @@ priv fn prepare_kernel(s: KernelSession, config: L3Config, mut evidence: SetupEv
             evidence.installed_metric_inputs.push(InstalledInput { path, sha256: hash })
         }
     }
-    let kernel = std.path.join(s.runtime, "expl3")
-    let unpack = recorded_process([s.pdftex.clone(), "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", "l3.ins"],
-        kernel, s.directory, "expl3-unpack", s.timeout, plain_environment(".", ""))?
-    if !check_setup_step(unpack, "pinned expl3 extraction", false, mut evidence)? { return }
+    if !extract_packages(s, config, mut evidence)? { return }
     let support = std.path.join(s.runtime, "job-support")
     std.sys.Fs.make_dir_all(support)?
     let reference = std.path.join(s.directory, "reference-format")
     copy_tree(support, reference, [], 0)?
+    let content = if s.pdf_output { "\\input pdftexconfig.tex\n\\input latex.ltx\n" } else { "\\input latex.ltx\n" }
+    let wrapper = if s.latex3 { "latex.ini" } else { "init.tex" }
+    if !s.latex3 { std.sys.Fs.write_atomic(std.path.join(reference, wrapper), content)? }
     let ref_init = recorded_process([s.pdftex.clone(), "-ini", "-etex", "-interaction=nonstopmode", "-halt-on-error",
-        "-no-shell-escape", "-jobname=latex-reference", "latex.ini"], reference, s.directory, "reference-init", s.timeout, s.env)?
+        "-no-shell-escape", "-jobname=latex-reference", wrapper], reference, s.directory, "reference-init", s.timeout, s.env)?
     if !check_setup_step(ref_init, "pinned reference kernel initialization", false, mut evidence)? { return }
     if !std.sys.Fs.exists(s.reference)? { setup_failed(mut evidence, "FAIL", "missing reference format"); return }
     let native = std.path.join(s.directory, "native-format")
     std.sys.Fs.create_dir(native)?
     let init = std.path.join(native, "init.tex")
-    std.sys.Fs.write_atomic(init, "\\input latex.ltx\n")?
-    let argv: Vec<str> = [s.binary.clone(), "make-format", init, "-o", s.native.clone(), "--input-mode", "classic-bytes"]
+    std.sys.Fs.write_atomic(init, content)?
+    let argv: Vec<str> = [s.binary.clone(), "make-format", init, "-o", s.native.clone()]
+    argv.append_cloned(kernel_mode(s.latex3, s.pdf_output))
     argv.append_cloned(s.options)
     let native_init = check_process(argv, native, s.directory, "native-init", s.timeout)?
     if !check_setup_step(native_init, "pinned native kernel initialization", true, mut evidence)? { return }
@@ -257,14 +290,24 @@ priv fn stage_kernel_job(s: KernelSession, c: Contract, work: str) -> str needs 
     let source = within(".", c.path)?
     let name = std.path.file_name(source) ?? fail Problem { message: "missing l3kernel case name" }
     copy_tree(std.path.join(s.runtime, "job-support"), work, [], 0)?
-    let root = std.path.join(s.runtime, "expl3")
-    for entry in std.sys.Fs.list(root)? {
-        if !(entry.kind is .File) || !staged_support(entry.name) { continue }
-        let target = within(work, entry.name)?
-        if std.sys.Fs.exists(target)? { continue }
-        let original = within(root, entry.name)?
-        let _ = std.sys.Fs.copy_file(original, target)?
-        if sha(original)? != sha(target)? { fail Problem { message: "staged test support bytes changed during copy" } }
+    for file in s.packages {
+        let filename = std.path.file_name(file.path) ?? fail Problem { message: "missing package filename" }
+        let target = within(work, filename)?
+        if std.sys.Fs.exists(target)? { fail Problem { message: "pinned package file collides with job support: $filename" } }
+        let _ = std.sys.Fs.copy_file(file.path, target)?
+        if sha(target)? != file.sha256 { fail Problem { message: "changed extracted package: $filename" } }
+    }
+    let stages: Vec<str> = if s.latex3 { ["expl3"] } else { ["base", "firstaid"] }
+    for stage in stages {
+        let root = std.path.join(s.runtime, stage)
+        for entry in std.sys.Fs.list(root)? {
+            if !(entry.kind is .File) || !stage_support_file(stage, entry.name) { continue }
+            let target = within(work, entry.name)?
+            if std.sys.Fs.exists(target)? { continue }
+            let original = within(root, entry.name)?
+            let _ = std.sys.Fs.copy_file(original, target)?
+            if sha(original)? != sha(target)? { fail Problem { message: "staged test support bytes changed during copy" } }
+        }
     }
     let input = within(work, name)?
     if std.sys.Fs.exists(input)? { fail Problem { message: "pinned support already contains the case input" } }
@@ -297,67 +340,74 @@ priv fn replay_kernel_case(s: KernelSession, c: Contract, l: L3Case, dir: str, e
             argv.append_cloned([s.pdftex.clone(), "-fmt=${s.reference}", "-translate-file", "./ascii.tcx",
                 "-interaction=nonstopmode", "-no-shell-escape", "-jobname=$stem", "\\input $name"])
         }
-        let label = "$role-1"
-        let run = recorded_process(argv, workspace, dir, label, s.timeout, s.env)?
-        report.processes.push(run.clone())
-        if resource_bound(run, "$role pass 1 exceeded its process bound", mut result) { return }
-        let raw = std.path.join(dir, "$label.events.log")
-        let stderr = log_text(run.stderr_path)?
-        if native {
-            let channel: Channel = if l.l3build.diagnostics { .RecoveredEvents } else { .Events }
-            let events = select_transcript(stderr, channel, true)
-            std.sys.Fs.write_atomic(raw, "$events\n")?
-        } else {
-            let log = std.path.join(workspace, "$stem.log")
-            if std.sys.Fs.exists(log)? {
-                if std.sys.Fs.stat(log)?.len > LOG_LIMIT {
+        // The upstream normalizer expects zero for passes that have not run yet.
+        let exits: Vec<i64> = Vec.filled(l.l3build.checkruns, 0)
+        let log_path = std.path.join(workspace, "$stem.log")
+        for pass in 0..l.l3build.checkruns {
+            let iteration = pass + 1
+            if !native && std.sys.Fs.exists(log_path)? { std.sys.Fs.remove(log_path)? }
+            let label = "$role-$iteration"
+            let run = recorded_process(argv, workspace, dir, label, s.timeout, s.env)?
+            report.processes.push(run.clone())
+            if resource_bound(run, "$role pass $iteration exceeded its process bound", mut result) { return }
+            exits[pass] = run.exit
+            let raw = std.path.join(dir, "$label.events.log")
+            let stderr = log_text(run.stderr_path)?
+            if native {
+                let channel: Channel = if l.l3build.diagnostics { .RecoveredEvents } else { .Events }
+                let events = select_transcript(stderr, channel, true)
+                std.sys.Fs.write_atomic(raw, "$events\n")?
+            } else if std.sys.Fs.exists(log_path)? {
+                if std.sys.Fs.stat(log_path)?.len > LOG_LIMIT {
                     preparation_failure("LIMIT", "reference log exceeded its size bound", mut result)
                     return
                 }
-                std.sys.Fs.write_atomic(raw, std.sys.Fs.read_regular_bounded_nofollow(log, LOG_LIMIT)?)?
+                std.sys.Fs.write_atomic(raw, std.sys.Fs.read_regular_bounded_nofollow(log_path, LOG_LIMIT)?)?
             }
-        }
-        if (run.exit != 0) != l.l3build.diagnostics || !std.sys.Fs.exists(raw)? || !complete_frame(log_text(raw)?) {
-            let gap = native && matches_pattern(stderr, "(?i)unsupported|not (?:yet )?implemented|unavailable")?
-            preparation_failure(if gap { "UNSUPPORTED" } else { "FAIL" }, "$role pass 1 failed or did not complete its exact upstream frame", mut result)
-            return
-        }
-        let output = std.path.join(dir, "$label.tlg")
-        let lua = Normalizer { tool: s.texlua.clone(), driver: s.driver.clone(), root: s.normalizer.clone() }
-        let normalized = normalize_log(lua, raw, output, run.exit, dir, label, s.timeout)?
-        report.processes.push(normalized.clone())
-        if resource_bound(normalized, "upstream normalization exceeded its process bound", mut result) { return }
-        let actual: Option<str> = .None
-        if normalized.exit == 0 && std.sys.Fs.exists(output)? {
-            actual = .Some(log_text(output)?)
-        }
-        let matched = if actual is .Some(text) { text == expected } else { false }
-        let observation = KernelPass { iteration: 1, exit: run.exit, pinned_baseline_matched: matched,
-            normalized_transcript: if actual is .Some(text) { .Some(text.lines()) } else { .None } }
-        if !matched {
-            if native { observations.native_passes.push(observation) } else { observations.reference_passes.push(observation) }
-            preparation_failure("FAIL", "$role pass 1 complete transcript differs from the original upstream .tlg", mut result)
-            return
-        }
-        if !native { observations.reference_passes.push(observation); continue }
-        let tokens = residual_tokens(log_text(run.stdout_path)?)
-        let residual = !tokens.is_empty()
-        observation.residual_tokens = .Some(tokens)
-        if residual {
-            observations.native_passes.push(observation)
-            preparation_failure("UNSUPPORTED", "native upstream execution left unexecuted document tokens", mut result)
-            return
-        }
-        for output in c.managed_outputs {
-            let path = within(workspace, output)?
-            if !std.sys.Fs.exists(path)? || !(std.sys.Fs.stat(path)?.kind is .File) {
-                observations.native_passes.push(observation)
-                preparation_failure("FAIL", "native pass 1 left a managed auxiliary output missing", mut result)
+            if (run.exit != 0) != l.l3build.diagnostics || !std.sys.Fs.exists(raw)? || !complete_frame(log_text(raw)?) {
+                let gap = native && matches_pattern(stderr, "(?i)unsupported|not (?:yet )?implemented|unavailable")?
+                preparation_failure(if gap { "UNSUPPORTED" } else { "FAIL" }, "$role pass $iteration failed or did not complete its exact upstream frame", mut result)
                 return
             }
-            observation.managed_output_sha256.insert(output.clone(), sha(path)?)
+            let output = std.path.join(dir, "$label.tlg")
+            let lua = Normalizer { tool: s.texlua.clone(), driver: s.driver.clone(), root: s.normalizer.clone() }
+            let normalized = normalize_log(lua, raw, output, exits, dir, label, s.timeout)?
+            report.processes.push(normalized.clone())
+            if resource_bound(normalized, "upstream normalization exceeded its process bound", mut result) { return }
+            let actual: Option<str> = .None
+            if normalized.exit == 0 && std.sys.Fs.exists(output)? {
+                actual = .Some(log_text(output)?)
+            }
+            let matched = if actual is .Some(text) { text == expected } else { false }
+            let observation = KernelPass { iteration, exit: run.exit, pinned_baseline_matched: matched,
+                normalized_transcript: if actual is .Some(text) { .Some(text.lines()) } else { .None } }
+            if actual.is_none() || (!matched && !(l.l3build.compare_final_pass && iteration < l.l3build.checkruns)) {
+                if native { observations.native_passes.push(observation) } else { observations.reference_passes.push(observation) }
+                let reason = if actual.is_none() { "$role pass $iteration transcript normalization failed" }
+                    else { "$role pass $iteration complete transcript differs from the original upstream .tlg" }
+                preparation_failure("FAIL", reason, mut result)
+                return
+            }
+            if !native { observations.reference_passes.push(observation); continue }
+            let tokens = residual_tokens(log_text(run.stdout_path)?)
+            let residual = !tokens.is_empty()
+            observation.residual_tokens = .Some(tokens)
+            if residual {
+                observations.native_passes.push(observation)
+                preparation_failure("UNSUPPORTED", "native upstream execution left unexecuted document tokens", mut result)
+                return
+            }
+            for output in c.managed_outputs {
+                let path = within(workspace, output)?
+                if !std.sys.Fs.exists(path)? || !(std.sys.Fs.stat(path)?.kind is .File) {
+                    observations.native_passes.push(observation)
+                    preparation_failure("FAIL", "native pass $iteration left a managed auxiliary output missing", mut result)
+                    return
+                }
+                observation.managed_output_sha256.insert(output.clone(), sha(path)?)
+            }
+            observations.native_passes.push(observation)
         }
-        observations.native_passes.push(observation)
     }
     result.status = "PASS"
 }
@@ -381,13 +431,15 @@ priv fn execute_kernel(item: Case, args: Conformance, binary: str, dir: str, tim
     let body: u64 = 0
     for line in expected.lines() { if !line.trim().is_empty() { body += 1 } }
     if body <= 2 { fail Problem { message: "upstream log contract requires a body beyond its header" } }
-    // A suite has a single binary, reference tool directory, metric tree and
-    // token limit. Only the reviewed one-pass DVI configuration reaches here.
-    let key = std.json.encode(spec.l3build.runtime_trees)
-    let reused = cache.session.is_some()
+    // The executable, tool directory, metric tree and timeout are fixed for
+    // a run. Reuse an initialization only for the same reviewed inputs.
+    let key = "${c.profile}:${spec.l3build.pdf_output}:${spec.l3build.checkruns}:${std.json.encode(spec.l3build.runtime_trees)}"
+    let reused = cache.entries.contains(key)
     if !reused {
         let base = std.path.parent(dir) ?? fail Problem { message: "missing run directory" }
-        let .Some(s) = kernel_session(base, args, binary, timeout, mut result)? else { return }
+        let name = c.profile.strip_prefix("l3build-") ?? fail Problem { message: "missing l3build profile" }
+        let directory = std.path.join(base, "shared-runtime/$name-${cache.entries.len() + 1}")
+        let .Some(s) = kernel_session(directory, args, spec, binary, timeout, mut result)? else { return }
         std.sys.Fs.make_dir_all(s.directory)?
         let evidence = SetupEvidence { runtime_manifest: std.path.join(s.runtime, "inputs.json") }
         try { prepare_kernel(s, spec.l3build, mut evidence)? } catch {
@@ -395,12 +447,12 @@ priv fn execute_kernel(item: Case, args: Conformance, binary: str, dir: str, tim
             std.sys.IoError { path, kind } => setup_failed(mut evidence, "ERROR", "$path: $kind")
         }
         std.sys.Fs.write_atomic(std.path.join(s.directory, "setup.json"), std.json.encode_pretty(evidence))?
-        cache.session = .Some(s)
-        cache.evidence = .Some(evidence)
-        cache.key = key
-    } else if key != cache.key { fail Problem { message: "changed l3kernel runtime selection within run" } }
-    let .Some(s) = cache.session else { fail Problem { message: "missing shared l3kernel session" } }
-    let .Some(setup) = cache.evidence else { fail Problem { message: "missing shared l3kernel setup" } }
+        s.packages = evidence.package_files.clone()
+        cache.entries.insert(key.clone(), PreparedKernel { session: s, evidence })
+    }
+    let .Some(entry) = cache.entries.get_view(key) else { fail Problem { message: "missing shared l3build setup" } }
+    let s = entry.session
+    let setup = entry.evidence
     result.kernel_context = .Some(KernelContext {
         configuration: spec.l3build.configuration.clone(), checkruns: spec.l3build.checkruns,
         source_sha256: c.sha256.clone() ?? "", baseline_sha256: c.expected_hash.clone() ?? "", runtime_manifest: setup.runtime_manifest.clone(),
@@ -412,7 +464,7 @@ priv fn execute_kernel(item: Case, args: Conformance, binary: str, dir: str, tim
         native_format: setup.native_format.clone(), reference_format: setup.reference_format.clone()
     }
     if setup.status != "PASS" {
-        preparation_failure(setup.status, setup.reason ?? "shared setup failed", mut result)
+        preparation_failure(setup.status, setup.reason.clone() ?? "shared setup failed", mut result)
         result.kernel_runtime = .Some(report)
         return
     }

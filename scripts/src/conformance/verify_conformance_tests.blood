@@ -246,3 +246,46 @@ test "kernel selection loads all explicit roots and only enables the requested r
         assert args.timeout == "9" && args.run_id == .Some("demo")
     }
 }
+
+test "missing capabilities precede transcript checks but intentional nonzero exits still require every line" {
+    provide { std.sys.Host } {
+        let c = std.json.decode<Contract>(r#"{"profile":"source-initex","path":"test.tex","expect":{"exit":"nonzero","transcript":{"path":"conformance/fixtures/diagnostics/contexts.expected.txt","start":"START","end":"END"}}}"#)?
+        let missing = Outcome {}
+        classification(c, 1, "", "unsupported command", ".", mut missing)?
+        assert missing.status == "UNSUPPORTED"
+        let incomplete = Outcome {}
+        let absent: Option<()> = try classification(c, 1, "", "", ".", mut incomplete)
+        assert absent.is_none()
+        let mismatch = Outcome {}
+        classification(c, 1, "", "warning: TeX message: START\nwarning: TeX message: unexpected\nwarning: TeX message: END\n", ".", mut mismatch)?
+        assert mismatch.status == "FAIL"
+        assert mismatch.errors.contains("native TeX event transcript differs from pinned expected transcript")
+        let empty = std.json.decode<Contract>(r#"{"profile":"source-initex","path":"test.tex","expect":{"messages":[""]}}"#)?
+        let no_message = Outcome {}
+        let empty_body: Option<()> = try classification(empty, 0, "", "", ".", mut no_message)
+        assert empty_body.is_none()
+    }
+}
+
+test "catalog identity and extra staged file checks run before a job can replace inputs" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-verify-staging-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let c = std.json.decode<Contract>(r#"{"profile":"source-initex","path":"conformance/fixtures/diagnostics/contexts.tex","workspace":"conformance/fixtures/diagnostics","sha256":"old"}"#)?
+        let wrong = tmp.join("wrong-hash")?
+        let changed: Option<(str, str)> = try stage_workspace(c, true, wrong)
+        assert changed.is_none()
+        assert !std.sys.Fs.exists(wrong)?
+        c.sha256 = .Some(sha(c.path)?)
+        c.extra_files.insert("conformance/fixtures/scopes.tex", "../escape.tex")
+        let escaped = tmp.join("escaped")?
+        let escape: Option<(str, str)> = try stage_workspace(c, true, escaped)
+        assert escape.is_none()
+        assert !std.sys.Fs.exists(tmp.join("escape.tex")?)?
+        c.extra_files.insert("conformance/fixtures/scopes.tex", "contexts.tex")
+        let dest = tmp.join("collision")?
+        let collision: Option<(str, str)> = try stage_workspace(c, true, dest)
+        assert collision.is_none()
+        assert sha(std.path.join(dest, "contexts.tex"))? == sha(c.path)?
+    }
+}

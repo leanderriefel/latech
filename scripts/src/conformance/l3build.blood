@@ -156,7 +156,7 @@ priv const NORMALIZER: str = r#"maxprintline = 9999
 stdengine = "pdftex"
 asciiengines = {"pdftex"}
 recordstatus = false
-checkruns = 1
+checkruns = #arg - 3
 os_newline = "\n"
 package.path, package.cpath = "", ""
 function require(name)
@@ -164,21 +164,24 @@ function require(name)
   return dofile(arg[1] .. "/l3build-async.lua")
 end
 dofile(arg[1] .. "/l3build-check.lua")
-rewrite_log(arg[2], arg[3], "pdftex", {tonumber(arg[4])})
+local exits = {}
+for i = 1, checkruns do exits[i] = assert(tonumber(arg[i+3])) end
+rewrite_log(arg[2], arg[3], "pdftex", exits)
 "#
 
 priv struct Normalizer { tool: str, driver: str, root: str }
 
 // l3build-async probes for an optional native extension. Keep that probe
 // on its portable fallback and restrict imports to the pinned Lua sources.
-priv fn normalize_log(lua: Normalizer, input: str, output: str, exit: i64,
+priv fn normalize_log(lua: Normalizer, input: str, output: str, exits: Vec<i64>,
     dir: str, label: str, timeout: f64) -> ProcessLog
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
     verify_normalizer(lua.root)?
     if std.sys.Fs.read_regular_bounded_nofollow(lua.driver, NORMALIZER.len())?.into_str_lossy() != NORMALIZER {
         fail Problem { message: "l3build normalization driver changed" }
     }
-    let args: Vec<str> = [lua.tool.clone(), lua.driver.clone(), lua.root.clone(), input.clone(), output.clone(), "$exit"]
+    let args: Vec<str> = [lua.tool.clone(), lua.driver.clone(), lua.root.clone(), input.clone(), output.clone()]
+    for code in exits { args.push("$code") }
     let env = environment([], ["LUAINPUTS", "LUA_INIT", "LUA_INIT_5_3", "LUA_INIT_5_4", "LUA_PATH", "LUA_CPATH"])
     let process = recorded_process(args, dir, dir, "$label-normalize", timeout, env)?
     if std.sys.Fs.exists(output)? && std.sys.Fs.stat(output)?.len > LOG_LIMIT { process.log_limit = true }
@@ -373,7 +376,7 @@ priv fn normalize_plain(s: PlainSession, path: str, role: str, exit: i64, mut re
     -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
     let output = std.path.join(s.directory, "$role.tlg")
     let lua = Normalizer { tool: s.texlua.clone(), driver: std.path.join(s.directory, "normalize.lua"), root: s.normalizer.clone() }
-    let process = normalize_log(lua, path, output, exit, s.directory, role, s.timeout)?
+    let process = normalize_log(lua, path, output, [exit], s.directory, role, s.timeout)?
     if result.runtime.take() is .Some(runtime) {
         runtime.normalization_processes.push(process.clone())
         result.runtime = .Some(runtime)

@@ -87,3 +87,119 @@ test "l3kernel transcripts retain input events and only explicitly recovered dia
     }
     for name in ["l3.ins", "arbitrary.lua", "other.def", "test.aux", "test.tlg", "test.lvt"] { assert !staged_support(name) }
 }
+
+test "format suites pin pass counts and reject changing PDF or final comparison modes" {
+    let source = "base/testfiles/bib.lvt"
+    let contract = std.json.decode<Contract>(r#"{"path":"target/conformance/upstream/latex2e/base/testfiles/bib.lvt","expectedfile":"target/conformance/upstream/latex2e/base/testfiles/bib.pdftex.tlg","profile":"l3build-latex2e-base","max_tokens":512000000,"managed_outputs":["bib.aux"]}"#)?
+    let config = L3Config { configuration: "base", checkruns: 4, pdf_output: true, compare_final_pass: true, typeset: true }
+    let spec = L3Case { upstream: "latex2e", source: source.clone(), l3build: config }
+    let plan = CatalogPlan { lock_sha256: "", suites: [
+        SuitePlan { upstream: "latex2e", profile: "l3build-latex2e-base", configuration: "base", resolution: "", checkruns: 4,
+            cases: [ReviewedCase { source, managed_outputs: ["bib.aux"], typeset: .Some(true), pdf_output: .Some(true), compare_final_pass: .Some(true) }] }
+    ] }
+    check_format_contract(contract, spec, plan)?
+    assert kernel_roots(false, true) == ["base", "firstaid", "expl3", "unicode", "pdftex-config"]
+    assert !kernel_roots(false, false).contains("pdftex-config")
+    spec.l3build.pdf_output = false
+    assert (try check_format_contract(contract, spec, plan)).is_err()
+    spec.l3build.pdf_output = true
+    spec.l3build.compare_final_pass = false
+    assert (try check_format_contract(contract, spec, plan)).is_err()
+    spec.l3build.compare_final_pass = true
+    let counts: Vec<u64> = [0, 1, 2, 3, 5]
+    for count in counts {
+        spec.l3build.checkruns = count
+        assert (try check_format_contract(contract, spec, plan)).is_err()
+    }
+}
+
+test "package extraction selects reviewed dependencies and independently pinned drivers only" {
+    let trees: Vec<CatalogTree> = []
+    for path in ["latex2e/required/latex-lab", "latex2e/required/amsmath", "latex2e/required/tools", "latex2e/required/graphics"] {
+        trees.push(CatalogTree { path: "$CORPUS/$path", stage: "package-unpack", patterns: ["*.ins"], files: 1, sha256: "" })
+    }
+    let plan = package_plan(trees)?
+    assert plan.drivers == ["latex-lab.ins", "amsbsy.ins", "amscd.ins", "amsgen.ins", "amsmath.ins", "amsopn.ins",
+        "amstext.ins", "amsxtra.ins", "tools.ins", "graphics.ins", "graphics-drivers.ins"]
+    for driver in plan.drivers { assert driver_pin(driver)?.len() == 64 }
+    assert (try driver_pin("unreviewed.ins")).is_err()
+    trees.push(CatalogTree { path: "$CORPUS/extra", stage: "package-unpack", patterns: ["*.ins"], files: 1, sha256: "" })
+    assert (try package_plan(trees)).is_err()
+    assert stage_support_file("firstaid", "test.tex") && !stage_support_file("base", "test.tex")
+    assert stage_support_file("base", "classes.cfg") && !stage_support_file("firstaid", "classes.cfg")
+}
+
+test "package evidence requires each declared output and pattern, excluding unrelated files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("package")?
+        let plan = PackagePlan { outputs: ["a.tex"], patterns: ["*.def"] }
+        std.sys.write_text("package/other.sty", "sty")?
+        std.sys.write_text("package/other.tex", "tex")?
+        let evidence = SetupEvidence { runtime_manifest: "none" }
+        assert !collect_package_files("package", plan, mut evidence)?
+        assert evidence.reason == .Some("pinned package extraction did not produce a.tex")
+        std.sys.write_text("package/a.tex", "tex")?
+        assert !collect_package_files("package", plan, mut evidence)?
+        assert evidence.reason == .Some("pinned package extraction produced no files matching *.def")
+        std.sys.write_text("package/a.def", "def")?
+        assert collect_package_files("package", plan, mut evidence)?
+        assert evidence.package_files.len() == 3
+        assert evidence.package_files[0].path.ends_with("/a.def")
+        assert evidence.package_files[1].path.ends_with("/a.tex")
+        assert evidence.package_files[2].path.ends_with("/other.sty")
+    }
+}
+
+test "native formats advertise pdfTeX only for reviewed PDF output and use classic bytes for LaTeX3" {
+    assert kernel_mode(true, false) == ["--input-mode", "classic-bytes"]
+    assert kernel_mode(false, true) == ["--pdftex-compat"]
+    assert kernel_mode(false, false).is_empty()
+}
+
+test "the checked catalog binds every format case to its reviewed directory, grants, drivers and number of passes" {
+    provide { std.sys.Host } {
+        let lock = read_text("conformance/upstreams.lock.json", 1048576)?
+        let plan = read_catalog_plan(std.enc.hex_32(std.crypto.sha256(lock.replace("\r\n", "\n"))))?
+        let scope = Scope {
+            manifest_path: "conformance/cases.json", catalog_path: "conformance/upstream.json",
+            catalog_present: true, catalog_required: true, suite: "upstream", filter: "", case_ids: [], limit: .None
+        }
+        let counts: Vec<u64> = [0, 0, 0, 0, 0]
+        let outputs: u64 = 0
+        for item in load_selection(mut scope)? {
+            let .Some(profile) = item.profile else { continue }
+            if !profile.starts_with("l3build-") || profile == "l3build-plain" { continue }
+            let c = std.json.decode<Contract>(item.spec)?
+            let spec = std.json.decode<L3Case>(item.spec)?
+            check_format_contract(c, spec, plan)?
+            counts[spec.l3build.checkruns] += 1
+            if spec.l3build.pdf_output { outputs += 1 }
+            let packages = package_plan(spec.l3build.runtime_trees)?
+            for driver in packages.drivers { assert driver_pin(driver)?.len() == 64 }
+            for tree in spec.l3build.runtime_trees {
+                if tree.stage == "package-unpack" { assert !packages.drivers.is_empty() }
+            }
+        }
+        assert counts == [0, 254, 467, 92, 9]
+        assert outputs == 133
+    }
+}
+
+test "format process bounds override zero exits for setup, execution and normalization" {
+    provide { std.sys.MemFs } {
+        for timeout in [false, true] {
+            let run = ProcessLog {
+                argv: ["fixture"], cwd: "isolated", started_utc: "now", pid: 1, exit: 0,
+                stdout_path: "out", stderr_path: "err", timed_out: timeout, log_limit: !timeout, wall_ms: 10
+            }
+            let expected = if timeout { "TIMEOUT" } else { "LIMIT" }
+            let setup = SetupEvidence { runtime_manifest: "none" }
+            assert !check_setup_step(run, "fixture", true, mut setup)?
+            assert setup.status == expected && setup.processes.len() == 1
+            let result = Outcome {}
+            assert resource_bound(run, "execution bound", mut result)
+            assert result.status == expected
+            assert !final_status(result.status, false)
+        }
+    }
+}

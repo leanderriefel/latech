@@ -454,14 +454,13 @@ setup. Cases share that setup within one run and have separate job directories.
 Missing required programs or metric directories cause a strict run to fail
 with explicit skips.
 
-On Linux with the release CLI at `457589e1` and again at `fa638992`, the
-shared native format built once per run and all 140 live pdfTeX 1.40.28
-reference transcripts matched the
-pinned files. Three native cases matched (`m3bitset001`, `m3bitset002` and
-`m3regex013`). Of the 90 failures, 87 stopped at an assignment after
-`\global`, `m3coffins002` expected a box, and the complete transcripts of
-`m3debug001` and `m3expan004` differed. The other 47 cases reported
-`\tex_scantokens:D` as unsupported. The strict run exited 1.
+On Linux with the release CLI at `bd37fda4`, the runner initialized one
+shared format per engine and checked all 140 cases. All 140 live pdfTeX
+1.40.28 reference transcripts matched the pinned files. Native replay
+passed 111 cases, failed 23 and reported six unsupported. All 82 cases
+that passed at `c11a7f72` passed again. Among the 29 remaining cases,
+13 had complete but different normalized transcripts and 16 failed to
+complete the expected frame and exit. The strict run exited 1.
 
 The original seven checks cover:
 
@@ -515,8 +514,68 @@ With `--pdftex-compat`, an unmodified article and a two-page German
 document loading Babel, amsmath, and amssymb both select the pdfTeX driver.
 The pinned native comparisons above use the DVI replay path.
 `m3plain001` reached the expansion provenance limit while loading expl3 and
-remains unadapted. The `m3file002` file-input case now has a reviewed
-diagnostic-exit adapter whose complete transcript matches the original `.tlg`.
+remains unadapted. The `m3file002` file-input case has a reviewed
+diagnostic-exit adapter that requires the complete original `.tlg`.
+
+### Running the format suites in Blood
+
+The checked catalog contains 822 format cases. There are 254 one-pass,
+467 two-pass, 92 three-pass and nine four-pass contracts. Of those, 133
+select PDF output mode during format initialization. These are log
+comparisons. They do not measure PDF compatibility. The other two l3build
+contracts use the separate plain adapter.
+
+The LaTeX3 format uses classic-byte input. LaTeX2e PDF-mode jobs enable
+`--pdftex-compat` when capturing the format so that the kernel can select
+its pdfTeX backend. LaTeX2e DVI-mode jobs use the native default.
+
+```sh
+blood build --release latech.cli.main -o target/release/latech
+blood run latech.scripts.conformance.main -- --suite upstream --strict \
+  --case upstream.latex2e.github-0022b.ae1c5d66a04c \
+  --case upstream.latex2e.github-0043.1b845c5da24a \
+  --binary target/release/latech --timeout 150 --reference \
+  --reference-bin /usr/bin --texmf-root /usr/share/texlive/texmf-dist
+```
+
+Only the opt-in verifier uses an installed TeX distribution. It runs
+`tex -no-shell-escape` to unpack the pinned LaTeX2e base and firstaid,
+`pdftex -no-shell-escape` for DocStrip packages and live reference jobs,
+and `texlua` with the two pinned l3build modules for normalization.
+Every top-level extraction driver has a separate SHA-256 pin. Each process
+has a time and log limit. The setup report records the selected tools,
+versions and hashes, the staged runtime, driver and metric hashes, and the
+generated package files. Missing tools or metrics produce explicit skips
+that fail strict runs. Additional include roots are refused.
+
+Each engine gets a separate workspace. The runner keeps generated files
+between passes, checks every exit and log frame, and records the hashes
+of each declared native output. A reviewed `compare_final_pass` case can
+have a different transcript during earlier passes. The final normalized
+transcript must still match the whole upstream file.
+
+On Linux at `c11a7f72` and `bd37fda4`, four of five selected two-pass LaTeX2e base
+contracts passed. Both engines matched the final `github-0022b` transcript
+after a different first pass. Native replay recorded the two generated
+styles and the auxiliary file after each pass. Both passes of `github-0043`,
+`github-0085-1` and `github-0085-2` matched. The remaining `github-0049`
+case stopped at unsupported `\tracingoutput` on line 7. The live reference
+met the required comparison on all ten passes.
+
+In a classic-byte DVI probe at `bd37fda4`, four of seven selected three-pass tools cases
+passed. The other three stopped at `\halign`, `\tracingoutput` and a
+control space. All 21 live reference transcripts matched. Of five
+four-pass LaTeX Lab cases, `documentmetadata-support-002-language` passed.
+Two stopped during `amsmath` initialization at `\over`. Two PDF-mode
+bibliography cases stopped while evaluating `\tex_pdfcolorstackinit:D`
+in the pdfTeX backend.
+All five live reference jobs matched their final pinned transcripts.
+
+### Historical baseline and reviewed cases
+
+The compatibility results in the following catalog history refer to the
+archived Rust engine. They describe the original review criteria. Use the
+Blood run's own report for current results.
 
 The LaTeX2e base contracts are also explicitly opt-in. The adapter
 unpacks the pinned base and firstaid sources, uses that repository's pinned expl3,
@@ -922,7 +981,7 @@ output. Their case names, modes and hashes are pinned in the catalog; the
 remaining cases in those directories remain unadapted.
 
 ```powershell
-python scripts/conformance.py --suite upstream `
+blood run latech.scripts.conformance.main -- --suite upstream `
   --case upstream.latex2e.github-0042.050d26bf1c77 `
   --case upstream.latex2e.mathcolor-01.9d6f0d335559 `
   --case upstream.latex3.xparse000.5c0697d144e6 `
@@ -933,7 +992,7 @@ python scripts/conformance.py --suite upstream `
 ```
 
 ```powershell
-python scripts/conformance.py --suite upstream `
+blood run latech.scripts.conformance.main -- --suite upstream `
   --case upstream.latex2e.github-1238.62dea6b11bba `
   --case upstream.latex2e.lthooks-001.2f15cde6e549 `
   --case upstream.latex2e.lthooks2-005.ecb7526f0c0a `
@@ -1060,8 +1119,8 @@ host while each repository's `.gitattributes` still decides which files stay
 LF.
 
 ```powershell
-python scripts/conformance.py --suite upstream --filter upstream.latex2e.tlb1498 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
-python scripts/conformance.py --suite upstream --case upstream.latex2e.github-0795.591640071832 --case upstream.latex2e.tlb1498.165ab3426771 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
+blood run latech.scripts.conformance.main -- --suite upstream --filter upstream.latex2e.tlb1498 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
+blood run latech.scripts.conformance.main -- --suite upstream --case upstream.latex2e.github-0795.591640071832 --case upstream.latex2e.tlb1498.165ab3426771 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
 ```
 
 These are local source/log contracts. Native initialization uses an explicit
@@ -1128,7 +1187,7 @@ own `.aux` file, and the final `github-amsmath-1815` transcript matches after
 the first pass's label rerun warning.
 
 ```powershell
-python scripts/conformance.py --suite upstream `
+blood run latech.scripts.conformance.main -- --suite upstream `
   --case upstream.latex2e.github-0793.571203dc1819 `
   --case upstream.latex2e.github-2025.c331f409f353 `
   --case upstream.latex2e.github-amsrobust-0123.ac07a57e7410 `

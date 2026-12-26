@@ -20,13 +20,8 @@ priv fn execute_native(item: Case, args: Conformance, binary: str, dir: str, tim
         execute_plain(item, args, binary, dir, timeout, mut result)?
         return
     }
-    if item.profile == .Some("l3build-latex3-format") {
-        execute_kernel(item, args, binary, dir, timeout, mut cache, mut result)?
-        return
-    }
     if item.profile is .Some(profile) && profile.starts_with("l3build-") {
-        result.status = "SKIP"
-        result.reason = .Some("the $profile runtime adapter has not been ported to Blood")
+        execute_kernel(item, args, binary, dir, timeout, mut cache, mut result)?
         return
     }
     let spec = std.json.decode<Contract>(item.spec) catch {
