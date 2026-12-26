@@ -1,0 +1,176 @@
+namespace latech.pdf.dvips
+
+priv fn at(offset: u64) -> latech.core.source.Origin { .{ span: .{start:offset,end:offset+1}, expansion: .Some(7) } }
+
+priv fn programs() -> Resources {
+    let r = Resources.new()
+    r.headers.insert("tex.pro",std.bytes.of_str("/TeXDict 300 dict def TeXDict begin
+/@start { pop pop pop pop pop pop } def /bop { pop pop } def /eop { showpage } def
+/a { moveto } def /p { show } def
+/v { /h exch def /w exch def newpath moveto w 0 rlineto 0 h rlineto closepath fill } def end"))
+    r.headers.insert("special.pro",std.bytes.of_str("/@beginspecial { gsave 12 dict begin
+/showpage {} def /erasepage {} def /copypage {} def /setpagedevice {pop} def } def
+/@setspecial {} def /@endspecial { end grestore } def
+/@defspecial {} def /@fedspecial {} def /@angle {rotate} def"))
+    r.headers.insert("color.pro",std.bytes.of_str("/TeXcolorrgb { setrgbcolor } def /TeXcolorgray { setgray } def /Black { 0 setgray } def"))
+    r
+}
+
+test "driver header syntax accepts nested procedures and rejects unsupported variants" {
+    let .Some(h) = parse_header(" header = { (custom.pro) } pre = { /f {pop} def } post {f} ")?
+        else { fail std.NotFound {} }
+    assert h.name == "custom.pro" && h.pre.eq(" /f {pop} def ") && h.post.eq("f")
+    assert parse_header("headerless=x")? is .None
+    for s in ["header=", "header={foo} pre {x", "header={foo} post{a} pre{b}", "header={foo} pre x", "header=f\x00oo"] {
+        assert (try parse_header(s)).is_err()
+    }
+    let b = DvipsBackend.new(programs())
+    b.begin_document(.{})?
+    for payload in ["ps:: 1 1 moveto", "ps: plotfile file.ps", "PSfile=missing.eps", "unsupported"] {
+        assert (try b.preflight(0,payload,at(1))).is_err()
+        assert b.failure_origin() == .Some(at(1))
+    }
+}
+
+test "preflight applies later headers once and records the failing prolog origin" {
+    let r = programs()
+    r.headers.insert("init.pro",std.bytes.of_str("/amount base 2 mul def"))
+    let b = DvipsBackend.new(move r)
+    b.begin_document(.{})?
+    b.preflight(0,"! /shade {amount setgray} def",at(2))?
+    b.preflight(0,"ps: shade",at(3))?
+    b.preflight(1,"header={init.pro} pre={/base .25 def} post={/base 0 def}",at(4))?
+    b.preflight(1,"header={init.pro} pre={undefinedName}",at(5))?
+    b.end_preflight()?
+    let output = std.bytes.Bytes.new()
+    b.begin_page(0,100.0,mut output)?
+    b.render(0,"ps: shade",[72.0,28.0],at(3),mut output)?
+    b.paint_rule([72.0,28.0],[10.0,20.0],at(6),mut output)?
+    b.end_page(0,mut output)?
+    b.end_document()?
+    assert std.text.from_utf8_lossy(output).contains("0.5 g\n")
+    b.begin_document(.{})?
+    b.preflight(0,"! /ok {} def",at(8))?
+    b.preflight(0,"! unsupportedProcedure",at(9))?
+    assert (try b.end_preflight()).is_err()
+    assert b.failure_origin() == .Some(at(9))
+}
+
+test "dvips executes EPS and generated files under restored graphics state" {
+    let r = programs()
+    r.eps_files.insert("shape.eps",std.bytes.of_str("%!PS-Adobe-3.0 EPSF-3.0\n.25 setgray newpath 0 0 moveto 1 1 lineto fill showpage"))
+    r.generated.insert("job.ps",".5 setgray newpath 0 0 moveto 1 1 lineto fill")
+    let b = DvipsBackend.new(move r)
+    b.begin_document(.{})?
+    b.preflight(0,"PSfile=shape.eps angle=90",at(1))?
+    b.preflight(0,"PSfile=job.ps",at(2))?
+    assert (try b.preflight(0,"PSfile=job.ps angle=90",at(3))) is .Err(e) && e.message.contains("without placement parameters")
+    b.end_preflight()?
+    let out = std.bytes.Bytes.new()
+    b.begin_page(0,100.0,mut out)?
+    b.render(0,"PSfile=shape.eps angle=90",[72.0,28.0],at(1),mut out)?
+    b.render(0,"PSfile=job.ps",[72.0,28.0],at(2),mut out)?
+    b.paint_rule([72.0,28.0],[1.0,2.0],at(4),mut out)?
+    b.end_page(0,mut out)?
+    b.end_document()?
+    let text = std.text.from_utf8_lossy(out)
+    assert text.contains("0.25 g\n") && text.contains("0.5 g\n") && text.contains("0.0000000000 g\n")
+}
+
+test "driver transports glyphs and inherits color and background across pages" {
+    let b = DvipsBackend.new(programs())
+    b.begin_document(.{})?
+    b.preflight(0,"color push rgb 1 0 0",at(1))?
+    b.preflight(0,"background gray .75",at(2))?
+    b.preflight(1,"color pop",at(3))?
+    b.end_preflight()?
+    let first = std.bytes.Bytes.new()
+    b.begin_page(0,100.0,mut first)?
+    b.render(0,"color push rgb 1 0 0",[72.0,28.0],at(1),mut first)?
+    b.paint_glyph(65,[72.0,28.0],[4.0,0.0],"BT (A) Tj ET\n",at(4),mut first)?
+    b.end_page(0,mut first)?
+    let second = std.bytes.Bytes.new()
+    b.begin_page(1,100.0,mut second)?
+    b.paint_rule([72.0,28.0],[2.0,1.0],at(5),mut second)?
+    b.render(1,"color pop",[72.0,28.0],at(3),mut second)?
+    b.paint_rule([72.0,28.0],[2.0,1.0],at(6),mut second)?
+    b.end_page(1,mut second)?
+    b.end_document()?
+    let a = std.text.from_utf8_lossy(first)
+    let z = std.text.from_utf8_lossy(second)
+    assert a.contains("0.75 g\n") && a.contains("cm\nBT (A) Tj ET\nQ\n")
+    assert z.contains("0.75 g\n") && z.contains("1.0000000000 0.0000000000 0.0000000000 rg\n")
+    assert z.contains("0.0000000000 g\n")
+    let marks = b.take_pdf_marks()
+    assert marks.pages.len() == 2 && marks.pages[0].coverage.ambiguous_text
+    assert marks.pages[1].coverage.unowned_paint && !marks.pages[1].coverage.ambiguous_text
+}
+
+test "page submission and unsupported native paint fail explicitly" {
+    let b = DvipsBackend.new(programs())
+    let out = std.bytes.Bytes.new()
+    assert (try b.begin_page(0,100.0,mut out)).is_err()
+    b.begin_document(.{})?
+    b.preflight(0,"ps: showpage",at(1))?
+    b.end_preflight()?
+    b.begin_page(0,100.0,mut out)?
+    assert (try b.paint_glyph(256,[0.0;2],[0.0;2],"",at(2),mut out)).is_err()
+    assert b.failure_origin() == .Some(at(2))
+    assert (try b.paint_image(at(3))).is_err() && b.failure_origin() == .Some(at(3))
+    assert (try b.render(0,"ps: showpage",[0.0;2],at(1),mut out)) is .Err(e) && e.message.contains("unexpected page")
+    assert b.failure_origin() == .Some(at(1))
+}
+
+priv fn paint_rules(move r: Resources, pages: [latech.core.tex.ShippedPage]) -> Vec<u8> fails { latech.pdf.Error } {
+    let b = DvipsBackend.new(move r)
+    let options = b.prepare(pages,.{})?
+    let g = latech.pdf.Geometry.for_page(options,.None,[0;3],[.None;2],[0;2],1000,.None)?
+    let doc = latech.pdf.Pdf.new(.{object_compression:0})?
+    doc.page_tree([3],"")?
+    let output = std.bytes.Bytes.new()
+    b.begin_page(0,g.height,mut output)?
+    for item in pages[0].items {
+        match item {
+            .Special { payload,x_sp,y_sp,origin } => b.render(0,payload,g.position(x_sp,y_sp)?,origin,mut output)?
+            .Rule { x_sp,y_sp,width_sp,height_sp,origin } => {
+                let p = g.position(x_sp,y_sp+height_sp)?
+                b.paint_rule(p,[g.length(width_sp),g.length(height_sp)],origin,mut output)?
+            }
+            _ => fail error("unexpected paint item")
+        }
+    }
+    b.end_page(0,mut output)?
+    b.end_document()?
+    let w = b.take_pdf_marks()
+    let next = 5u32
+    let resources = w.resources(0,mut next)?
+    doc.page(3,g,"",resources,output,0)?
+    w.finish(move doc,[3],latech.pdf.source_objects.ObjectIds.new())?
+}
+
+priv fn ship_rules() -> latech.pdf.SourceExecution fails { latech.core.source.CompileError, latech.core.project.ProjectError } {
+    let text = r"\catcode123=1 \catcode125=2 \pdfoutput=0
+\shipout\hbox{\special{papersize=200bp,100bp}\special{color push rgb 1 0 0}\vrule width10pt height10pt depth0pt
+\special{color pop}\special{ps: newpath 0 0 moveto 1 1 lineto stroke}}\end"
+    let engine = latech.core.tex.TexEngine.new_initialization(text)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    latech.pdf.execute_source(mut engine)?
+}
+
+test "shipped TeX specials drive the VM and produce a valid PDF page" {
+    let job = ship_rules()?
+    job.check_backend(.Dvips {headers:[],eps:[]})?
+    let data = paint_rules(programs(),job.pages.pages())?
+    let doc = pdf.parse_doc(data)?
+    assert pdf.check_doc(data,mut doc)?.pages == 1
+    let text = std.text.from_utf8_lossy(data)
+    assert text.contains("/MediaBox [0 0 200.00")
+    assert text.contains("1.0000000000 0.0000000000 0.0000000000 rg")
+    assert text.contains("0 G\n")
+    let b = DvipsBackend.new(programs())
+    let .Err(e) = try b.resolve_document_paper(job.pages.pages(),.{page_width_sp:.Some(1000)}) else { fail std.NotFound {} }
+    assert e.message.contains("requires matching --paper-sp")
+    let origin = b.failure_origin() ?? fail std.NotFound {}
+    assert job.map.source_slice(origin.span) == .Some(r"\special")
+}

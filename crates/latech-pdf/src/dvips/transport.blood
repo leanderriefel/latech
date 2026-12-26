@@ -1,0 +1,243 @@
+namespace latech.pdf.dvips
+
+@derive(Copy)
+priv struct ContentScope {
+    origin: Option<latech.core.source.Origin> = .None
+    artifact: Option<bool> = .None
+    competing: bool = false
+}
+
+priv struct MarkedContent {
+    openings: Vec<ContentScope> = []
+    coverage: latech.pdf.pdfmark.structure.Coverage = .{}
+    properties: latech.pdf.pdfmark.Fields = .{}
+}
+
+priv fn current_scope(marked: MarkedContent) -> ContentScope {
+    if marked.openings.is_empty() { return .{} }
+    marked.openings[marked.openings.len()-1]
+}
+
+priv fn open_content(mut marked: MarkedContent, tag: str, mcid: Option<u32>, origin: Option<latech.core.source.Origin>) fails { latech.pdf.Error } {
+    let parent = current_scope(marked)
+    let declared: Option<bool> = if tag == "Artifact" { .Some(true) } else if mcid.is_some() { .Some(false) } else { .None }
+    let artifact = if parent.artifact is .Some(true) || declared.is_none() { parent.artifact } else { declared }
+    if mcid is .Some(id) && artifact is .Some(kind) {
+        if marked.coverage.mcids.contains(id) { fail error("duplicate pdfmark /MCID $id on this page") }
+        marked.coverage.mcids.insert(id,kind)
+    }
+    let competing = parent.competing || (parent.artifact is .Some(false) && declared.is_some())
+    marked.openings.push(.{ origin,artifact,competing })
+}
+
+priv fn painted(mut marked: MarkedContent, glyph: bool) {
+    let current = current_scope(marked)
+    if current.artifact.is_none() { marked.coverage.unowned_paint = true }
+    if glyph && !(current.artifact is .Some(true)) { marked.coverage.ambiguous_text = true }
+    if current.competing { marked.coverage.overlapping_paint = true }
+}
+
+priv fn property_name<R>(mut b: DvipsBackend<R>, property: latech.pdf.pdfmark.Operand) -> str fails { latech.pdf.Error } {
+    if property is .Ref(n) {
+        if b.properties.get_cloned(n) is .Some(existing) { return existing }
+    }
+    b.property_counter = b.property_counter.checked_add(1) ?? fail error("PostScript /OC property resource overflow")
+    let resource = "oc${b.property_counter}"
+    if property is .Ref(n) { b.properties.insert(n.clone(),resource.clone()) }
+    resource
+}
+
+priv fn emit<R>(mut b: DvipsBackend<R>, glyph: Option<[u8]>, mut content: std.bytes.Bytes) fails { latech.pdf.Error } {
+    let page = b.page ?? fail error("dvips output has no active native page")
+    let draws = b.vm.draws()
+    for draw in move draws {
+        if draw.0 != page.0 {
+            fail error("PostScript paints outside the active native page after showpage; cross-page paint transport is not implemented")
+        }
+        match move draw.1 {
+            .BeginMarkedContent { tag,mcid,property } => {
+                open_content(mut b.marked,tag,mcid,b.origin)?
+                let encoded = latech.pdf.pdf_name(tag)
+                if property is .Some(v) {
+                    let resource = property_name(mut b,v)?
+                    b.marked.properties.set(resource,v.clone())
+                    content.push_str("/$encoded /$resource BDC\n")
+                } else if mcid is .Some(id) {
+                    content.push_str("/$encoded << /MCID $id >> BDC\n")
+                } else { content.push_str("/$encoded BMC\n") }
+            }
+            .EndMarkedContent => {
+                let _ = b.marked.openings.pop() ?? fail error("/EMC pdfmark without an open marked-content sequence")
+                content.push_str("EMC\n")
+            }
+            .Graphics(bytes) => {
+                painted(mut b.marked,false)
+                content.push_bytes(bytes)
+            }
+            .Glyph { prefix,matrix } => {
+                painted(mut b.marked,true)
+                let pdf = glyph ?? fail error("PostScript emitted a glyph outside its explicit native font capability")
+                content.push_bytes(prefix)
+                for n in matrix { content.push_str("${latech.pdf.pdfmark.fixed(n)} ") }
+                content.push_str("cm\n")
+                content.push_bytes(pdf)
+                content.push_str("Q\n")
+            }
+        }
+        if content.len() > 268435456 { fail error("source PDF content exceeds 256 MiB") }
+    }
+}
+
+priv fn position<R>(b: DvipsBackend<R>, xy: [f64;2]) -> [f64;2] fails { latech.pdf.Error } {
+    let page = b.page ?? fail error("dvips backend has no active page")
+    // tex.pro rounds its physical one-inch translation to the device grid.
+    // Source geometry has already included this integer-SP origin.
+    let scale = latech.pdf.SP_TO_BP
+    let driver_origin = (72.0 / scale).round() * scale
+    [(xy[0]-driver_origin)/scale, (page.1-driver_origin-xy[1])/scale]
+}
+
+priv fn color<R>(mut b: DvipsBackend<R>, program: latech.pdf.dvips.color.Program,
+    background: bool, mut content: std.bytes.Bytes) fails { latech.pdf.Error } {
+    if background { b.vm.run("gsave")? }
+    b.vm.run(program.code)?
+    if background { b.vm.run("clippath fill grestore")? }
+    if !(b.page is .Some(page) && b.vm.showpages() == page.0) { fail error("PostScript color program emitted an unexpected page") }
+    emit(mut b,.None,mut content)?
+}
+
+pub fn DvipsBackend.begin_page<R>(mut b: DvipsBackend<R>, index: u64, height_bp: f64,
+    mut content: std.bytes.Bytes) fails { latech.pdf.Error } {
+    if !b.ready || b.page.is_some() || index != b.page_marks.len() { fail error("dvips page lifecycle is out of order") }
+    b.page = .Some((index,height_bp))
+    b.marked = .{}
+    b.vm.set_pdf_mark_page(.Some(index))
+    b.vm.run("TeXDict begin ${index+1} $index bop")?
+    if b.vm.showpages() != index { fail error("PostScript bop emitted an unexpected page") }
+    emit(mut b,.None,mut content)?
+    let colors = b.colors.begin_page(index)?
+    if colors.background is .Some(bg) {
+        b.origin = bg.origin
+        color(mut b,bg,true,mut content)?
+    }
+    if colors.foreground is .Some(fg) {
+        b.origin = fg.origin
+        color(mut b,fg,false,mut content)?
+    }
+    b.origin = .None
+}
+
+pub fn DvipsBackend.paint_glyph<R>(mut b: DvipsBackend<R>, character: u32, xy: [f64;2],
+    advance: [f64;2], pdf: [u8], origin: latech.core.source.Origin, mut content: std.bytes.Bytes) fails { latech.pdf.Error } {
+    b.origin = .Some(origin)
+    if character > 255 { fail error("dvips native font transport requires an 8-bit source slot") }
+    let p = position(b,xy)?
+    b.vm.native_glyph(character.to_u8(),p[0],p[1],[advance[0]/latech.pdf.SP_TO_BP,-advance[1]/latech.pdf.SP_TO_BP],xy)?
+    emit(mut b,.Some(pdf),mut content)?
+    b.origin = .None
+}
+
+pub fn DvipsBackend.paint_rule<R>(mut b: DvipsBackend<R>, xy: [f64;2], size: [f64;2],
+    origin: latech.core.source.Origin, mut content: std.bytes.Bytes) fails { latech.pdf.Error } {
+    b.origin = .Some(origin)
+    let p = position(b,xy)?
+    b.vm.call("v",[p[0],p[1],size[0]/latech.pdf.SP_TO_BP,size[1]/latech.pdf.SP_TO_BP])?
+    emit(mut b,.None,mut content)?
+    b.origin = .None
+}
+
+pub fn DvipsBackend.paint_image<R>(mut b: DvipsBackend<R>, origin: latech.core.source.Origin) fails { latech.pdf.Error } {
+    b.origin = .Some(origin)
+    fail error("pdfTeX raster images require the native PDF backend")
+}
+
+priv fn restored(mut vm: latech.pdf.postscript.Vm, code: [u8], generated: bool) fails { latech.pdf.Error } {
+    vm.call("@beginspecial",[])?
+    vm.call("@setspecial",[])?
+    if generated { vm.run_generated_file(code)? } else { vm.run(code)? }
+    vm.call("@endspecial",[])?
+}
+
+pub fn DvipsBackend.render<R>(mut b: DvipsBackend<R>, index: u64, payload: [u8], xy: [f64;2],
+    origin: latech.core.source.Origin, mut content: std.bytes.Bytes) fails { latech.pdf.Error } {
+    b.origin = .Some(origin)
+    if !b.ready || !(b.page is .Some(page) && page.0 == index) { fail error("dvips special has no matching active page") }
+    if blank(payload) { b.origin = .None; return }
+    if parse_header(payload)? is .Some(header) {
+        if !b.loaded.contains(header.name) { fail error("dvips header was not executed by document preflight") }
+    } else if b.colors.render(payload,origin)? is .Some(program) {
+        if program is .Some(p) { color(mut b,p,false,mut content)? }
+    } else if paper_size(payload)? is .None && inline_prolog(payload) is .None {
+        let p = position(b,xy)?
+        b.vm.call("a",p)?
+        match page_special(payload)? {
+            .Raw(code) => {
+                b.vm.run(code)?
+                b.vm.call("a",p)?
+            }
+            .Restored(code) => restored(mut b.vm,code,false)?
+            .File(inclusion) => {
+                let file = b.files.get_view(inclusion.name) ?? fail error("dvips PSfile resource was not loaded by document preflight")
+                match file {
+                    .Eps(bytes) => inclusion.render_eps(mut b.vm,bytes) catch {
+                        e => fail error("PostScript EPS \"${inclusion.name}\": ${e.message}")
+                    }
+                    .Generated(text) => restored(mut b.vm,text,true) catch {
+                        e => fail error("generated PostScript \"${inclusion.name}\": ${e.message}")
+                    }
+                }
+            }
+        }
+        if b.vm.showpages() != index { fail error("PostScript page special emitted an unexpected page") }
+        emit(mut b,.None,mut content)?
+    }
+    b.origin = .None
+}
+
+pub fn DvipsBackend.end_page<R>(mut b: DvipsBackend<R>, index: u64, mut content: std.bytes.Bytes) fails { latech.pdf.Error } {
+    if !(b.page is .Some(page) && page.0 == index) { fail error("dvips page lifecycle is out of order") }
+    b.vm.call("eop",[])?
+    b.vm.run("end")?
+    b.vm.validate_native_paint()?
+    b.vm.graphics_balanced()?
+    if b.vm.showpages() != index+1 { fail error("PostScript eop must emit exactly one page") }
+    emit(mut b,.None,mut content)?
+    if !b.marked.openings.is_empty() {
+        b.origin = current_scope(b.marked).origin
+        fail error("unclosed pdfmark marked-content sequence at end of page")
+    }
+    b.vm.set_pdf_mark_page(.None)
+    b.page = .None
+    let marked = std.mem.replace(mut b.marked,MarkedContent {})
+    marked.properties.sort()
+    b.page_marks.push(.{ coverage: marked.coverage, properties: marked.properties })
+}
+
+pub fn DvipsBackend.end_document<R>(mut b: DvipsBackend<R>) fails { latech.pdf.Error } {
+    if !b.ready || b.page.is_some() { fail error("dvips page lifecycle is out of order") }
+    let pages = b.vm.showpages()
+    b.vm.run("userdict /end-hook known { end-hook } if")?
+    b.vm.validate_native_paint()?
+    b.vm.graphics_balanced()?
+    if b.vm.showpages() != pages { fail error("PostScript end-hook emits an extra native page") }
+    if !b.vm.draws().is_empty() { fail error("PostScript end-hook paints after the last native page") }
+    b.ready = false
+}
+
+/// Drain once, after end_document. The VM retains cross-page object names
+/// while paint coverage and page resource dictionaries accumulate separately.
+pub fn DvipsBackend.take_pdf_marks<R>(mut b: DvipsBackend<R>) -> latech.pdf.pdfmark.MarkWriter {
+    let marks = b.vm.take_pdf_marks()
+    let pages = std.mem.take(mut b.page_marks)
+    let i: u64 = 0
+    for page in move pages {
+        if i >= marks.pages.len() { marks.pages.push(move page) }
+        else {
+            page.coverage.parents = marks.pages[i].coverage.parents
+            page.tabs = marks.pages[i].tabs
+            marks.pages[i] = page
+        }
+        i += 1
+    }
+    marks
+}

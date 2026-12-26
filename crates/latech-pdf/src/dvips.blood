@@ -71,3 +71,324 @@ pub fn paper_size(payload: [u8]) -> Option<[i64; 2]> fails { latech.pdf.Error } 
     let comma = text.find(",") ?? fail error("dvips papersize requires width,height with explicit units")
     .Some([paper_dimension(text[..comma])?, paper_dimension(text[comma + 1..])?])
 }
+
+pub const MAX_DVIPS_RESOURCE_BYTES: u64 = 4194304
+
+/// The host explicitly grants access to each header and figure. Generated
+/// programs come from the completed job's output journal. The interpreter
+/// has no filesystem or subprocess capability.
+pub trait SourceBackendResources {
+    fn header(mut r: Self, name: str) -> Vec<u8> from {} fails { latech.pdf.Error }
+    fn eps(mut r: Self, name: str) -> Vec<u8> from {} fails { latech.pdf.Error }
+    fn generated_postscript(mut r: Self, name: str, origin: latech.core.source.Origin) -> Option<str> from {} fails { latech.pdf.Error }
+}
+
+pub struct Resources {
+    pub headers: Map<str,Vec<u8>> = []
+    pub eps_files: Map<str,Vec<u8>> = []
+    pub generated: Map<str,str> = []
+}
+
+pub fn Resources.new() -> Resources { Resources {} }
+
+impl SourceBackendResources for Resources {
+    fn header(mut r: Resources, name: str) -> Vec<u8> fails { latech.pdf.Error } {
+        let data = r.headers.get_view(name) ?? fail error("no explicit named header resource capability")
+        if data.len() > MAX_DVIPS_RESOURCE_BYTES { fail error("resource exceeds 4 MiB") }
+        data.to_owned()
+    }
+    fn eps(mut r: Resources, name: str) -> Vec<u8> fails { latech.pdf.Error } {
+        let data = r.eps_files.get_view(name) ?? fail error("no explicit named EPS resource capability")
+        if data.len() > MAX_DVIPS_RESOURCE_BYTES { fail error("resource exceeds 4 MiB") }
+        data.to_owned()
+    }
+    fn generated_postscript(mut r: Resources, name: str, origin: latech.core.source.Origin) -> Option<str> fails { latech.pdf.Error } {
+        let .Some(s) = r.generated.get_view(name) else { return .None }
+        if s.len() > MAX_DVIPS_RESOURCE_BYTES { fail error("resource exceeds 4 MiB") }
+        .Some(s.to_owned())
+    }
+}
+
+priv struct Header {
+    name: str
+    pre: [u8]
+    post: [u8]
+}
+
+priv enum PageSpecial {
+    Raw([u8])
+    Restored([u8])
+    File(latech.pdf.dvips.eps.Inclusion)
+}
+
+priv fn optional_equal(input: [u8]) -> [u8] {
+    let b = input.trim_ascii()
+    if b.starts_with("=") { b[1..].trim_ascii() } else { b }
+}
+
+priv fn braced(input: [u8]) -> ([u8],[u8]) fails { latech.pdf.Error } {
+    let b = input.trim_ascii()
+    if !b.starts_with("{") { fail error("dvips extended header arguments require braces") }
+    let depth: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == '{' {
+            depth += 1
+            if depth > 128 { fail error("dvips header argument nesting exceeds 128") }
+        } else if b[i] == '}' {
+            depth -= 1
+            if depth == 0 { return (b[1..i], b[i+1..].trim_ascii()) }
+        }
+    }
+    fail error("unclosed dvips header argument")
+}
+
+priv fn parse_header(payload: [u8]) -> Option<Header> fails { latech.pdf.Error } {
+    validate_special_bytes(payload)?
+    let text = payload.trim_ascii()
+    if !text.starts_with("header") || text.len() == 6 || (text[6] != '=' && !std.text.is_ascii_space(text[6])) {
+        return .None
+    }
+    let name = optional_equal(text[6..])
+    let pre: [u8] = []
+    let post: [u8] = []
+    if name.starts_with("{") {
+        let (file,rest) = braced(name)?
+        name = file.trim_ascii()
+        if rest.starts_with("pre") {
+            let (code,tail) = braced(optional_equal(rest[3..]))?
+            pre = code
+            rest = tail
+        }
+        if rest.starts_with("post") {
+            let (code,tail) = braced(optional_equal(rest[4..]))?
+            post = code
+            rest = tail
+        }
+        if !rest.is_empty() { fail error("unsupported trailing dvips header arguments") }
+    }
+    if name.starts_with("(") && name.ends_with(")") { name = name[1..name.len()-1].trim_ascii() }
+    let file = std.text.from_utf8_slice(name) ?? fail error("dvips header name must be UTF-8")
+    let invalid = name.is_empty() || name.len() > 1024
+    for b in name { if b < 32 || b == 127 { invalid = true } }
+    if invalid { fail error("dvips header name must contain 1..1024 non-control bytes") }
+    .Some(Header { name: file, pre, post })
+}
+
+priv fn blank(payload: [u8]) -> bool {
+    for b in payload { if b > 32 { return false } }
+    true
+}
+
+priv fn inline_prolog(payload: [u8]) -> Option<[u8]> {
+    let text = payload.trim_ascii()
+    if text.starts_with("!") { .Some(text[1..]) } else { .None }
+}
+
+priv fn page_special(payload: [u8]) -> PageSpecial fails { latech.pdf.Error } {
+    let text = payload.trim_ascii()
+    if text.starts_with("\"") { return .Restored(text[1..]) }
+    if text.starts_with("ps:") {
+        if text.starts_with("ps::") { fail error("dvips ps:: positioning variants are not implemented") }
+        let code = text[3..].trim_ascii()
+        if code.starts_with("plotfile") && (code.len() == 8 || std.text.is_ascii_space(code[8])) {
+            fail error("dvips ps: plotfile requires unsupported external file access")
+        }
+        return .Raw(code)
+    }
+    if latech.pdf.dvips.eps.Inclusion.parse(text)? is .Some(i) { return .File(i) }
+    fail error("unsupported dvips special: expected header, color/background, papersize, PSfile, ! prolog, ps: program or quote program")
+}
+
+priv enum PostScriptFile { Eps(Vec<u8>), Generated(str) }
+
+pub struct DvipsBackend<R> {
+    priv resources: R
+    priv attachments: latech.pdf.pdfmark.structure.associated_files.AttachmentInputs
+    priv vm: latech.pdf.postscript.Vm
+    priv loaded: Set<str> = []
+    priv files: Map<str,PostScriptFile> = []
+    priv prologs: Vec<(latech.core.source.Origin,Vec<u8>)> = []
+    priv bytes: u64 = 0
+    priv origin: Option<latech.core.source.Origin> = .None
+    priv special_origin: Option<latech.core.source.Origin> = .None
+    priv ready: bool = false
+    priv options: latech.pdf.SourcePdfOptions = .{}
+    priv page: Option<(u64,f64)> = .None
+    priv colors: latech.pdf.dvips.color.Colors
+    priv marked: MarkedContent = .{}
+    priv properties: Map<str,str> = []
+    priv property_counter: u32 = 0
+    priv page_marks: Vec<latech.pdf.pdfmark.PageMarks> = []
+}
+
+pub fn DvipsBackend.new<R: SourceBackendResources>(move resources: R) -> DvipsBackend<R> {
+    DvipsBackend.with_attachment_inputs(move resources, latech.pdf.pdfmark.structure.associated_files.AttachmentInputs.new())
+}
+
+pub fn DvipsBackend.with_attachment_inputs<R: SourceBackendResources>(move resources: R,
+    move attachments: latech.pdf.pdfmark.structure.associated_files.AttachmentInputs) -> DvipsBackend<R> {
+    DvipsBackend { resources, attachments, vm: latech.pdf.postscript.Vm.new(), colors: latech.pdf.dvips.color.Colors.new() }
+}
+
+pub fn DvipsBackend.failure_origin<R>(b: DvipsBackend<R>) -> Option<latech.core.source.Origin> { b.origin }
+
+priv fn DvipsBackend.charge<R>(mut b: DvipsBackend<R>, kind: str, name: str, size: u64) fails { latech.pdf.Error } {
+    if size > MAX_DVIPS_RESOURCE_BYTES { fail error("PostScript $kind \"$name\" exceeds 4 MiB") }
+    if size > 16777216 - b.bytes { fail error("PostScript resources exceed 16 MiB aggregate resource budget") }
+    b.bytes += size
+}
+
+priv fn DvipsBackend.load<R: SourceBackendResources>(mut b: DvipsBackend<R>, h: Header) fails { latech.pdf.Error } {
+    if b.loaded.contains(h.name) { return }
+    if b.loaded.len() == 64 { fail error("dvips backend exceeds 64 distinct header resources") }
+    let bytes = SourceBackendResources.header(mut b.resources,h.name) catch { e => fail error("PostScript header \"${h.name}\": ${e.message}") }
+    b.charge("header",h.name,bytes.len())?
+    b.vm.run(h.pre) catch { e => fail error("PostScript header \"${h.name}\" (pre): ${e.message}") }
+    b.vm.run(bytes) catch { e => fail error("PostScript header \"${h.name}\" (resource): ${e.message}") }
+    b.vm.run(h.post) catch { e => fail error("PostScript header \"${h.name}\" (post): ${e.message}") }
+    let _ = b.loaded.insert(h.name.clone())
+}
+
+priv fn DvipsBackend.load_inclusion<R: SourceBackendResources>(mut b: DvipsBackend<R>,
+    inclusion: latech.pdf.dvips.eps.Inclusion, origin: latech.core.source.Origin) fails { latech.pdf.Error } {
+    let name = inclusion.name
+    if !b.files.contains(name) {
+        if b.files.len() == 64 { fail error("dvips backend exceeds 64 distinct PSfile resources") }
+        let generated = SourceBackendResources.generated_postscript(mut b.resources,name,origin) catch {
+            e => fail error("generated PostScript \"$name\": ${e.message}")
+        }
+        if generated is .Some(source) {
+            b.charge("generated file",name,source.len())?
+            b.files.insert(name.clone(), .Generated(source))
+        } else {
+            let bytes = SourceBackendResources.eps(mut b.resources,name) catch { e => fail error("PostScript EPS \"$name\": ${e.message}") }
+            b.charge("EPS",name,bytes.len())?
+            latech.pdf.dvips.eps.validate(bytes) catch { e => fail error("PostScript EPS \"$name\": ${e.message}") }
+            b.files.insert(name.clone(),.Eps(bytes))
+        }
+    }
+    if b.files.get_view(name) is .Some(.Generated(_)) && inclusion.has_parameters() {
+        fail error("generated PostScript \"$name\" requires PSfile without placement parameters")
+    }
+}
+
+pub fn DvipsBackend.resolve_document_paper<R>(mut b: DvipsBackend<R>, pages: [latech.core.tex.ShippedPage],
+    options: latech.pdf.SourcePdfOptions) -> latech.pdf.SourcePdfOptions fails { latech.pdf.Error } {
+    let result = options
+    let configured = options.page_width_sp.is_some() || options.page_height_sp.is_some()
+    b.origin = .None
+    for page in pages {
+        if page.magnification != 1000 {
+            b.origin = .Some(page.origin)
+            fail error("dvips source PDF does not support \\mag=${page.magnification}")
+        }
+    }
+    for page in pages {
+        for item in page.items {
+            let .Special { payload,origin,.. } = item else { continue }
+            b.origin = .Some(origin)
+            let .Some(size) = paper_size(payload)? else { continue }
+            if configured && options.configured_size_sp() != size {
+                fail error("dvips papersize declaration requires matching --paper-sp ${size[0]} ${size[1]}")
+            }
+            result.page_width_sp = .Some(size[0])
+            result.page_height_sp = .Some(size[1])
+        }
+    }
+    b.origin = .None
+    result
+}
+
+pub fn DvipsBackend.begin_document<R: SourceBackendResources>(mut b: DvipsBackend<R>, options: latech.pdf.SourcePdfOptions) fails { latech.pdf.Error } {
+    b.options = options
+    b.vm = latech.pdf.postscript.Vm.new()
+    b.vm.enable_pdf_marks(b.attachments.clone())
+    b.vm.native_device(latech.pdf.SP_TO_BP)
+    let size = options.configured_size_sp()
+    b.vm.native_page(size[0].to_f64(),size[1].to_f64())?
+    b.loaded.clear()
+    b.files.clear()
+    b.prologs.clear()
+    b.bytes = 0
+    b.properties.clear()
+    b.property_counter = 0
+    b.page_marks.clear()
+    b.origin = .None
+    b.special_origin = .None
+    b.ready = false
+    b.page = .None
+    b.colors = latech.pdf.dvips.color.Colors.new()
+    b.load(.{ name: "tex.pro", pre: b"", post: b"" })?
+    b.vm.protect_bootstrap() catch { e => fail error("PostScript bootstrap tex.pro: ${e.message}") }
+}
+
+pub fn DvipsBackend.preflight<R: SourceBackendResources>(mut b: DvipsBackend<R>, index: u64,
+    payload: [u8], origin: latech.core.source.Origin) fails { latech.pdf.Error } {
+    b.origin = .Some(origin)
+    b.colors.visit(index)?
+    if blank(payload) { b.origin = .None; return }
+    if parse_header(payload)? is .Some(h) {
+        b.load(h)?
+    } else if !b.colors.preflight(payload,origin)? && paper_size(payload)? is .None {
+        if inline_prolog(payload) is .Some(code) {
+            b.charge("inline prolog","!",code.len()+48)?
+            b.prologs.push((origin,code.to_vec()))
+        } else if page_special(payload)? is .File(inclusion) {
+            b.load_inclusion(inclusion,origin)?
+        }
+        if b.special_origin.is_none() { b.special_origin = .Some(origin) }
+    }
+    b.vm.validate_native_paint()?
+    b.origin = .None
+}
+
+pub fn DvipsBackend.preflight_pdf_graphics<R>(mut b: DvipsBackend<R>, origin: latech.core.source.Origin) fails { latech.pdf.Error } {
+    b.origin = .Some(origin)
+    fail error("pdfTeX graphics transforms are unavailable with the dvips backend")
+}
+
+pub fn DvipsBackend.end_preflight<R: SourceBackendResources>(mut b: DvipsBackend<R>) fails { latech.pdf.Error } {
+    b.colors.finish()?
+    if b.special_origin is .Some(origin) {
+        b.origin = .Some(origin)
+        b.load(.{ name: "special.pro", pre: b"", post: b"" })?
+        b.origin = .None
+    }
+    if b.colors.origin is .Some(origin) {
+        b.origin = .Some(origin)
+        b.load(.{ name: "color.pro", pre: b"", post: b"" })?
+        b.origin = .None
+    }
+    let prologs = std.mem.take(mut b.prologs)
+    if !prologs.is_empty() {
+        b.origin = .Some(prologs[0].0)
+        b.vm.run("TeXDict begin @defspecial")?
+        for (origin,code) in prologs {
+            b.origin = .Some(origin)
+            b.vm.run(code)?
+        }
+        b.vm.run("@fedspecial end")?
+        b.vm.validate_native_paint()?
+        b.origin = .None
+    }
+    b.vm.validate_native_paint()?
+    let size = b.options.configured_size_sp()
+    let dpi = std.text.fmt_f64_fixed_ties_even(72.0/latech.pdf.SP_TO_BP,12)
+    b.vm.run("TeXDict begin ${size[0]} ${size[1]} 1000 $dpi $dpi (latech) @start end")?
+    b.vm.validate_native_paint()?
+    if b.vm.showpages() != 0 { fail error("PostScript resource/setup emitted a page before native page transport") }
+    b.ready = true
+}
+
+pub fn DvipsBackend.prepare<R: SourceBackendResources>(mut b: DvipsBackend<R>, pages: [latech.core.tex.ShippedPage],
+    options: latech.pdf.SourcePdfOptions) -> latech.pdf.SourcePdfOptions fails { latech.pdf.Error } {
+    let resolved = b.resolve_document_paper(pages,options)?
+    b.begin_document(resolved)?
+    for i in 0..pages.len() {
+        for item in pages[i].items {
+            if item is .Special { payload,origin,.. } { b.preflight(i,payload,origin)? }
+        }
+    }
+    b.end_preflight()?
+    resolved
+}
