@@ -40,7 +40,7 @@ priv fn open_out<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, inde
         latech.core.project.InputError { message } => fail e.source_map.error(origin, message)
     }
     for i in 0..e.source_map.sources.len() {
-        if e.source_map.generated_sources.contains(i) || e.source_map.stream_sources.contains(i) { continue }
+        if e.source_map.generated_sources.contains(i) || e.source_map.stream_sources.contains(i) || e.source_map.is_pseudo_input(i) { continue }
         let source_path = e.source_map.sources[i].path.clone()
         if !e.provider.same_output_identity(path, source_path) { continue }
         let managed = if i <= e.source_map.main_source || e.native_bootstrap { false } else {
@@ -122,7 +122,8 @@ priv fn emit_output<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, a
         .Close(index) => { let _ = e.streams.open.remove(index) }
         .Write(index, tokens) => {
             let list = expand_deferred(mut e, tokens, at, "unbalanced write command")?
-            let text = printed_write(e, token_text(e, list, true), at)?
+            let raw = conversion_text(e, list, at, 16 * 1024 * 1024, "write text budget exceeded")?
+            let text = printed_write(e, raw, at)?
             write_out(mut e, index, text, at)?
         }
     }

@@ -80,7 +80,7 @@ pub fn TexFormat.start_job_with_source<P: latech.core.project.InputProvider>(fmt
     if source.text.len() > MAX_INPUT_BYTES - fmt.input_bytes {
         fail fmt.map.error(fmt.dump, "format and new job exceed the source byte budget")
     }
-    if fmt.map.sources.len() >= MAX_INPUT_FILES {
+    if physical_input_count(fmt.map) >= MAX_INPUT_FILES {
         fail fmt.map.error(fmt.dump, "format source count leaves no room for a new job")
     }
     let source_map = fmt.map.clone()

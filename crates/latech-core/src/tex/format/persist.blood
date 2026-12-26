@@ -3,7 +3,6 @@ namespace latech.core.tex
 // Restore state directly. Initialization bytes remain source snapshots for diagnostics.
 priv fn encode_format(mut w: FormatWriter, fmt: TexFormat) fails { FormatError } {
     if !fmt.state.groups.is_empty() || fmt.map.main_source != 0 || fmt.map.main_reserve != 0 ||
-        !fmt.map.pseudo_sources.is_empty() ||
         !fmt.map.checksum_sources.is_empty() {
         fail bad_format("unsupported source state in Blood snapshot")
     }
@@ -33,6 +32,7 @@ priv fn encode_format(mut w: FormatWriter, fmt: TexFormat) fails { FormatError }
     for i in 0..fmt.map.sources.len() {
         let file: view latech.core.source.SourceFile = fmt.map.sources[i]
         let tag: u8 = if i == 0 { 0 }
+            else if fmt.map.is_pseudo_input(i) { 5 }
             else if fmt.map.stream_sources.contains(i) { 2 }
             else if fmt.map.generated_sources.contains(i) { 3 }
             else if fmt.map.managed_sources.contains(i) { 4 }
@@ -93,7 +93,7 @@ priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
         map.names.push(name)
         names.insert(name, i.to_u32())
     }
-    let n_sources = read_count(mut r, MAX_INPUT_FILES, 512)?
+    let n_sources = read_count(mut r, MAX_INPUT_FILES + MAX_PSEUDO_INPUTS, 512)?
     if n_sources == 0 { fail bad_format("missing initialization source") }
     let total: u64 = 0
     for _ in 0..n_sources {
@@ -130,6 +130,13 @@ priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
                 2 => map.stream_sources.push(i)
                 3 => map.generated_sources.push(i)
                 4 => map.managed_sources.push(i)
+                5 => {
+                    let prefix = latech.core.source.SCANTOKENS_SOURCE_PREFIX
+                    if map.sources[i].path != "$prefix$i" || map.pseudo_sources.len() >= MAX_PSEUDO_INPUTS {
+                        fail bad_format("invalid stored scantokens source")
+                    }
+                    map.pseudo_sources.push(i)
+                }
                 _ => fail bad_format("invalid input source tag")
             }
             let from = read_origin(mut r)?
@@ -137,6 +144,7 @@ priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
             map.sources[i].included_from = .Some(from)
         } else if i > 0 { fail bad_format("missing source inclusion origin") }
     }
+    if physical_input_count(map) > MAX_INPUT_FILES { fail bad_format("too many physical input files in Blood snapshot") }
     let binaries = read_count(mut r, MAX_BINARY_INPUT_FILES, 256)?
     for i in 0..binaries {
         let path = read_text(mut r)?

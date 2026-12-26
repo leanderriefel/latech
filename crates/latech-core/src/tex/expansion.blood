@@ -261,16 +261,16 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
             replay_tokens(mut e, string_tokens("$value", at), at, false, false)?
         }
         .Expansion(.Detokenize) => {
-            let list = group_tokens(mut e, at, false)?
-            let text = token_text(e, list, true)
+            let list = conversion_list(mut e, at, false)?
+            let text = conversion_text(e, list, at, 1_048_576, "converted token text exceeds 1 MiB")?
             replay_tokens(mut e, string_tokens(text, at), at, false, false)?
         }
         .Expansion(.Expanded) => {
-            let list = group_tokens(mut e, at, true)?
+            let list = conversion_list(mut e, at, true)?
             replay_tokens(mut e, move list, at, false, false)?
         }
         .Expansion(.Unexpanded) => {
-            let list = group_tokens(mut e, at, false)?
+            let list = conversion_list(mut e, at, false)?
             replay_literal(mut e, move list, at)?
         }
         .Extra(cmd) if cmd is .Value | .Arabic | .Roman | .RomanUpper | .Alph | .AlphUpper => expand_counter(mut e, cmd, at)?
@@ -329,6 +329,7 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
             conditional(mut e, op, at, false)?
             return true
         }
+        .Scantokens => { expand_scantokens(mut e, at)?; return true }
         .Input => {
             let name = filename(mut e, at)?
             e.input_file(name, at)?

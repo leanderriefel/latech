@@ -1,0 +1,133 @@
+namespace latech.core.tex
+
+priv const TRACING_SCAN_TOKENS: u32 = 41_048
+
+@derive(Copy)
+priv struct PseudoInput {
+    newline: i64
+    classic: bool
+    physical: u64
+    traced: bool
+    origin: latech.core.source.Origin
+}
+
+priv fn physical_input_count(map: latech.core.source.SourceMap) -> u64 { map.sources.len() - map.pseudo_sources.len() }
+
+priv fn physical_input<P>(e: TexEngine<P>) -> u64 {
+    if e.input.is_empty() { return e.source_map.main_source }
+    let frame: view InputFrame = e.input[e.input.len() - 1]
+    if frame.pseudo is .Some(input) { input.physical } else { frame.index }
+}
+
+// e-TeX freezes the newline character while printing, then samples endlinechar
+// and category codes as each resulting line is read. CR/LF have no special
+// status here unless selected by newlinechar.
+priv fn pseudo_bounds(input: PseudoInput, bytes: [u8], start: u64) -> (u64, u64) {
+    if input.newline < 0 || input.newline > 255 { return (bytes.len(), bytes.len()) }
+    let c = input.newline.to_u8()
+    if input.classic || c < 128 {
+        for i in start..bytes.len() {
+            if bytes[i] == c { return (i, i + 1) }
+        }
+    } else {
+        let first = 0xc0 | (c >> 6)
+        let second = 0x80 | (c & 63)
+        for i in start..bytes.len() {
+            if bytes[i] == first && i + 1 < bytes.len() && bytes[i + 1] == second { return (i, i + 2) }
+        }
+    }
+    (bytes.len(), bytes.len())
+}
+
+priv fn append_conversion_token<P>(mut text: str, e: TexEngine<P>, kind: TexTokenKind) {
+    match kind {
+        .Character(c, .Parameter) => { text.push_scalar(c); text.push_scalar(c) }
+        .MathCharacter(code) => {
+            text.push(diagnostic_escape(e))
+            text.push("mathchar\"")
+            text.push(std.text.fmt_hex_u64_upper(code.to_u64(), 1))
+        }
+        .Font(id) => {
+            text.push(diagnostic_escape(e))
+            if id == 0 { text.push("nullfont") } else { text.push(e.state.fonts.instances[id.to_u64() - 1].identifier) }
+            text.push(" ")
+        }
+        _ => append_token_text(mut text, e, kind, true)
+    }
+}
+
+priv fn conversion_text<P>(e: TexEngine<P>, tokens: [TexToken], at: latech.core.source.Origin, limit: u64, message: str) -> str fails { latech.core.source.CompileError } {
+    let text = ""
+    for t in tokens {
+        append_conversion_token(mut text, e, t.kind)
+        if text.len() > limit { fail e.source_map.error(at, message) }
+    }
+    text
+}
+
+priv fn scan_conversion_open<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let open = next_nonspace_nonrelax(mut e)? ?? fail e.source_map.error(origin, "missing conversion argument")
+    if !(open.kind is .Character(_, .BeginGroup)) { insert_left_brace(mut e, open)? }
+}
+
+priv fn conversion_list<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, origin: latech.core.source.Origin, expand: bool) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+    let previous = e.scanner
+    e.scanner = .Some(.Absorbing(origin))
+    defer { e.scanner = previous }
+    scan_conversion_open(mut e, origin)?
+    collect_body(mut e, origin, expand, false)?
+}
+
+priv fn scan_pseudo_text<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, origin: latech.core.source.Origin) -> latech.core.source.SourceText fails { latech.core.source.CompileError } {
+    let previous = e.scanner
+    e.scanner = .Some(.Absorbing(origin))
+    defer { e.scanner = previous }
+    scan_conversion_open(mut e, origin)?
+    if e.input.len() >= MAX_INPUT_DEPTH { fail e.source_map.error(origin, "input nesting depth exceeded") }
+    if e.source_map.pseudo_sources.len() >= MAX_PSEUDO_INPUTS {
+        fail e.source_map.error(origin, "scantokens input snapshot count exceeded ($MAX_PSEUDO_INPUTS)")
+    }
+    let limit = MAX_INPUT_BYTES.saturating_sub(e.input_bytes)
+    let bytes: Vec<u8> = []
+    let depth: u64 = 0
+    let piece = ""
+    loop {
+        let t = read_raw(mut e)? ?? fail e.source_map.error(origin, "unclosed token list")
+        if t.kind is .Character(_, .BeginGroup) { depth += 1 }
+        if t.kind is .Character(_, .EndGroup) {
+            if depth == 0 { break }
+            depth -= 1
+        }
+        piece.clear()
+        append_conversion_token(mut piece, e, t.kind)
+        if e.mode == .ClassicBytes {
+            for c in piece.chars() {
+                if c > 255 { fail e.source_map.error(t.origin, "scantokens requires byte characters in classic input mode") }
+                if bytes.len() == limit { fail e.source_map.error(t.origin, "scantokens input source byte budget exceeded") }
+                bytes.push(c.to_u8())
+            }
+        } else {
+            if piece.len() > limit - bytes.len() { fail e.source_map.error(t.origin, "scantokens input source byte budget exceeded") }
+            for i in 0..piece.len() { bytes.push(piece.byte(i)) }
+        }
+    }
+    latech.core.source.SourceText.from_bytes(bytes) catch { latech.core.source.SourceError { message } => fail e.source_map.error(origin, message) }
+}
+
+priv fn expand_scantokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let text = scan_pseudo_text(mut e, origin)?
+    let input = PseudoInput {
+        newline: number(e.state, .NewLineChar, 0), classic: e.mode == .ClassicBytes, origin,
+        physical: physical_input(e), traced: slot_value(e, .Count(TRACING_SCAN_TOKENS)) > 0
+    }
+    let prefix = latech.core.source.SCANTOKENS_SOURCE_PREFIX
+    let index = e.source_map.sources.len()
+    let start = e.source_map.next_base()
+    let span = latech.core.source.Span { start, end: start + text.len() }
+    e.input_bytes += text.len()
+    let _ = e.source_map.push_source("$prefix$index", move text, span, .Some(origin))
+    e.source_map.pseudo_sources.push(index)
+    if e.initialization && origin.expansion is .Some(trace) { let _ = e.deferred_traces.insert(trace) }
+    e.input.push(InputFrame { index, replay_depth: e.replay.len(), pseudo: .Some(input) })
+    if input.traced { report_trace(mut e, origin, "( ", false)? }
+}

@@ -26,7 +26,7 @@ priv fn staged_snapshot<P>(e: TexEngine<P>, i: u64, origin: latech.core.source.O
 }
 
 priv fn record_input<P>(mut e: TexEngine<P>, move file: latech.core.project.InputSnapshot, origin: latech.core.source.Origin) -> u64 fails { latech.core.source.CompileError } {
-    if e.source_map.sources.len() >= MAX_INPUT_FILES { fail e.source_map.error(origin, "input file count exceeded") }
+    if physical_input_count(e.source_map) >= MAX_INPUT_FILES { fail e.source_map.error(origin, "input file count exceeded") }
     if file.text.len() > MAX_INPUT_BYTES - e.input_bytes { fail e.source_map.error(origin, "input source byte budget exceeded") }
     if e.mode == .Unicode && !file.text.is_utf8() { fail e.source_map.error(origin, "Unicode input requires a valid UTF-8 source snapshot") }
     e.input_bytes += file.text.len()

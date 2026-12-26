@@ -6,7 +6,7 @@ priv fn token_command_expandable<P>(e: TexEngine<P>, kind: TexTokenKind) -> bool
     match meaning(e, kind) {
         .Undefined | .Macro(_) => true
         .Primitive(op) => match op {
-            .Noexpand | .Expandafter | .Csname | .The | .Number | .Input | .Endinput |
+            .Noexpand | .Expandafter | .Csname | .The | .Number | .Input | .Scantokens | .Endinput |
             .Conditional(_) | .Utility(_) | .Extra(.String | .Romannumeral | .Value | .Arabic | .Roman | .RomanUpper | .Alph | .AlphUpper) |
             .Expansion(.Meaning | .Expanded | .Unexpanded | .Detokenize) |
             .Runtime(.Jobname | .Creationdate | .Uniformdeviate | .Pdftexbanner | .Pdftexrevision | .Etexrevision) |

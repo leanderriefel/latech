@@ -237,7 +237,7 @@ priv fn load_face<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, nam
     if e.state.fonts.by_name.lookup(name) is .Some(id) { return id }
     let outline = name.ends_with(".ttf") || name.ends_with(".otf")
     let requested = if outline || name.ends_with(".tfm") { name.clone() } else { "$name.tfm" }
-    let parent = if e.input.is_empty() { e.source_map.main_source } else { e.input[e.input.len() - 1].index }
+    let parent = physical_input(e)
     let path = e.source_map.sources[parent].path.clone()
     let binary = e.provider.load_binary(path, requested) catch {
         latech.core.project.InputError { message } => fail e.source_map.error(at, message)

@@ -280,6 +280,7 @@ priv enum Primitive {
     The
     Number
     Input
+    Scantokens
     Endinput
     Begingroup
     Endgroup
@@ -334,6 +335,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "the" => .The
         "number" => .Number
         "input" => .Input
+        "scantokens" => .Scantokens
         "endinput" => .Endinput
         "begingroup" => .Begingroup
         "endgroup" => .Endgroup

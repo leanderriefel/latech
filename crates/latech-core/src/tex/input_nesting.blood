@@ -19,6 +19,7 @@ priv struct InputFrame {
     forced_end: bool = false
     restore_at: Option<CatCode> = .None
     resource: Option<u64> = .None
+    pseudo: Option<PseudoInput> = .None
 }
 
 @derive(Copy)
@@ -31,11 +32,14 @@ priv struct InputChar {
 
 priv fn prepare_line(mut frame: InputFrame, bytes: [u8], endline: i64) -> bool {
     if frame.forced_end || frame.cursor >= bytes.len() { return false }
-    let raw = latech.core.lexer.comment_end(bytes, frame.cursor)
-    let next = raw
-    if next < bytes.len() {
-        next += 1
-        if bytes[raw] == '\r' && next < bytes.len() && bytes[next] == '\n' { next += 1 }
+    let (raw, next) = if frame.pseudo is .Some(input) { pseudo_bounds(input, bytes, frame.cursor) } else {
+        let end = latech.core.lexer.comment_end(bytes, frame.cursor)
+        let limit = end
+        if limit < bytes.len() {
+            limit += 1
+            if bytes[end] == '\r' && limit < bytes.len() && bytes[limit] == '\n' { limit += 1 }
+        }
+        (end, limit)
     }
     let end = raw
     while end > frame.cursor && bytes[end - 1] == ' ' { end -= 1 }
@@ -206,6 +210,7 @@ priv fn read_raw_normal<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { late
                 }
             }
             if e.scanner is .Some(.Matching(at)) { fail argument_eof(e, frame.index, at) }
+            if frame.pseudo is .Some(input) && input.traced { report_trace(mut e, input.origin, ")", false)? }
             if frame.resource is .Some(resource) {
                 if e.latex.optional_scan { e.input[i] = frame; return .None }
                 if finish_resource(mut e, resource)? { e.input[i] = frame; continue }
@@ -222,8 +227,8 @@ priv fn read_raw_normal<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { late
 
 pub fn TexEngine.input_file<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, name: str, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     if e.input.len() >= MAX_INPUT_DEPTH { fail e.source_map.error(origin, "input nesting depth exceeded") }
-    if e.source_map.sources.len() >= MAX_INPUT_FILES { fail e.source_map.error(origin, "input file count exceeded") }
-    let parent = if e.input.is_empty() { e.source_map.main_source } else { e.input[e.input.len() - 1].index }
+    if physical_input_count(e.source_map) >= MAX_INPUT_FILES { fail e.source_map.error(origin, "input file count exceeded") }
+    let parent = physical_input(e)
     let base = if e.source_map.sources[parent].path.starts_with("latech:") { e.source_map.main_source } else { parent }
     let parent_path = e.source_map.sources[base].path.clone()
     let snapshot: Option<latech.core.project.InputSnapshot> = .None

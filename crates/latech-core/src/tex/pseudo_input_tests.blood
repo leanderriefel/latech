@@ -1,0 +1,93 @@
+namespace latech.core.tex
+
+test "scantokens re-lexes unexpanded input with live catcodes and protects replay order" {
+    let source = r"\catcode123=1 \catcode125=2 \def\tag{old}\def\run{\scantokens{\catcode35=6 \def\tag#1{[#1]}\tag{Y}}Z}\run\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "[Y]Z"
+    assert job.source_map.pseudo_sources == [1]
+    assert job.source_map.sources[1].path == "latech:scantokens/1"
+    assert job.source_map.sources[1].text == r"\catcode 35=6 \def \tag #1{[#1]}\tag {Y}"
+    let origin = job.source_map.sources[1].included_from ?? fail NotFound {}
+    assert origin.expansion.is_some()
+}
+
+test "scantokens freezes the delimiter and reads endlinechar anew for each Unicode line" {
+    let source = r"\catcode123=1 \catcode125=2 \newlinechar=233 \endlinechar=33 \scantokens{A\the\inputlineno é\newlinechar=10 \endlinechar=63 B\the\inputlineno éC\the\inputlineno}Z\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "A1!B2!C3?Z"
+    assert job.source_map.pseudo_sources == [1]
+}
+
+test "scantokens doubles parameter characters and honors escapechar and EOF hooks in an edef" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \endlinechar=-1 \escapechar=33 \everyeof{Q}\scantokens\relax{#\foo}\everyeof{}\escapechar=92 \everyeof{E}\edef\value{\scantokens{ABC}}\everyeof{}\value\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "##!fooQABCE"
+    assert job.source_map.sources[1].text == "##!foo "
+    assert job.source_map.sources[2].text == "ABC"
+}
+
+test "classic pseudo-files preserve high bytes and nonstandard line separators" {
+    let text = latech.core.source.SourceText.from_bytes(b"\\catcode123=1 \\catcode125=2 \\newlinechar=254 \\endlinechar=33 \\scantokens{\xff\xfeX}\\end")?
+    let source = latech.core.project.InputSnapshot { path: "classic.tex", text }
+    let job = TexEngine.initialization_with_source(move source, .ClassicBytes, latech.core.project.MemoryFiles.new())?
+    assert drain(mut job)? == "ÿ!X!"
+    let span = job.source_map.sources[1].span
+    assert job.source_map.source_bytes(span) is .Some(bytes) && bytes == b"\xff\xfeX"
+}
+
+test "nested scantokens resolves physical includes and retains error chains" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("sub/parent.tex", r"\scantokens{\scantokens{\input{kid.tex}}}")?
+    files.insert("sub/kid.tex", "Y")?
+    let job = TexEngine.initialization_with_provider(r"\catcode123=1 \catcode125=2 \input{sub/parent.tex}Z\end", "main.tex", move files)
+    assert drain(mut job)? == "YZ"
+    assert job.source_map.pseudo_sources == [2, 3]
+    assert job.source_map.sources[4].path == "sub/kid.tex"
+    let bad = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \scantokens{\scantokens{\unknown}}\end")
+    let .Err(error) = try bad.next() else { fail NotFound {} }
+    assert bad.source_map.source_slice(error.span) == .Some(r"\scantokens")
+    assert error.notes.len() == 2 && error.notes[1].message.contains("scantokens")
+}
+
+test "scantokens origins and aliases survive format round trips" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \let\scan\scantokens\scan{\def\hello{H}}\dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    assert fmt.source_map().pseudo_sources == [1] && fmt.to_bytes()? == bytes
+    let job = fmt.start_job(r"\hello\scan{X}\end", "job.tex")?
+    assert drain(mut job)? == "HX"
+    assert job.source_map.pseudo_sources == [1, 3]
+}
+
+test "pseudo-files enforce byte, depth, snapshot and outer-command limits" {
+    let e = TexEngine.new(r"\scantokens{XY}")
+    e.input_bytes = MAX_INPUT_BYTES - 1
+    assert (try e.next()) is .Err(err) && err.message.contains("byte budget")
+    let nested = TexEngine.new(r"\def\r{\scantokens{\r}}\r")
+    assert (try nested.next()) is .Err(err) && err.message.contains("input nesting depth")
+    let blocked = TexEngine.new(r"\outer\def\x{}\scantokens{\x}")
+    assert (try blocked.next()) is .Err(err) && err.message.contains("forbidden outer")
+    let source = ""
+    for _ in 0..(MAX_PSEUDO_INPUTS + 1) { source.push(r"\scantokens{}") }
+    let many = TexEngine.new(source)
+    assert (try drain(mut many)) is .Err(err) && err.message.contains("snapshot count exceeded")
+}
+
+test "the conversion scanner skips relax and doubles literal parameter tokens in conversions and writes" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \immediate\openout0=test.txt \immediate\write0{#}\immediate\closeout0 \def\pass{P}\detokenize\relax{#}\expanded\relax{\pass}\unexpanded\relax{X}\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "##PX"
+    assert job.source_map.generated_files[0].text == "##\n"
+    let missing = TexEngine.new(r"\scantokens")
+    assert (try missing.next()) is .Err(err) && err.message == "missing conversion argument"
+}
+
+test "rescanned assignment prefixes skip relax aliases before macro definitions" {
+    let source = r"\catcode123=1 \catcode125=2 \let\stop\relax \begingroup\scantokens{\global\stop\long\relax\def\item{K}}\endgroup\item\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "K"
+    let bad = TexEngine.new(r"\long\relax")
+    assert (try bad.next()) is .Err(err) && err.message == "expected assignment after prefix"
+}

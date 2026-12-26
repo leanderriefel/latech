@@ -76,6 +76,13 @@ priv fn next_nonspace<P: latech.core.project.InputProvider>(mut e: TexEngine<P>)
     .None
 }
 
+priv fn next_nonspace_nonrelax<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) -> Option<TexToken> fails { latech.core.source.CompileError } {
+    while next_nonspace(mut e)? is .Some(t) {
+        if !(current_raw_meaning(e, t.kind) is .Primitive(.Relax | .NoexpandRelax)) { return .Some(t) }
+    }
+    .None
+}
+
 priv fn required<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> TexToken fails { latech.core.source.CompileError } {
     next_nonspace(mut e)? ?? fail e.source_map.error(at, "unexpected end of TeX input")
 }
