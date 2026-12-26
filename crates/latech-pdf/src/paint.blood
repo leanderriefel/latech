@@ -694,7 +694,7 @@ priv fn physical_faces(resolver: latech.pdf.paint.virtual_fonts.Resolver, roots:
         if !instance.local || instance.virtual { continue }
         physical.index.insert(instance.snapshot.id, physical.faces.len())
         physical.faces.push(SourceFace { snapshot: instance.snapshot.clone(), needed: instance.needed.clone(),
-            painted: instance.painted.clone() })
+            painted: instance.painted.clone(), minimum_space_sp: minimum_space(instance.fontdimen(2) ?? 0, instance.fontdimen(4) ?? 0) })
     }
     physical
 }

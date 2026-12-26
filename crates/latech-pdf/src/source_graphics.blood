@@ -170,10 +170,12 @@ priv fn PdfGraphicsState.literal_op(mut state: PdfGraphicsState, op: latech.core
     }
 }
 
+/// Returns true for operators that preserve a running text position.
 pub fn PdfGraphicsState.write(mut state: PdfGraphicsState, op: latech.core.tex.PdfGraphicsOperation, point: [f64; 2],
     objects: latech.pdf.source_objects.NumberedObjects, entries: Option<view latech.core.pdf_input.objects.PdfEntries>,
     key: latech.pdf.source_objects.SurfaceKey, masks: latech.pdf.source_objects.MaskForms, mut out: std.bytes.Bytes)
-    fails { latech.pdf.Error } {
+    -> bool fails { latech.pdf.Error } {
+    let keeps_text = false
     if !(op is .Literal(_)) {
         state.check_path_end()?
         if !(op is .Color(_)) { state.position = point }
@@ -184,16 +186,23 @@ pub fn PdfGraphicsState.write(mut state: PdfGraphicsState, op: latech.core.tex.P
             if literal.mode == .Positioned { state.position = point }
             let position = state.position
             state.move_origin(position, mut out)?
+            keeps_text = literal.mode == .Direct
             let cursor = literal.cursor()
             loop {
                 let item = cursor.next() catch { e => fail error(e.message) }
                 let .Some(operation) = item else { break }
+                match operation {
+                    .BeginMarkedContent(_) | .BeginMarkedContentProperty(_) | .BeginMarkedContentOcDictionary(_) |
+                        .EndMarkedContent | .State => ()
+                    _ => keeps_text = false
+                }
                 state.literal_op(operation, objects, entries, key, masks)?
             }
             out.push_str(literal.text())
             out.push_byte('\n')
         }
         .Color(color) => {
+            keeps_text = true
             for name in color.graphics_states() {
                 state.require_version(objects.check_literal(entries, key, masks, .ExtGState(name.clone()))?)
                 out.push_byte('/')
@@ -219,6 +228,7 @@ pub fn PdfGraphicsState.write(mut state: PdfGraphicsState, op: latech.core.tex.P
             }
         }
     }
+    keeps_text
 }
 
 pub fn PdfGraphicsState.finish(mut state: PdfGraphicsState, mut out: std.bytes.Bytes) fails { latech.pdf.Error } {

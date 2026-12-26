@@ -121,3 +121,63 @@ test "PDF graphics boundaries span a virtual glyph as one original item" {
     let c = d.find(b + 1, d.len(), " re f\n")
     assert a < b && b < c && c < d.len()
 }
+
+test "fake spaces share an empty Type 3 glyph and preserve the following rule" {
+    let job = graphics_job()?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.set_graphics(.Page(0), [graphics_at(0, .FakeSpace), graphics_at(1, .FakeSpace)])?
+    let result = job.pages.paint_with_objects(square_page(), objects)?
+    let d = result.pdf.view_of()
+    verify_xref(d, 8)
+    assert d.find(0, d.len(), "/Font << /F3 3 0 R >>") < d.len()
+    assert d.find(0, d.len(), "/CharProcs << /space 4 0 R >> /ToUnicode 5 0 R") < d.len()
+    assert d.find(0, d.len(), "333 0 0 0 333 1000 d1\n") < d.len()
+    assert d.find(0, d.len(), "<20> <0020>") < d.len()
+    let space = "BT /F3 9.9626 Tf 25 50 Td ( ) Tj ET\n"
+    assert d.find(0, d.len(), "${space}0 90 5 10 re f\n$space") < d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 1
+}
+
+test "interword spacing uses captured font dimensions and keeps absolute glyph positions" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("face.ttf", latech.core.bundled_font.bytes()?)?
+    let text = r"\catcode123=1 \catcode125=2 \font\face=face.ttf at 12pt \fontdimen2\face=6pt \fontdimen4\face=1pt \face\shipout\hbox{A\kern4pt B\kern5pt C\kern6pt D}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(text, "doc.tex", move files)
+    let job = execute_source(mut engine)?
+    let items = job.pages.display_list(0)
+    assert items.len() == 4
+    let .Glyph { x_sp, advance_sp, baseline_sp, .. } = items[1] else { fail NotFound {} }
+    let g = Geometry.for_page(square_page(), .None, [0; 3], [.None; 2], [0; 2], 1000, .None)?
+    let pos = g.position(x_sp + advance_sp, baseline_sp)?
+    let x = g.coordinate(pos[0])
+    let y = g.coordinate(pos[1])
+    let plain = job.pages.render(square_page())?
+    assert plain.view_of().find(0, plain.len(), "/LatechSpace") == plain.len()
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.set_graphics(.Page(0), [
+        graphics_at(0, .InterwordSpace(true)),
+        graphics_at(2, .Color(latech.core.tex.PdfColor.parse("0.5 g")?)),
+        direct_literal(2, "/Span BMC")?, direct_literal(3, "EMC")?,
+        graphics_at(3, .InterwordSpace(false))
+    ])?
+    let result = job.pages.paint_with_objects(square_page(), objects)?
+    let data = result.pdf.view_of()
+    let space = data.find(0, data.len(), "Td ( ) Tj")
+    assert space < data.len() && data.find(space + 1, data.len(), "Td ( ) Tj") == data.len()
+    assert data.find(0, data.len(), "$x $y Td ( ) Tj") < data.len()
+    for item in items {
+        let .Glyph { x_sp: left, .. } = item else { fail NotFound {} }
+        let gx = g.coordinate(g.position(left, baseline_sp)?[0])
+        assert data.find(0, data.len(), "$gx $y Tm") < data.len()
+    }
+}
+
+test "fully shrunk space tolerance is one tenth bp and line breaks stay distinct" {
+    assert minimum_space(65782, 0).is_none()
+    assert minimum_space(65783, 1000) == .Some(64783)
+    assert word_gap([0, 0], 64783 - 6578, 0, .Some(64783))
+    assert !word_gap([0, 0], 64783 - 6579, 0, .Some(64783))
+    assert !word_gap([0, 0], 65536, 1, .Some(64783))
+    assert !word_gap([0, 0], 65536, 0, .None)
+}

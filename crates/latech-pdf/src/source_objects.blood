@@ -226,6 +226,19 @@ pub fn SourceObjects.set_graphics(mut objects: SourceObjects, key: SurfaceKey, m
     objects.operations.insert(key, move ops)
 }
 
+pub fn SourceObjects.needs_space_font(objects: SourceObjects) -> bool {
+    for key in objects.operations.keys_view() {
+        let .Some(ops) = objects.operations(key) else { continue }
+        for op in ops {
+            match op.operation {
+                .FakeSpace | .InterwordSpace(true) => return true
+                _ => ()
+            }
+        }
+    }
+    false
+}
+
 pub fn SourceObjects.operations(objects: SourceObjects, key: SurfaceKey) -> Option<[PositionedGraphics]> {
     .Some(objects.operations.get_view(key)?.view_of())
 }

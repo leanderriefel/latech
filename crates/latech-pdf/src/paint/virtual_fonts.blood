@@ -12,6 +12,11 @@ pub struct Instance {
     priv scaled: Option<latech.core.tfm.ScaledTfm> = .None
 }
 
+pub fn Instance.fontdimen(instance: Instance, parameter: u64) -> Option<i64> {
+    let .Some(scaled) = instance.scaled else { return .None }
+    scaled.fontdimen(parameter)
+}
+
 @derive(Copy)
 priv enum Task {
     Inspect(u64, latech.pdf.NeededGlyph, bool)

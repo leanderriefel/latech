@@ -110,7 +110,13 @@ pub struct NeededGlyph {
     pub expansion: i16
 }
 
+priv fn minimum_space(space: i64, shrink: i64) -> Option<i64> {
+    if space <= 65782 { return .None }
+    .Some(space.checked_sub(shrink) ?? return .None)
+}
+
 priv struct SourceFace {
+    minimum_space_sp: Option<i64> = .None
     bitmap: Option<latech.pdf.source.bitmap.PreparedBitmap> = .None
     painted: Set<u32> = []
     type1: Option<Type1Binding> = .None
@@ -165,7 +171,9 @@ pub fn prepare_render_data<P>(pages: SourcePdfPages, engine: latech.core.tex.Tex
                 let index = data.index.get_cloned(font) ?? {
                     let snapshot = engine.font_snapshot(font) ?? fail engine.source_map().error(origin, "shipout references unknown font ID $font")
                     let i = data.faces.len()
-                    data.faces.push(SourceFace { snapshot })
+                    let minimum_space_sp = minimum_space(engine.source_font_parameter(font, 2) ?? 0,
+                        engine.source_font_parameter(font, 4) ?? 0)
+                    data.faces.push(SourceFace { snapshot, minimum_space_sp })
                     data.index.insert(font, i)
                     i
                 }

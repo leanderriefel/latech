@@ -349,12 +349,43 @@ priv fn write_form(mut doc: Pdf, id: u32, g: Geometry, form: latech.core.tex.Shi
     doc.generated_stream(id, content, .None, body, form.pdf_stream_compression.level)?
 }
 
+priv const SPACE_SIZE_SP: i64 = 10 * 65536
+priv const SPACE_ADVANCE_SP: i64 = SPACE_SIZE_SP * 333 / 1000
+
+priv fn embed_space_font(mut doc: Pdf, id: u32, compression: i64) fails { Error } {
+    let glyph = id + 1
+    let cmap = id + 2
+    doc.object(id, "<< /Type /Font /Subtype /Type3 /Name /LatechSpace /FontBBox [0 0 333 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 32 /LastChar 32 /Widths [333] /Encoding << /Type /Encoding /Differences [32 /space] >> /Resources << >> /CharProcs << /space $glyph 0 R >> /ToUnicode $cmap 0 R >>\n")?
+    doc.generated_stream(glyph, "333 0 0 0 333 1000 d1\n", .None, "", compression)?
+    let mapping = simple_cmap([GlyphKey { glyph_id: 32, text: .Char(32) }])
+    doc.generated_stream(cmap, mapping, .None, "", compression)?
+}
+
+priv fn write_space(g: Geometry, font: Option<u32>, at: [i64; 2], mut used: Set<u32>, mut out: std.bytes.Bytes) fails { Error } {
+    let id = font ?? fail Error { message: "missing PDF space font" }
+    let pos = g.position(at[0], at[1])?
+    used.insert(id)
+    out.push_str("BT /F$id ${g.font_size(g.length(SPACE_SIZE_SP))} Tf ${g.coordinate(pos[0])} ${g.coordinate(pos[1])} Td ( ) Tj ET\n")
+}
+
+// Allow one tenth of a big point below the fully shrunk interword glue.
+priv fn word_gap(end: [i64; 2], x: i64, baseline: i64, minimum: Option<i64>) -> bool {
+    let .Some(width) = minimum else { return false }
+    if baseline != end[1] { return false }
+    let gap = x.checked_sub(end[0]) ?? return x > end[0]
+    gap >= width.saturating_sub(6578176 / 1000)
+}
+
 priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.tex.ShippedForm],
     data: SourceRenderData, definitions: latech.pdf.source_objects.SourceObjects,
     options: SourcePdfOptions, settings: PdfSettings) -> PaintedSourcePages fails { Error } {
     let _ = Geometry.for_page(options, .None, [0; 3], [.None; 2], [0; 2], 1000, .None)?
     let notices: Vec<(latech.core.source.Origin, str)> = []
     let first_page = first_page_id(data)?
+    let space_font: Option<u32> = if definitions.needs_space_font() { .Some(first_page) } else { .None }
+    if space_font.is_some() {
+        first_page = first_page.checked_add(3) ?? fail Error { message: "too many PDF font objects" }
+    }
     let plan = surfaces(pages, forms, definitions.graphics(), first_page)?
     let next = plan.next_id
     definitions.validate_surfaces(pages.len(), plan.form_ids)?
@@ -372,10 +403,12 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     let doc = Pdf.new(settings)?
     doc.page_tree(plan.page_ids, "")?
     let fonts = embed_source_fonts(mut doc, plan, pages, forms, data, false)?
+    if space_font is .Some(id) { embed_space_font(mut doc, id, settings.final_compression)? }
     if doc.next_id()? != first_page { fail Error { message: "inconsistent PDF font object count" } }
     let colors = latech.pdf.source.color.NativeColors.new()
     let content = std.bytes.Bytes.new()
     let remaining: u64 = 2000000
+    let content_remaining: u64 = 268435456
     let warned: Set<str> = []
     let paper_warning = false
     for surface in plan.list {
@@ -396,6 +429,9 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
             .Page(index) => definitions.page_resources(index)
         }
         let graphics = latech.pdf.source_graphics.PdfGraphicsState.new()
+        let count = operations.len() + (if data.packets.is_none() { raw.len() } else { 0 })
+        if count > remaining { fail Error { message: "source PDF exceeds the 2000000-item limit" } }
+        remaining -= count
         let expanded = expand_virtual(data, raw, mut remaining, !operations.is_empty())?
         let items = if data.packets.is_some() { expanded.items.view_of() } else { raw }
         for (origin, message) in expanded.notices {
@@ -416,19 +452,34 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
         }
         if surface is .Page(_) { colors.paint_page(has_specials, g.width, g.height, mut content)? }
         let cursor: u64 = 0
+        let interword = false
+        let previous_end: Option<[i64; 2]> = .None
         for item_index in 0..(items.len() + 1) {
             while cursor < operations.len() {
                 let op: view latech.pdf.source_objects.PositionedGraphics = operations[cursor]
                 let before = if expanded.boundaries.is_empty() { op.before } else { expanded.boundaries[op.before] }
                 if before != item_index { break }
-                let point = g.position(op.point_sp[0], op.point_sp[1])?
-                let x = std.num.parse_f64(g.coordinate(point[0])) ?? fail Error { message: "invalid PDF graphics x coordinate" }
-                let y = std.num.parse_f64(g.coordinate(point[1])) ?? fail Error { message: "invalid PDF graphics y coordinate" }
-                graphics.write(op.operation, [x, y], objects, entries, key, masks, mut content)?
+                match op.operation {
+                    .InterwordSpace(enabled) => interword = enabled
+                    .FakeSpace => {
+                        graphics.native_paint(true, mut content)?
+                        write_space(g, space_font, op.point_sp, mut used_fonts, mut content)?
+                        let right = op.point_sp[0].checked_add(SPACE_ADVANCE_SP) ?? fail Error { message: "source glyph advance overflow" }
+                        previous_end = .Some([right, op.point_sp[1]])
+                    }
+                    _ => {
+                        let point = g.position(op.point_sp[0], op.point_sp[1])?
+                        let x = std.num.parse_f64(g.coordinate(point[0])) ?? fail Error { message: "invalid PDF graphics x coordinate" }
+                        let y = std.num.parse_f64(g.coordinate(point[1])) ?? fail Error { message: "invalid PDF graphics y coordinate" }
+                        let keep = graphics.write(op.operation, [x, y], objects, entries, key, masks, mut content)?
+                        if !keep || (!interword && op.operation is .Color(_)) { previous_end = .None }
+                    }
+                }
                 if content.len() > 268435456 { fail Error { message: "source PDF content exceeds 256 MiB" } }
                 cursor += 1
             }
             if item_index == items.len() { break }
+            if !(items[item_index] is .Glyph { .. }) { previous_end = .None }
             match items[item_index] {
                 .Glyph { .. } => graphics.native_paint(true, mut content)?
                 .Rule { .. } | .Special { .. } => graphics.native_paint(false, mut content)?
@@ -446,8 +497,15 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
                     let origin = graphics.origin()
                     images.paint_form(id, g.coordinate(pos[0] - origin[0]), g.coordinate(pos[1] - origin[1]), mut content)
                 }
-                .Glyph { font, character, x_sp, baseline_sp, size_sp, expansion, components, .. } => {
+                .Glyph { font, character, x_sp, baseline_sp, advance_sp, size_sp, expansion, components, .. } => {
                     let index = data.index.get_cloned(font) ?? fail Error { message: "missing source font $font" }
+                    if interword && previous_end is .Some(end) && word_gap(end, x_sp, baseline_sp, data.faces[index].minimum_space_sp) {
+                        write_space(g, space_font, end, mut used_fonts, mut content)?
+                    }
+                    if space_font.is_some() {
+                        let right = x_sp.checked_add(advance_sp) ?? fail Error { message: "source glyph advance overflow" }
+                        previous_end = .Some([right, baseline_sp])
+                    }
                     let key = glyph_key(data.faces[index], character, components, expanded.logical.get_cloned(item_index))?
                     used_fonts.insert(fonts[index].id)
                     paint_glyph(fonts[index], mut content, g, key, x_sp, baseline_sp, size_sp, expansion, i)?
@@ -464,6 +522,8 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
             if content.len() > 268435456 { fail Error { message: "source PDF content exceeds 256 MiB" } }
         }
         graphics.finish(mut content)?
+        if content.len() > content_remaining { fail Error { message: "source PDF content exceeds 256 MiB" } }
+        content_remaining -= content.len()
         if graphics.required_version() is .Some(version) { doc.require_version(version, "PDF optional content /VE")? }
         match surface {
             .Page(index) => {
