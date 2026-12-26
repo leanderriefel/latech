@@ -21,6 +21,8 @@ priv struct Suite {
     revision: str
     date: str
     rows: Vec<BenchmarkRow> = []
+    @std.Json(omit_empty) sessions: Vec<BenchmarkRow> = []
+    @std.Json(omit_empty) resources: Vec<ResourceSummary> = []
 }
 
 @derive(std.Json)
@@ -28,6 +30,9 @@ priv struct Catalog {
     @std.Json(rename: "schemaVersion") schema_version: u64 = 2
     gallery: Suite
     gallery_first_use_ms: f64
+    compiler: Suite
+    compiler_first_use: MedianUsage
+    editor: Suite
 }
 
 priv const CATALOG: str = "benchmarks/verified.json"
@@ -75,20 +80,22 @@ priv fn benchmark_catalog() -> Catalog needs { std.sys.Fs }
             suite.rows.push(comparison_row(name, label(engine), native.samples_ms, other.samples_ms)?)
         }
     }
-    Catalog { gallery: move suite, gallery_first_use_ms: cold.ms }
+    let (compiler, compiler_first_use) = compiler_suite()?
+    Catalog { gallery: move suite, gallery_first_use_ms: cold.ms, compiler, compiler_first_use, editor: editor_suite()? }
 }
 
 priv fn time_cell(summary: Summary, full: bool) -> str {
-    let ms = std.text.fmt_f64_fixed_ties_even(summary.median, 2)
+    let digits: u64 = if summary.minimum < 1.0 { 3 } else { 2 }
+    let ms = std.text.fmt_f64_fixed_ties_even(summary.median, digits)
     if !full { return ms }
-    let low = std.text.fmt_f64_fixed_ties_even(summary.minimum, 2)
-    let high = std.text.fmt_f64_fixed_ties_even(summary.maximum, 2)
+    let low = std.text.fmt_f64_fixed_ties_even(summary.minimum, digits)
+    let high = std.text.fmt_f64_fixed_ties_even(summary.maximum, digits)
     "$ms ($low–$high)"
 }
 
-priv fn timing_rows(suite: Suite, full: bool) -> str {
+priv fn timing_rows(rows: Vec<BenchmarkRow>, full: bool) -> str {
     let out = "| Task | Competitor | Competitor ms | Latech ms | Ratio | Latech wins |\n| --- | --- | ---: | ---: | ---: | ---: |\n"
-    for r in suite.rows {
+    for r in rows {
         let ratio = std.text.fmt_f64_fixed_ties_even(r.reference_over_latech, 3)
         out.push("| ${r.benchmark} | ${r.competitor} | ${time_cell(r.reference_ms, full)} | ${time_cell(r.latech_ms, full)} | $ratio× | ${r.latech_wins}/${r.pairs} |\n")
     }
@@ -101,8 +108,10 @@ priv fn catalog_markdown(data: Catalog, full: bool) -> str {
     let range = if full { " (minimum–maximum)" } else { "" }
     let out = "Median wall time$range in milliseconds. **Ratio** divides the competitor’s median by Latech’s. Above 1× favors Latech. Wins count rounds in which Latech finished sooner.\n\n"
     out.push("### Complete gallery builds\n\nLatech `${results.revision[..8]}` · ${results.date} · [Raw samples]($prefix${results.source}) · [PDFs and method](${prefix}docs/showcase/README.md#method)\n\n")
-    out.push(timing_rows(results, full))
+    out.push(timing_rows(results.rows, full))
     out.push("\n**First use.** With an empty Latech format cache, the PGFPlots paper took ${seconds(data.gallery_first_use_ms)} seconds in a separate build. All timed rounds above used warm formats.")
+    out.push(compiler_tables(data, full))
+    out.push(editor_tables(data, full))
     if !full { out.push("\n\n[Full ranges and method](docs/BENCHMARKS.md) · [Machine-readable catalog]($CATALOG)") }
     out
 }
@@ -141,7 +150,8 @@ priv fn refresh_catalog(path: str, update: bool, check: bool) needs { std.sys.Fs
     } else if !stale.is_empty() && (check || stale.contains(path)) {
         fail Error { reason: "stale generated benchmark files: ${std.text.join(stale, ", ")}" }
     } else if check {
-        std.sys.Stdio.write_out("benchmark tables match ${data.gallery.rows.len()} external comparisons\n")?
+        let total = data.gallery.rows.len() + data.editor.rows.len() + data.editor.sessions.len() + data.compiler.rows.len()
+        std.sys.Stdio.write_out("benchmark tables match $total external comparisons\n")?
     } else {
         std.sys.Stdio.write_out("${catalog_markdown(data, false)}\n")?
     }

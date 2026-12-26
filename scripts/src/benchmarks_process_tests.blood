@@ -1,0 +1,12 @@
+namespace latech.scripts.conformance
+
+test "GNU Time CPU seconds, storage blocks, RSS and faults use different units" {
+    let u = time_receipt("2.50 1.75 0.34 9012 3 21 5 7\n")?
+    assert u.wall_ms == 2500.0 && u.user_ms == 1750.0 && u.sys_ms == 340.0
+    assert u.max_rss_kib == 9012 && u.major_faults == 3 && u.minor_faults == 21
+    assert u.read_bytes == 2560 && u.write_bytes == 3584
+    for invalid in ["", "0 0 0 4 0 0 0", "0 0 0 0 0 0 0 0", "2 -1 0 4 2 3 4 5",
+        "1 0 0 3 1 4 11 36028797018963968", "0 0 0 4 0 0 0 0\nfailed"] {
+        assert (try time_receipt(invalid)).is_err()
+    }
+}

@@ -1,0 +1,284 @@
+namespace latech.scripts.showcase
+
+@derive(cli.Command)
+@cli.Command(name: "compiler-bench", about: "Compare complete and settled single-pass paper builds on Linux.")
+priv struct CompilerArgs {
+    @cli.Command(help: "Release Latech binary") cli: str
+    @cli.Command(help: "Commit used to build the release binary") revision: str
+    @cli.Command(help: "Prebuilt native pdflatex.ltf for single passes") format: str
+    @cli.Command(help: "TeX Live bin directory") texlive_bin: str
+    @cli.Command(help: "pdftoppm executable") renderer: str
+    @cli.Command(help: "pdftotext executable") pdftotext: str
+    @cli.Command(help: "New private workspace") output: str
+    @cli.Command(help: "Warmups and one unscored pair only") pilot: bool
+}
+
+@derive(std.Json)
+priv struct SamplePairs {
+    benchmark: str
+    reference_ms: Vec<f64> = []
+    latech_ms: Vec<f64> = []
+}
+
+@derive(std.Json)
+priv struct ResourcePairs {
+    benchmark: str
+    reference: Vec<latech.scripts.conformance.ProcessUsage> = []
+    latech: Vec<latech.scripts.conformance.ProcessUsage> = []
+}
+
+@derive(std.Json)
+priv struct PaperEvidence {
+    inputs: Map<str, str>
+    seed_files: Map<str, str> = []
+    passes: u64
+    bibtex_runs: u64
+    output: Pdf
+    native_structure_sha256: str
+    latech_pdf_bytes: u64
+    reference_pdf_bytes: u64
+}
+
+@derive(std.Json)
+priv struct CompilerReport {
+    revision: str
+    competitor: str
+    versions: Map<str, str>
+    tools_sha256: Map<str, str>
+    affinity: str
+    processor: str
+    started_utc: str
+    finished_utc: str = ""
+    first_in_pair: Vec<str> = []
+    load1_before_pair: Vec<f64> = []
+    first_use: Option<latech.scripts.conformance.ProcessUsage> = .None
+    first_use_project: str = ""
+    papers: Map<str, PaperEvidence> = []
+    rows: Vec<SamplePairs> = []
+    resources: Vec<ResourcePairs> = []
+}
+
+priv fn paper_directory(p: Project, dir: str, inputs: Map<str, str>)
+    needs { std.sys.Fs } fails { Error, NotFound, std.sys.IoError } {
+    std.sys.Fs.create_dir(dir)?
+    let base = source_base(p)
+    for file in p.files {
+        let path = std.path.join(dir, file)
+        std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$base/$file", 8388608)?
+        if latech.scripts.archive.digest(bytes) != inputs.get(file)? { fail Error { reason: "changed source $file" } }
+        std.sys.Fs.write_atomic(path, bytes)?
+    }
+}
+
+priv fn one_pass(p: Project, tools: Map<str, str>, engine: str, seed: Map<str, str>)
+    -> Vec<Vec<str>> fails { NotFound } {
+    if engine == "pdflatex" { return [schedule(p, tools, engine, false)?[0].clone()] }
+    let argv: Vec<str> = [tools.get("latech")?, "source-pdf", "main.tex", "--format", tools.get("format")?,
+        "--texlive-root", tools.get("tree")?, "--max-tokens", "512000000", "-o", "main.pdf"]
+    for file in ["main.aux", "main.out"] {
+        if seed.contains(file) {
+            argv.push("--managed-output")
+            argv.push(file.clone())
+        }
+    }
+    [argv]
+}
+
+priv fn paper_affinity() -> str needs { std.sys.Fs } fails { Error, std.sys.IoError, std.Malformed } {
+    for line in std.sys.Fs.read_text("/proc/self/status")?.lines() {
+        if line.starts_with("Cpus_allowed_list:") {
+            let value = line.split(":")[1].trim().clone()
+            let parsed: Option<u64> = try std.num.parse_u64(value)
+            if parsed.is_some() { return value }
+        }
+    }
+    fail Error { reason: "pin the benchmark to one logical CPU" }
+}
+
+priv fn paper_output(job: GalleryJob, p: Project, dir: str) -> (Pdf, u64)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { Error, std.sys.IoError, std.json.Bad, latech.scripts.conformance.RenderError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$dir/main.pdf", 134217728)?
+    let output = gallery_pdf(latech.scripts.conformance.observe_gallery(bytes, job.renderer, job.layout)?)?
+    validate_pdf(output, dir)?
+    std.sys.Fs.write_atomic("$dir/output.json", std.json.encode_pretty(output))?
+    if output.pages != p.pages { fail Error { reason: "unexpected number of pages in $dir" } }
+    (output, bytes.len())
+}
+
+// Reference warmup supplies both the target output and the settled project
+// files. Both sides start each single pass with byte-identical copies.
+priv fn paper_reference(job: GalleryJob, p: Project) -> PaperEvidence
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { Error, NotFound, std.sys.IoError, std.json.Bad, latech.scripts.conformance.RenderError } {
+    let dir = "${job.root}/${p.id}-seed"
+    let inputs = checked_inputs(p)?
+    paper_directory(p, dir, inputs)?
+    let commands = schedule(p, job.tools.tools, "pdflatex", true)?
+    let run = job.tools.timed(commands, dir)?
+    if run.failure is .Some(reason) { fail Error { reason: "$reason in $dir" } }
+    settled(std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$dir/main.log", 16777216)?), dir)?
+    check_sources(p, dir, inputs)?
+    let files = latech.scripts.conformance.recorder_inputs(dir, job.tools.tools.get("tree")?, "main")?
+    check_resources(files)?
+    std.sys.Fs.write_atomic("$dir/inputs.json", std.json.encode_pretty(files))?
+    let (output, bytes) = paper_output(job, p, dir)?
+    let evidence = PaperEvidence {
+        inputs, passes: p.passes, bibtex_runs: if has_bibliography(p) { p.passes - 1 } else { 0 },
+        output, native_structure_sha256: "", latech_pdf_bytes: 0, reference_pdf_bytes: bytes
+    }
+    for file in ["main.aux", "main.out", "main.bbl"] {
+        if std.sys.Fs.exists("$dir/$file")? {
+            let buffer = std.sys.Fs.read_regular_bounded_nofollow("$dir/$file", 8388608)?
+            evidence.seed_files.insert(file.clone(), latech.scripts.archive.digest(buffer))
+        }
+    }
+    if !evidence.seed_files.contains("main.aux") || evidence.seed_files.contains("main.bbl") != has_bibliography(p) {
+        fail Error { reason: "missing settled files in $dir" }
+    }
+    evidence
+}
+
+priv fn paper_run(job: GalleryJob, p: Project, mut evidence: PaperEvidence, mode: str, round: u64, engine: str)
+    -> latech.scripts.conformance.ProcessUsage
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio }
+    fails { Error, NotFound, std.sys.IoError, std.json.Bad, latech.scripts.conformance.RenderError } {
+    let dir = "${job.root}/${p.id}-$mode-$round-$engine"
+    paper_directory(p, dir, evidence.inputs)?
+    let single = mode == "single"
+    if single {
+        for file in evidence.seed_files.keys_view() {
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow("${job.root}/${p.id}-seed/$file", 8388608)?
+            if latech.scripts.archive.digest(bytes) != evidence.seed_files.get(file)? {
+                fail Error { reason: "changed seed $file" }
+            }
+            std.sys.Fs.write_atomic("$dir/$file", bytes)?
+        }
+    }
+    let commands = if single { one_pass(p, job.tools.tools, engine, evidence.seed_files)? }
+        else { schedule(p, job.tools.tools, engine, false)? }
+    std.sys.Fs.write_atomic("$dir/commands.json", std.json.encode_pretty(commands))?
+    let (usage, log) = job.tools.measure(commands, dir)?
+    std.sys.Fs.write_atomic("$dir/usage.json", std.json.encode_pretty(usage))?
+    let native = engine == "latech"
+    if native {
+        if !single { check_console(p, mode == "cold", log)? }
+        if log.contains("Preparing LaTeX from") != (mode == "cold") { fail Error { reason: "wrong cache state in $dir" } }
+        settled(log, dir)?
+    } else {
+        settled(std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$dir/main.log", 16777216)?), dir)?
+    }
+    check_sources(p, dir, evidence.inputs)?
+    let (actual, bytes) = paper_output(job, p, dir)?
+    let result = compare(actual, evidence.output)
+    if result != "Same | Same | Same | Same | Same" {
+        fail Error { reason: "page sizes, RGB, text, links, outline in $dir: $result" }
+    }
+    if native && evidence.native_structure_sha256.is_empty() {
+        evidence.native_structure_sha256 = actual.structure_sha256.clone() ?? ""
+        evidence.latech_pdf_bytes = bytes
+    }
+    let expected = if native { evidence.native_structure_sha256.clone() } else { evidence.output.structure_sha256.clone() ?? "" }
+    if !hash_ok(expected) || (actual.structure_sha256 ?? "") != expected { fail Error { reason: "changed PDF structure in $dir" } }
+    std.sys.Stdio.write_out("${p.id} $mode $round $engine ${std.text.fmt_f64_fixed_ties_even(usage.wall_ms, 2)} ms, ${usage.max_rss_kib} KiB\n")?
+    usage
+}
+
+priv fn measure_paper(job: GalleryJob, p: Project, pairs: u64, mut report: CompilerReport)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio }
+    fails { Error, NotFound, std.sys.IoError, std.Malformed, std.json.Bad, latech.scripts.conformance.RenderError } {
+    let evidence = paper_reference(job, p)?
+    if report.first_use.is_none() {
+        report.first_use_project = p.id.clone()
+        report.first_use = .Some(paper_run(job, p, mut evidence, "cold", 0, "latech")?)
+    }
+    for mode in ["single", "full"] {
+        let task = if mode == "single" { "settled single pass" } else { "complete build" }
+        let name = "${p.id} · $task"
+        let row = SamplePairs { benchmark: name.clone() }
+        let resources = ResourcePairs { benchmark: name.clone() }
+        for round in 0..(pairs+1) {
+            if round > 0 {
+                let load = std.sys.Fs.read_text("/proc/loadavg")?.split(" ")[0].clone()
+                report.load1_before_pair.push(std.num.parse_f64(load) ?? fail Error { reason: "missing CPU load" })
+            }
+            for slot in 0..2 {
+                let native = slot == round % 2
+                let engine = if native { "latech" } else { "pdflatex" }
+                let usage = paper_run(job, p, mut evidence, mode, round, engine)?
+                if round == 0 { continue }
+                if native {
+                    row.latech_ms.push(usage.wall_ms)
+                    resources.latech.push(usage)
+                } else {
+                    row.reference_ms.push(usage.wall_ms)
+                    resources.reference.push(usage)
+                }
+            }
+        }
+        report.rows.push(move row)
+        report.resources.push(move resources)
+    }
+    report.papers.insert(p.id.clone(), move evidence)
+}
+
+priv fn measure_papers(args: CompilerArgs)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio }
+    fails { Error, NotFound, std.sys.IoError, std.Malformed, std.json.Bad, latech.scripts.conformance.RenderError } {
+    if !(std.os.target() is .Linux) || args.revision.len() != 40 || !std.enc.is_lower_hex(args.revision) {
+        fail Error { reason: "expected Linux and a full release revision" }
+    }
+    let affinity = paper_affinity()?
+    let .Some(audit) = gallery_audit(.Some(args.renderer.clone()), .Some(args.pdftotext.clone()))? else {
+        fail Error { reason: "provide both inspection programs" }
+    }
+    std.sys.Fs.create_dir(args.output)?
+    let root = std.path.resolve(args.output)?
+    let tools = latech.scripts.conformance.comparison_tools(args.cli, args.texlive_bin, root, 300.0, audit.renderer, audit.layout)?
+    tools.first_use(root)?
+    let format = std.path.resolve(args.format)?
+    let fmt = std.sys.Fs.read_regular_bounded_nofollow(format, 268435456)?
+    tools.hashes.insert("pdflatex.ltf", latech.scripts.archive.digest(fmt))
+    tools.hashes.insert("time", latech.scripts.archive.digest(std.sys.Fs.read_regular_bounded("/usr/bin/time", 4194304)?))
+    tools.tools.insert("format", format.clone())
+    let pairs: u64 = if args.pilot { 1 } else { 6 }
+    let report = CompilerReport {
+        revision: args.revision.clone(), competitor: tools.versions.get("pdflatex")?,
+        versions: tools.versions.clone(), tools_sha256: tools.hashes.clone(), affinity,
+        processor: gallery_cpu() ?? "unknown", started_utc: std.time.format_rfc3339(std.sys.Clock.wall())
+    }
+    for round in 1..(pairs+1) {
+        report.first_in_pair.push(if round % 2 == 0 { "latech" } else { "reference" })
+    }
+    let job = GalleryJob { root: root.clone(), tools, renderer: audit.renderer, layout: audit.layout }
+    for name in ["research-paper", "lost-sample"] {
+        measure_paper(job, project(name)?, pairs, mut report)?
+        std.sys.Fs.write_atomic("$root/partial.json", std.json.encode_pretty(report))?
+    }
+    report.finished_utc = std.time.format_rfc3339(std.sys.Clock.wall())
+    let output = if args.pilot { "pilot" } else { "results" }
+    std.sys.Fs.write_atomic("$root/$output.json", "${std.json.encode_pretty(report)}\n")?
+}
+
+pub fn compiler_bench_main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    let args = cli.parse<CompilerArgs>(std.os.args()) catch { usage => { return cli.report(usage) } }
+    let reason = try {
+        measure_papers(args)?
+        return 0
+    } catch {
+        latech.scripts.conformance.RenderError { reason } | Error { reason } => reason.clone(),
+        std.sys.IoError { path, kind } => "$path: $kind",
+        std.json.Bad { .. } => "invalid comparison JSON",
+        std.Malformed { .. } => "invalid UTF-8",
+        NotFound {} => "missing observation",
+    }
+    std.sys.Stdio.eprintln("compiler-bench: $reason")
+    1
+}
+
+namespace latech.scripts.benchmarks_compiler
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    latech.scripts.showcase.compiler_bench_main()
+}

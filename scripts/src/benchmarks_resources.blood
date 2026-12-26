@@ -1,0 +1,251 @@
+namespace latech.scripts.showcase
+
+// These are medians, including for counts. With an even number of samples a
+// reported count can land halfway between the two middle observations.
+@derive(std.Json)
+priv struct MedianUsage {
+    wall_ms: f64
+    cpu_ms: f64
+    user_ms: f64
+    sys_ms: f64
+    max_rss_kib: f64
+    major_faults: f64
+    minor_faults: f64
+    read_bytes: f64
+    write_bytes: f64
+}
+
+@derive(std.Json)
+priv struct ResourceSummary {
+    benchmark: str
+    reference: MedianUsage
+    latech: MedianUsage
+}
+
+priv fn checked_usage(usage: latech.scripts.conformance.ProcessUsage) fails { Error } {
+    if !usage.wall_ms.is_finite() || usage.wall_ms <= 0.0 || usage.max_rss_kib == 0
+        || !usage.user_ms.is_finite() || usage.user_ms < 0.0 || !usage.sys_ms.is_finite() || usage.sys_ms < 0.0
+        || usage.user_ms + usage.sys_ms <= 0.0 || !(usage.user_ms + usage.sys_ms).is_finite() {
+        fail Error { reason: "missing CPU, memory or elapsed measurement" }
+    }
+}
+
+priv fn counter_median(mut values: Vec<f64>) -> f64 {
+    std.perf.stats.sort_f64(mut values)
+    std.perf.stats.median_sorted(values)
+}
+
+priv fn median_usage(samples: Vec<latech.scripts.conformance.ProcessUsage>) -> MedianUsage fails { Error } {
+    if samples.is_empty() { fail Error { reason: "missing resource samples" } }
+    let wall: Vec<f64> = []
+    let cpu: Vec<f64> = []
+    let user: Vec<f64> = []
+    let sys: Vec<f64> = []
+    let rss: Vec<f64> = []
+    let major: Vec<f64> = []
+    let minor: Vec<f64> = []
+    let reads: Vec<f64> = []
+    let writes: Vec<f64> = []
+    for u in samples {
+        checked_usage(u)?
+        wall.push(u.wall_ms)
+        cpu.push(u.user_ms + u.sys_ms)
+        user.push(u.user_ms)
+        sys.push(u.sys_ms)
+        rss.push(u.max_rss_kib.to_f64())
+        major.push(u.major_faults.to_f64())
+        minor.push(u.minor_faults.to_f64())
+        reads.push(u.read_bytes.to_f64())
+        writes.push(u.write_bytes.to_f64())
+    }
+    MedianUsage {
+        wall_ms: counter_median(mut wall), cpu_ms: counter_median(mut cpu),
+        user_ms: counter_median(mut user), sys_ms: counter_median(mut sys),
+        max_rss_kib: counter_median(mut rss), major_faults: counter_median(mut major),
+        minor_faults: counter_median(mut minor), read_bytes: counter_median(mut reads),
+        write_bytes: counter_median(mut writes)
+    }
+}
+
+priv fn row_name(name: str, mut seen: Set<str>) fails { Error } {
+    if name.trim().is_empty() || name.contains("\n") || name.contains("\r") || name.contains("|")
+        || !seen.insert(name.clone()) { fail Error { reason: "invalid or repeated benchmark $name" } }
+}
+
+priv fn checked_order(order: Vec<str>) fails { Error } {
+    if order.len() < 5 { fail Error { reason: "insufficient paired rounds" } }
+    for i in 0..order.len() {
+        if (order[i] != "reference" && order[i] != "latech") || (i > 0 && order[i] == order[i-1]) {
+            fail Error { reason: "expected alternating pairs" }
+        }
+    }
+}
+
+priv fn external_suite(path: str, raw: [u8], revision: str, started: str, affinity: str)
+    -> Suite fails { Error } {
+    if revision.len() != 40 || !std.enc.is_lower_hex(revision) || started.len() < 11 || started.byte(10) != 'T' {
+        fail Error { reason: "missing revision or date in $path" }
+    }
+    let cpu: Option<u64> = try std.num.parse_u64(affinity)
+    if cpu.is_none() { fail Error { reason: "expected one CPU in $path" } }
+    Suite {
+        source: path.clone(), sha256: latech.scripts.archive.digest(raw), revision: revision.clone(),
+        date: started[..10].clone()
+    }
+}
+
+priv fn add_measurements(mut suite: Suite, competitor: str, order: Vec<str>, rows: Vec<SamplePairs>,
+    resources: Vec<ResourcePairs>, session: bool) fails { Error } {
+    checked_order(order)?
+    if rows.is_empty() || resources.is_empty() || (!session && rows.len() != resources.len()) {
+        fail Error { reason: "incomplete resources in ${suite.source}" }
+    }
+    let tasks: Set<str> = []
+    for row in rows {
+        row_name(row.benchmark, mut tasks)?
+        if row.latech_ms.len() != order.len() { fail Error { reason: "missing timing in ${row.benchmark}" } }
+        suite.rows.push(comparison_row(row.benchmark, competitor, row.latech_ms, row.reference_ms)?)
+    }
+    let scopes: Set<str> = []
+    for i in 0..resources.len() {
+        let r = resources[i]
+        row_name(r.benchmark, mut scopes)?
+        if r.latech.len() != order.len() || r.reference.len() != order.len() {
+            fail Error { reason: "incomplete resource pairs in ${r.benchmark}" }
+        }
+        let a: Vec<f64> = []
+        let b: Vec<f64> = []
+        for j in 0..order.len() {
+            a.push(r.latech[j].wall_ms)
+            b.push(r.reference[j].wall_ms)
+            if !session && (r.benchmark != rows[i].benchmark || rows[i].latech_ms[j] != a[j] || rows[i].reference_ms[j] != b[j]) {
+                fail Error { reason: "resource sample mismatch for ${r.benchmark}" }
+            }
+        }
+        if session {
+            row_name(r.benchmark, mut tasks)?
+            suite.sessions.push(comparison_row(r.benchmark, competitor, a, b)?)
+        }
+        suite.resources.push(ResourceSummary {
+            benchmark: r.benchmark.clone(), reference: median_usage(r.reference)?, latech: median_usage(r.latech)?
+        })
+    }
+}
+
+priv fn metric(n: f64) -> str { std.text.fmt_f64_fixed_ties_even(n, 2) }
+
+priv fn usage_cells(task: str, program: str, u: MedianUsage) -> str {
+    let count = "${std.text.fmt_f64_fixed_ties_even(u.minor_faults, 1)} / ${std.text.fmt_f64_fixed_ties_even(u.major_faults, 1)}"
+    let cpu = "${metric(u.cpu_ms)} (${metric(u.user_ms)} / ${metric(u.sys_ms)})"
+    let io = "${metric(u.read_bytes / 1024.0)} / ${metric(u.write_bytes / 1024.0)}"
+    "| $task | $program | ${metric(u.wall_ms)} | $cpu | ${metric(u.max_rss_kib / 1024.0)} | $count | $io |\n"
+}
+
+priv fn usage_table(suite: Suite, program: str) -> str {
+    let out = "| Task | Program | Wall ms | CPU ms (user / system) | Peak RSS MiB | Faults minor / major | Disk KiB read / write |\n| --- | --- | ---: | ---: | ---: | ---: | ---: |\n"
+    for r in suite.resources {
+        out.push(usage_cells(r.benchmark, program, r.reference))
+        out.push(usage_cells(r.benchmark, "Latech", r.latech))
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct EditorEvidence {
+    revision: str
+    tree: str
+    competitor: str
+    latech_sha256: str
+    reference_sha256: str
+    profile: str
+    started_utc: str
+    affinity: str
+    measured_pairs: u64
+    first_in_pair: Vec<str>
+    rows: Vec<SamplePairs>
+    resources: Vec<ResourcePairs>
+}
+
+priv fn editor_suite() -> Suite needs { std.sys.Fs } fails { Error, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let source = "benchmarks/lsp-texlab-6fb2159e.json"
+    let raw = std.sys.Fs.read_text(source)?.replace("\r\n", "\n")
+    let run = std.json.decode<EditorEvidence>(raw)?
+    if run.competitor != "texlab 5.25.1" || run.profile != "isolated-zero-delay" ||
+        run.revision != "6fb2159e39d240263a9f4826b0d236350044da88" || run.tree.len() != 40 ||
+        !std.enc.is_lower_hex(run.tree) || !hash_ok(run.latech_sha256) || !hash_ok(run.reference_sha256) ||
+        run.measured_pairs != run.first_in_pair.len() || run.rows.len() != 35 || run.resources.len() != 5 {
+        fail Error { reason: "unrecognized or incomplete editor report" }
+    }
+    let suite = external_suite(source, raw, run.revision, run.started_utc, run.affinity)?
+    add_measurements(mut suite, "TexLab", run.first_in_pair, run.rows, run.resources, true)?
+    suite
+}
+
+priv fn compiler_suite() -> (Suite, MedianUsage) needs { std.sys.Fs }
+    fails { Error, NotFound, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let source = "benchmarks/compiler-bc78d1a3.json"
+    let raw = std.sys.Fs.read_text(source)?.replace("\r\n", "\n")
+    let run = std.json.decode<CompilerReport>(raw)?
+    if !run.competitor.starts_with("pdfTeX ") || run.competitor != run.versions.get("pdflatex")? ||
+        run.revision != "bc78d1a3de0f58fd8dd46bcb0fb8e071e1d7647b" || run.papers.len() != 2 ||
+        run.first_in_pair.len() != 6 || run.rows.len() != 4 || run.load1_before_pair.len() != run.rows.len() * run.first_in_pair.len() {
+        fail Error { reason: "unrecognized or incomplete compiler report" }
+    }
+    for key in ["pdflatex", "latech", "kpsewhich", "bibtex", "pdftoppm", "pdftotext", "pdflatex.ltf", "time"] {
+        if !hash_ok(run.tools_sha256.get(key)?) { fail Error { reason: "missing digest for $key" } }
+    }
+    for name in ["research-paper", "lost-sample"] {
+        let p = project(name)?
+        let sample = run.papers.get(name)?
+        check_sources(p, source_base(p), sample.inputs)?
+        validate_pdf(sample.output, name)?
+        if sample.output.pages != p.pages || sample.passes != p.passes || !hash_ok(sample.native_structure_sha256)
+            || !hash_ok(sample.seed_files.get("main.aux")?) || sample.seed_files.contains("main.bbl") != has_bibliography(p)
+            || sample.bibtex_runs != (if has_bibliography(p) { p.passes-1 } else { 0 }) {
+            fail Error { reason: "mismatched paper or pass schedule for $name" }
+        }
+    }
+    let .Some(cold) = run.first_use else { fail Error { reason: "missing first-use build" } }
+    let suite = external_suite(source, raw, run.revision, run.started_utc, run.affinity)?
+    add_measurements(mut suite, "pdfLaTeX", run.first_in_pair, run.rows, run.resources, false)?
+    (suite, median_usage([cold])?)
+}
+
+priv fn compiler_tables(data: Catalog, full: bool) -> str {
+    let dir = if full { "../" } else { "" }
+    let suite = data.compiler
+    let out = "\n\n### Paper builds and resource use\n\nLatech `${suite.revision[..8]}` and pdfLaTeX · ${suite.date} · [Raw samples]($dir${suite.source}) · [Commands and checks](${dir}benchmarks/compiler-bc78d1a3.md)\n\n"
+    out.push("Single passes read identical settled auxiliary files. Complete builds start without project outputs. Both use warm formats and run on one logical CPU.\n\n")
+    out.push(timing_rows(suite.rows, full))
+    out.push("\n**First use.** Starting with an empty format cache, the research paper took ${seconds(data.compiler_first_use.wall_ms)} seconds and ${metric(data.compiler_first_use.max_rss_kib / 1024.0)} MiB peak RSS in Latech. The distribution supplied a prebuilt pdfLaTeX format.\n\n")
+    if full {
+        out.push(usage_table(suite, "pdfLaTeX"))
+        out.push(usage_cells("research-paper · first use", "Latech", data.compiler_first_use))
+    } else { out.push(compact_usage(suite, "pdfLaTeX")) }
+    out.trim_end().clone()
+}
+
+priv fn compact_usage(suite: Suite, program: str) -> str {
+    let out = "Resource pairs show **Latech / $program** medians.\n\n| Task | CPU ms | Peak RSS MiB | Disk writes KiB |\n| --- | ---: | ---: | ---: |\n"
+    for r in suite.resources {
+        let a = r.latech
+        let b = r.reference
+        out.push("| ${r.benchmark} | ${metric(a.cpu_ms)} / ${metric(b.cpu_ms)} | ${metric(a.max_rss_kib / 1024.0)} / ${metric(b.max_rss_kib / 1024.0)} | ${metric(a.write_bytes / 1024.0)} / ${metric(b.write_bytes / 1024.0)} |\n")
+    }
+    out
+}
+
+priv fn editor_tables(data: Catalog, full: bool) -> str {
+    let dir = if full { "../" } else { "" }
+    let suite = data.editor
+    let out = "\n\n### Editor sessions\n\nLatech `${suite.revision[..8]}` and TexLab 5.25.1 · ${suite.date} · [Raw samples]($dir${suite.source}) · [Scenarios and checks](${dir}benchmarks/lsp-texlab-6fb2159e.md)\n\n"
+    out.push("Each pair launches fresh servers on one CPU with warm filesystem caches, no external TeX tools and zero diagnostic delay. Latech finished sooner in 99 of 100 sessions and used 280–528 KiB more median peak memory. TexLab usually initialized and returned symbols sooner.\n\n")
+    out.push(timing_rows(suite.sessions, full))
+    out.push("\n")
+    if full {
+        out.push(usage_table(suite, "TexLab"))
+        out.push("\n#### Individual requests\n\nThe Beamer slides have no shared section or reference target. Only launch, open and edit apply there. The CPU and storage counters above cover entire sessions.\n\n")
+        out.push(timing_rows(suite.rows, true))
+    } else { out.push(compact_usage(suite, "TexLab")) }
+    out.trim_end().clone()
+}

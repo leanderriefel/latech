@@ -224,5 +224,1055 @@
       }
     ]
   },
-  "gallery_first_use_ms": 54390.542616
+  "gallery_first_use_ms": 54390.542616,
+  "compiler": {
+    "source": "benchmarks/compiler-bc78d1a3.json",
+    "sha256": "7aa6a78e132f97a4112ea8ffc7467707d132e2a6bd22a36bebb7679a50ee2abc",
+    "revision": "bc78d1a3de0f58fd8dd46bcb0fb8e071e1d7647b",
+    "date": "2026-12-26",
+    "rows": [
+      {
+        "benchmark": "research-paper · settled single pass",
+        "competitor": "pdfLaTeX",
+        "reference_ms": {
+          "median": 366.4012265,
+          "minimum": 358.300596,
+          "maximum": 395.486872
+        },
+        "latech_ms": {
+          "median": 1575.2810575,
+          "minimum": 1539.596502,
+          "maximum": 1634.138633
+        },
+        "reference_over_latech": 0.2325941931159164,
+        "latech_wins": 0,
+        "ties": 0,
+        "pairs": 6
+      },
+      {
+        "benchmark": "research-paper · complete build",
+        "competitor": "pdfLaTeX",
+        "reference_ms": {
+          "median": 1095.8309805,
+          "minimum": 1079.214972,
+          "maximum": 1132.57563
+        },
+        "latech_ms": {
+          "median": 4484.1513625,
+          "minimum": 4446.430954,
+          "maximum": 4603.981685
+        },
+        "reference_over_latech": 0.24437867768340746,
+        "latech_wins": 0,
+        "ties": 0,
+        "pairs": 6
+      },
+      {
+        "benchmark": "lost-sample · settled single pass",
+        "competitor": "pdfLaTeX",
+        "reference_ms": {
+          "median": 570.548576,
+          "minimum": 535.436823,
+          "maximum": 592.363841
+        },
+        "latech_ms": {
+          "median": 2854.852677,
+          "minimum": 2817.6138,
+          "maximum": 2891.283246
+        },
+        "reference_over_latech": 0.199852195735563,
+        "latech_wins": 0,
+        "ties": 0,
+        "pairs": 6
+      },
+      {
+        "benchmark": "lost-sample · complete build",
+        "competitor": "pdfLaTeX",
+        "reference_ms": {
+          "median": 1186.2990439999999,
+          "minimum": 1139.663974,
+          "maximum": 1243.541745
+        },
+        "latech_ms": {
+          "median": 5588.09597,
+          "minimum": 5559.197781,
+          "maximum": 5682.688941
+        },
+        "reference_over_latech": 0.2122903848410463,
+        "latech_wins": 0,
+        "ties": 0,
+        "pairs": 6
+      }
+    ],
+    "resources": [
+      {
+        "benchmark": "research-paper · settled single pass",
+        "reference": {
+          "wall_ms": 366.4012265,
+          "cpu_ms": 360.0,
+          "user_ms": 345.0,
+          "sys_ms": 10.0,
+          "max_rss_kib": 31864.0,
+          "major_faults": 0.0,
+          "minor_faults": 6654.0,
+          "read_bytes": 0.0,
+          "write_bytes": 172032.0
+        },
+        "latech": {
+          "wall_ms": 1575.2810575,
+          "cpu_ms": 1555.0,
+          "user_ms": 1505.0,
+          "sys_ms": 50.0,
+          "max_rss_kib": 88308.0,
+          "major_faults": 0.0,
+          "minor_faults": 19920.0,
+          "read_bytes": 0.0,
+          "write_bytes": 1011712.0
+        }
+      },
+      {
+        "benchmark": "research-paper · complete build",
+        "reference": {
+          "wall_ms": 1095.8309805,
+          "cpu_ms": 1035.0,
+          "user_ms": 1000.0,
+          "sys_ms": 30.0,
+          "max_rss_kib": 31860.0,
+          "major_faults": 0.0,
+          "minor_faults": 22740.5,
+          "read_bytes": 0.0,
+          "write_bytes": 544768.0
+        },
+        "latech": {
+          "wall_ms": 4484.1513625,
+          "cpu_ms": 4455.0,
+          "user_ms": 4360.0,
+          "sys_ms": 100.0,
+          "max_rss_kib": 147994.0,
+          "major_faults": 0.0,
+          "minor_faults": 34978.0,
+          "read_bytes": 0.0,
+          "write_bytes": 135168.0
+        }
+      },
+      {
+        "benchmark": "lost-sample · settled single pass",
+        "reference": {
+          "wall_ms": 570.548576,
+          "cpu_ms": 560.0,
+          "user_ms": 540.0,
+          "sys_ms": 20.0,
+          "max_rss_kib": 33546.0,
+          "major_faults": 0.0,
+          "minor_faults": 7071.5,
+          "read_bytes": 0.0,
+          "write_bytes": 212992.0
+        },
+        "latech": {
+          "wall_ms": 2854.852677,
+          "cpu_ms": 2830.0,
+          "user_ms": 2765.0,
+          "sys_ms": 70.0,
+          "max_rss_kib": 103554.0,
+          "major_faults": 0.0,
+          "minor_faults": 23794.0,
+          "read_bytes": 2048.0,
+          "write_bytes": 1769472.0
+        }
+      },
+      {
+        "benchmark": "lost-sample · complete build",
+        "reference": {
+          "wall_ms": 1186.2990439999999,
+          "cpu_ms": 1170.0,
+          "user_ms": 1130.0,
+          "sys_ms": 35.0,
+          "max_rss_kib": 33554.0,
+          "major_faults": 0.0,
+          "minor_faults": 14116.5,
+          "read_bytes": 0.0,
+          "write_bytes": 430080.0
+        },
+        "latech": {
+          "wall_ms": 5588.09597,
+          "cpu_ms": 5560.0,
+          "user_ms": 5445.0,
+          "sys_ms": 110.0,
+          "max_rss_kib": 160600.0,
+          "major_faults": 0.0,
+          "minor_faults": 38320.0,
+          "read_bytes": 0.0,
+          "write_bytes": 167936.0
+        }
+      }
+    ]
+  },
+  "compiler_first_use": {
+    "wall_ms": 45982.458545,
+    "cpu_ms": 45790.0,
+    "user_ms": 45580.0,
+    "sys_ms": 210.0,
+    "max_rss_kib": 182520.0,
+    "major_faults": 0.0,
+    "minor_faults": 43755.0,
+    "read_bytes": 4096.0,
+    "write_bytes": 27631616.0
+  },
+  "editor": {
+    "source": "benchmarks/lsp-texlab-6fb2159e.json",
+    "sha256": "180bdb25d1bcc7d0175292b03cc21f2750bfacfeb1b6f4f3cb81c6ca21ae1383",
+    "revision": "6fb2159e39d240263a9f4826b0d236350044da88",
+    "date": "2026-12-26",
+    "rows": [
+      {
+        "benchmark": "lost-sample · Launch and initialize",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 2.0097715000000003,
+          "minimum": 1.527907,
+          "maximum": 3.029515
+        },
+        "latech_ms": {
+          "median": 2.331661,
+          "minimum": 1.759833,
+          "maximum": 3.018494
+        },
+        "reference_over_latech": 0.861948413598718,
+        "latech_wins": 4,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "lost-sample · Open diagnostics",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 2.340618,
+          "minimum": 1.411991,
+          "maximum": 301.147847
+        },
+        "latech_ms": {
+          "median": 0.5570205,
+          "minimum": 0.398328,
+          "maximum": 1.255026
+        },
+        "reference_over_latech": 4.202032061656618,
+        "latech_wins": 20,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "lost-sample · Incremental edit diagnostics",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.85761,
+          "minimum": 0.754195,
+          "maximum": 1.451073
+        },
+        "latech_ms": {
+          "median": 0.314485,
+          "minimum": 0.290264,
+          "maximum": 1.03899
+        },
+        "reference_over_latech": 2.727029906036854,
+        "latech_wins": 19,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "lost-sample · textDocument/hover",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.103144,
+          "minimum": 0.089427,
+          "maximum": 0.173165
+        },
+        "latech_ms": {
+          "median": 0.0839925,
+          "minimum": 0.071203,
+          "maximum": 0.124934
+        },
+        "reference_over_latech": 1.228014406048159,
+        "latech_wins": 17,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "lost-sample · textDocument/definition",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.088646,
+          "minimum": 0.074731,
+          "maximum": 0.147717
+        },
+        "latech_ms": {
+          "median": 0.0604035,
+          "minimum": 0.045596,
+          "maximum": 0.121959
+        },
+        "reference_over_latech": 1.4675639656642414,
+        "latech_wins": 18,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "lost-sample · textDocument/documentSymbol",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.1668085,
+          "minimum": 0.146505,
+          "maximum": 0.581361
+        },
+        "latech_ms": {
+          "median": 0.355192,
+          "minimum": 0.304021,
+          "maximum": 0.487836
+        },
+        "reference_over_latech": 0.4696291020068019,
+        "latech_wins": 1,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "lost-sample · workspace/symbol",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.13455250000000002,
+          "minimum": 0.09652,
+          "maximum": 0.262413
+        },
+        "latech_ms": {
+          "median": 0.1909185,
+          "minimum": 0.154109,
+          "maximum": 0.316073
+        },
+        "reference_over_latech": 0.7047640747229841,
+        "latech_wins": 1,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "lost-sample · textDocument/completion",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.1616885,
+          "minimum": 0.128993,
+          "maximum": 0.589306
+        },
+        "latech_ms": {
+          "median": 0.07142,
+          "minimum": 0.061305,
+          "maximum": 0.140283
+        },
+        "reference_over_latech": 2.263910669280314,
+        "latech_wins": 19,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "thermal-ring · Launch and initialize",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 2.1196775,
+          "minimum": 1.629567,
+          "maximum": 3.046909
+        },
+        "latech_ms": {
+          "median": 2.379226,
+          "minimum": 1.846225,
+          "maximum": 3.946748
+        },
+        "reference_over_latech": 0.8909105314081133,
+        "latech_wins": 7,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "thermal-ring · Open diagnostics",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 3.408902,
+          "minimum": 2.185691,
+          "maximum": 5.197524
+        },
+        "latech_ms": {
+          "median": 0.7507535000000001,
+          "minimum": 0.594065,
+          "maximum": 1.344613
+        },
+        "reference_over_latech": 4.5406408361732575,
+        "latech_wins": 20,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "thermal-ring · Incremental edit diagnostics",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 1.175922,
+          "minimum": 1.010226,
+          "maximum": 1.851625
+        },
+        "latech_ms": {
+          "median": 0.564779,
+          "minimum": 0.483909,
+          "maximum": 1.056372
+        },
+        "reference_over_latech": 2.082092287425701,
+        "latech_wins": 20,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "thermal-ring · textDocument/hover",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.1579815,
+          "minimum": 0.115477,
+          "maximum": 0.200265
+        },
+        "latech_ms": {
+          "median": 0.0807065,
+          "minimum": 0.071504,
+          "maximum": 0.150493
+        },
+        "reference_over_latech": 1.9574817393890207,
+        "latech_wins": 19,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "thermal-ring · textDocument/definition",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.0867875,
+          "minimum": 0.070834,
+          "maximum": 0.141055
+        },
+        "latech_ms": {
+          "median": 0.0520225,
+          "minimum": 0.045184,
+          "maximum": 0.112562
+        },
+        "reference_over_latech": 1.6682685376519777,
+        "latech_wins": 19,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "thermal-ring · textDocument/documentSymbol",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.2431865,
+          "minimum": 0.200015,
+          "maximum": 0.651122
+        },
+        "latech_ms": {
+          "median": 0.4939675,
+          "minimum": 0.444744,
+          "maximum": 1.227613
+        },
+        "reference_over_latech": 0.49231275336940183,
+        "latech_wins": 1,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "thermal-ring · workspace/symbol",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.16904750000000002,
+          "minimum": 0.151944,
+          "maximum": 0.289735
+        },
+        "latech_ms": {
+          "median": 0.197415,
+          "minimum": 0.169859,
+          "maximum": 0.297769
+        },
+        "reference_over_latech": 0.8563052452954437,
+        "latech_wins": 3,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "thermal-ring · textDocument/completion",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.1843015,
+          "minimum": 0.135013,
+          "maximum": 0.601939
+        },
+        "latech_ms": {
+          "median": 0.0640405,
+          "minimum": 0.057618,
+          "maximum": 0.10636
+        },
+        "reference_over_latech": 2.8778897728781008,
+        "latech_wins": 20,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "charging-curve · Launch and initialize",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 2.0119115,
+          "minimum": 1.561029,
+          "maximum": 3.262393
+        },
+        "latech_ms": {
+          "median": 2.261018,
+          "minimum": 1.911457,
+          "maximum": 4.046063
+        },
+        "reference_over_latech": 0.8898255122250244,
+        "latech_wins": 4,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "charging-curve · Open diagnostics",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 2.1091685,
+          "minimum": 1.324948,
+          "maximum": 2.902778
+        },
+        "latech_ms": {
+          "median": 0.4214745,
+          "minimum": 0.294694,
+          "maximum": 0.808778
+        },
+        "reference_over_latech": 5.004261230513353,
+        "latech_wins": 20,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "charging-curve · Incremental edit diagnostics",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.746671,
+          "minimum": 0.638958,
+          "maximum": 1.411779
+        },
+        "latech_ms": {
+          "median": 0.276529,
+          "minimum": 0.216006,
+          "maximum": 0.509537
+        },
+        "reference_over_latech": 2.700154414184407,
+        "latech_wins": 20,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "charging-curve · textDocument/hover",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.096697,
+          "minimum": 0.086973,
+          "maximum": 0.212869
+        },
+        "latech_ms": {
+          "median": 0.08523900000000001,
+          "minimum": 0.060544,
+          "maximum": 0.126868
+        },
+        "reference_over_latech": 1.1344220368610611,
+        "latech_wins": 18,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "charging-curve · textDocument/definition",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.0867435,
+          "minimum": 0.069911,
+          "maximum": 0.150101
+        },
+        "latech_ms": {
+          "median": 0.05911,
+          "minimum": 0.043662,
+          "maximum": 0.148279
+        },
+        "reference_over_latech": 1.4674928100152258,
+        "latech_wins": 18,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "charging-curve · textDocument/documentSymbol",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.11790149999999999,
+          "minimum": 0.084529,
+          "maximum": 0.155221
+        },
+        "latech_ms": {
+          "median": 0.181641,
+          "minimum": 0.151374,
+          "maximum": 0.752633
+        },
+        "reference_over_latech": 0.649090788973855,
+        "latech_wins": 1,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "charging-curve · workspace/symbol",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.089945,
+          "minimum": 0.07481,
+          "maximum": 0.130085
+        },
+        "latech_ms": {
+          "median": 0.1843555,
+          "minimum": 0.139582,
+          "maximum": 0.663223
+        },
+        "reference_over_latech": 0.4878888885875387,
+        "latech_wins": 0,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "charging-curve · textDocument/completion",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.1371375,
+          "minimum": 0.111198,
+          "maximum": 0.595878
+        },
+        "latech_ms": {
+          "median": 0.062723,
+          "minimum": 0.054463,
+          "maximum": 0.103213
+        },
+        "reference_over_latech": 2.1863989286226744,
+        "latech_wins": 20,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "research-paper · Launch and initialize",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 2.039973,
+          "minimum": 1.524039,
+          "maximum": 2.594769
+        },
+        "latech_ms": {
+          "median": 2.322504,
+          "minimum": 1.953086,
+          "maximum": 2.966807
+        },
+        "reference_over_latech": 0.8783506939062322,
+        "latech_wins": 5,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "research-paper · Open diagnostics",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 5.1074755,
+          "minimum": 3.227869,
+          "maximum": 6.00581
+        },
+        "latech_ms": {
+          "median": 1.1315145,
+          "minimum": 0.740189,
+          "maximum": 1.927018
+        },
+        "reference_over_latech": 4.513840078938449,
+        "latech_wins": 20,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "research-paper · Incremental edit diagnostics",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 1.2137135,
+          "minimum": 0.999546,
+          "maximum": 1.681195
+        },
+        "latech_ms": {
+          "median": 0.7523070000000001,
+          "minimum": 0.644229,
+          "maximum": 1.47134
+        },
+        "reference_over_latech": 1.6133220879242116,
+        "latech_wins": 18,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "research-paper · textDocument/hover",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.1663925,
+          "minimum": 0.102472,
+          "maximum": 0.352683
+        },
+        "latech_ms": {
+          "median": 0.093415,
+          "minimum": 0.072516,
+          "maximum": 0.1387
+        },
+        "reference_over_latech": 1.7812182197719852,
+        "latech_wins": 20,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "research-paper · textDocument/definition",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.0978185,
+          "minimum": 0.069981,
+          "maximum": 0.195226
+        },
+        "latech_ms": {
+          "median": 0.0729625,
+          "minimum": 0.047869,
+          "maximum": 0.130716
+        },
+        "reference_over_latech": 1.3406681514476615,
+        "latech_wins": 16,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "research-paper · textDocument/documentSymbol",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.121368,
+          "minimum": 0.092193,
+          "maximum": 0.21848
+        },
+        "latech_ms": {
+          "median": 0.2470945,
+          "minimum": 0.187162,
+          "maximum": 0.320642
+        },
+        "reference_over_latech": 0.4911804997683073,
+        "latech_wins": 0,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "research-paper · workspace/symbol",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.142593,
+          "minimum": 0.116769,
+          "maximum": 0.624071
+        },
+        "latech_ms": {
+          "median": 0.3741825,
+          "minimum": 0.316023,
+          "maximum": 0.502252
+        },
+        "reference_over_latech": 0.3810787516786595,
+        "latech_wins": 1,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "research-paper · textDocument/completion",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.159579,
+          "minimum": 0.126758,
+          "maximum": 0.675247
+        },
+        "latech_ms": {
+          "median": 0.07547200000000001,
+          "minimum": 0.060052,
+          "maximum": 0.12716
+        },
+        "reference_over_latech": 2.11441329234683,
+        "latech_wins": 20,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "charging-slides · Launch and initialize",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 2.1160810000000003,
+          "minimum": 1.639337,
+          "maximum": 3.029675
+        },
+        "latech_ms": {
+          "median": 2.403391,
+          "minimum": 1.997919,
+          "maximum": 4.005527
+        },
+        "reference_over_latech": 0.8804564051375745,
+        "latech_wins": 4,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "charging-slides · Open diagnostics",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 2.1801915,
+          "minimum": 1.298216,
+          "maximum": 3.114464
+        },
+        "latech_ms": {
+          "median": 0.5907035,
+          "minimum": 0.312707,
+          "maximum": 0.817164
+        },
+        "reference_over_latech": 3.690838974206179,
+        "latech_wins": 20,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "charging-slides · Incremental edit diagnostics",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 0.8281945,
+          "minimum": 0.643968,
+          "maximum": 1.317633
+        },
+        "latech_ms": {
+          "median": 0.2881105,
+          "minimum": 0.237515,
+          "maximum": 0.420029
+        },
+        "reference_over_latech": 2.8745724296754194,
+        "latech_wins": 20,
+        "ties": 0,
+        "pairs": 20
+      }
+    ],
+    "sessions": [
+      {
+        "benchmark": "lost-sample · editor session",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 7.7402155,
+          "minimum": 5.927984,
+          "maximum": 307.824306
+        },
+        "latech_ms": {
+          "median": 5.359087499999999,
+          "minimum": 3.967595,
+          "maximum": 7.316209
+        },
+        "reference_over_latech": 1.444315939980454,
+        "latech_wins": 20,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "thermal-ring · editor session",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 9.8208905,
+          "minimum": 7.525293,
+          "maximum": 13.360554
+        },
+        "latech_ms": {
+          "median": 6.1079525,
+          "minimum": 5.168039,
+          "maximum": 9.499898
+        },
+        "reference_over_latech": 1.6078858668268952,
+        "latech_wins": 20,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "charging-curve · editor session",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 6.7017815,
+          "minimum": 5.385647,
+          "maximum": 8.902517
+        },
+        "latech_ms": {
+          "median": 4.761235,
+          "minimum": 4.053226,
+          "maximum": 7.386152
+        },
+        "reference_over_latech": 1.4075720900144606,
+        "latech_wins": 19,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "research-paper · editor session",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 11.710586,
+          "minimum": 8.409412,
+          "maximum": 12.878448
+        },
+        "latech_ms": {
+          "median": 6.7737465,
+          "minimum": 5.954525,
+          "maximum": 7.982771
+        },
+        "reference_over_latech": 1.728819642128621,
+        "latech_wins": 20,
+        "ties": 0,
+        "pairs": 20
+      },
+      {
+        "benchmark": "charging-slides · editor session",
+        "competitor": "TexLab",
+        "reference_ms": {
+          "median": 6.622232,
+          "minimum": 4.873795,
+          "maximum": 8.380547
+        },
+        "latech_ms": {
+          "median": 4.8360305,
+          "minimum": 3.544612,
+          "maximum": 6.190517
+        },
+        "reference_over_latech": 1.3693528194249396,
+        "latech_wins": 20,
+        "ties": 0,
+        "pairs": 20
+      }
+    ],
+    "resources": [
+      {
+        "benchmark": "lost-sample · editor session",
+        "reference": {
+          "wall_ms": 7.7402155,
+          "cpu_ms": 6.6915,
+          "user_ms": 2.8609999999999998,
+          "sys_ms": 3.7110000000000003,
+          "max_rss_kib": 8014.0,
+          "major_faults": 0.0,
+          "minor_faults": 357.5,
+          "read_bytes": 0.0,
+          "write_bytes": 0.0
+        },
+        "latech": {
+          "wall_ms": 5.359087499999999,
+          "cpu_ms": 4.3065,
+          "user_ms": 1.7185000000000001,
+          "sys_ms": 2.7945,
+          "max_rss_kib": 8340.0,
+          "major_faults": 0.0,
+          "minor_faults": 376.0,
+          "read_bytes": 0.0,
+          "write_bytes": 0.0
+        }
+      },
+      {
+        "benchmark": "thermal-ring · editor session",
+        "reference": {
+          "wall_ms": 9.8208905,
+          "cpu_ms": 8.6385,
+          "user_ms": 4.4645,
+          "sys_ms": 4.404999999999999,
+          "max_rss_kib": 8180.0,
+          "major_faults": 0.0,
+          "minor_faults": 393.5,
+          "read_bytes": 0.0,
+          "write_bytes": 0.0
+        },
+        "latech": {
+          "wall_ms": 6.1079525,
+          "cpu_ms": 5.196,
+          "user_ms": 2.3015,
+          "sys_ms": 2.8455,
+          "max_rss_kib": 8708.0,
+          "major_faults": 0.0,
+          "minor_faults": 442.5,
+          "read_bytes": 0.0,
+          "write_bytes": 0.0
+        }
+      },
+      {
+        "benchmark": "charging-curve · editor session",
+        "reference": {
+          "wall_ms": 6.7017815,
+          "cpu_ms": 5.9875,
+          "user_ms": 2.2605,
+          "sys_ms": 3.421,
+          "max_rss_kib": 7936.0,
+          "major_faults": 0.0,
+          "minor_faults": 339.5,
+          "read_bytes": 0.0,
+          "write_bytes": 0.0
+        },
+        "latech": {
+          "wall_ms": 4.761235,
+          "cpu_ms": 3.959,
+          "user_ms": 1.4700000000000002,
+          "sys_ms": 2.6100000000000003,
+          "max_rss_kib": 8270.0,
+          "major_faults": 0.0,
+          "minor_faults": 328.5,
+          "read_bytes": 0.0,
+          "write_bytes": 0.0
+        }
+      },
+      {
+        "benchmark": "research-paper · editor session",
+        "reference": {
+          "wall_ms": 11.710586,
+          "cpu_ms": 10.382,
+          "user_ms": 5.1455,
+          "sys_ms": 4.785,
+          "max_rss_kib": 8050.0,
+          "major_faults": 0.0,
+          "minor_faults": 368.0,
+          "read_bytes": 0.0,
+          "write_bytes": 0.0
+        },
+        "latech": {
+          "wall_ms": 6.7737465,
+          "cpu_ms": 5.825,
+          "user_ms": 2.1235,
+          "sys_ms": 3.6494999999999997,
+          "max_rss_kib": 8408.0,
+          "major_faults": 0.0,
+          "minor_faults": 382.5,
+          "read_bytes": 0.0,
+          "write_bytes": 0.0
+        }
+      },
+      {
+        "benchmark": "charging-slides · editor session",
+        "reference": {
+          "wall_ms": 6.622232,
+          "cpu_ms": 5.8665,
+          "user_ms": 2.076,
+          "sys_ms": 3.7184999999999997,
+          "max_rss_kib": 7684.0,
+          "major_faults": 0.0,
+          "minor_faults": 330.0,
+          "read_bytes": 0.0,
+          "write_bytes": 0.0
+        },
+        "latech": {
+          "wall_ms": 4.8360305,
+          "cpu_ms": 3.716,
+          "user_ms": 0.977,
+          "sys_ms": 3.0075000000000003,
+          "max_rss_kib": 7964.0,
+          "major_faults": 0.0,
+          "minor_faults": 295.0,
+          "read_bytes": 0.0,
+          "write_bytes": 0.0
+        }
+      }
+    ]
+  }
 }

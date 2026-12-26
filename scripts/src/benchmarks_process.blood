@@ -1,0 +1,64 @@
+namespace latech.scripts.conformance
+
+// Automatic format reuse requires an unprivileged account. On Linux an
+// exited child's /proc/PID/io can require privileges even for its parent.
+// GNU Time collects wait4 counters before returning, without a polling loop.
+priv const TIME_FORMAT: str = "%e %U %S %M %F %R %I %O"
+
+priv fn time_receipt(text: str) -> ProcessUsage fails { RenderError } {
+    let parts = text.trim().split(" ")
+    if parts.len() != 8 { fail RenderError { reason: "missing GNU Time counters" } }
+    let times: Vec<f64> = []
+    let counts: Vec<u64> = []
+    for i in 0..3 {
+        let v = std.num.parse_f64(parts[i]) ?? fail RenderError { reason: "invalid GNU Time duration" }
+        if !v.is_finite() || v < 0.0 || v > 600.0 { fail RenderError { reason: "invalid GNU Time duration" } }
+        times.push(v * 1000.0)
+    }
+    for i in 3..8 {
+        counts.push(std.num.parse_u64(parts[i]) ?? fail RenderError { reason: "invalid GNU Time count" })
+    }
+    if counts[0] == 0 || counts[3] > 36028797018963967 || counts[4] > 36028797018963967 {
+        fail RenderError { reason: "missing RSS or oversized I/O count" }
+    }
+    ProcessUsage {
+        wall_ms: times[0], user_ms: times[1], sys_ms: times[2], max_rss_kib: counts[0],
+        major_faults: counts[1], minor_faults: counts[2], read_bytes: counts[3] * 512, write_bytes: counts[4] * 512
+    }
+}
+
+// Use the same monotonic interval as the gallery. The passes run serially,
+// so add CPU and storage counters but retain the largest peak RSS.
+pub fn ComparisonTools.measure(tools: ComparisonTools, commands: Vec<Vec<str>>, dir: str)
+    -> (ProcessUsage, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError, RenderError } {
+    let wrapped: Vec<Vec<str>> = []
+    for i in 0..commands.len() {
+        let argv: Vec<str> = ["/usr/bin/time", "-q", "-f", TIME_FORMAT.clone(), "-o", "$dir/pass-$i.time", "--"]
+        for word in commands[i] { argv.push(word.clone()) }
+        wrapped.push(move argv)
+    }
+    let run = tools.timed(wrapped, dir)?
+    if run.failure is .Some(reason) { fail RenderError { reason: "$reason in $dir" } }
+    let total = ProcessUsage {
+        wall_ms: run.ms, user_ms: 0.0, sys_ms: 0.0, max_rss_kib: 0, major_faults: 0, minor_faults: 0,
+        read_bytes: 0, write_bytes: 0
+    }
+    let elapsed = 0.0
+    for i in 0..commands.len() {
+        let raw = std.sys.Fs.read_regular_bounded_nofollow("$dir/pass-$i.time", 1024)?
+        let usage = time_receipt(std.text.from_utf8_lossy(raw))?
+        elapsed += usage.wall_ms
+        total.user_ms += usage.user_ms
+        total.sys_ms += usage.sys_ms
+        total.max_rss_kib = std.num.max(total.max_rss_kib, usage.max_rss_kib)
+        total.major_faults += usage.major_faults
+        total.minor_faults += usage.minor_faults
+        total.read_bytes += usage.read_bytes
+        total.write_bytes += usage.write_bytes
+    }
+    if elapsed > run.ms + 10.0 * commands.len().to_f64() || total.user_ms + total.sys_ms <= 0.0 {
+        fail RenderError { reason: "inconsistent GNU Time counters in $dir" }
+    }
+    (total, run.log.clone())
+}

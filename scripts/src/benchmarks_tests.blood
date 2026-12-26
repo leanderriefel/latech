@@ -52,3 +52,27 @@ test "refresh preserves surrounding text, rewrites links and rejects ambiguous m
         assert render_catalog(data, after, true)? != after
     }
 }
+
+test "compiler and editor resources describe comparable successful samples only" {
+    provide { std.sys.Host } {
+        let data = benchmark_catalog()?
+        assert data.editor.rows.len() == 35 && data.editor.sessions.len() == 5
+        assert data.editor.resources.len() == 5 && data.compiler.resources.len() == 4
+        assert data.compiler_first_use.max_rss_kib > 0.0 && data.compiler_first_use.wall_ms > 0.0
+        for row in data.editor.rows { assert row.pairs == 20 && row.competitor == "TexLab" }
+        for row in data.compiler.rows { assert row.pairs == 6 && row.competitor == "pdfLaTeX" }
+        for i in 0..data.editor.sessions.len() {
+            assert data.editor.sessions[i].reference_ms.median == data.editor.resources[i].reference.wall_ms
+        }
+        let root = catalog_markdown(data, false)
+        assert !root.contains("defaults.json") && !root.contains("textDocument/hover")
+        assert catalog_markdown(data, true).contains("textDocument/hover")
+        let evidence = std.json.decode<CompilerReport>(std.sys.Fs.read_text(data.compiler.source)?)?
+        evidence.resources[0].reference[2].wall_ms += 1.0
+        let suite = data.compiler.clone()
+        assert (try add_measurements(mut suite, "pdfLaTeX", evidence.first_in_pair,
+            evidence.rows, evidence.resources, false)).is_err()
+        evidence.first_in_pair[0] = evidence.first_in_pair[1].clone()
+        assert (try checked_order(evidence.first_in_pair)).is_err()
+    }
+}

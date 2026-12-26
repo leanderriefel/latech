@@ -71,6 +71,54 @@ Latech `e260d363` · 2026-12-26 · [Raw samples](docs/showcase/results.json) · 
 
 **First use.** With an empty Latech format cache, the PGFPlots paper took 54.39 seconds in a separate build. All timed rounds above used warm formats.
 
+### Paper builds and resource use
+
+Latech `bc78d1a3` and pdfLaTeX · 2026-12-26 · [Raw samples](benchmarks/compiler-bc78d1a3.json) · [Commands and checks](benchmarks/compiler-bc78d1a3.md)
+
+Single passes read identical settled auxiliary files. Complete builds start without project outputs. Both use warm formats and run on one logical CPU.
+
+| Task | Competitor | Competitor ms | Latech ms | Ratio | Latech wins |
+| --- | --- | ---: | ---: | ---: | ---: |
+| research-paper · settled single pass | pdfLaTeX | 366.40 | 1575.28 | 0.233× | 0/6 |
+| research-paper · complete build | pdfLaTeX | 1095.83 | 4484.15 | 0.244× | 0/6 |
+| lost-sample · settled single pass | pdfLaTeX | 570.55 | 2854.85 | 0.200× | 0/6 |
+| lost-sample · complete build | pdfLaTeX | 1186.30 | 5588.10 | 0.212× | 0/6 |
+
+**First use.** Starting with an empty format cache, the research paper took 45.98 seconds and 178.24 MiB peak RSS in Latech. The distribution supplied a prebuilt pdfLaTeX format.
+
+Resource pairs show **Latech / pdfLaTeX** medians.
+
+| Task | CPU ms | Peak RSS MiB | Disk writes KiB |
+| --- | ---: | ---: | ---: |
+| research-paper · settled single pass | 1555.00 / 360.00 | 86.24 / 31.12 | 988.00 / 168.00 |
+| research-paper · complete build | 4455.00 / 1035.00 | 144.53 / 31.11 | 132.00 / 532.00 |
+| lost-sample · settled single pass | 2830.00 / 560.00 | 101.13 / 32.76 | 1728.00 / 208.00 |
+| lost-sample · complete build | 5560.00 / 1170.00 | 156.84 / 32.77 | 164.00 / 420.00 |
+
+### Editor sessions
+
+Latech `6fb2159e` and TexLab 5.25.1 · 2026-12-26 · [Raw samples](benchmarks/lsp-texlab-6fb2159e.json) · [Scenarios and checks](benchmarks/lsp-texlab-6fb2159e.md)
+
+Each pair launches fresh servers on one CPU with warm filesystem caches, no external TeX tools and zero diagnostic delay. Latech finished sooner in 99 of 100 sessions and used 280–528 KiB more median peak memory. TexLab usually initialized and returned symbols sooner.
+
+| Task | Competitor | Competitor ms | Latech ms | Ratio | Latech wins |
+| --- | --- | ---: | ---: | ---: | ---: |
+| lost-sample · editor session | TexLab | 7.74 | 5.36 | 1.444× | 20/20 |
+| thermal-ring · editor session | TexLab | 9.82 | 6.11 | 1.608× | 20/20 |
+| charging-curve · editor session | TexLab | 6.70 | 4.76 | 1.408× | 19/20 |
+| research-paper · editor session | TexLab | 11.71 | 6.77 | 1.729× | 20/20 |
+| charging-slides · editor session | TexLab | 6.62 | 4.84 | 1.369× | 20/20 |
+
+Resource pairs show **Latech / TexLab** medians.
+
+| Task | CPU ms | Peak RSS MiB | Disk writes KiB |
+| --- | ---: | ---: | ---: |
+| lost-sample · editor session | 4.31 / 6.69 | 8.14 / 7.83 | 0.00 / 0.00 |
+| thermal-ring · editor session | 5.20 / 8.64 | 8.50 / 7.99 | 0.00 / 0.00 |
+| charging-curve · editor session | 3.96 / 5.99 | 8.08 / 7.75 | 0.00 / 0.00 |
+| research-paper · editor session | 5.83 / 10.38 | 8.21 / 7.86 | 0.00 / 0.00 |
+| charging-slides · editor session | 3.72 / 5.87 | 7.78 / 7.50 | 0.00 / 0.00 |
+
 [Full ranges and method](docs/BENCHMARKS.md) · [Machine-readable catalog](benchmarks/verified.json)
 <!-- benchmarks:end -->
 
