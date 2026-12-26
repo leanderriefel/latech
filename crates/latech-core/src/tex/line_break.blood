@@ -1,0 +1,595 @@
+namespace latech.core.tex.line_break
+
+// Solve one pass over scaled-point metrics. The caller chooses discretionary
+// opportunities, normalizes shrink, includes paragraph-fill glue as the last
+// node, and appends Breakpoint.end(nodes.len()). Retry NoFeasibleSolution with
+// hyphenation or emergency stretch as appropriate. All indices are zero-based
+// except TeX line numbers and trace serials (zero denotes the paragraph start).
+priv const INFINITE: i64 = 10_000
+priv const OVERFULL: i64 = 10_001
+priv const AWFUL_BAD: i64 = 1_073_741_823
+priv const POLL_INTERVAL: u64 = 1024
+
+@derive(Copy, Eq, Show)
+pub enum Limit { Nodes, Breakpoints, Active, Passive, Evaluations, Lines }
+
+@derive(Copy, Eq, Show)
+pub enum Invalid { LineNumber, EmptyShape, MissingFinal, InvalidFinal, EarlyFinal, Boundary, NegativeExcess, GlueOrder }
+
+@derive(Copy, Eq, Show)
+pub enum Overflow {
+    WidthSum, WidthDifference, HangAfter, HangIndent, LineNumber, Excess,
+    LineDemerits, TotalDemerits, Looseness, EmergencyStretch
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Cancelled
+    InvalidInput(Invalid)
+    ArithmeticOverflow(Overflow)
+    LimitExceeded(Limit)
+    NoFeasibleSolution
+}
+
+@derive(Copy, Eq, Show)
+pub struct Widths {
+    pub width: i64 = 0
+    pub stretch: [i64; 4] = [0; 4]
+    pub shrink: i64 = 0
+}
+
+pub fn Widths.glue(width: i64, plus: latech.core.tex.Flex, shrink: i64) -> Widths fails { Error } {
+    if plus.order >= 4 { fail .InvalidInput(.GlueOrder) }
+    let w = Widths { width, shrink }
+    w.stretch[plus.order] = plus.value
+    w
+}
+
+priv fn add(a: i64, b: i64) -> i64 fails { Error } {
+    a.checked_add(b) ?? fail .ArithmeticOverflow(.WidthSum)
+}
+
+priv fn subtract(a: i64, b: i64) -> i64 fails { Error } {
+    a.checked_sub(b) ?? fail .ArithmeticOverflow(.WidthDifference)
+}
+
+pub fn Widths.checked_add(a: Widths, b: Widths) -> Widths fails { Error } {
+    let w = Widths { width: add(a.width, b.width)?, shrink: add(a.shrink, b.shrink)? }
+    for i in 0..4 { w.stretch[i] = add(a.stretch[i], b.stretch[i])? }
+    w
+}
+
+pub fn Widths.checked_sub(a: Widths, b: Widths) -> Widths fails { Error } {
+    let w = Widths { width: subtract(a.width, b.width)?, shrink: subtract(a.shrink, b.shrink)? }
+    for i in 0..4 { w.stretch[i] = subtract(a.stretch[i], b.stretch[i])? }
+    w
+}
+
+priv fn infinite_stretch(w: Widths) -> bool {
+    w.stretch[1] != 0 || w.stretch[2] != 0 || w.stretch[3] != 0
+}
+
+// A chosen break replaces nodes[at..next] with pre at the end of this
+// line and post at the start of the next. Otherwise those nodes stay intact.
+@derive(Eq, Show)
+pub struct Breakpoint {
+    pub at: u64
+    pub next: u64
+    pub pre: Widths = Widths {}
+    pub post: Widths = Widths {}
+    pub penalty: i64 = 0
+    pub hyphenated: bool = false
+    pub final_break: bool = false
+}
+
+pub fn Breakpoint.end(n: u64) -> Breakpoint {
+    Breakpoint { at: n, next: n, penalty: -INFINITE, final_break: true }
+}
+
+@derive(Copy, Eq, Show)
+pub struct LineGeometry {
+    pub indent: i64 = 0
+    pub width: i64
+}
+
+pub enum LineShape {
+    Constant(i64)
+    Hanging { width: i64, indent: i64, after: i64 }
+    Explicit(Vec<LineGeometry>)
+}
+
+priv fn last_special(shape: LineShape) -> u64 fails { Error } {
+    match shape {
+        .Constant(_) => 0
+        .Hanging { indent, after, .. } => {
+            if indent == 0 { return 0 }
+            if after == std.i64.MIN { fail .ArithmeticOverflow(.HangAfter) }
+            after.unsigned_abs()
+        }
+        .Explicit(lines) => {
+            if lines.is_empty() { fail .InvalidInput(.EmptyShape) }
+            lines.len() - 1
+        }
+    }
+}
+
+pub fn LineShape.at(shape: LineShape, number: u64) -> LineGeometry fails { Error } {
+    if number == 0 { fail .InvalidInput(.LineNumber) }
+    match shape {
+        .Constant(width) => LineGeometry { width }
+        .Hanging { width, indent, after } => {
+            let count = last_special(shape)?
+            let hanging = if after < 0 { number <= count } else { number > count }
+            if !hanging || indent == 0 { return LineGeometry { width } }
+            if indent == std.i64.MIN { fail .ArithmeticOverflow(.HangIndent) }
+            LineGeometry { indent: std.num.max(indent, 0), width: subtract(width, indent.abs())? }
+        }
+        .Explicit(lines) => {
+            if lines.is_empty() { fail .InvalidInput(.EmptyShape) }
+            lines[std.num.min(number - 1, lines.len() - 1)]
+        }
+    }
+}
+
+@derive(Copy)
+pub struct Limits {
+    pub max_nodes: u64 = 1_000_000
+    pub max_breakpoints: u64 = 262_144
+    pub max_active: u64 = 65_536
+    pub max_passive: u64 = 1_000_000
+    pub max_evaluations: u64 = 16_000_000
+    pub max_lines: u64 = 65_535
+}
+
+// INITEX defaults. Set emergency_stretch only for the emergency pass. The
+// solver adds it to finite margin stretch without changing the caller's skips.
+pub struct Parameters {
+    pub shape: LineShape = .Constant(0)
+    pub background: Widths = Widths {}
+    pub emergency_stretch: i64 = 0
+    pub last_line_fit: i64 = 0
+    pub threshold: i64 = INFINITE
+    pub final_pass: bool = true
+    pub line_penalty: i64 = 0
+    pub double_hyphen_demerits: i64 = 0
+    pub final_hyphen_demerits: i64 = 0
+    pub adjacent_fitness_demerits: i64 = 0
+    pub looseness: i64 = 0
+    pub initial_line: u64 = 1
+    pub limits: Limits = Limits {}
+}
+
+@derive(Copy, Eq, Show)
+pub enum Fitness { VeryLoose, Loose, Decent, Tight }
+
+priv fn rank(f: Fitness) -> u64 {
+    match f { .VeryLoose => 0, .Loose => 1, .Decent => 2, .Tight => 3 }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Line {
+    pub breakpoint: u64
+    pub line_number: u64
+    pub geometry: LineGeometry
+    pub shortfall: i64
+    pub badness: u16
+    pub fitness: Fitness
+    pub demerits: i64
+    pub total_demerits: i64
+    pub artificial: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct Statistics {
+    pub evaluations: u64 = 0
+    pub peak_active: u64 = 1
+    pub passive_states: u64 = 0
+}
+
+@derive(Eq, Show)
+pub struct ParagraphBreaks {
+    pub lines: Vec<Line>
+    pub par_fill_adjustment: Option<i64>
+    pub total_demerits: i64
+    pub actual_looseness: i64
+    pub statistics: Statistics
+}
+
+@derive(Copy, Eq, Show)
+pub struct FitTrace { pub shortfall: i64, pub glue: i64 }
+
+@derive(Copy, Eq, Show)
+pub enum BreakTrace {
+    Feasible { breakpoint: u64, via: u64, badness: Option<i64>, demerits: Option<i64> }
+    Retained { serial: u64, line: Line, fit: Option<FitTrace>, previous: u64 }
+}
+
+@derive(Copy)
+priv enum LineFit { None, Finite(i64, i64), Adjusted(i64) }
+
+@derive(Copy)
+priv struct Active {
+    next: u64 = 0
+    fit: LineFit = .None
+    line: u64
+    fitness: Fitness = .Decent
+    hyphenated: bool = false
+    has_post: bool = false
+    demerits: i64 = 0
+    serial: u64 = 0
+}
+
+priv struct Passive {
+    previous: u64
+    line: Line
+}
+
+priv struct Candidate {
+    entry: Passive
+    fit: LineFit
+}
+
+pub struct SolverScratch {
+    priv prefix: Vec<Widths> = []
+    priv active: Vec<Active> = []
+    priv next: Vec<Active> = []
+    priv passive: Vec<Passive> = []
+}
+
+pub fn SolverScratch.new() -> SolverScratch { SolverScratch {} }
+
+priv fn clear_buffer<T>(mut values: Vec<T>) {
+    if values.cap() * std.mem.size_of<T>() > 256 * 1024 { values = [] } else { values.clear() }
+}
+
+priv fn SolverScratch.clear(mut s: SolverScratch) {
+    clear_buffer(mut s.prefix)
+    clear_buffer(mut s.active)
+    clear_buffer(mut s.next)
+    clear_buffer(mut s.passive)
+}
+
+priv fn validate(nodes: [Widths], breaks: [Breakpoint], p: Parameters) fails { Error } {
+    if nodes.len() > p.limits.max_nodes || nodes.len() == std.u64.MAX { fail .LimitExceeded(.Nodes) }
+    if breaks.len() > p.limits.max_breakpoints { fail .LimitExceeded(.Breakpoints) }
+    if p.initial_line == 0 { fail .InvalidInput(.LineNumber) }
+    if p.limits.max_active == 0 { fail .LimitExceeded(.Active) }
+    if breaks.is_empty() { fail .InvalidInput(.MissingFinal) }
+    let last = breaks[breaks.len() - 1]
+    if !last.final_break || last.penalty > -INFINITE || last.at != nodes.len() || last.next != nodes.len() {
+        fail .InvalidInput(.InvalidFinal)
+    }
+    let previous: u64 = 0
+    for i in 0..breaks.len() {
+        let b = breaks[i]
+        if b.at < previous || b.at > b.next || b.next > nodes.len() { fail .InvalidInput(.Boundary) }
+        if b.final_break && i + 1 != breaks.len() { fail .InvalidInput(.EarlyFinal) }
+        previous = b.at
+    }
+    let _ = p.shape.at(p.initial_line)?
+}
+
+// TeX's integer approximation to 100 * (t/s)^3. The branches preserve its
+// rounding thresholds while keeping the product and cube in range.
+pub fn badness(t: i64, s: i64) -> i64 fails { Error } {
+    if t < 0 { fail .InvalidInput(.NegativeExcess) }
+    if t == 0 { return 0 }
+    if s <= 0 { return INFINITE }
+    let ratio = if t <= 7_230_584 { t * 297 / s }
+        else if s >= 1_663_497 { t / (s / 297) } else { t }
+    if ratio > 1290 { INFINITE } else { (ratio * ratio * ratio + 131_072) / 262_144 }
+}
+
+priv fn classify(shortfall: i64, w: Widths) -> (i64, Fitness) fails { Error } {
+    if shortfall > 0 {
+        if infinite_stretch(w) { return (0, .Decent) }
+        let value = badness(shortfall, w.stretch[0])?
+        let fitness: Fitness = if value > 99 { .VeryLoose } else if value > 12 { .Loose } else { .Decent }
+        return (value, fitness)
+    }
+    let excess = shortfall.checked_neg() ?? fail .ArithmeticOverflow(.Excess)
+    let value = if excess > w.shrink { OVERFULL } else { badness(excess, w.shrink)? }
+    (value, if value > 12 { .Tight } else { .Decent })
+}
+
+priv fn line_demerits(value: i64, fit: Fitness, prev: Active, b: Breakpoint, p: Parameters) -> i64 fails { Error } {
+    let base = p.line_penalty.saturating_add(value)
+    let cost: i64 = if base.unsigned_abs() >= 10_000 { 100_000_000 } else { base * base }
+    if b.penalty > 0 { cost += b.penalty * b.penalty }
+    else if b.penalty > -INFINITE { cost -= b.penalty * b.penalty }
+    let flagged: i64 = if !prev.hyphenated { 0 }
+        else if b.final_break { p.final_hyphen_demerits }
+        else if b.hyphenated { p.double_hyphen_demerits } else { 0 }
+    let jump = (rank(fit).to_i64() - rank(prev.fitness).to_i64()).abs()
+    let adjacent = if jump > 1 { p.adjacent_fitness_demerits } else { 0 }
+    // Combine opposite signs first so a representable total cannot overflow
+    // because of the order in which the two signed adjustments were applied.
+    if (flagged < 0) != (adjacent < 0) {
+        return cost.checked_add(flagged + adjacent) ?? fail .ArithmeticOverflow(.LineDemerits)
+    }
+    let subtotal = cost.checked_add(flagged) ?? fail .ArithmeticOverflow(.LineDemerits)
+    subtotal.checked_add(adjacent) ?? fail .ArithmeticOverflow(.LineDemerits)
+}
+
+priv fn distance(high: i64, low: i64) -> u64 {
+    if low < 0 && high >= 0 { high.to_u64() + low.unsigned_abs() } else { (high - low).to_u64() }
+}
+
+@derive(Copy)
+priv struct LastLineFit {
+    amount: i64
+    fill: [i64; 3]
+}
+
+priv fn last_line_fit(p: Parameters, nodes: [Widths]) -> Option<LastLineFit> {
+    if p.last_line_fit <= 0 || nodes.is_empty() || infinite_stretch(p.background) { return .None }
+    let stretch = nodes[nodes.len() - 1].stretch
+    if stretch[1] <= 0 && stretch[2] <= 0 && stretch[3] <= 0 { return .None }
+    .Some(LastLineFit {
+        amount: std.num.min(p.last_line_fit, 1000),
+        fill: [stretch[1], stretch[2], stretch[3]]
+    })
+}
+
+// e-TeX rounds the two fractions separately. Overflow of the first fraction
+// saturates even when the second fraction would bring it back into range.
+priv fn adjustment(prior: i64, glue: i64, available: i64, per_thousand: i64) -> i64 {
+    let product = std.u64.mul_wide(available.to_u64(), prior.unsigned_abs())
+    let (whole, rem) = std.u64.div_rem_wide(product, glue.to_u64()) ?? (std.u64.MAX, 0)
+    let limit = latech.core.tex.MAX_DIMENSION
+    let scaled = limit
+    if whole <= limit.to_u64() {
+        let amount = whole.to_i64() + (if 2 * rem >= glue.to_u64() { 1 } else { 0 })
+        if amount <= limit { scaled = (amount * per_thousand + 500) / 1000 }
+    }
+    if prior < 0 { -scaled } else { scaled }
+}
+
+priv fn evaluate(settings: Option<LastLineFit>, previous: LineFit, last: bool,
+                 shortfall: i64, w: Widths) -> (i64, Fitness, LineFit) fails { Error } {
+    if last && shortfall > 0 && settings is .Some(config) && previous is .Finite(prior, glue) &&
+        glue > 0 && w.stretch[1] == config.fill[0] && w.stretch[2] == config.fill[1] &&
+        w.stretch[3] == config.fill[2] {
+        let available = if prior > 0 { w.stretch[0] } else { w.shrink }
+        if available > 0 {
+            let amount = adjustment(prior, glue, available, config.amount)
+            let delta = std.num.clamp(amount, -std.num.max(w.shrink, 0), shortfall)
+            if delta != 0 {
+                let finite = w
+                for i in 1..4 { finite.stretch[i] = 0 }
+                let (value, fitness) = classify(delta, finite)?
+                return (value, fitness, .Adjusted(subtract(shortfall, delta)?))
+            }
+        }
+    }
+    let (value, fitness) = classify(shortfall, w)?
+    let fit: LineFit = if settings.is_none() || last || shortfall == 0 || (shortfall > 0 && infinite_stretch(w)) {
+        .None
+    } else {
+        .Finite(shortfall, if shortfall < 0 { w.shrink } else { w.stretch[0] })
+    }
+    (value, fitness, fit)
+}
+
+priv fn fit_trace(c: Candidate) -> FitTrace {
+    match c.fit {
+        .None => FitTrace { shortfall: 0, glue: 0 }
+        .Finite(shortfall, glue) => FitTrace { shortfall, glue }
+        .Adjusted(delta) => {
+            let shortfall = c.entry.line.shortfall
+            FitTrace { shortfall, glue: shortfall - delta }
+        }
+    }
+}
+
+priv fn line_class(line: u64, special: u64, looseness: i64) -> u64 {
+    if looseness == 0 { std.num.min(line, special) } else { line }
+}
+
+priv fn small(w: Widths) -> bool {
+    (w.width.unsigned_abs() | w.stretch[0].unsigned_abs() | w.shrink.unsigned_abs()) < (1 << 60)
+}
+
+priv fn difference(line: u64, optimum: u64) -> i64 fails { Error } {
+    if line >= optimum {
+        let diff = line - optimum
+        if diff > std.i64.MAX.to_u64() { fail .ArithmeticOverflow(.Looseness) }
+        return diff.to_i64()
+    }
+    let diff = optimum - line
+    if diff == 1 << 63 { return std.i64.MIN }
+    if diff > std.i64.MAX.to_u64() { fail .ArithmeticOverflow(.Looseness) }
+    -diff.to_i64()
+}
+
+priv fn finish(s: SolverScratch, p: Parameters, stats: Statistics) -> ParagraphBreaks fails { Error } {
+    let best: u64 = 0
+    for i in 1..s.active.len() {
+        if s.active[i].demerits < s.active[best].demerits { best = i }
+    }
+    let optimum = s.active[best].line
+    let actual: i64 = 0
+    if p.looseness != 0 {
+        for i in 0..s.active.len() {
+            let delta = difference(s.active[i].line, optimum)?
+            if (delta < actual && p.looseness <= delta) || (delta > actual && p.looseness >= delta) ||
+                (delta == actual && s.active[i].demerits < s.active[best].demerits) {
+                best = i
+                actual = delta
+            }
+        }
+        if actual != p.looseness && !p.final_pass { fail .NoFeasibleSolution }
+    }
+    let winner = s.active[best]
+    let lines: Vec<Line> = Vec.with_capacity(winner.line - p.initial_line)
+    let serial = winner.serial
+    while serial != 0 {
+        let entry = s.passive[serial - 1]
+        lines.push(entry.line)
+        serial = entry.previous
+    }
+    lines.reverse()
+    ParagraphBreaks {
+        lines,
+        par_fill_adjustment: if winner.fit is .Adjusted(delta) { .Some(delta) } else { .None },
+        total_demerits: winner.demerits,
+        actual_looseness: actual,
+        statistics: stats
+    }
+}
+
+pub fn solve(nodes: [Widths], breaks: [Breakpoint], p: Parameters) -> ParagraphBreaks fails { Error } {
+    let s = SolverScratch.new()
+    s.solve(nodes, breaks, p) { false }?
+}
+
+pub fn SolverScratch.solve(mut s: SolverScratch, nodes: [Widths], breaks: [Breakpoint], p: Parameters,
+                           cancelled: () -> bool) -> ParagraphBreaks fails { Error } {
+    solve_pass(mut s, nodes, breaks, p, cancelled, false, { _, _, shortfall => .Ok(shortfall) }, { _ => .None })?
+}
+
+// The adjustment callback receives the previous and current breakpoint
+// indices and the raw shortfall. Trace every feasible predecessor before
+// pruning and every retained state afterward. Return an error to stop tracing.
+pub fn SolverScratch.solve_with_trace(mut s: SolverScratch, nodes: [Widths], breaks: [Breakpoint], p: Parameters,
+                                      cancelled: () -> bool,
+                                      adjust: (Option<u64>, u64, i64) -> Result<i64, Error>,
+                                      trace: BreakTrace -> Option<Error>) -> ParagraphBreaks fails { Error } {
+    solve_pass(mut s, nodes, breaks, p, cancelled, true, adjust, trace)?
+}
+
+priv fn solve_pass(mut s: SolverScratch, nodes: [Widths], breaks: [Breakpoint], p: Parameters,
+                   cancelled: () -> bool, adjusted: bool,
+                   adjust: (Option<u64>, u64, i64) -> Result<i64, Error>,
+                   trace: BreakTrace -> Option<Error>) -> ParagraphBreaks fails { Error } {
+    validate(nodes, breaks, p)?
+    defer { s.clear() }
+    s.prefix.reserve(nodes.len() + 1)
+    let cumulative = Widths {}
+    s.prefix.push(cumulative)
+    for i in 0..nodes.len() {
+        if i % POLL_INTERVAL == 0 && cancelled() { fail .Cancelled }
+        cumulative = cumulative.checked_add(nodes[i])?
+        s.prefix.push(cumulative)
+    }
+    let background = p.background
+    if p.emergency_stretch > 0 {
+        background.stretch[0] = background.stretch[0].checked_add(p.emergency_stretch) ?? fail .ArithmeticOverflow(.EmergencyStretch)
+    }
+    let special = last_special(p.shape)?
+    // Defer hanging-width errors until the first affected line is evaluated.
+    let repeated = try p.shape.at(std.u64.MAX)
+    let fitting = last_line_fit(p, nodes)
+    s.active.push(Active { line: p.initial_line })
+    let stats = Statistics {}
+    let threshold = std.num.min(p.threshold, INFINITE)
+    let ordered = !adjusted && special == 0 && p.looseness == 0 && threshold < INFINITE &&
+        small(background) && (repeated is .Ok(g) && g.width.unsigned_abs() < (1 << 60))
+    let last_start = Widths {}
+    let limit = p.limits.max_evaluations
+    let next_check: u64 = 0
+    for index in 0..breaks.len() {
+        let b = breaks[index]
+        if b.penalty >= INFINITE { continue }
+        let has_post = b.post != Widths {}
+        let end = s.prefix[b.at]
+        if ordered {
+            let start = s.prefix[b.next]
+            ordered = !has_post && start.width >= last_start.width &&
+                start.stretch[0] >= last_start.stretch[0] && !infinite_stretch(start) &&
+                small(start) && small(end) && small(b.pre)
+            last_start = start
+        }
+        s.next.clear()
+        let live = s.active.len()
+        let cursor: u64 = 0
+        while cursor < s.active.len() {
+            let group = line_class(s.active[cursor].line, special, p.looseness)
+            let minimum = AWFUL_BAD
+            let best: [Option<Candidate>; 4] = [.None, .None, .None, .None]
+            while cursor < s.active.len() && line_class(s.active[cursor].line, special, p.looseness) == group {
+                if stats.evaluations == next_check {
+                    if next_check == limit { fail .LimitExceeded(.Evaluations) }
+                    if cancelled() { fail .Cancelled }
+                    next_check = std.num.min(limit, next_check.saturating_add(POLL_INTERVAL))
+                }
+                stats.evaluations += 1
+                let state = s.active[cursor]
+                cursor += 1
+                let geometry = if state.line > special {
+                    match repeated { .Ok(value) => value, .Err(e) => fail e }
+                } else { p.shape.at(state.line)? }
+                let w = end.checked_sub(s.prefix[state.next])?
+                if state.has_post {
+                    let i = s.passive[state.serial - 1].line.breakpoint
+                    w = w.checked_add(breaks[i].post)?
+                }
+                if (b.pre != Widths {}) { w = w.checked_add(b.pre)? }
+                if (background != Widths {}) { w = w.checked_add(background)? }
+                let shortfall = subtract(geometry.width, w.width)?
+                if adjusted {
+                    let previous: Option<u64> = if state.serial == 0 { .None }
+                        else { .Some(s.passive[state.serial - 1].line.breakpoint) }
+                    shortfall = match adjust(previous, index, shortfall) { .Ok(value) => value, .Err(e) => fail e }
+                }
+                let (value, fitness, fit) = evaluate(fitting, state.fit, b.final_break, shortfall, w)?
+                let retires = value > INFINITE || b.penalty <= -INFINITE
+                let artificial = retires && p.final_pass && minimum == AWFUL_BAD && live == 1
+                if retires { live -= 1 } else { s.next.push(state) }
+                if !artificial && value > threshold {
+                    // In one ordered class later starts only increase shortfall
+                    // and reduce stretch. Charge skipped edges to the same budget.
+                    let tail = s.active.len() - cursor
+                    if ordered && !retires && shortfall > 0 && tail <= next_check - stats.evaluations {
+                        for i in cursor..s.active.len() { s.next.push(s.active[i]) }
+                        stats.evaluations += tail
+                        cursor = s.active.len()
+                    }
+                    continue
+                }
+                let cost = if artificial { 0 } else { line_demerits(value, fitness, state, b, p)? }
+                if trace(.Feasible {
+                    breakpoint: index, via: state.serial,
+                    badness: if value > INFINITE { .None } else { .Some(value) },
+                    demerits: if artificial { .None } else { .Some(cost) }
+                }) is .Some(e) { fail e }
+                let total = state.demerits.checked_add(cost) ?? fail .ArithmeticOverflow(.TotalDemerits)
+                let slot = rank(fitness)
+                if total >= AWFUL_BAD || (best[slot] is .Some(c) && c.entry.line.total_demerits < total) {
+                    continue
+                }
+                minimum = std.num.min(minimum, total)
+                let line = Line {
+                    breakpoint: index, line_number: state.line, geometry, shortfall, badness: value.to_u16(),
+                    fitness, demerits: cost, total_demerits: total, artificial
+                }
+                best[slot] = .Some(Candidate { entry: Passive { previous: state.serial, line }, fit })
+            }
+            for candidate in best {
+                let .Some(c) = candidate else { continue }
+                let line = c.entry.line
+                if distance(line.total_demerits, minimum) > p.adjacent_fitness_demerits.unsigned_abs() { continue }
+                if live == p.limits.max_active { fail .LimitExceeded(.Active) }
+                if line.line_number - p.initial_line >= p.limits.max_lines { fail .LimitExceeded(.Lines) }
+                if s.passive.len() == p.limits.max_passive { fail .LimitExceeded(.Passive) }
+                s.passive.push(Passive { previous: c.entry.previous, line })
+                let serial = s.passive.len()
+                if trace(.Retained {
+                    serial, line, previous: c.entry.previous,
+                    fit: if fitting.is_some() { .Some(fit_trace(c)) } else { .None }
+                }) is .Some(e) { fail e }
+                let number = line.line_number.checked_add(1) ?? fail .ArithmeticOverflow(.LineNumber)
+                s.next.push(Active {
+                    next: b.next, has_post, fit: c.fit, line: number, fitness: line.fitness,
+                    hyphenated: b.hyphenated || b.final_break, demerits: line.total_demerits, serial
+                })
+                live += 1
+                stats.peak_active = std.num.max(stats.peak_active, live)
+            }
+        }
+        std.mem.swap(mut s.active, mut s.next)
+        if s.active.is_empty() { fail .NoFeasibleSolution }
+    }
+    stats.passive_states = s.passive.len()
+    finish(s, p, stats)?
+}

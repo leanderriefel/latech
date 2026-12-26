@@ -1,0 +1,367 @@
+namespace latech.core.tex.line_break
+
+priv fn width(n: i64) -> Widths { Widths { width: n } }
+priv fn fill(n: i64) -> Widths { Widths { width: n, stretch: [0, 1, 0, 0] } }
+priv fn forced(n: u64) -> Breakpoint { Breakpoint { at: n, next: n, penalty: -10_000 } }
+priv fn strict(n: i64) -> Parameters { Parameters { shape: .Constant(n), threshold: 0, final_pass: false } }
+
+test "discretionary widths and flagged penalties survive a forced break" {
+    let nodes: Vec<Widths> = [
+        Widths { width: 11, shrink: 1 },
+        Widths { width: 6, stretch: [4, 0, 0, 0] },
+        fill(3)
+    ]
+    let breaks: Vec<Breakpoint> = [
+        Breakpoint { at: 1, next: 1, penalty: 5, post: width(1), hyphenated: true },
+        Breakpoint { at: 2, next: 2, penalty: -10_000, hyphenated: true },
+        Breakpoint.end(3)
+    ]
+    let p = Parameters {
+        shape: .Constant(10), threshold: 100, final_pass: false,
+        adjacent_fitness_demerits: 7, double_hyphen_demerits: 11, final_hyphen_demerits: 13
+    }
+    let result = solve(nodes, breaks, p)?
+    assert result.lines.len() == 3 && result.total_demerits == 11_820
+    let a = result.lines[0]
+    let b = result.lines[1]
+    let c = result.lines[2]
+    assert a.breakpoint == 0 && a.shortfall == -1 && a.badness == 100 && a.fitness == .Tight && a.demerits == 10_025
+    assert b.breakpoint == 1 && b.shortfall == 3 && b.badness == 42 && b.fitness == .Loose && b.demerits == 1782
+    assert c.breakpoint == 2 && c.shortfall == 7 && c.badness == 0 && c.fitness == .Decent && c.demerits == 13
+    p.threshold = 99
+    assert (try solve(nodes, breaks, p)) is .Err(.NoFeasibleSolution)
+}
+
+test "cancelled and limited passes leave the next paragraph independent" {
+    let scratch = SolverScratch.new()
+    let nodes = [width(10), width(6)]
+    let breaks = [
+        Breakpoint { at: 1, next: 1, post: width(4), penalty: -10_000, hyphenated: true },
+        Breakpoint.end(2)
+    ]
+    let p = strict(10)
+    let polls: u64 = 0
+    let stopped = try scratch.solve(nodes, breaks, p) {
+        polls += 1
+        polls == 2
+    }
+    assert stopped is .Err(.Cancelled) && polls == 2
+    p.limits.max_passive = 1
+    assert (try scratch.solve(nodes, breaks, p) { false }) is .Err(.LimitExceeded(.Passive))
+    p.limits.max_passive = 2
+    let ok = scratch.solve(nodes, breaks, p) { false }?
+    assert ok.lines.len() == 2 && ok.lines[1].shortfall == 0 && ok.statistics.evaluations == 2
+    p.limits.max_evaluations = 1
+    assert (try scratch.solve(nodes, breaks, p) { false }) is .Err(.LimitExceeded(.Evaluations))
+    let single = scratch.solve([width(4), width(6)], [Breakpoint.end(2)], p) { false }?
+    assert single.lines.len() == 1 && single.lines[0].shortfall == 0 && single.statistics.passive_states == 1
+}
+
+test "signed widths preserve all glue orders and reject arithmetic overflow" {
+    let a = Widths { width: -4, stretch: [-1, 2, -3, 4], shrink: -5 }
+    let b = Widths.glue(6, latech.core.tex.Flex { order: 2, value: 7 }, 10)?
+    let sum = a.checked_add(b)?
+    assert sum == Widths { width: 2, stretch: [-1, 2, 4, 4], shrink: 5 }
+    assert sum.checked_sub(b)? == a
+    assert (try Widths.glue(0, latech.core.tex.Flex { order: 4 }, 0)) is .Err(.InvalidInput(.GlueOrder))
+    assert (try width(std.i64.MAX).checked_add(width(1))) is .Err(.ArithmeticOverflow(.WidthSum))
+    assert (try width(std.i64.MIN).checked_sub(width(1))) is .Err(.ArithmeticOverflow(.WidthDifference))
+    assert (try solve([width(std.i64.MAX), width(1)], [Breakpoint.end(2)], strict(0))) is .Err(.ArithmeticOverflow(.WidthSum))
+    assert (try solve([], [Breakpoint.end(0)], strict(std.i64.MIN))) is .Err(.ArithmeticOverflow(.Excess))
+}
+
+test "integer badness and fitness follow the TeX ratio thresholds" {
+    assert badness(0, 0)? == 0 && badness(1, -1)? == 10_000
+    assert badness(1, 1)? == 100 && badness(3, 4)? == 42
+    assert badness(std.i64.MAX, std.i64.MAX)? == 100
+    assert badness(7_230_585, 1_663_496)? == 10_000
+    assert badness(1290, 297)? == 8189 && badness(1291, 297)? == 10_000
+    assert (try badness(-1, 1)) is .Err(.InvalidInput(.NegativeExcess))
+    let w = Widths { stretch: [100, 0, 0, 0], shrink: 100 }
+    assert classify(50, w)? == (12, .Decent)
+    assert classify(51, w)? == (13, .Loose)
+    assert classify(100, w)? == (100, .VeryLoose)
+    assert classify(-51, w)? == (13, .Tight)
+    assert classify(-101, w)? == (10_001, .Tight)
+    assert classify(1000, Widths { stretch: [0, 0, 0, -1] })? == (0, .Decent)
+}
+
+test "forced final break is mandatory and all node boundaries must be valid" {
+    let p = strict(0)
+    assert (try solve([], [], p)) is .Err(.InvalidInput(.MissingFinal))
+    assert (try solve([], [forced(0)], p)) is .Err(.InvalidInput(.InvalidFinal))
+    assert (try solve([], [Breakpoint.end(1)], p)) is .Err(.InvalidInput(.InvalidFinal))
+    assert (try solve([], [Breakpoint.end(0), Breakpoint.end(0)], p)) is .Err(.InvalidInput(.EarlyFinal))
+    assert (try solve([width(0)], [forced(1), forced(0), Breakpoint.end(1)], p)) is .Err(.InvalidInput(.Boundary))
+    assert (try solve([], [Breakpoint { at: 0, next: 1 }, Breakpoint.end(0)], p)) is .Err(.InvalidInput(.Boundary))
+    let empty = solve([], [Breakpoint.end(0)], p)?
+    assert empty.lines.len() == 1 && !empty.lines[0].artificial
+    p.initial_line = 0
+    assert (try solve([], [Breakpoint.end(0)], p)) is .Err(.InvalidInput(.LineNumber))
+    p.initial_line = std.u64.MAX
+    assert (try solve([], [Breakpoint.end(0)], p)) is .Err(.ArithmeticOverflow(.LineNumber))
+}
+
+test "hanging and explicit shapes use TeX line numbers and repeat the final width" {
+    let p = strict(10)
+    p.shape = .Hanging { width: 10, indent: 3, after: 1 }
+    assert p.shape.at(1)? == LineGeometry { width: 10 }
+    assert p.shape.at(2)? == LineGeometry { width: 7, indent: 3 }
+    p.shape = .Hanging { width: 10, indent: -3, after: -2 }
+    assert p.shape.at(2)? == LineGeometry { width: 7 }
+    assert p.shape.at(3)? == LineGeometry { width: 10 }
+    p.initial_line = 2
+    p.shape = .Explicit([LineGeometry { width: 1 }, LineGeometry { width: 2, indent: 7 }, LineGeometry { width: 3 }])
+    let result = solve([width(2), width(3), width(3)], [forced(1), forced(2), Breakpoint.end(3)], p)?
+    assert result.lines[0].line_number == 2 && result.lines[0].geometry.indent == 7
+    assert result.lines[2].line_number == 4 && result.lines[2].geometry.width == 3
+    p.shape = .Explicit([])
+    assert (try solve([], [Breakpoint.end(0)], p)) is .Err(.InvalidInput(.EmptyShape))
+    p.shape = .Hanging { width: 0, indent: std.i64.MIN, after: 2 }
+    assert solve([], [Breakpoint.end(0)], p)?.lines.len() == 1
+    assert (try solve([], [forced(0), Breakpoint.end(0)], p)) is .Err(.ArithmeticOverflow(.HangIndent))
+}
+
+test "positive penalties discourage breaks and negative penalties can outweigh a shorter paragraph" {
+    let p = strict(10)
+    p.line_penalty = 2
+    p.background = fill(0)
+    let nodes = [width(4), width(6)]
+    let breaks = [Breakpoint { at: 1, next: 1, penalty: 3 }, Breakpoint.end(2)]
+    let short = solve(nodes, breaks, p)?
+    assert short.lines.len() == 1 && short.total_demerits == 4
+    breaks[0].penalty = -3
+    let long = solve(nodes, breaks, p)?
+    assert long.lines.len() == 2 && long.total_demerits == -1 && long.lines[0].demerits == -5
+    breaks[0].penalty = 10_000
+    assert solve(nodes, breaks, p)?.statistics.evaluations == 1
+    breaks[0].penalty = std.i64.MIN
+    assert solve(nodes, breaks, p)?.total_demerits == 8
+}
+
+test "looseness changes line count without overshooting and a nonfinal pass can request a retry" {
+    let p = strict(10)
+    p.background = fill(0)
+    p.line_penalty = 10
+    let nodes = [width(3), width(3), width(3)]
+    let breaks = [Breakpoint { at: 1, next: 1 }, Breakpoint { at: 2, next: 2 }, Breakpoint.end(3)]
+    p.looseness = 1
+    let longer = solve(nodes, breaks, p)?
+    assert longer.actual_looseness == 1 && longer.lines.len() == 2 && longer.total_demerits == 200
+    p.looseness = 5
+    assert (try solve(nodes, breaks, p)) is .Err(.NoFeasibleSolution)
+    p.final_pass = true
+    let longest = solve(nodes, breaks, p)?
+    assert longest.actual_looseness == 2 && longest.lines.len() == 3
+    p.final_pass = false
+    p.looseness = -1
+    breaks[0].penalty = -20
+    breaks[1].penalty = -20
+    let shorter = solve(nodes, breaks, p)?
+    assert shorter.actual_looseness == -1 && shorter.lines.len() == 2
+}
+
+test "emergency stretch permits a finite pass and final rescue charges zero" {
+    let p = strict(10)
+    p.threshold = 100
+    let breaks = [Breakpoint.end(1)]
+    assert (try solve([width(8)], breaks, p)) is .Err(.NoFeasibleSolution)
+    p.emergency_stretch = 2
+    let result = solve([width(8)], breaks, p)?
+    assert result.lines[0].badness == 100 && result.total_demerits == 10_000
+    assert p.background.stretch[0] == 0
+    p.background.stretch[0] = std.i64.MAX
+    assert (try solve([width(8)], breaks, p)) is .Err(.ArithmeticOverflow(.EmergencyStretch))
+    p.background = Widths {}
+    p.emergency_stretch = 0
+    p.final_pass = true
+    p.line_penalty = 100
+    let rescue = solve([width(11)], breaks, p)?
+    assert rescue.lines[0].artificial && rescue.lines[0].badness == 10_001 && rescue.total_demerits == 0
+    assert solve([width(1)], breaks, p)?.lines[0].badness == 10_000
+}
+
+test "chosen discretionary replacements use pre and post and skip the replacement interval" {
+    let nodes = [width(8), width(100), width(6)]
+    let b = Breakpoint { at: 1, next: 2, pre: width(2), post: width(4), hyphenated: true }
+    let result = solve(nodes, [b.clone(), Breakpoint.end(3)], strict(10))?
+    assert result.lines.len() == 2 && result.lines[0].shortfall == 0 && result.lines[1].shortfall == 0
+    let unbroken = solve(nodes, [b, Breakpoint.end(3)], strict(114))?
+    assert unbroken.lines.len() == 1 && unbroken.lines[0].shortfall == 0
+}
+
+test "last-line fitting rounds both fractions and adjusts the winning paragraph fill" {
+    let p = Parameters { shape: .Constant(10), final_pass: false, last_line_fit: 500 }
+    let nodes = [
+        Widths { width: 6, stretch: [8, 0, 0, 0] },
+        Widths { width: 2, stretch: [5, 0, 0, 0], shrink: 5 },
+        fill(0)
+    ]
+    let breaks = [forced(1), Breakpoint.end(3)]
+    let result = solve(nodes, breaks, p)?
+    assert result.par_fill_adjustment == .Some(6)
+    assert result.lines[1].shortfall == 8 && result.lines[1].badness.to_i64() == badness(2, 5)?
+    nodes[0] = Widths { width: 14, shrink: 8 }
+    let tight = solve(nodes, breaks, p)?
+    assert tight.par_fill_adjustment == .Some(10)
+    p.last_line_fit = 2000
+    assert solve(nodes, breaks, p)?.par_fill_adjustment == .Some(11)
+    p.background = fill(0)
+    assert solve(nodes, breaks, p)?.par_fill_adjustment.is_none()
+    p.background = Widths {}
+    nodes[1].stretch[2] = 1
+    assert solve(nodes, breaks, p)?.par_fill_adjustment.is_none()
+    assert adjustment(std.i64.MAX, 1, std.i64.MAX, 1) == latech.core.tex.MAX_DIMENSION
+    assert adjustment(-1, 2, 5, 500) == -2
+}
+
+test "trace identifies feasible and retained states and supplies the predecessor for adjustment" {
+    let scratch = SolverScratch.new()
+    let p = Parameters { shape: .Constant(10), final_pass: false, last_line_fit: 1000 }
+    let nodes = [
+        Widths { width: 5, stretch: [8, 0, 0, 0] },
+        Widths { width: 2, stretch: [4, 0, 0, 0] },
+        fill(0)
+    ]
+    let breaks = [forced(1), Breakpoint.end(3)]
+    let seen: Vec<BreakTrace> = []
+    let result = scratch.solve_with_trace(nodes, breaks, p, { => false }, { previous, index, shortfall =>
+        if index == 0 && previous.is_none() { .Ok(shortfall - 1) }
+        else if index == 1 && previous == .Some(0) { .Ok(shortfall) }
+        else { .Err(.InvalidInput(.Boundary)) }
+    }, { event =>
+        seen.push(event)
+        .None
+    })?
+    assert seen.len() == 4 && result.par_fill_adjustment == .Some(6)
+    assert seen[0] is .Feasible { breakpoint: 0, via: 0, badness: .Some(12), demerits: .Some(144) }
+    assert seen[1] is .Retained { serial: 1, previous: 0, fit: .Some(FitTrace { shortfall: 4, glue: 8 }), .. }
+    assert seen[2] is .Feasible { breakpoint: 1, via: 1, .. }
+    assert seen[3] is .Retained { serial: 2, previous: 1, fit: .Some(FitTrace { shortfall: 8, glue: 2 }), .. }
+    let stopped = try scratch.solve_with_trace(nodes, breaks, p, { => false },
+        { _, _, value => .Ok(value) }, { _ => .Some(.Cancelled) })
+    assert stopped is .Err(.Cancelled)
+    let refused = try scratch.solve_with_trace(nodes, breaks, p, { => false },
+        { _, _, _ => .Err(.ArithmeticOverflow(.Excess)) }, { _ => .None })
+    assert refused is .Err(.ArithmeticOverflow(.Excess))
+    assert scratch.solve(nodes, breaks, p) { false }?.lines.len() == 2
+}
+
+test "each resource ceiling stops the pass before any partial solution escapes" {
+    let p = strict(5)
+    let nodes = [width(5), width(5)]
+    let breaks = [Breakpoint { at: 1, next: 1 }, Breakpoint.end(2)]
+    p.limits = Limits { max_nodes: 1 }
+    assert (try solve(nodes, breaks, p)) is .Err(.LimitExceeded(.Nodes))
+    p.limits = Limits { max_breakpoints: 1 }
+    assert (try solve(nodes, breaks, p)) is .Err(.LimitExceeded(.Breakpoints))
+    p.limits = Limits { max_active: 0 }
+    assert (try solve(nodes, breaks, p)) is .Err(.LimitExceeded(.Active))
+    p.limits = Limits { max_active: 1 }
+    assert (try solve(nodes, breaks, p)) is .Err(.LimitExceeded(.Active))
+    p.limits = Limits { max_passive: 1 }
+    assert (try solve(nodes, breaks, p)) is .Err(.LimitExceeded(.Passive))
+    p.limits = Limits { max_lines: 1 }
+    assert (try solve(nodes, breaks, p)) is .Err(.LimitExceeded(.Lines))
+    p.limits = Limits { max_evaluations: 2 }
+    assert (try solve(nodes, breaks, p)) is .Err(.LimitExceeded(.Evaluations))
+    p.limits = Limits { max_nodes: 2, max_breakpoints: 2, max_active: 2, max_passive: 2, max_lines: 2, max_evaluations: 3 }
+    let result = solve(nodes, breaks, p)?
+    assert result.statistics == Statistics { evaluations: 3, peak_active: 2, passive_states: 2 }
+}
+
+test "ordered active pruning matches full evaluation including ties and work accounting" {
+    let scratch = SolverScratch.new()
+    let nodes: Vec<Widths> = []
+    let breaks: Vec<Breakpoint> = []
+    for i in 0..96 {
+        nodes.push(Widths { width: 2 + (i % 3).to_i64(), stretch: [3, 0, 0, 0], shrink: 1 })
+        breaks.push(Breakpoint { at: i + 1, next: i + 1, penalty: (i % 7).to_i64() - 3 })
+    }
+    nodes.push(fill(0))
+    breaks.push(Breakpoint.end(nodes.len()))
+    let p = Parameters {
+        shape: .Constant(29), threshold: 100, final_pass: false, line_penalty: 10,
+        adjacent_fitness_demerits: 100, final_hyphen_demerits: 42
+    }
+    let optimized = scratch.solve(nodes, breaks, p) { false }?
+    let feasible: u64 = 0
+    let retained: u64 = 0
+    let full = scratch.solve_with_trace(nodes, breaks, p, { => false }, { _, _, value => .Ok(value) }, { event =>
+        if event is .Feasible { .. } { feasible += 1 } else { retained += 1 }
+        .None
+    })?
+    assert optimized == full && full.lines.len() > 5
+    assert full.statistics.passive_states == retained && feasible > retained
+    assert full.statistics.evaluations > 1024
+    p.limits.max_evaluations = full.statistics.evaluations - 1
+    assert (try scratch.solve(nodes, breaks, p) { false }) is .Err(.LimitExceeded(.Evaluations))
+    let polls: u64 = 0
+    let stopped = try scratch.solve(nodes, breaks, p) {
+        polls += 1
+        polls == 3
+    }
+    assert stopped is .Err(.Cancelled)
+}
+
+test "fitness tie order uses the later predecessor and overflows are deterministic" {
+    let p = strict(10)
+    p.background = fill(0)
+    let nodes = [width(3), width(3), width(3)]
+    let breaks = [Breakpoint { at: 1, next: 1 }, Breakpoint { at: 2, next: 2 }, Breakpoint.end(3)]
+    let result = solve(nodes, breaks, p)?
+    assert result.lines.len() == 3 && result.total_demerits == 0
+    let flagged = Breakpoint { at: 1, next: 1, penalty: -10_000, hyphenated: true }
+    p.background = Widths {}
+    p.line_penalty = 1
+    p.final_hyphen_demerits = std.i64.MAX
+    assert (try solve([width(10), width(10)], [flagged.clone(), Breakpoint.end(2)], p)) is .Err(.ArithmeticOverflow(.LineDemerits))
+    p.final_hyphen_demerits = std.i64.MAX - 1
+    assert (try solve([width(10), width(10)], [flagged.clone(), Breakpoint.end(2)], p)) is .Err(.ArithmeticOverflow(.TotalDemerits))
+    p.final_hyphen_demerits = std.i64.MAX
+    p.adjacent_fitness_demerits = std.i64.MIN
+    p.threshold = 100
+    let cancellation = solve([width(10), Widths { width: 9, stretch: [1, 0, 0, 0] }], [flagged, Breakpoint.end(2)], p)?
+    assert cancellation.total_demerits == 10_201
+}
+
+test "the paragraph adapter can turn a legal Liang boundary into a discretionary line break" {
+    let h = latech.core.tex.hyphenation.State.new()
+    let origin = latech.core.source.Origin { span: latech.core.source.Span { start: 5, end: 8 } }
+    let _ = h.add_pattern(0, "a1a", origin) { ch => ch }?
+    let letters: [u32; 6] = ['a'; 6]
+    let points = h.match_letters(0, letters, 3, 3)?
+    assert points.len() == 1 && points[0].origin == origin
+    let nodes: Vec<Widths> = []
+    for _ in letters { nodes.push(width(5 * latech.core.tex.UNITY)) }
+    nodes.push(fill(0))
+    let p = strict(19 * latech.core.tex.UNITY)
+    p.background = fill(0)
+    assert (try solve(nodes, [Breakpoint.end(nodes.len())], p)) is .Err(.NoFeasibleSolution)
+    let breaks: Vec<Breakpoint> = []
+    for point in points {
+        breaks.push(Breakpoint {
+            at: point.offset, next: point.offset, hyphenated: true, pre: width(3 * latech.core.tex.UNITY)
+        })
+    }
+    breaks.push(Breakpoint.end(nodes.len()))
+    let result = solve(nodes, breaks, p)?
+    assert result.lines.len() == 2 && breaks[result.lines[0].breakpoint].at == 3
+    assert result.lines[0].shortfall == latech.core.tex.UNITY && result.lines[1].shortfall == 4 * latech.core.tex.UNITY
+}
+
+test "artificial overfull rescue reports missing costs and never overrides a feasible predecessor" {
+    let s = SolverScratch.new()
+    let p = Parameters { shape: .Constant(10), line_penalty: 12, threshold: 0 }
+    let seen: Vec<BreakTrace> = []
+    let rescue = s.solve_with_trace([width(11)], [Breakpoint.end(1)], p, { => false }, { _, _, v => .Ok(v) }, { event =>
+        seen.push(event)
+        .None
+    })?
+    assert seen.len() == 2 && seen[0] is .Feasible { badness: .None, demerits: .None, .. }
+    assert rescue.lines[0].artificial && rescue.total_demerits == 0
+    p.background = fill(0)
+    let first = Breakpoint { at: 1, next: 1 }
+    let result = solve([width(4), width(6)], [first, Breakpoint.end(2)], p)?
+    assert result.lines.len() == 1 && !result.lines[0].artificial && result.total_demerits == 144
+}
