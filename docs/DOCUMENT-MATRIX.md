@@ -241,6 +241,35 @@ table case stopped on unsupported box material. Six jobs advanced from
 `\pdflinkmargin` to `\pdfcatalog`, including the research paper and REVTeX
 paper.
 
+### Source math
+
+Two further complete runs used the same saved format, TeX trees and
+renderer. Each confirmed both expected rejections, skipped no cases and
+returned strict exit 1. Every PDF produced by the preceding run remained
+byte-identical in the next run.
+
+| CLI revision | Native PDFs | Reference comparisons | Passed | Failed |
+| --- | ---: | ---: | ---: | ---: |
+| `606a1c1a` | 58 | 53 | 27 | 108 |
+| `02c0a585` with inline math | 88 | 77 | 36 | 99 |
+| `ea4d9b18` with display math | 91 | 80 | 36 | 99 |
+
+The nine new passes were the `proc` and `minimal` classes and the `url`,
+`dcolumn`, `threeparttable`, `xurl`, `cellspace`, `datetime` and `endnotes`
+packages. Display math let `source-main`, `package-bm` and `package-upref`
+produce one-page PDFs. All three passed the local checks and differed
+from pdfTeX only in rendered pixels.
+
+At `ea4d9b18`, 44 jobs failed during compilation, 11 failed local output
+checks, 42 differed only in rendered pixels and two (`supertabular` and
+`xtab`) differed in both text and pixels. Of 16 cases that previously
+stopped at a math shift, 12 produced PDFs and four passed.
+
+Across the full matrix, three jobs still required `\over`
+(`source-alignments`, `class-report` and
+`package-amsmath`). The `braket` case needed `\mathaccent` and
+`chngcntr` needed `\vadjust`.
+
 ## Current coverage and limits
 
 The tracked manifest contains 137 cases:
