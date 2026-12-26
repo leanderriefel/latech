@@ -77,7 +77,11 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
                 let x_sp = if vertical { left + shift } else { left }
                 let y_sp = if vertical { top } else { top - h + shift }
                 if node.kind is .Box(child) {
-                    walk_box(mut e, child, x_sp, y_sp, level + 1, form, mut graphics, mut page)?
+                    // An empty child advances the pen without entering a
+                    // new list. A glue-only list still opens running links.
+                    if !e.state.packed[child].nodes.is_empty() {
+                        walk_box(mut e, child, x_sp, y_sp, level + 1, form, mut graphics, mut page)?
+                    }
                 } else if node.kind is .Form(slot) {
                     page.items.push(.Form { slot, x_sp, y_sp, width_sp: w, height_sp: h + d, origin })
                 } else if w > 0 && h + d > 0 {

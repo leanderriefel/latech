@@ -88,3 +88,15 @@ test "a discarded PDF annotation still occupies a source number and prevents for
     job.run_format_initialization()?
     assert (try job.capture_format()) is .Err(err) && err.message.contains("registered images")
 }
+
+test "running links skip empty child lists but keep the dimensions and enter glue-only lists" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdflinkmargin=1pt "
+    source.push(r"\shipout\vbox{\hbox{\pdfstartlink goto num5\vrule width8pt height5pt depth0pt}\kern5pt\hbox to20pt{}\kern5pt\hbox to30pt{\hfil}}")
+    source.push(r"\shipout\vbox{\hbox{\vrule width6pt height3pt depth0pt\hbox to4pt{}\pdfendlink\pdfdest num5 fit}}\end")
+    let job = pdf_job(source)?
+    let pages = job.shipped_pages()
+    assert pages.len() == 2 && pages[0].pdf_marks.len() == 2 && pages[1].pdf_marks.len() == 2
+    assert pages[0].pdf_marks[0] is .Link { rect_sp: r, .. } && r == [-UNITY, -UNITY, 9 * UNITY, 6 * UNITY]
+    assert pages[0].pdf_marks[1] is .Link { rect_sp: r, .. } && r == [-UNITY, 14 * UNITY, 31 * UNITY, 16 * UNITY]
+    assert pages[1].pdf_marks[0] is .Link { rect_sp: r, .. } && r == [-UNITY, -UNITY, 11 * UNITY, 4 * UNITY]
+}
