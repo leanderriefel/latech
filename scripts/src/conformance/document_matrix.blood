@@ -6,6 +6,10 @@ priv struct CheckDocumentMatrix {
     manifest: str
     binary: str
     reference_bin: Option<str>
+    @cli.Command(help: "Local pdftoppm for full-page comparison of staged fixtures")
+    renderer: Option<str>
+    @cli.Command(help: "Local pdftotext for layout extraction on staged fixtures (requires --renderer)")
+    pdftotext: Option<str>
     texlive_root: Option<str>
     texmf_tree: Vec<str>
     @cli.Command(default: "target/document-matrix")
@@ -225,9 +229,6 @@ priv struct MatrixBuild {
 }
 
 @derive(std.Json)
-priv struct ReferenceStatus { requested: bool = true, status: str, reason: str }
-
-@derive(std.Json)
 priv struct MatrixResult {
     id: str
     group: str
@@ -275,6 +276,11 @@ priv fn check_matrix_pdf(data: [u8], expected: MatrixExpectation, mut result: Ma
         Problem { message } => fail Problem { message: message.clone() },
         error => fail Problem { message: pdf.format_pdf_error(error) }
     }
+    check_matrix_values(info, measurements, expected, mut result)?
+}
+
+priv fn check_matrix_values(info: PdfObservation, measurements: PageMeasurements, expected: MatrixExpectation, mut result: MatrixResult)
+    fails { std.json.Bad } {
     if expected.pages is .Some(n) && info.pages != n { result.errors.push("expected $n pages, observed ${info.pages}") }
     if expected.text is .Some(fragments) {
         for fragment in fragments {
@@ -326,14 +332,13 @@ priv fn compare_size(page: u64, expected: Vec<f64>, actual: Vec<f64>, mut errors
     }
 }
 
-priv fn run_matrix_case(item: MatrixCase, args: CheckDocumentMatrix, timeout: f64, mut result: MatrixResult)
+priv fn run_matrix_case(item: MatrixCase, args: CheckDocumentMatrix, tools: MatrixTools, timeout: f64, mut result: MatrixResult)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env }
     fails { Problem, std.sys.IoError, std.json.Bad } {
-    if item.skip.is_some() || item.reference.is_some() {
-        let reason = if item.skip is .Some(why) { "manifest skip: $why" } else { "reference tool unavailable (external TeX execution disabled)" }
+    if reference_skip(item, tools) is .Some(reason) {
         result.status = "SKIP"
         result.reason = .Some(reason.clone())
-        if item.reference.is_some() { result.reference = .Some(ReferenceStatus { status: "skipped", reason }) }
+        if item.reference.is_some() { result.reference = .Some(ReferenceStatus { status: "skipped", reason: .Some(reason) }) }
         return
     }
     let relative = "cases/${item.id}"
@@ -347,7 +352,7 @@ priv fn run_matrix_case(item: MatrixCase, args: CheckDocumentMatrix, timeout: f6
     copy_tree(source, work, [], 0)?
     let main_file = std.path.file_name(item.path) ?? item.path.clone()
     let path = prepare_staged_pdf(work, std.path.join(work, main_file), "latech.pdf")?
-    let command: Vec<str> = [args.binary.clone(), item.profile.clone(), main_file, "-o", "latech.pdf"]
+    let command: Vec<str> = [args.binary.clone(), item.profile.clone(), main_file.clone(), "-o", "latech.pdf"]
     if item.profile == "build" {
         if args.texlive_root is .Some(root) {
             command.push("--texlive-root")
@@ -394,9 +399,47 @@ priv fn run_matrix_case(item: MatrixCase, args: CheckDocumentMatrix, timeout: f6
             return
         }
     }
-    if reject { result.status = "REJECTED"; return }
-    let data = std.sys.Fs.read_regular_bounded_nofollow(path, 134217728)?
-    check_matrix_pdf(data, item.expect, mut result)?
+    let observed: Option<MatrixEvidence> = .None
+    if reject { result.status = "REJECTED" }
+    else {
+        let data = std.sys.Fs.read_regular_bounded_nofollow(path, 134217728)?
+        if tools.layout.is_some() {
+            let evidence = observe_matrix(data, tools, args.render_dpi)?
+            check_matrix_values(evidence.info, evidence.measurements, item.expect, mut result)?
+            result.observed = .Some(evidence.report.clone())
+            observed = .Some(evidence)
+        } else { check_matrix_pdf(data, item.expect, mut result)? }
+        if result.status != "PASS" { return }
+    }
+    let .Some(spec) = item.reference else { return }
+    let job = MatrixSource { source, workspace: scratch.join("reference")?, file: main_file, relative, artifacts, timeout: limit }
+    let record = ReferenceStatus { status: "failed" }
+    try {
+        if run_matrix_reference(job, spec, tools.info, mut record)? is .Some(reference_path) {
+            let data = std.sys.Fs.read_regular_bounded_nofollow(reference_path, 134217728)?
+            let expected = observe_matrix(data, tools, args.render_dpi)?
+            let .Some(actual) = observed else { fail Problem { message: "missing native observations" } }
+            record.observed = .Some(expected.report.clone())
+            compare_matrix(actual, expected, spec, mut record, mut result.errors)
+            if !result.errors.is_empty() {
+                result.reason = .Some("reference output mismatch")
+                result.status = "FAIL"
+            }
+        } else {
+            record.status = "rejected"
+            result.artifacts.insert("referenceStatus", "rejected")
+        }
+    } catch {
+        Problem { message } => record.reason = .Some(message.clone()),
+        std.sys.IoError { path, kind } => record.reason = .Some("$path: $kind"),
+        std.json.Bad { .. } => record.reason = .Some("invalid reference observation")
+    }
+    if record.reason is .Some(reason) {
+        result.status = "FAIL"
+        result.errors.push(reason.clone())
+        result.reason = .Some(reason.clone())
+    }
+    result.reference = .Some(record)
 }
 
 priv fn matrix_counts_text(c: MatrixCounts) -> str {
@@ -426,25 +469,27 @@ priv fn run_matrix(mut args: CheckDocumentMatrix) -> u8
     if args.texlive_root is .Some(path) { args.texlive_root = .Some(matrix_directory(path)?) }
     for tree in mut args.texmf_tree { tree = matrix_directory(tree)? }
     let selected = select_matrix(doc, args)?
+    let tools = matrix_tools(args)?
     args.output = std.path.resolve(args.output)?
     std.sys.Fs.make_dir_all(args.output)?
     let groups: Map<str, MatrixCounts> = []
     let totals = MatrixCounts {}
     let ids: Vec<str> = []
     let results: Vec<MatrixResult> = []
-    let ref_count: u64 = 0
+    let ref_count = MatrixReferenceCounts {}
     let manifest_hash = std.enc.hex_32(std.crypto.sha256(text))
     let bin_hash = sha(args.binary)?
     for index in selected {
         let c: view MatrixCase = doc.cases[index]
         let result = MatrixResult { id: c.id.clone(), group: c.group.clone(), profile: c.profile.clone(), description: c.description.clone() }
         ids.push(c.id.clone())
-        try { run_matrix_case(c, args, timeout, mut result)? } catch {
+        try { run_matrix_case(c, args, tools, timeout, mut result)? } catch {
             Problem { message } => result.reason = .Some(message.clone()),
             std.sys.IoError { path, kind } => result.reason = .Some("$path: $kind"),
             std.json.Bad { .. } => result.reason = .Some("invalid PDF observation")
         }
-        if result.reference.is_some() { ref_count += 1 }
+        if result.reason.is_some() && result.status != "SKIP" { result.status = "FAIL" }
+        if result.reference is .Some(record) { add_reference(mut ref_count, record) }
         count_matrix(mut totals, result.status)
         let group = groups.lookup(c.group) ?? MatrixCounts {}
         count_matrix(mut group, result.status)
@@ -473,10 +518,7 @@ priv fn run_matrix(mut args: CheckDocumentMatrix) -> u8
         b.field_str("sha256", bin_hash)
         b.field_u64("bytes", binary.len)
     }
-    w.field_object("reference") { mut r =>
-        r.field_bool("available", false)
-        r.field_str("reason", "external TeX execution is disabled in the Blood migration")
-    }
+    w.field("reference", tools.info)
     w.field_object("texlive") { mut t =>
         t.field("root", args.texlive_root)
         t.field("trees", args.texmf_tree)
@@ -484,16 +526,15 @@ priv fn run_matrix(mut args: CheckDocumentMatrix) -> u8
     w.field_u64("renderDpi", args.render_dpi)
     w.field("counts", totals)
     w.field("groups", groups)
-    w.field_object("referenceCounts") { mut r =>
-        r.field_u64("requested", ref_count)
-        r.field_u64("skipped", ref_count)
-        for key in ["matched", "matchedWithIgnored", "rejected", "different", "failed", "ignoredChecks"] { r.field_u64(key, 0) }
-    }
+    w.field("referenceCounts", ref_count)
     w.field("cases", results)
     save_report(args.output, mut w)?
     let summary = "Document matrix\nManifest: $label sha256=$manifest_hash\nBinary: ${args.binary} sha256=$bin_hash\n"
-    summary.push("Reference: unavailable (external TeX execution disabled)\nSelected: ${ids.len()} of ${doc.cases.len()} cases\n")
-    summary.push("Counts: ${matrix_counts_text(totals)}\nReference counts: requested=$ref_count skipped=$ref_count\nGroups:\n")
+    summary.push("Reference: ${tools.info.version ?? tools.info.reason ?? "unavailable"}\n")
+    if tools.info.renderer is .Some(name) { summary.push("Renderer: $name\n") }
+    if tools.info.pdftotext is .Some(name) { summary.push("Layout: $name\n") }
+    summary.push("Selected: ${ids.len()} of ${doc.cases.len()} cases\nCounts: ${matrix_counts_text(totals)}\n")
+    summary.push("Reference counts: requested=${ref_count.requested} matched=${ref_count.matched} matchedWithIgnored=${ref_count.matched_with_ignored} rejected=${ref_count.rejected} different=${ref_count.different} failed=${ref_count.failed} skipped=${ref_count.skipped} ignoredChecks=${ref_count.ignored_checks}\nGroups:\n")
     let keys = groups.keys()
     keys.sort()
     for key in keys { summary.push("  $key: ${matrix_counts_text(groups.lookup(key) ?? MatrixCounts {})}\n") }
@@ -503,6 +544,15 @@ priv fn run_matrix(mut args: CheckDocumentMatrix) -> u8
         if result.reason is .Some(reason) { summary.push(": $reason") }
         if !result.errors.is_empty() { summary.push(": ${std.text.join(result.errors, ", ")}") }
         summary.push("\n")
+        if result.reference is .Some(record) {
+            let ignored = record.ignored.keys()
+            ignored.sort()
+            for name in ignored {
+                if record.ignored.get_view(name) is .Some(item) {
+                    summary.push("    ignored $name: ${item.reason} (${item.difference})\n")
+                }
+            }
+        }
     }
     std.sys.Fs.write_atomic(std.path.join(args.output, "summary.txt"), summary)?
     std.sys.Stdio.write_out(summary)?

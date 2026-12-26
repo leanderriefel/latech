@@ -1,0 +1,206 @@
+namespace latech.scripts.conformance
+
+@derive(std.Json)
+priv struct MatrixToolsReport {
+    available: bool = false
+    @std.Json(omit_empty) reason: Option<str> = .None
+    @std.Json(omit_empty) path: Option<str> = .None
+    @std.Json(omit_empty) sha256: Option<str> = .None
+    @std.Json(omit_empty) version: Option<str> = .None
+    bibtex: Option<str> = .None
+    @std.Json(omit_empty) renderer: Option<str> = .None
+    @std.Json(omit_empty) pdftotext: Option<str> = .None
+}
+
+priv struct MatrixTools {
+    info: MatrixToolsReport = MatrixToolsReport {}
+    renderer: Option<FixtureRenderer> = .None
+    layout: Option<FixtureLayout> = .None
+}
+
+priv fn matrix_tools(args: CheckDocumentMatrix) -> MatrixTools
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let tools = MatrixTools {}
+    if args.pdftotext.is_some() != args.renderer.is_some() {
+        fail Problem { message: "specify --renderer and --pdftotext together for PDF observations" }
+    }
+    try {
+        if args.renderer is .Some(path) {
+            let renderer = FixtureRenderer.probe(path)?
+            tools.info.renderer = .Some("${renderer.version} (${renderer.capability})")
+            tools.renderer = .Some(renderer)
+        }
+        if args.pdftotext is .Some(path) {
+            let layout = FixtureLayout.probe(path)?
+            tools.info.pdftotext = .Some("${layout.version} (${layout.capability})")
+            tools.layout = .Some(layout)
+        }
+    } catch {
+        RenderError { reason } => fail Problem { message: reason.clone() },
+        _ => ?
+    }
+    if args.reference_bin.is_none() {
+        tools.info.reason = .Some("reference tool unavailable: supply --reference-bin for pdflatex")
+        return tools
+    }
+    let .Some(program) = baseline_program(args.reference_bin, "pdflatex")? else {
+        fail Problem { message: "reference binary not found" }
+    }
+    let scratch = std.r#test.TempDir.with_prefix("latech-reference-version-")?
+    defer std.r#test.TempDir.close_quiet(move scratch)
+    let cwd = std.path.resolve(scratch.path())?
+    let run = check_process([program.clone(), "--version"], cwd, cwd, "version", 10.0)?
+    if run.timed_out || run.log_limit || run.exit != 0 { fail Problem { message: "reference version probe failed" } }
+    let text = read_text(run.stdout_path, 65536)?
+    text.push(read_text(run.stderr_path, 65536)?)
+    let version = text.trim().lines().get_cloned(0) ?? ""
+    if version.is_empty() { fail Problem { message: "reference binary did not identify itself" } }
+    let dir = std.path.parent(program) ?? fail Problem { message: "reference program has no parent directory" }
+    tools.info.available = true
+    tools.info.sha256 = .Some(sha(program)?)
+    tools.info.bibtex = baseline_program(.Some(dir), "bibtex")?
+    tools.info.path = .Some(program)
+    tools.info.version = .Some(version)
+    tools
+}
+
+@derive(std.Json, Copy)
+@std.Json(rename_all: "camelCase")
+priv struct MatrixReferenceCounts {
+    requested: u64 = 0
+    matched: u64 = 0
+    matched_with_ignored: u64 = 0
+    rejected: u64 = 0
+    different: u64 = 0
+    failed: u64 = 0
+    skipped: u64 = 0
+    ignored_checks: u64 = 0
+}
+
+priv fn add_reference(mut counts: MatrixReferenceCounts, outcome: ReferenceStatus) {
+    counts.requested += 1
+    counts.ignored_checks += outcome.ignored.len()
+    match outcome.status {
+        "matched" => counts.matched += 1,
+        "matched-ignoring" => counts.matched_with_ignored += 1,
+        "rejected" => counts.rejected += 1,
+        "different" => counts.different += 1,
+        "skipped" => counts.skipped += 1,
+        _ => counts.failed += 1
+    }
+}
+
+@derive(std.Json)
+priv struct IgnoredDifference { reason: str, difference: str }
+
+@derive(std.Json)
+priv struct ReferenceStatus {
+    requested: bool = true
+    status: str
+    @std.Json(omit_empty) reason: Option<str> = .None
+    @std.Json(omit_empty) commands: Vec<MatrixBuild> = []
+    @std.Json(omit_empty) observed: Option<std.json.Value> = .None
+    @std.Json(omit_empty) artifacts: Map<str, str> = []
+    diffs: Map<str, str> = []
+    ignored: Map<str, IgnoredDifference> = []
+}
+
+priv fn reference_skip(item: MatrixCase, tools: MatrixTools) -> Option<str> {
+    if item.skip is .Some(why) { return .Some("manifest skip: $why") }
+    let .Some(spec) = item.reference else { return .None }
+    if !tools.info.available { return tools.info.reason.clone() }
+    if spec.expect_exit.as_str() == .Some("nonzero") { return .None }
+    if spec.bibtex && (spec.passes ?? 2) > 1 && tools.info.bibtex.is_none() {
+        return .Some("reference bibtex tool is unavailable")
+    }
+    if tools.renderer.is_none() || tools.layout.is_none() {
+        return .Some("PDF comparison requires --renderer and --pdftotext")
+    }
+    .None
+}
+
+priv struct MatrixStep { label: str, argv: Vec<str>, bib: bool = false }
+
+priv fn reference_steps(spec: MatrixReference, file: str, info: MatrixToolsReport) -> Vec<MatrixStep> fails { Problem } {
+    let .Some(engine) = info.path else { fail Problem { message: "reference executable unavailable" } }
+    if file.starts_with("-") || file.starts_with("\\") || file.starts_with("&") || !file.ends_with(".tex") {
+        fail Problem { message: "unsafe reference input name: $file" }
+    }
+    let passes = if spec.expect_exit.as_str() == .Some("nonzero") { 1u64 } else { spec.passes ?? 2 }
+    let steps: Vec<MatrixStep> = []
+    for i in 0..passes {
+        steps.push(MatrixStep {
+            label: "reference-pass-${i+1}",
+            argv: [engine.clone(), "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", file.clone()]
+        })
+        if spec.bibtex && i + 1 < passes {
+            let .Some(bib) = info.bibtex else { fail Problem { message: "reference bibtex tool is unavailable" } }
+            steps.push(MatrixStep {
+                label: "reference-bibtex-${i+1}", argv: [bib.clone(), file[..file.len()-4].clone()], bib: true
+            })
+        }
+    }
+    steps
+}
+
+priv struct MatrixSource {
+    source: str
+    workspace: str
+    file: str
+    relative: str
+    artifacts: str
+    timeout: f64
+}
+
+priv fn run_matrix_reference(job: MatrixSource, spec: MatrixReference, info: MatrixToolsReport, mut record: ReferenceStatus)
+    -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
+    fails { Problem, std.sys.IoError } {
+    let work = job.workspace
+    copy_tree(job.source, work, [], 0)?
+    let name = "${job.file[..job.file.len()-4]}.pdf"
+    let output = prepare_staged_pdf(work, std.path.join(work, job.file), name)?
+    let reject = spec.expect_exit.as_str() == .Some("nonzero")
+    let overrides: Map<str, str> = []
+    overrides.insert("SOURCE_DATE_EPOCH", "1767225600")
+    overrides.insert("FORCE_SOURCE_DATE", "1")
+    overrides.insert("TEXMFOUTPUT", work.clone())
+    for key in ["MKTEXPK", "MKTEXTFM", "MKTEXMF"] { overrides.insert(key.clone(), "0") }
+    let env = environment(overrides, [])
+    let combined = ""
+    for step in reference_steps(spec, job.file, info)? {
+        let stdout = std.path.join(job.artifacts, "${step.label}.stdout.log")
+        let stderr = std.path.join(job.artifacts, "${step.label}.stderr.log")
+        for log in [stdout.clone(), stderr.clone()] {
+            if std.sys.Fs.exists(log)? && !(std.sys.Fs.stat(log)?.kind is .File) {
+                fail Problem { message: "refusing to overwrite non-file: $log" }
+            }
+        }
+        let run = run_logged(step.argv, work, .Some(env.clone()), job.timeout, stdout, stderr, 4194304)?
+        record.commands.push(MatrixBuild {
+            command: step.argv.clone(), exit: run.exit, timed_out: run.timed_out, log_limit: run.log_limit,
+            stdout_log: "${job.relative}/${step.label}.stdout.log", stderr_log: "${job.relative}/${step.label}.stderr.log"
+        })
+        if run.timed_out { fail Problem { message: "reference timed out" } }
+        if run.log_limit { fail Problem { message: "reference exceeded log limit" } }
+        if reject && run.exit == 0 { fail Problem { message: "reference succeeded but rejection was expected" } }
+        if !reject && run.exit != 0 {
+            let role = if step.bib { "reference bibtex failed" } else { "reference exited" }
+            fail Problem { message: "$role with status ${run.exit}" }
+        }
+        if !spec.patterns.is_empty() {
+            if !combined.is_empty() { combined.push("\n") }
+            combined.push("${read_text(stdout, 4194304)?}\n${read_text(stderr, 4194304)?}")
+            if combined.len() > LOG_LIMIT { fail Problem { message: "reference cumulative output exceeded the log limit" } }
+        }
+    }
+    for pattern in spec.patterns {
+        if !matches_pattern(combined, pattern)? { fail Problem { message: "reference missing expected pattern: $pattern" } }
+    }
+    if reject { return .None }
+    if !std.sys.Fs.exists(output)? { fail Problem { message: "reference exited 0 without writing $name" } }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(output, 134217728)?
+    let path = std.path.join(job.artifacts, "reference.pdf")
+    std.sys.Fs.write_atomic(path, bytes)?
+    record.artifacts.insert("pdf", "${job.relative}/reference.pdf")
+    .Some(path)
+}

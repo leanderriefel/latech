@@ -91,3 +91,68 @@ test "matrix measures inherited bounds, rotations, links, bookmarks and text" {
     check_matrix_pdf(file, spec, mut fail_result)?
     assert fail_result.status == "FAIL" && fail_result.errors.len() == 2
 }
+
+test "matrix reference plans isolate bibliography passes and expected rejections" {
+    let info = MatrixToolsReport { available: true, path: .Some("/bin/pdflatex"), bibtex: .Some("/bin/bibtex") }
+    let spec = std.json.decode<MatrixReference>(r#"{"engine":"pdflatex","passes":3,"bibtex":true}"#)?
+    let plan = reference_steps(spec, "article.tex", info)?
+    assert plan.len() == 5 && plan[1].bib && plan[3].bib && !plan[4].bib
+    assert plan[0].argv[1] == "-no-shell-escape" && plan[0].argv[4] == "article.tex"
+    assert plan[1].argv[1] == "article"
+    assert (try reference_steps(spec, "-shell-escape.tex", info)).is_err()
+    info.bibtex = .None
+    assert (try reference_steps(spec, "article.tex", info)).is_err()
+    let reject = std.json.decode<MatrixReference>(r#"{"engine":"pdflatex","expect_exit":"nonzero","patterns":["missing"]}"#)?
+    assert reference_steps(reject, "article.tex", info)?.len() == 1
+}
+
+test "matrix reports ignored differences separately and retains unrelated failures" {
+    let spec = std.json.decode<MatrixReference>(r#"{"engine":"pdflatex","ignore":{"render":"reviewed antialiasing"}}"#)?
+    let record = ReferenceStatus { status: "failed" }
+    record.diffs.insert("render", "different pixels")
+    let errors: Vec<str> = []
+    classify_matrix(spec, mut record, mut errors)
+    assert record.status == "matched-ignoring" && errors.is_empty()
+    assert record.ignored.get("render")?.reason == "reviewed antialiasing"
+    let counts = MatrixReferenceCounts {}
+    add_reference(mut counts, record)
+    record.diffs.insert("text", "different words")
+    classify_matrix(spec, mut record, mut errors)
+    assert record.status == "different" && errors.len() == 1 && errors[0].contains("text")
+    add_reference(mut counts, record)
+    assert counts.requested == 2 && counts.ignored_checks == 2 && counts.matched_with_ignored == 1 && counts.different == 1
+}
+
+test "matrix compares resolved link pages, destinations and outline titles independently of object numbers" {
+    let data = pdf_fixture([
+        "<< /Type /Catalog /Pages 2 0 R /Outlines << /First 4 0 R >> /Names << /Dests << /Names [(dest) [3 0 R /XYZ 100 200 null]] >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [<< /Subtype /Link /Rect [1 2 3 4] /A << /S /GoTo /D (dest) >> >>] >>",
+        "<< /Title <FEFF00410042> /Dest (dest) >>"
+    ])
+    let observed = matrix_structure(data)?
+    assert observed.outlines.len() == 1 && observed.outlines[0].title == "AB" && observed.outlines[0].page == 1
+    assert observed.links.len() == 1 && observed.links[0].len() == 1
+    let link = observed.links[0][0]
+    assert link.target.page == .Some(0) && link.target.name == .Some("dest")
+    assert same_target(link.target, observed.outlines[0].dest)
+    let target = link.target.clone()
+    target.coordinates[0] = .Some(100.2)
+    assert same_target(link.target, target)
+    target.coordinates[0] = .Some(100.3)
+    assert !same_target(link.target, target)
+    assert matrix_font_name("ABCXYZ+CMR10") == "CMR10" && matrix_font_name("ABcXYZ+CMR10") == "ABcXYZ+CMR10"
+}
+
+test "matrix includes fonts scoped to form resources and recognizes embedded Type3 glyph procedures" {
+    let data = pdf_fixture([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /F1 4 0 R /F2 4 0 R >> >> >>",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /Font << /F 5 0 R >> >> /Length 0 >>\nstream\n\nendstream",
+        "<< /Type /Font /Subtype /Type3 /BaseFont /ABCXYZ+Example /CharProcs << >> >>"
+    ])
+    let observed = matrix_structure(data)?
+    assert observed.fonts.len() == 1 && observed.fonts[0].name == "Example" && observed.fonts[0].kind == "Type3"
+    assert observed.pages[0].fonts == observed.fonts && observed.measurements.fonts_embedded
+}

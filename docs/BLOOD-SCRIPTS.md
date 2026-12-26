@@ -38,8 +38,8 @@ A skipped or unsupported case cannot establish compatibility.
 | `conformance.py` | `conformance` | The LaTeX2e and LaTeX3 format suites still need their complete multi-stage adapters. Local contracts, reference comparisons, PNG signatures and both plain l3build cases run in Blood. |
 | `verify_conformance.py` | `verify_conformance_tests.blood`, `l3build_tests.blood`, `raster_tests.blood` | Full adapter, protocol and process-bound regression coverage |
 | `check-trip.py` | `check_trip` | Complete TRIP and e-TRIP protocol stages and normalization |
-| `check-document-matrix.py` | `check_document_matrix` | Reference jobs and full-page renderer comparisons. Blood skips cases requiring the reference engine. |
-| `verify_document_matrix.py` | `verify_document_matrix_tests.blood` | Reference execution and image comparison regressions |
+| `check-document-matrix.py` | `check_document_matrix` | Original PyMuPDF extraction and pixel baseline. Blood runs [reference jobs and full-page comparisons](DOCUMENT-MATRIX.md) with explicit local tools. |
+| `verify_document_matrix.py` | `verify_document_matrix_tests.blood` | PyMuPDF-specific and process lifecycle regression coverage |
 | `compare-engines.py` | `compare` | New paired timing runs. Use `--from-run` for offline replay. |
 | `compare_oracle.py` | `compare` | Fresh font, outline and link fingerprints. Blood can [compare RGB pixels and text layouts](PERFORMANCE.md) with explicit verification tools. |
 | `showcase.py` | `showcase` | New four-engine timing runs. Use `--verify-run` for a stored run. |

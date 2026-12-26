@@ -119,8 +119,12 @@ priv fn matrix_pdf(data: [u8]) -> (PdfObservation, PageMeasurements) fails { pdf
 }
 
 priv fn page_fonts(data: [u8], mut doc: pdf.Doc, page: pdf.PageInfo) -> Map<str, pdf.ObjId> fails { pdf.Error, Problem } {
+    let .Some(resources) = page.inh_resources else { return [] }
+    resource_fonts(data, mut doc, resources)?
+}
+
+priv fn resource_fonts(data: [u8], mut doc: pdf.Doc, resources: pdf.ObjId) -> Map<str, pdf.ObjId> fails { pdf.Error, Problem } {
     let result: Map<str, pdf.ObjId> = []
-    let .Some(resources) = page.inh_resources else { return result }
     let dict = pdf.resolve_obj(data, mut doc, resources)?
     let .Some(fonts) = pdf_get(data, mut doc, dict, "Font")? else { return result }
     let .Dict { start, len } = pdf.arena_get(doc.arena, fonts) else { fail Problem { message: "invalid page font dictionary" } }

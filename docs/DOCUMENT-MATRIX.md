@@ -1,35 +1,44 @@
 # Local document and package matrix
 
-`scripts/check-document-matrix.py` runs a bounded local matrix of representative
+`latech.scripts.check_document_matrix.main` runs a bounded local matrix of representative
 LaTeX documents, installed base classes, package examples, native compiler
 documents and deliberate rejections. It compiles each case with an explicit
 release binary, inspects the actual PDF, and compares the output with a local
-reference engine when one is available. It never builds a binary, downloads
+reference engine when requested. It never builds a binary, downloads
 inputs or starts a scheduled or CI job. The matrix is a bounded compatibility
 check, not a complete package ecosystem or journal-template audit.
 
 ## Quick local run
 
-Python 3.10+ and PyMuPDF are required for PDF inspection, matching the local
-gallery and benchmark scripts. A release binary must already exist.
+Build the CLI first. Use explicit local paths for the comparison tools.
 
 ```sh
-python scripts/check-document-matrix.py \
+blood build --release latech.cli.main -o target/release/latech
+blood run latech.scripts.check_document_matrix.main -- \
   --binary target/release/latech \
   --texlive-root /path/to/texlive \
   --reference-bin /path/to/pdflatex \
-  --output target/document-matrix
-python scripts/verify_document_matrix.py
+  --renderer /path/to/pdftoppm --pdftotext /path/to/pdftotext \
+  --case class-article --strict --output target/document-matrix
+blood test scripts/src/conformance/verify_document_matrix_tests.blood --engine native
 ```
 
 `--binary` is required and is never built implicitly. `--reference-bin` selects
-the `pdflatex` executable; when omitted, `pdflatex` is used if it is on `PATH`
-and otherwise reference cases are reported as `SKIP` with that reason. The
+the `pdflatex` executable or its containing directory. Without it, reference
+cases report `SKIP`. Successful reference jobs also require both
+`--renderer` and `--pdftotext`. Expected rejections need neither. The
 report records the binary and reference paths, SHA-256 hashes and the reference
 version. `--texlive-root` passes an explicit TeX Live root to `build` cases.
 Use repeatable `--texmf-tree` options for split installations where fonts or
 classes live in an additional indexed tree. `latech build` can reuse its
 normal warm format cache; set `LATECH_CACHE_DIR` to isolate it.
+
+The Blood runner uses the PDF package for document structure. For comparisons
+it runs Poppler's `pdftoppm` and `pdftotext -layout` on temporary copies of
+fixture PDFs, records both versions and compares results from the same
+tools. They run only in the verification script. The old Python runner and
+`verify_document_matrix.py` still cover the PyMuPDF baseline. Its extraction
+order, page coordinates and pixel hashes can differ from Poppler's.
 
 Selection and bounds are explicit:
 

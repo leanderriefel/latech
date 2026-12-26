@@ -1,0 +1,334 @@
+namespace latech.scripts.conformance
+
+@derive(std.Json, Eq, Ord)
+priv struct MatrixFont {
+    name: str
+    @std.Json(rename: "type") kind: str
+    embedded: bool
+}
+
+@derive(std.Json)
+priv struct MatrixPage {
+    width: f64
+    height: f64
+    rotation: u64
+    boxes: Map<str, Vec<f64>>
+    text_length: u64
+    text_sha256: str
+    text_excerpt: str
+    link_count: u64
+    fonts: Vec<MatrixFont>
+}
+
+priv struct MatrixStructure {
+    measurements: PageMeasurements
+    pages: Vec<MatrixPage> = []
+    fonts: Vec<MatrixFont> = []
+    links: Vec<Vec<MatrixLink>> = []
+    outlines: Vec<MatrixBookmark> = []
+}
+
+priv struct MatrixEvidence {
+    info: PdfObservation
+    measurements: PageMeasurements
+    report: std.json.Value
+    pages: Vec<MatrixPage>
+    text: Vec<str>
+    renders: Vec<RGB>
+    fonts: Vec<MatrixFont>
+    links: Vec<Vec<MatrixLink>>
+    outlines: Vec<MatrixBookmark>
+}
+
+priv fn pdf_label(data: [u8], doc: pdf.Doc, id: pdf.ObjId) -> str fails { Problem } {
+    let span = match pdf.arena_get(doc.arena, id) {
+        .Str(s) => s,
+        .Name(s) => s,
+        _ => fail Problem { message: "expected a PDF name or string" }
+    }
+    let bytes = std.bytes.Bytes.new()
+    pdf.push_span(mut bytes, data, doc.arena.pool(), doc.objstm_pool, span)
+    if bytes.len() > 1048576 { fail Problem { message: "oversized PDF label" } }
+    let raw = bytes.view_of()
+    if raw.starts_with(b"\xfe\xff") {
+        let text = ""
+        let at: u64 = 2
+        while at < raw.len() {
+            if at + 2 > raw.len() { fail Problem { message: "truncated UTF-16BE label" } }
+            let scalar = raw[at].to_u32() * 256 + raw[at+1].to_u32()
+            at += 2
+            if scalar >= 0xd800 && scalar <= 0xdbff {
+                if at + 2 > raw.len() { fail Problem { message: "truncated UTF-16BE pair" } }
+                let low = raw[at].to_u32() * 256 + raw[at+1].to_u32()
+                if low < 0xdc00 || low > 0xdfff { fail Problem { message: "invalid UTF-16BE pair" } }
+                scalar = 0x10000 + (scalar-0xd800)*1024 + (low-0xdc00)
+                at += 2
+            } else if scalar >= 0xdc00 && scalar <= 0xdfff { fail Problem { message: "invalid UTF-16BE label" } }
+            text.push(std.text.from_scalar(scalar))
+        }
+        return text
+    }
+    raw.to_str() catch { std.Malformed {} => fail Problem { message: "unsupported PDF label encoding" } }
+}
+
+priv fn matrix_font_name(name: str) -> str {
+    if name.len() < 7 || name.byte(6) != '+' { return name.clone() }
+    for i in 0..6 { if name.byte(i) < 'A' || name.byte(i) > 'Z' { return name.clone() } }
+    name[7..].clone()
+}
+
+priv fn matrix_font(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> MatrixFont fails { Problem, pdf.Error } {
+    let .Some(subtype) = pdf_get(data, mut doc, id, "Subtype")? else { fail Problem { message: "missing font subtype" } }
+    let kind = pdf_label(data, doc, subtype)?
+    let name = if pdf_get(data, mut doc, id, "BaseFont")? is .Some(font) { matrix_font_name(pdf_label(data, doc, font)?) } else { "" }
+    let embedded = if kind == "Type3" { pdf_get(data, mut doc, id, "CharProcs")?.is_some() }
+        else { embedded_face(data, mut doc, id)? }
+    MatrixFont { name, kind, embedded }
+}
+
+priv fn matrix_box(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Vec<f64> fails { Problem, pdf.Error } {
+    let resolved = pdf.resolve_obj(data, mut doc, id)?
+    let items = pdf_items(doc, resolved)?
+    if items.len() != 4 { fail Problem { message: "invalid PDF rectangle" } }
+    let coords: Vec<f64> = []
+    for item in items {
+        let coord = pdf.resolve_obj(data, mut doc, item)?
+        coords.push(pdf_value(data, doc, coord)?)
+    }
+    coords
+}
+
+priv fn matrix_boxes(data: [u8], mut doc: pdf.Doc, page: pdf.PageInfo) -> Map<str, Vec<f64>> fails { Problem, pdf.Error } {
+    let .Some(media) = page.inh_mediabox else { fail Problem { message: "missing MediaBox" } }
+    let node = pdf.get_obj(data, mut doc, page.obj_num)?
+    let crop = page.inh_cropbox ?? media
+    let boxes: Map<str, Vec<f64>> = []
+    boxes.insert("mediabox", matrix_box(data, mut doc, media)?)
+    boxes.insert("cropbox", matrix_box(data, mut doc, crop)?)
+    for name in ["BleedBox", "TrimBox", "ArtBox"] {
+        let id = pdf_get(data, mut doc, node, name)? ?? crop
+        boxes.insert(name.lower(), matrix_box(data, mut doc, id)?)
+    }
+    boxes
+}
+
+// A Form XObject can have its own fonts, independent of the page dictionary.
+priv fn matrix_font_ids(data: [u8], mut doc: pdf.Doc, page: pdf.PageInfo) -> Vec<pdf.ObjId> fails { Problem, pdf.Error } {
+    let result: Vec<pdf.ObjId> = []
+    let seen: Set<pdf.ObjId> = []
+    let pending: Vec<pdf.ObjId> = []
+    if page.inh_resources is .Some(id) { pending.push(id) }
+    let entries: u64 = 0
+    while !pending.is_empty() {
+        let id = pending.pop() ?? fail Problem { message: "missing page resource" }
+        let resources = pdf.resolve_obj(data, mut doc, id)?
+        if !seen.insert(resources) { continue }
+        let fonts = resource_fonts(data, mut doc, resources)?
+        for font in fonts.values_view() { result.push(font) }
+        if result.len() > 65536 { fail Problem { message: "too many nested page fonts" } }
+        let .Some(table) = pdf_get(data, mut doc, resources, "XObject")? else { continue }
+        let .Dict { start, len } = pdf.arena_get(doc.arena, table) else { fail Problem { message: "invalid XObject resources" } }
+        entries += len.to_u64()
+        if entries > 1048576 { fail Problem { message: "too many nested XObject references" } }
+        for i in 0..len.to_u64() {
+            let entry = doc.arena.entries()[start.to_u64()+i]
+            let object = pdf.resolve_obj(data, mut doc, entry.val)?
+            let .Stream { dict, .. } = pdf.arena_get(doc.arena, object) else { continue }
+            if pdf_get(data, mut doc, dict, "Subtype")? is .Some(kind) &&
+                pdf.obj_is_name(data, doc.arena, doc.objstm_pool, kind, "Form") &&
+                pdf_get(data, mut doc, dict, "Resources")? is .Some(child) { pending.push(child) }
+        }
+    }
+    result
+}
+
+priv fn matrix_structure(data: [u8]) -> MatrixStructure fails { Problem, pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    let checked = pdf.check_doc(data, mut doc)?
+    if checked.pages == 0 || checked.pages > 100000 { fail Problem { message: "invalid page count" } }
+    let pages = pdf.collect_pages_strict(data, mut doc)?
+    let measurements = page_measurements(data, mut doc, pages)?
+    let .Some((num, _)) = doc.root_ref else { fail Problem { message: "missing document catalog" } }
+    let root = pdf.get_obj(data, mut doc, num)?
+    let index = destination_index(data, mut doc, root, pages)?
+    let result = MatrixStructure { measurements }
+    result.outlines = matrix_outline(data, mut doc, root, index)?
+    let cache: Map<pdf.ObjId, MatrixFont> = []
+    let all: Map<str, MatrixFont> = []
+    for i in 0..pages.len() {
+        let page = pages[i]
+        let resources = matrix_font_ids(data, mut doc, page)?
+        let fonts: Vec<MatrixFont> = []
+        let names: Set<str> = []
+        for id in resources {
+            if !cache.contains(id) { cache.insert(id, matrix_font(data, mut doc, id)?) }
+            let .Some(font) = cache.get_view(id) else { fail Problem { message: "missing page font evidence" } }
+            let key = std.json.encode(font)
+            if !names.insert(key.clone()) { continue }
+            if !all.contains(key) { all.insert(key, font.to_owned()) }
+            fonts.push(font.to_owned())
+        }
+        fonts.sort()
+        let links = matrix_links(data, mut doc, page, index)?
+        result.pages.push(MatrixPage {
+            width: result.measurements.sizes[i][0], height: result.measurements.sizes[i][1],
+            rotation: result.measurements.rotations[i], boxes: matrix_boxes(data, mut doc, page)?,
+            text_length: 0, text_sha256: "", text_excerpt: "", link_count: links.len(), fonts
+        })
+        result.links.push(links)
+    }
+    result.measurements.fonts_embedded = !all.is_empty()
+    for font in all.values_view() {
+        result.fonts.push(font.clone())
+        if !font.embedded { result.measurements.fonts_embedded = false }
+    }
+    result.fonts.sort()
+    result
+}
+
+priv fn observe_matrix(data: [u8], tools: MatrixTools, dpi: u64) -> MatrixEvidence
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { Problem, std.sys.IoError, std.json.Bad } {
+    let .Some(renderer) = tools.renderer else { fail Problem { message: "missing renderer" } }
+    let .Some(layout) = tools.layout else { fail Problem { message: "missing text extractor" } }
+    let structure = matrix_structure(data) catch {
+        Problem { message } => fail Problem { message: message.clone() },
+        e => fail Problem { message: pdf.format_pdf_error(e) }
+    }
+    let count = structure.pages.len()
+    let text: Vec<str> = []
+    let renders: Vec<RGB> = []
+    try {
+        let extracted = layout.extract(data, count)?
+        for i in 0..count {
+            let raw = extracted.pages[i]
+            let normalized = normalize_text(raw)
+            structure.pages[i].text_length = raw.char_count()
+            structure.pages[i].text_sha256 = std.enc.hex_32(std.crypto.sha256(raw))
+            let excerpt = ""
+            let length: u64 = 0
+            for ch in normalized.chars() {
+                if length == 140 { break }
+                excerpt.push_scalar(ch)
+                length += 1
+            }
+            structure.pages[i].text_excerpt = excerpt
+            text.push(normalized)
+            renders.push(renderer.rgb(data, i+1, dpi)?)
+        }
+    } catch { RenderError { reason } => fail Problem { message: reason.clone() }, _ => ? }
+    let info = PdfObservation {
+        pages: count, bytes: data.len(), embedded_font: structure.measurements.fonts_embedded, rules: 0,
+        text: std.text.join(text, " "), sha256: std.enc.hex_32(std.crypto.sha256(data))
+    }
+    let report = std.json.Writer.new()
+    report.begin_object()
+    report.field_str("sha256", info.sha256)
+    report.field_u64("bytes", info.bytes)
+    report.field_u64("pages", count)
+    report.field("page_sizes", structure.measurements.sizes)
+    report.field("rotations", structure.measurements.rotations)
+    report.field_str("text_sha256", std.enc.hex_32(std.crypto.sha256(info.text)))
+    report.field("pages_detail", structure.pages)
+    report.field_u64("link_count", structure.measurements.total_links)
+    report.field("links_by_page", structure.measurements.links)
+    report.field_u64("bookmark_count", structure.outlines.len())
+    report.field("outline", structure.outlines)
+    report.field("fonts", structure.fonts)
+    report.field_bool("fonts_embedded", structure.measurements.fonts_embedded)
+    report.field_u64("render_dpi", dpi)
+    report.field("renders", renders)
+    report.end_object()
+    MatrixEvidence {
+        info, measurements: structure.measurements, report: std.json.Value.parse(report.finish())?,
+        pages: structure.pages, links: structure.links, outlines: structure.outlines, fonts: structure.fonts, text, renders
+    }
+}
+
+priv fn close_coordinates(a: Vec<f64>, b: Vec<f64>, epsilon: f64) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if (a[i]-b[i]).abs() > epsilon { return false } }
+    true
+}
+
+priv fn same_geometry(a: MatrixPage, b: MatrixPage) -> bool {
+    if a.rotation != b.rotation || (a.width-b.width).abs() > 0.05 || (a.height-b.height).abs() > 0.05 { return false }
+    for name in ["mediabox", "cropbox", "bleedbox", "trimbox", "artbox"] {
+        let .Some(left) = a.boxes.get_view(name) else { return false }
+        let .Some(right) = b.boxes.get_view(name) else { return false }
+        if !close_coordinates(left, right, 0.05) { return false }
+    }
+    true
+}
+
+priv fn same_target(a: MatrixDestination, b: MatrixDestination) -> bool {
+    if a.kind != b.kind || a.page != b.page || a.name != b.name || a.mode != b.mode ||
+        a.coordinates.len() != b.coordinates.len() { return false }
+    for i in 0..a.coordinates.len() {
+        let epsilon = if a.mode == .Some("XYZ") && i == 2 { 0.01 } else { 0.25 }
+        if a.coordinates[i] is .Some(x) && b.coordinates[i] is .Some(y) {
+            if (x-y).abs() > epsilon { return false }
+        } else if a.coordinates[i] != b.coordinates[i] { return false }
+    }
+    true
+}
+
+priv fn same_page_links(a: Vec<MatrixLink>, b: Vec<MatrixLink>) -> bool {
+    if a.len() != b.len() { return false }
+    let used: Set<u64> = []
+    for link in a {
+        let found = for i in 0..b.len() {
+            if !used.contains(i) && close_coordinates(link.bounds, b[i].bounds, 0.25) && same_target(link.target, b[i].target) {
+                let _ = used.insert(i)
+                break true
+            }
+        } else { false }
+        if !found { return false }
+    }
+    true
+}
+
+priv fn same_outline(a: Vec<MatrixBookmark>, b: Vec<MatrixBookmark>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].level != b[i].level || a[i].title != b[i].title || a[i].page != b[i].page ||
+            !same_target(a[i].dest, b[i].dest) { return false }
+    }
+    true
+}
+
+priv fn classify_matrix(spec: MatrixReference, mut record: ReferenceStatus, mut errors: Vec<str>) {
+    for name in ["pages", "geometry", "text", "links", "toc", "fonts", "render"] {
+        let .Some(difference) = record.diffs.lookup(name) else { continue }
+        if spec.ignore.lookup(name) is .Some(reason) { record.ignored.insert(name.clone(), IgnoredDifference { reason, difference }) }
+        else { errors.push("reference $name differs: $difference") }
+    }
+    record.status = if !errors.is_empty() { "different" } else if record.ignored.is_empty() { "matched" } else { "matched-ignoring" }
+}
+
+priv fn compare_matrix(a: MatrixEvidence, b: MatrixEvidence, spec: MatrixReference, mut record: ReferenceStatus, mut errors: Vec<str>) {
+    if a.info.pages != b.info.pages {
+        record.diffs.insert("pages", "expected ${b.info.pages} pages, observed ${a.info.pages}")
+        for key in ["geometry", "text", "links", "render"] { record.diffs.insert(key.clone(), "page count differs") }
+    } else {
+        for i in 0..a.pages.len() {
+            if !same_geometry(a.pages[i], b.pages[i]) && !record.diffs.contains("geometry") {
+                record.diffs.insert("geometry", "page geometry differs on page ${i+1}")
+            }
+            if a.text[i] != b.text[i] && !record.diffs.contains("text") {
+                record.diffs.insert("text", "page ${i+1}: latech=${a.pages[i].text_excerpt}, reference=${b.pages[i].text_excerpt}")
+            }
+            if !same_page_links(a.links[i], b.links[i]) && !record.diffs.contains("links") {
+                record.diffs.insert("links", "links differ on page ${i+1}")
+            }
+            if a.renders[i] != b.renders[i] && !record.diffs.contains("render") {
+                record.diffs.insert("render", "rendered pixels differ on page ${i+1}")
+            }
+        }
+    }
+    if !same_outline(a.outlines, b.outlines) {
+        record.diffs.insert("toc", "outline differs: latech has ${a.outlines.len()} entries, reference has ${b.outlines.len()}")
+    }
+    if a.fonts != b.fonts { record.diffs.insert("fonts", "font names, types or embedding differ") }
+    classify_matrix(spec, mut record, mut errors)
+}

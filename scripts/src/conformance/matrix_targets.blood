@@ -1,0 +1,139 @@
+namespace latech.scripts.conformance
+
+@derive(std.Json)
+priv struct MatrixDestination {
+    kind: str = ""
+    page: Option<u64> = .None
+    name: Option<str> = .None
+    mode: Option<str> = .None
+    coordinates: Vec<Option<f64>> = []
+}
+
+priv struct MatrixLink { bounds: Vec<f64>, target: MatrixDestination }
+
+@derive(std.Json)
+priv struct MatrixBookmark { level: u64, title: str, page: i64, dest: MatrixDestination }
+
+priv struct DestinationIndex {
+    pages: Map<u32, u64> = []
+    names: Map<str, pdf.ObjId> = []
+}
+
+priv fn destination_index(data: [u8], mut doc: pdf.Doc, root: pdf.ObjId, pages: Vec<pdf.PageInfo>) -> DestinationIndex
+    fails { Problem, pdf.Error } {
+    let index = DestinationIndex {}
+    for i in 0..pages.len() { index.pages.insert(pages[i].obj_num, i) }
+    if pdf_get(data, mut doc, root, "Dests")? is .Some(dict) {
+        let .Dict { start, len } = pdf.arena_get(doc.arena, dict) else { fail Problem { message: "invalid destination dictionary" } }
+        for i in 0..len.to_u64() {
+            let item = doc.arena.entries()[start.to_u64()+i]
+            let name = pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool, item.key)
+            index.names.insert(name, item.val)
+        }
+    }
+    let pending: Vec<pdf.ObjId> = []
+    if pdf_get(data, mut doc, root, "Names")? is .Some(names)
+        && pdf_get(data, mut doc, names, "Dests")? is .Some(tree) { pending.push(tree) }
+    let seen: Set<pdf.ObjId> = []
+    while !pending.is_empty() {
+        let node = pending.pop() ?? root
+        if !seen.insert(node) || seen.len() > 65536 { fail Problem { message: "cyclic or excessive named destinations" } }
+        if pdf_get(data, mut doc, node, "Kids")? is .Some(kids) {
+            for kid in pdf_items(doc, kids)? { pending.push(pdf.resolve_obj(data, mut doc, kid)?) }
+        }
+        if pdf_get(data, mut doc, node, "Names")? is .Some(names) {
+            let pairs = pdf_items(doc, names)?
+            if pairs.len() % 2 != 0 { fail Problem { message: "incomplete named destination pair" } }
+            for i in 0..(pairs.len()/2) {
+                let key = pdf.resolve_obj(data, mut doc, pairs[i*2])?
+                let label = pdf_label(data, doc, key)?
+                if index.names.contains(label) { fail Problem { message: "duplicate named destination" } }
+                index.names.insert(label, pairs[i*2+1])
+            }
+        }
+    }
+    index
+}
+
+priv fn matrix_target(data: [u8], mut doc: pdf.Doc, node: pdf.ObjId, index: DestinationIndex) -> MatrixDestination
+    fails { Problem, pdf.Error } {
+    let dest = MatrixDestination {}
+    let target = pdf_get(data, mut doc, node, "Dest")?
+    if pdf_get(data, mut doc, node, "A")? is .Some(action) {
+        let .Some(s) = pdf_get(data, mut doc, action, "S")? else { fail Problem { message: "missing action type" } }
+        dest.kind = pdf_label(data, doc, s)?
+        if dest.kind == "Named" || dest.kind == "URI" {
+            let key = if dest.kind == "Named" { "N" } else { "URI" }
+            let .Some(name) = pdf_get(data, mut doc, action, key)? else { fail Problem { message: "missing $key target" } }
+            dest.name = .Some(pdf_label(data, doc, name)?)
+            return dest
+        }
+        if dest.kind != "GoTo" { fail Problem { message: "unsupported reference link action: ${dest.kind}" } }
+        target = pdf_get(data, mut doc, action, "D")?
+    }
+    let .Some(raw) = target else { return dest }
+    dest.kind = "GoTo"
+    let id = raw
+    if pdf.arena_get(doc.arena, raw) is .Name(_) | .Str(_) {
+        let key = pdf_label(data, doc, raw)?
+        let .Some(value) = index.names.lookup(key) else { fail Problem { message: "unknown named destination: $key" } }
+        dest.name = .Some(key)
+        id = pdf.resolve_obj(data, mut doc, value)?
+    }
+    if pdf.arena_get(doc.arena, id) is .Dict { .. } {
+        let .Some(value) = pdf_get(data, mut doc, id, "D")? else { fail Problem { message: "missing PDF destination array" } }
+        id = value
+    }
+    let parts = pdf_items(doc, id)?
+    if parts.len() < 2 || parts.len() > 6 { fail Problem { message: "invalid PDF destination" } }
+    let .Ref { num, .. } = pdf.arena_get(doc.arena, parts[0]) else { fail Problem { message: "expected a local destination page" } }
+    let .Some(page) = index.pages.lookup(num) else { fail Problem { message: "unknown destination page" } }
+    dest.page = .Some(page)
+    let mode = pdf.resolve_obj(data, mut doc, parts[1])?
+    dest.mode = .Some(pdf_label(data, doc, mode)?)
+    for i in 2..parts.len() {
+        let part = pdf.resolve_obj(data, mut doc, parts[i])?
+        if pdf.arena_get(doc.arena, part) is .Null { dest.coordinates.push(.None) }
+        else { dest.coordinates.push(.Some(pdf_value(data, doc, part)?)) }
+    }
+    dest
+}
+
+priv fn matrix_links(data: [u8], mut doc: pdf.Doc, page: pdf.PageInfo, index: DestinationIndex) -> Vec<MatrixLink>
+    fails { Problem, pdf.Error } {
+    let result: Vec<MatrixLink> = []
+    let node = pdf.get_obj(data, mut doc, page.obj_num)?
+    let .Some(id) = pdf_get(data, mut doc, node, "Annots")? else { return result }
+    for entry in pdf_items(doc, id)? {
+        let annotation = pdf.resolve_obj(data, mut doc, entry)?
+        let .Some(kind) = pdf_get(data, mut doc, annotation, "Subtype")? else { continue }
+        if !pdf.obj_is_name(data, doc.arena, doc.objstm_pool, kind, "Link") { continue }
+        let .Some(rect) = pdf_get(data, mut doc, annotation, "Rect")? else { fail Problem { message: "missing link bounds" } }
+        result.push(MatrixLink {
+            bounds: matrix_box(data, mut doc, rect)?,
+            target: matrix_target(data, mut doc, annotation, index)?
+        })
+    }
+    result
+}
+
+priv fn matrix_outline(data: [u8], mut doc: pdf.Doc, root: pdf.ObjId, index: DestinationIndex) -> Vec<MatrixBookmark>
+    fails { Problem, pdf.Error } {
+    let result: Vec<MatrixBookmark> = []
+    let pending: Vec<(pdf.ObjId, u64)> = []
+    if pdf_get(data, mut doc, root, "Outlines")? is .Some(outline)
+        && pdf_get(data, mut doc, outline, "First")? is .Some(first) { pending.push((first, 1)) }
+    let seen: Set<pdf.ObjId> = []
+    while !pending.is_empty() {
+        let (node, level) = pending.pop() ?? (root, 0)
+        if !seen.insert(node) || seen.len() > 1048576 { fail Problem { message: "invalid or cyclic PDF outline" } }
+        let .Some(label) = pdf_get(data, mut doc, node, "Title")? else { fail Problem { message: "missing outline title" } }
+        let title = pdf_label(data, doc, label)?
+        let dest = matrix_target(data, mut doc, node, index)?
+        let page: i64 = if dest.page is .Some(n) { n.to_i64() + 1 } else { -1 }
+        result.push(MatrixBookmark { level, title, page, dest })
+        if pdf_get(data, mut doc, node, "Next")? is .Some(next) { pending.push((next, level)) }
+        if pdf_get(data, mut doc, node, "First")? is .Some(first) { pending.push((first, level+1)) }
+    }
+    result
+}
