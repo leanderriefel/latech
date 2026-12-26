@@ -68,6 +68,7 @@ priv fn current_group_type<P>(e: TexEngine<P>) -> i64 {
         .NoAlign => 7
         .Output => 8
         .MathGroup => 9
+        .Insert => 11
         .Vcenter => 12
         .MathChoice => 13
         .InlineMath | .DisplayMath | .Equation(_) => 15

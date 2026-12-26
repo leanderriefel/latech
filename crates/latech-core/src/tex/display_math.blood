@@ -116,6 +116,8 @@ priv fn append_display_formula<P: latech.core.project.InputProvider>(mut e: TexE
     for node in nodes {
         if node.kind is .Glue(_, minus) { shrink[minus.order] += minus.value }
     }
+    let migrated = Adjustments {}
+    extract_adjustments(mut nodes, mut migrated)
     let formula = pack(mut e, Builder { vertical: false, nodes }, .None, MAX_DIMENSION, at)?
     let width = e.state.packed[formula].width
     if width + reserve > line {
@@ -162,6 +164,9 @@ priv fn append_display_formula<P: latech.core.project.InputProvider>(mut e: TexE
         let placement = math_dimension(e, indent + line - e.state.packed[id].width, at)?
         emit_box(mut e, id, placement, at)?
     }
+    // after_math places pre-adjustments last, after any separate eqno.
+    emit_adjustments(mut e, move migrated.after)?
+    emit_adjustments(mut e, move migrated.before)?
     let post = slot_value(e, .Count(41_012))
     display_penalty(mut e, post, at)?
     if !separate { display_skip(mut e, if normal { 43_002 } else { 43_004 }, at)? }

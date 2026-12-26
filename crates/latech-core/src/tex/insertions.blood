@@ -1,0 +1,66 @@
+namespace latech.core.tex.insertions
+
+@derive(Copy, Eq, Show)
+pub enum Command { Adjust }
+
+namespace latech.core.tex
+
+// Migrated material stays on the line until the break and the ordering of
+// the enclosing list are known. A register box keeps its original nodes.
+priv struct Adjustments {
+    before: Vec<Node> = []
+    after: Vec<Node> = []
+}
+
+priv fn extract_adjustments(mut nodes: Vec<Node>, mut migrated: Adjustments) {
+    for i in 0..nodes.len() {
+        if nodes[i].kind is .Adjustment(_, _) | .Mark(_) {
+            let input = std.mem.take(mut nodes)
+            for item in move input {
+                match item.kind {
+                    .Adjustment(_, true) => migrated.before.push(move item)
+                    .Adjustment(_, false) | .Mark(_) => migrated.after.push(move item)
+                    _ => nodes.push(move item)
+                }
+            }
+            return
+        }
+    }
+}
+
+priv fn emit_adjustments<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move adjustments: Vec<Node>) fails { latech.core.source.CompileError } {
+    for node in move adjustments {
+        if node.kind is .Adjustment(id, _) {
+            let work = e.state.packed[id].nodes.len()
+            if work > MAX_NODE_WORK - e.page.node_work { fail e.source_map.error(node.origin, "box node work limit exceeded") }
+            let nodes = e.state.packed[id].nodes.clone()
+            for item in move nodes { append_node(mut e, move item)? }
+        } else { append_node(mut e, move node)? }
+    }
+}
+
+priv fn execute_adjustment<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if e.builders.is_empty() || e.builders[e.builders.len() - 1].vertical {
+        let mode = if e.builders.is_empty() { "vertical" } else { "internal vertical" }
+        let message = "You can't use `\\vadjust' in $mode mode"
+        if !recovery_active(e) { fail e.source_map.error(at, message) }
+        report_error(mut e, at, message)?
+        return
+    }
+    if e.builders.len() >= MAX_BOX_DEPTH { fail e.source_map.error(at, "insertion/adjustment nesting depth exceeded") }
+    // pdfTeX probes for pre in the outer group. The brace expands after the
+    // save level changes, still in the surrounding horizontal or math list.
+    let pre = keyword(mut e, "pre")?
+    begin_group(mut e, at, .Insert)
+    let open = next_nonspace_nonrelax(mut e)? ?? fail e.source_map.error(at, "missing adjustment opening brace")
+    if !(meaning(e, open.kind) is .Token(.Character(_, .BeginGroup))) {
+        fail e.source_map.error(open.origin, "expected left brace for adjustment")
+    }
+    normal_paragraph(mut e)
+    let body_depth = e.group_depth()
+    e.builders.push(Builder { body_depth })
+    consume_group(mut e, open.origin)?
+    let list = e.builders.pop() ?? fail e.source_map.error(at, "adjustment body stack underflow")
+    let id = pack(mut e, move list, .None, MAX_DIMENSION, at)?
+    append_node(mut e, Node { kind: .Adjustment(id, pre), origin: at })?
+}

@@ -297,6 +297,7 @@ priv fn group_label(entry: GroupEntry) -> str {
         .Output => "output"
         .InlineMath | .DisplayMath | .Equation(_) => "math shift"
         .MathGroup => "math"
+        .Insert => "insert"
         .Vcenter => "vcenter"
         .MathChoice => "math choice"
     }

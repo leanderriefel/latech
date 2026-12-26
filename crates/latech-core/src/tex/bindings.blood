@@ -49,7 +49,7 @@ priv fn initial_meaning<P>(e: TexEngine<P>, name: str) -> Meaning {
         if counter_command(name) is .Some(cmd) { return .Primitive(.Extra(cmd)) }
     }
     if primitive(name) is .Some(op) {
-        if e.native_bootstrap && op is .Alignment(_) { return .Undefined }
+        if e.native_bootstrap && op is .Alignment(_) | .Insertion(_) { return .Undefined }
         if e.native_bootstrap && op is .Utility(.ColorStackInit) | .PdfGraphics(_) | .Runtime(.PdfCatalog | .PdfInfo | .PdfTrailerId) | .Parameter(.Count(PDF_SUPPRESS_PTEX_INFO)) { return .Undefined }
         if e.native_bootstrap && op is .Parameter(slot) && format_parameter(name).is_some() &&
             !(slot is .Skip(40_010 | 40_011 | 40_014 | 40_015) | .Dimen(40_012)) { return .Undefined }

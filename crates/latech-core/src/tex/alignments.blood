@@ -232,6 +232,7 @@ priv fn read_alignment_row<P: latech.core.project.InputProvider>(mut e: TexEngin
     let first = initial_token
     let initial = first.origin
     let cells: Vec<AlignmentCell> = []
+    let migrated = Adjustments {}
     let column: u64 = 0
     let start: u64 = 0
     let list = Builder { vertical: a.vertical }
@@ -261,6 +262,7 @@ priv fn read_alignment_row<P: latech.core.project.InputProvider>(mut e: TexEngin
             begin_group(mut e, pos, .AlignEntry)
             let entry = e.builders.pop() ?? fail e.source_map.error(pos, "alignment entry lost its list")
             if entry.vertical != a.vertical { fail e.source_map.error(pos, "unfinished TeX alignment entry") }
+            if !a.vertical { extract_adjustments(mut entry.nodes, mut migrated) }
             let id = pack(mut e, move entry, .None, if a.vertical { 0 } else { MAX_DIMENSION }, pos)?
             let count = column - start
             record_alignment_cell(mut a.columns[start], count, alignment_extent(e.state.packed[id]))
@@ -275,9 +277,11 @@ priv fn read_alignment_row<P: latech.core.project.InputProvider>(mut e: TexEngin
         first = alignment_first(mut e, pos)?
     }
     let id = pack(mut e, move list, .None, MAX_DIMENSION, initial)?
+    emit_adjustments(mut e, move migrated.before)?
     emit_box(mut e, id, 0, initial)?
     let position = e.builders[e.builders.len() - 1].nodes.len() - 1
     a.rows.push(AlignmentRow { position, provisional: id, cells })
+    emit_adjustments(mut e, move migrated.after)?
 }
 
 priv fn alignment_hook<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {

@@ -26,6 +26,7 @@ pub enum NodeKind {
     Special(Vec<TexToken>)
     Deferred(DeferredOutput)
     Mark(Vec<TexToken>)
+    Adjustment(u64, bool)
     Penalty(i64)
     FontKern
     Glue(Flex, Flex)
@@ -77,6 +78,7 @@ pub struct PackedBox {
     pub height: i64
     pub depth: i64
     nesting: u64
+    adjusted: bool = false
 }
 
 priv fn store_box(mut state: State, index: u32, id: Option<u64>, global: bool) {
@@ -136,6 +138,7 @@ priv fn last_node_type<P>(e: TexEngine<P>) -> i64 {
         .Character { .. } => if node.components.is_some() { 7 } else { 0 }
         .Rule => 3
         .Mark(_) => 5
+        .Adjustment(_, _) => 6
         .Language(_) | .Special(_) | .Deferred(_) | .Form(_) | .Object(_) | .ColorStack(_, _) => 9
         .Glue(_, _) => 11
         .MathBoundary(_) => 10
@@ -196,7 +199,7 @@ priv fn pack<P>(mut e: TexEngine<P>, move list: Builder, target: Option<i64>, ma
     let vertical = list.vertical
     let nodes = list.nodes
     for node in nodes {
-        if node.kind is .Box(child) { nesting = std.num.max(nesting, e.state.packed[child].nesting + 1) }
+        if node.kind is .Box(child) | .Adjustment(child, _) { nesting = std.num.max(nesting, e.state.packed[child].nesting + 1) }
         match node.kind {
             .Rule | .Box(_) | .Form(_) | .Character { .. } => {
                 if vertical {
@@ -274,6 +277,7 @@ priv fn build_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, ent
     let list = e.builders.pop() ?? fail e.source_map.error(at, "box stack underflow")
     let max_depth = list.max_depth
     let id = pack(mut e, move list, size, max_depth, at)?
+    if entry == .AdjustedHbox { e.state.packed[id].adjusted = true }
     if entry == .Vtop {
         // Set the glue and clamp the depth as for a vbox before moving
         // the reference point. Leading glue, kern or whatsit means height 0.

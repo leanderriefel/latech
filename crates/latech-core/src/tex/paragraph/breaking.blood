@@ -114,24 +114,26 @@ priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P
         let line = result.lines[i]
         let b = breaks[line.breakpoint]
         let content = Builder { vertical: false, context }
-        let marks: Vec<Node> = []
+        let migrated = Adjustments {}
         if left.width != 0 || left.stretch.value != 0 || left.shrink.value != 0 { content.nodes.push(glue_node(left, at, 43_005)) }
         let prefix = std.mem.take(mut post)
         for node in move prefix { content.nodes.push(move node) }
         let stop = if !b.hyphenated && b.at < nodes.len() && nodes[b.at].kind is .Penalty(_) { b.at + 1 } else { b.at }
         for j in start..stop {
             let n = std.mem.replace(mut nodes[j], Node { kind: .Kern, origin: at })
-            if n.kind is .Mark(_) { marks.push(n) } else { content.nodes.push(n) }
+            content.nodes.push(n)
         }
         if b.hyphenated && choices.remove(line.breakpoint) is .Some(choice) {
             for node in move choice.pre { content.nodes.push(move node) }
             post = move choice.post
         }
         content.nodes.push(glue_node(right, at, 43_006))
+        extract_adjustments(mut content.nodes, mut migrated)
         let id = pack(mut e, move content, .Some(line.geometry.width), 0, at)?
         if display && i + 1 == count { last = .Some((id, line.geometry.indent)) }
+        emit_adjustments(mut e, move migrated.before)?
         emit_box(mut e, id, line.geometry.indent, at)?
-        for mark in move marks { append_node(mut e, move mark)? }
+        emit_adjustments(mut e, move migrated.after)?
         if i + 1 < count {
             start = std.num.min(b.next, breaks[result.lines[i + 1].breakpoint].at)
             let penalty = paragraph_penalty(e, .Interline, line.line_number)

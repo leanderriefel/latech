@@ -78,7 +78,7 @@ priv fn Painter.paint<P>(mut p: Painter, engine: latech.core.tex.TexEngine<P>, i
                 pen += if vertical { -width } else { width }
                 continue
             }
-            .Penalty(_) | .Mark(_) | .Language(_) => { p.invisible(OBJECT, origin); continue }
+            .Penalty(_) | .Mark(_) | .Adjustment(_, _) | .Language(_) => { p.invisible(OBJECT, origin); continue }
             .ColorStack(_, _) => fail engine.source_map.error(origin, "PDF color commands require the source PDF backend")
             .Deferred(_) => fail engine.source_map.error(origin,
                 "deferred TeX output requires source-profile shipout; native box painting cannot execute it")

@@ -1,0 +1,71 @@
+namespace latech.core.tex
+
+test "vadjust enters an insert group without everyvbox and migrates both sides of an adjusted hbox" {
+    let source = r"\catcode123=1 \catcode125=2 \shipout\vbox{\everyvbox{\errmessage{unexpected hook}}\count1=4 \hbox{\special{a}"
+    source.push(r"\vadjust{\ifvmode\else\errmessage{mode}\fi\ifinner\else\errmessage{outer}\fi\ifnum\currentgrouptype=11 \else\errmessage{group}\fi\count1=7 \special{b}}")
+    source.push(r"\ifnum\lastnodetype=6 \else\errmessage{type}\fi\vadjust pre{\special{c}}\ifnum\count1=4 \else\errmessage{scope}\fi\special{d}}}\end")
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    let items = job.shipped_pages()[0].items.view_of()
+    assert items.len() == 4
+    assert items[0] is .Special { payload, .. } && payload == b"c"
+    assert items[1] is .Special { payload, .. } && payload == b"a"
+    assert items[2] is .Special { payload, .. } && payload == b"d"
+    assert items[3] is .Special { payload, .. } && payload == b"b"
+}
+
+test "paragraph adjustments stay with their line and preserve prevdepth on the next line" {
+    let source = r"\hsize=10pt \baselineskip=12pt \parfillskip=0pt plus1fil \shipout\vbox{\noindent\f A\vadjust{\kern3pt}\hfil\penalty-10000 A\vadjust pre{\kern2pt}\vadjust{\special{done}}\par}\end"
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    let items = job.shipped_pages()[0].items.view_of()
+    assert items.len() == 3
+    let .Glyph { baseline_sp: first, .. } = items[0] else { fail NotFound {} }
+    assert items[1] is .Glyph { baseline_sp: next, .. } && next == first + 17 * UNITY
+    assert items[2] is .Special { payload, .. } && payload == b"done"
+}
+
+test "display adjustments follow the formula and put pre material last" {
+    let job = inline_job(r"\hsize=32pt \shipout\vbox{\noindent $$A\vadjust pre{\special{p}}\vadjust{\special{q}}$$\par}\end")?
+    job.run_format_initialization()?
+    let items = job.shipped_pages()[0].items.view_of()
+    assert items.len() == 3 && items[0] is .Glyph { .. }
+    assert items[1] is .Special { payload, .. } && payload == b"q"
+    assert items[2] is .Special { payload, .. } && payload == b"p"
+}
+
+test "stored adjustment bodies survive snapshots and only migrate when unboxed" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \setbox1=\hbox{\special{x}\vadjust{\special{a}}}\dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    assert fmt.to_bytes()? == bytes
+    let restored = fmt.start_job(r"\shipout\vbox{\copy1\hbox{\unhbox1}}\end", "adjust.tex")?
+    restored.run_format_initialization()?
+    let items = restored.shipped_pages()[0].items.view_of()
+    assert items.len() == 3
+    assert items[0] is .Special { payload, .. } && payload == b"x"
+    assert items[1] is .Special { payload, .. } && payload == b"x"
+    assert items[2] is .Special { payload, .. } && payload == b"a"
+}
+
+test "adjustment in vertical mode and a missing adjustment brace fail explicitly" {
+    let vertical = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \vadjust{}\end")
+    assert (try vertical.run_format_initialization()) is .Err(err) && err.message.contains("vertical mode")
+    let brace = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \setbox2=\hbox{\vadjust pre !}\end")
+    assert (try brace.run_format_initialization()) is .Err(err) && err.message.contains("left brace")
+}
+
+test "horizontal alignment migrates adjustments around the entire row" {
+    let source = ALIGN_CATCODES.clone()
+    source.push(r"\shipout\vbox{\halign{#&#\cr \special{a}\vadjust{\special{b}}&\vadjust pre{\special{p}}\special{d}\cr}}\end")
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    let items = job.shipped_pages()[0].items.view_of()
+    assert items.len() == 4
+    assert items[0] is .Special { payload, .. } && payload == b"p"
+    assert items[1] is .Special { payload, .. } && payload == b"a"
+    assert items[2] is .Special { payload, .. } && payload == b"d"
+    assert items[3] is .Special { payload, .. } && payload == b"b"
+}

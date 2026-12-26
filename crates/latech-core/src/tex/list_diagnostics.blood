@@ -141,6 +141,10 @@ priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: 
                 d.text.push(flex_unit(f.order))
             }
         }
+        .Adjustment(id, pre) => {
+            d.text.push(if pre { "vadjust pre" } else { "vadjust" })
+            display_child_nodes(e, mut d, e.state.packed[id], level)?
+        }
         .Mark(tokens) => {
             d.text.push("mark")
             if node.mark_class > 0 { d.text.push("s"); d.text.push_u64(node.mark_class.to_u64()) }
@@ -202,6 +206,10 @@ priv fn display_box<P>(e: TexEngine<P>, mut d: ListDisplay, id: u64, shift: i64,
     box_dimensions(mut d.text, value.height, value.depth, value.width)
     display_glue_set(mut d.text, value.nodes)
     if shift != 0 { d.text.push(", shifted "); d.text.push(print_scaled(shift)) }
+    display_child_nodes(e, mut d, value, level)?
+}
+
+priv fn display_child_nodes<P>(e: TexEngine<P>, mut d: ListDisplay, value: PackedBox, level: i64) fails { latech.core.source.CompileError } {
     if value.nodes.is_empty() { return }
     if level >= d.depth { d.text.push(" []"); return }
     for i in 0..value.nodes.len() {

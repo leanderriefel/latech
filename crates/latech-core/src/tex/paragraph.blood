@@ -138,6 +138,12 @@ priv fn normal_paragraph<P>(mut e: TexEngine<P>) {
 }
 
 priv fn emit_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u64, shift: i64, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let migrated = Adjustments {}
+    if e.state.packed[id].adjusted {
+        e.state.packed[id].adjusted = false
+        extract_adjustments(mut e.state.packed[id].nodes, mut migrated)
+        emit_adjustments(mut e, move migrated.before)?
+    }
     let node = Node { kind: .Box(id), shift, origin: at, width: e.state.packed[id].width,
                       height: e.state.packed[id].height, depth: e.state.packed[id].depth }
     if e.builders.is_empty() || e.builders[e.builders.len() - 1].vertical {
@@ -152,4 +158,5 @@ priv fn emit_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
         set_prev_depth(mut e, node.depth)
     }
     append_node(mut e, move node)?
+    emit_adjustments(mut e, move migrated.after)?
 }

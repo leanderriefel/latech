@@ -53,6 +53,11 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                     put_byte(mut w, 2)?
                     put_word(mut w, index)?
                 }
+                .Adjustment(id, pre) => {
+                    put_byte(mut w, 19)?
+                    put_word(mut w, id)?
+                    put_flag(mut w, pre)?
+                }
                 .Object(_) => fail bad_format("cannot store PDF objects in a Blood snapshot")
                 .Form(_) => fail bad_format("cannot store PDF forms in a Blood snapshot")
                 .Glue(plus, minus) => {
@@ -184,12 +189,15 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
                     if font == 0 { fail bad_format("null font in a stored character node") }
                     .Character { character, font }
                 }
-                2 => {
+                2 | 19 => {
                     let id = read_word(mut r)?
                     if id >= i { fail bad_format("invalid stored box reference") }
                     nesting = std.num.max(nesting, state.packed[id].nesting + 1)
                     if nesting > MAX_PACKED_BOX_DEPTH { fail bad_format("packed box nesting depth exceeded") }
-                    .Box(id)
+                    if tag == 19 {
+                        if !state.packed[id].vertical { fail bad_format("invalid stored adjustment") }
+                        .Adjustment(id, read_flag(mut r)?)
+                    } else { .Box(id) }
                 }
                 3 | 12 | 16 => {
                     if tag == 16 {
