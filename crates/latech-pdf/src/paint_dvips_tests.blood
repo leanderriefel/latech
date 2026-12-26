@@ -55,3 +55,54 @@ test "source dvips gives the PostScript font transport only the bound native gly
     assert d.find(0, d.len(), "cm\nBT /F5") < d.len()
     assert d.find(0, d.len(), "<43> Tj ET\nQ\n") < d.len()
 }
+
+test "resource discovery is pure, follows driver order and deduplicates by grant kind" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=0
+\shipout\hbox{\special{header={local.pro} pre={/X 1 def} post={X pop}}\special{color push Green}\special{PSfile=figure.eps}}
+\shipout\hbox{\special{header=(local.pro)}\special{PSfile=figure.eps}\special{PSfile=local.pro}\special{color pop}}\end")?
+    let items = job.pages.display_list(0)
+    let .Special { origin: header, .. } = items[0] else { fail NotFound {} }
+    let .Special { origin: color, .. } = items[1] else { fail NotFound {} }
+    let .Special { origin: picture, .. } = items[2] else { fail NotFound {} }
+    let .Special { origin: other, .. } = job.pages.display_list(1)[2] else { fail NotFound {} }
+    let expected: Vec<DvipsResourceRequest> = [
+        .Header("tex.pro", .None), .Header("local.pro", .Some(header)), .Inclusion("figure.eps", picture),
+        .Inclusion("local.pro", other), .Header("special.pro", .Some(picture)), .Header("color.pro", .Some(color))
+    ]
+    assert job.dvips_resources()? == expected
+    assert job.dvips_resources()? == expected
+}
+
+test "only actual dvips specials request auxiliary prologs" {
+    let plain = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=0 \shipout\hbox{\special{papersize=10cm,20cm}\vrule width1pt height2pt}\end")?
+    assert plain.dvips_resources()? == [.Header("tex.pro", .None)]
+    let color = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=0 \shipout\hbox{\special{background rgb 1 1 0}}\end")?
+    let requests = color.dvips_resources()?
+    assert requests.len() == 2 && requests[1] is .Header("color.pro", .Some(_))
+    let setup = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=0 \shipout\hbox{\special{! silent}\special{ps: noexecution}\special{header=special.pro}}\end")?
+    let requested = setup.dvips_resources()?
+    assert requested.len() == 2 && requested[1] is .Header("special.pro", .Some(_))
+}
+
+test "physical VF specials request the first glyph origin even when a packet is repeated" {
+    let job = virtual_job("AA")?
+    let fonts = virtual_loader(job)?
+    let name = "PSfile=local.eps"
+    let packet: Vec<u8> = [239, name.len().to_u8()]
+    packet.push_bytes(name)
+    fonts.supply(loaded("single.vf", vf_bytes("", [packet])))?
+    fonts.bind(mut job.pages)?
+    let .Glyph { origin, .. } = job.pages.display_list(0)[0] else { fail NotFound {} }
+    let expected: Vec<DvipsResourceRequest> = [
+        .Header("tex.pro", .None), .Inclusion("local.eps", origin), .Header("special.pro", .Some(origin))
+    ]
+    assert job.dvips_resources()? == expected
+}
+
+test "resource discovery preserves mode checks and source diagnostics before any file access" {
+    let native = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=1 \shipout\hbox{}\end")?
+    assert (try native.dvips_resources()) is .Err(e) && e.message.contains("native PDF")
+    let invalid = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=0 \shipout\hbox{\special{PSfile=bad.eps clip}}\end")?
+    let .Err(error) = try invalid.dvips_resources() else { fail NotFound {} }
+    assert error.message.contains("bounding box") && invalid.map.source_slice(error.span) == .Some(r"\special")
+}

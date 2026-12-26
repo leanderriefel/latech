@@ -1,0 +1,95 @@
+namespace latech.pdf
+
+@derive(Eq)
+pub enum DvipsResourceRequest {
+    Header(str, Option<latech.core.source.Origin>)
+    Inclusion(str, latech.core.source.Origin)
+}
+
+/// Query after binding fonts so specials inside VF packets are visible. Only
+/// tex.pro is unconditional. A generated program and an EPS use the same name
+/// lookup, with the job's generated file taking precedence in the backend.
+pub fn SourceExecution.dvips_resources(job: SourceExecution) -> Vec<DvipsResourceRequest> fails { latech.core.source.CompileError } {
+    job.check_backend(.Dvips { headers: [], eps: [] })?
+    let data = paint_data_for_pages(job.pages)
+    let pages = job.pages.pages()
+    let plan = latech.pdf.dvips.ResourcePlan.new()
+    let budget: u64 = 2000000
+    for i in 0..pages.len() {
+        let page: view latech.core.tex.ShippedPage = pages[i]
+        if page.magnification != 1000 {
+            fail job.map.error(page.origin, "dvips source PDF does not support \\mag=${page.magnification}")
+        }
+        let raw = page.display_list()
+        let expanded = expand_virtual(data, raw, mut budget, false) catch { e => fail job.map.error(page.origin, e.message) }
+        let items = if data.packets.is_some() { expanded.items.view_of() } else { raw }
+        for item in items {
+            match item {
+                .Special { payload, origin, .. } => {
+                    plan.visit(i, payload, origin) catch { e => fail job.map.error(origin, e.message) }
+                }
+                .Form { origin, .. } => fail job.map.error(origin, "pdfTeX graphics transforms are unavailable with the dvips backend")
+                .Rule { .. } | .Glyph { .. } => ()
+            }
+        }
+    }
+    plan.finish(job.map)?
+}
+
+namespace latech.pdf.dvips
+
+/// The preflight parser is shared with DvipsBackend. Discovery never runs a
+/// header, pre/post program or page special.
+pub struct ResourcePlan {
+    priv requests: Vec<latech.pdf.DvipsResourceRequest> = []
+    priv headers: Set<str> = []
+    priv inclusions: Set<str> = []
+    priv special: Option<latech.core.source.Origin> = .None
+    priv colors: latech.pdf.dvips.color.Colors
+}
+
+pub fn ResourcePlan.new() -> ResourcePlan {
+    let plan = ResourcePlan { colors: latech.pdf.dvips.color.Colors.new() }
+    plan.requests.push(.Header("tex.pro", .None))
+    plan.headers.insert("tex.pro")
+    plan
+}
+
+priv fn ResourcePlan.header(mut plan: ResourcePlan, name: str, origin: latech.core.source.Origin) fails { latech.pdf.Error } {
+    if !plan.headers.insert(name.clone()) { return }
+    if plan.headers.len() > 64 { fail error("dvips backend exceeds 64 distinct header resources") }
+    plan.requests.push(.Header(name.clone(), .Some(origin)))
+}
+
+pub fn ResourcePlan.visit(mut plan: ResourcePlan, index: u64, payload: [u8], origin: latech.core.source.Origin)
+    fails { latech.pdf.Error } {
+    plan.colors.visit(index)?
+    if blank(payload) { return }
+    if parse_header(payload)? is .Some(header) {
+        plan.header(header.name, origin)?
+        return
+    }
+    if plan.colors.preflight(payload, origin)? || paper_size(payload)? is .Some(_) { return }
+    if inline_prolog(payload).is_none() {
+        if page_special(payload)? is .File(inclusion) {
+            if plan.inclusions.insert(inclusion.name.clone()) {
+                if plan.inclusions.len() > 64 { fail error("dvips backend exceeds 64 distinct PSfile resources") }
+                plan.requests.push(.Inclusion(inclusion.name.clone(), origin))
+            }
+        }
+    }
+    if plan.special.is_none() { plan.special = .Some(origin) }
+}
+
+pub fn ResourcePlan.finish(move plan: ResourcePlan, map: latech.core.source.SourceMap)
+    -> Vec<latech.pdf.DvipsResourceRequest> fails { latech.core.source.CompileError } {
+    let color = plan.colors.origin
+    plan.colors.finish() catch { e => fail map.error(color ?? map.main_origin(), e.message) }
+    if plan.special is .Some(origin) {
+        plan.header("special.pro", origin) catch { e => fail map.error(origin, e.message) }
+    }
+    if color is .Some(origin) {
+        plan.header("color.pro", origin) catch { e => fail map.error(origin, e.message) }
+    }
+    plan.requests
+}
