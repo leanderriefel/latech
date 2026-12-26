@@ -29,9 +29,18 @@ priv fn end_group<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, close: 
             e.builders[last].max_depth = max_depth
         }
     }
+    let n = depth - 1
+    let font = e.state.groups[n].saved.numbers.contains(.Font)
+    let entries = e.state.groups[n].save_order.len()
+    if entries != 0 || e.state.groups[n].save_overflow {
+        if e.state.groups[n].saved.numbers.contains(.Count(TRACING_RESTORES)) || number(e.state, .Count(TRACING_RESTORES), 0) > 0 {
+            trace_restores(mut e, n, at)?
+        }
+        e.state.saved_entries -= entries
+    }
     let group = e.state.groups.pop() ?? fail e.source_map.error(at, "missing TeX group")
     for value in group.saved.bindings.values_view() { release_binding(mut e.state, value) }
-    if group.saved.numbers.contains(.Font) { sync_font(mut e) }
+    if font { sync_font(mut e) }
     replay_tokens(mut e, group.after, at, false, false)?
 }
 

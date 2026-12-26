@@ -39,6 +39,8 @@ priv struct Group {
     origin: latech.core.source.Origin
     entry: GroupEntry
     saved: Registers = Registers {}
+    save_order: Vec<RestoreKey> = []
+    save_overflow: bool = false
     after: Vec<TexToken> = []
 }
 
@@ -51,6 +53,7 @@ priv struct State {
     free_definitions: Vec<u64> = []
     base: Registers = Registers {}
     groups: Vec<Group> = []
+    saved_entries: u64 = 0
 }
 
 priv fn assigned_number(state: State, key: Slot) -> Option<i64> {
@@ -71,6 +74,7 @@ priv fn set_number(mut state: State, key: Slot, value: i64, global: bool) {
         state.base.numbers.insert(key, value)
     } else {
         let n = state.groups.len() - 1
+        if !state.groups[n].saved.numbers.contains(key) { record_save(mut state, n, .Number(key)) }
         state.groups[n].saved.numbers.insert(key, value)
     }
 }

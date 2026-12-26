@@ -352,13 +352,18 @@ priv fn expanded<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) -> O
     .None
 }
 
-priv fn macro_meaning<P>(e: TexEngine<P>, m: Macro, escape: str) -> str fails { latech.core.source.CompileError } {
+priv fn macro_label(m: Macro, escape: str) -> str {
     let text = ""
     if m.protected { text.push("${escape}protected") }
     if m.long { text.push("${escape}long") }
     if m.outer { text.push("${escape}outer") }
     if m.protected || m.long || m.outer { text.push(" ") }
     text.push("macro:")
+    text
+}
+
+priv fn macro_meaning<P>(e: TexEngine<P>, m: Macro, escape: str) -> str fails { latech.core.source.CompileError } {
+    let text = macro_label(m, escape)
     for kind in m.prefix {
         append_token_text(mut text, e, kind, true)
         if text.len() > 1024 * 1024 { fail e.source_map.error(m.definition, "macro meaning exceeds 1 MiB") }

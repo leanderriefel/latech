@@ -1,0 +1,37 @@
+namespace latech.core.tex
+
+test "tracingrestores follows save order across bindings, lists, glue and numbers" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \long\def\TYPE#1{\begingroup\long\def\TYPE{#1}\endgroup}\count4=9 \skip3=1pt plus2fil \tracingrestores=1 \begingroup\def\first{A}\count4=2 \skip3=0pt \count4=5 \errhelp{help}\def\TYPE{}\endgroup\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 0
+    let lines = job.source_map.log_messages.view_of()
+    assert lines.len() == 5
+    assert lines[0].diagnostic.message == r"TeX diagnostic (log): {restoring \TYPE=\long macro:#1->\begingroup \long \def \TYPE \ETC.}"
+    assert lines[1].diagnostic.message == r"TeX diagnostic (log): {restoring \errhelp=}"
+    assert lines[2].diagnostic.message == r"TeX diagnostic (log): {restoring \skip3=1.0pt plus 2.0fil}"
+    assert lines[3].diagnostic.message == r"TeX diagnostic (log): {restoring \count4=9}"
+    assert lines[4].diagnostic.message == r"TeX diagnostic (log): {restoring \first=undefined}"
+}
+
+test "global assignments retain their values even after another local redefinition" {
+    let source = r"\catcode123=1 \catcode125=2 \tracingonline=1 \tracingrestores=1 {\def\foo{X}\global\def\foo{Y}\def\foo{Z}}\message{\foo}\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    let warnings = job.source_map.warnings.view_of()
+    assert warnings.len() == 3 && job.source_map.log_messages.is_empty()
+    assert warnings[0].message == r"TeX diagnostic: {restoring \foo=macro:->Y}"
+    assert warnings[1].message == r"TeX diagnostic: {retaining \foo=macro:->Y}"
+    assert warnings[2].message == "TeX message: Y"
+}
+
+test "tracingrestores itself is unsaved at its own position in the stack" {
+    let source = r"\catcode123=1 \catcode125=2 {\count2=5 \tracingrestores=1 \count3=6 }\tracingrestores=1 {\count4=5 \tracingrestores=0 \count5=6 }\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    let lines = job.source_map.log_messages.view_of()
+    assert lines.len() == 3
+    assert lines[0].diagnostic.message == r"TeX diagnostic (log): {restoring \count3=0}"
+    assert lines[1].diagnostic.message == r"TeX diagnostic (log): {restoring \tracingrestores=1}"
+    assert lines[2].diagnostic.message == r"TeX diagnostic (log): {restoring \count4=0}"
+}

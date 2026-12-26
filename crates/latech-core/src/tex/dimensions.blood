@@ -178,6 +178,7 @@ priv fn set_glue_register(mut state: State, key: Slot, value: Glue, global: bool
         state.base.glues.insert(key, value)
     } else {
         let n = state.groups.len() - 1
+        if !state.groups[n].saved.glues.contains(key) { record_save(mut state, n, .Glue(key)) }
         state.groups[n].saved.glues.insert(key, value)
     }
 }

@@ -1,0 +1,169 @@
+namespace latech.core.tex
+
+@derive(Copy, Eq)
+priv enum RestoreKey { Binding(Key), Number(Slot), List(Slot), Glue(Slot) }
+
+// The separate assignment tables lose the order in which TeX saves values.
+// Keep each first local assignment, even if a later global removes its entry.
+priv fn record_save(mut state: State, index: u64, key: RestoreKey) {
+    if state.saved_entries == MAX_NODE_WORK { state.groups[index].save_overflow = true; return }
+    state.saved_entries += 1
+    state.groups[index].save_order.push(key)
+}
+
+priv fn abbreviated_push<P>(e: TexEngine<P>, mut text: str, mut tally: u64, piece: str) -> bool {
+    if tally >= 32 {
+        text.push(diagnostic_escape(e))
+        text.push("ETC.")
+        return false
+    }
+    let newline = number(e.state, .NewLineChar, -1)
+    for ch in piece.chars() {
+        if ch.to_i64() != newline {
+            tally += printable(ch, !e.native_bootstrap || e.mode == .ClassicBytes).char_count()
+        }
+    }
+    text.push(piece)
+    true
+}
+
+priv fn abbreviated_token<P>(e: TexEngine<P>, mut text: str, mut tally: u64, kind: TexTokenKind) -> bool {
+    let piece = ""
+    append_token_text(mut piece, e, kind, true)
+    abbreviated_push(e, mut text, mut tally, piece)
+}
+
+priv fn abbreviated_macro<P>(e: TexEngine<P>, m: Macro) -> str {
+    let escape = diagnostic_escape(e)
+    let text = macro_label(m, escape)
+    let tally: u64 = 0
+    for kind in m.prefix {
+        if !abbreviated_token(e, mut text, mut tally, kind) { return text }
+    }
+    for i in 0..m.delimiters.len() {
+        let marker = std.text.from_scalar(m.parameter_chars[i])
+        marker.push_scalar('1' + i.to_u32())
+        if !abbreviated_push(e, mut text, mut tally, marker) { return text }
+        for kind in m.delimiters[i] {
+            if !abbreviated_token(e, mut text, mut tally, kind) { return text }
+        }
+    }
+    if !abbreviated_push(e, mut text, mut tally, "->") { return text }
+    let i: u64 = 0
+    while i < m.body.len() {
+        let kind = m.body[i].kind
+        i += 1
+        if kind is .Character(c, .Parameter) && i < m.body.len() && m.body[i].kind is .Character(ch, _) {
+            let item = std.text.from_scalar(c)
+            item.push_scalar(ch)
+            i += 1
+            if !abbreviated_push(e, mut text, mut tally, item) { break }
+        } else if !abbreviated_token(e, mut text, mut tally, kind) { break }
+    }
+    text
+}
+
+priv fn restore_binding<P>(e: TexEngine<P>, key: Key, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let kind: TexTokenKind = match key { .Active(ch) => .Active(ch), .Control(id) => .Control(id) }
+    let name = ""
+    append_token_text(mut name, e, kind, false)
+    let value = if meaning(e, kind) is .Macro(index) { abbreviated_macro(e, e.state.definitions[index]) }
+        else { token_meaning(e, TexToken { kind, origin: at })? }
+    "$name=$value"
+}
+
+priv fn restore_parameter<P>(e: TexEngine<P>, slot: Slot) -> str {
+    if slot is .Count(i) | .Dimen(i) | .Skip(i) | .Muskip(i) | .Toks(i) && i > 32767 {
+        for name in e.source_map.names.iter() {
+            if primitive(name) == .Some(.Parameter(slot)) { return name.clone() }
+        }
+    }
+    match slot {
+        .Count(YEAR) => "year", .Count(MONTH) => "month", .Count(DAY) => "day", .Count(TIME) => "time"
+        .Count(DEFAULT_HYPHEN_CHAR) => "defaulthyphenchar", .Count(DEFAULT_SKEW_CHAR) => "defaultskewchar"
+        .Count(PDF_OUTPUT) => "pdfoutput", .Count(PDF_COMPRESS_LEVEL) => "pdfcompresslevel"
+        .Dimen(BOX_MAX_DEPTH) => "boxmaxdepth", .Dimen(HSIZE) => "hsize", .Dimen(VSIZE) => "vsize"
+        .Dimen(MAX_DEPTH) => "maxdepth", .Dimen(H_OFFSET) => "hoffset", .Dimen(V_OFFSET) => "voffset"
+        .Skip(TOP_SKIP) => "topskip", .Toks(EVERY_HBOX) => "everyhbox", .Toks(EVERY_VBOX) => "everyvbox"
+        .Count(i) => "count$i", .Dimen(i) => "dimen$i", .Skip(i) => "skip$i", .Muskip(i) => "muskip$i", .Toks(i) => "toks$i"
+        .CatCode(i) => "catcode$i", .MathCode(i) => "mathcode$i", .DelCode(i) => "delcode$i"
+        .LcCode(i) => "lccode$i", .UcCode(i) => "uccode$i", .SfCode(i) => "sfcode$i"
+        .EndLineChar => "endlinechar", .NewLineChar => "newlinechar", .EscapeChar => "escapechar", .GlobalDefs => "globaldefs"
+        .EveryJob => "everyjob", .EveryEof => "everyeof", .Output => "output", .BoxIndex(i) => "box$i"
+        .Font => "current font"
+        .MathFamily(i) => {
+            let size = if i < 16 { "textfont" } else if i < 32 { "scriptfont" } else { "scriptscriptfont" }
+            let family = i % 16
+            "$size$family"
+        }
+    }
+}
+
+priv fn restore_slot<P>(e: TexEngine<P>, slot: Slot) -> str {
+    let escape = diagnostic_escape(e)
+    let key = restore_parameter(e, slot)
+    let label = if slot == .Font { key } else { "$escape$key" }
+    let value = match slot {
+        .Toks(_) | .EveryJob | .EveryEof | .Output => {
+            let tokens = token_list(e.state, slot)
+            let text = ""
+            let tally: u64 = 0
+            for t in tokens {
+                if !abbreviated_token(e, mut text, mut tally, t.kind) { break }
+            }
+            text
+        }
+        .Skip(_) | .Muskip(_) => print_glue(glue_value(e.state, slot), slot is .Muskip(_))
+        .Dimen(_) => {
+            let width = print_scaled(slot_value(e, slot))
+            "${width}pt"
+        }
+        .Font | .MathFamily(_) => {
+            let id = slot_value(e, slot).to_u64()
+            let font = if id == 0 { "nullfont" } else { e.state.fonts.instances[id - 1].identifier.clone() }
+            "$escape$font"
+        }
+        .BoxIndex(index) => {
+            let .Some(id) = box_id(e.state, index) else { return "$label=void" }
+            let b: view PackedBox = e.state.packed[id]
+            let kind = if b.vertical { "vbox" } else { "hbox" }
+            let h = print_scaled(b.height)
+            let d = print_scaled(b.depth)
+            let w = print_scaled(b.width)
+            "\n$escape$kind($h+$d)x$w"
+        }
+        _ => {
+            let n = slot_value(e, slot)
+            "$n"
+        }
+    }
+    "$label=$value"
+}
+
+priv fn trace_restores<P>(mut e: TexEngine<P>, n: u64, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if e.state.groups[n].save_overflow { fail e.source_map.error(at, "group restoration trace budget exceeded") }
+    // Remove entries one at a time: restoring tracingrestores, escapechar,
+    // or a catcode can change how the very next saved value is reported.
+    let order = std.mem.take(mut e.state.groups[n].save_order)
+    for i in 0..order.len() {
+        let key = order[order.len() - 1 - i]
+        let restored = match key {
+            .Binding(name) => {
+                if e.state.groups[n].saved.bindings.remove(name) is .Some(old) {
+                    release_binding(mut e.state, old)
+                    true
+                } else { false }
+            }
+            .Number(slot) => e.state.groups[n].saved.numbers.remove(slot).is_some()
+            .List(slot) => e.state.groups[n].saved.lists.remove(slot).is_some()
+            .Glue(slot) => e.state.groups[n].saved.glues.remove(slot).is_some()
+        }
+        if number(e.state, .Count(TRACING_RESTORES), 0) <= 0 { continue }
+        let action = if restored { "restoring" } else { "retaining" }
+        let value = match key {
+            .Binding(name) => restore_binding(e, name, at)?
+            .Number(slot) | .List(slot) | .Glue(slot) => restore_slot(e, slot)
+        }
+        report_trace(mut e, at, "{$action $value}", key is .Number(.BoxIndex(_)))?
+    }
+}

@@ -98,6 +98,7 @@ priv fn set_list(mut state: State, key: Slot, move value: Vec<TexToken>, global:
         state.base.lists.insert(key, value)
     } else {
         let n = state.groups.len() - 1
+        if !state.groups[n].saved.lists.contains(key) { record_save(mut state, n, .List(key)) }
         state.groups[n].saved.lists.insert(key, value)
     }
 }

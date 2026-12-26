@@ -34,7 +34,9 @@ priv fn prepare_magnification<P>(mut e: TexEngine<P>, at: latech.core.source.Ori
 }
 
 priv const TOLERANCE: u32 = 41_001
+priv const TRACING_ONLINE: u32 = 41_021
 priv const TRACING_LOST_CHARS: u32 = 41_027
+priv const TRACING_RESTORES: u32 = 41_029
 priv const HANG_AFTER: u32 = 41_036
 priv const MAX_DEAD_CYCLES: u32 = 41_039
 priv const SAVING_VDISCARDS: u32 = 41_059
@@ -73,6 +75,8 @@ priv fn format_parameter(name: str) -> Option<Slot> {
         "adjdemerits" => .Count(41_016)
         "delimiterfactor" => .Count(41_018)
         "looseness" => .Count(41_019)
+        "tracingonline" => .Count(TRACING_ONLINE)
+        "tracingrestores" => .Count(TRACING_RESTORES)
         "tracingstats" => .Count(41_023)
         "tracinglostchars" => .Count(TRACING_LOST_CHARS)
         "language" => .Count(LANGUAGE)

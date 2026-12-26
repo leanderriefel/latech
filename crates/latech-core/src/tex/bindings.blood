@@ -74,6 +74,7 @@ priv fn bind(mut state: State, key: Key, value: Meaning, global: bool) {
     } else {
         let n = state.groups.len() - 1
         if state.groups[n].saved.bindings.lookup(key) is .Some(old) { release_binding(mut state, old) }
+        else { record_save(mut state, n, .Binding(key)) }
         state.groups[n].saved.bindings.insert(key, value)
     }
 }
