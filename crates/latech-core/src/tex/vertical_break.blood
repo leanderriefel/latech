@@ -78,8 +78,14 @@ priv fn vertical_break<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, target: i64
         if nodes[i].kind is .Glue(plus, minus) {
             if minus.order != 0 && minus.value != 0 {
                 let origin = nodes[i].origin
-                if !recovery_active(e) { fail e.source_map.error(origin, "infinite glue shrinkage found in box being split") }
-                report_error(mut e, origin, "Infinite glue shrinkage found in box being split")?
+                // LaTeX's mark extractor selects bit zero while splitting
+                // to maxdimen. The correction is still applied and logged.
+                if (slot_value(e, .Count(IGNORE_PRIMITIVE_ERROR)) & 1) != 0 {
+                    write_trace(mut e, origin, "ignored: Infinite glue shrinkage found in box being split", false, true)?
+                } else {
+                    if !recovery_active(e) { fail e.source_map.error(origin, "infinite glue shrinkage found in box being split") }
+                    report_error(mut e, origin, "Infinite glue shrinkage found in box being split")?
+                }
                 changed_shrink = true
                 nodes[i].kind = .Glue(plus, Flex { value: minus.value })
             }

@@ -90,3 +90,14 @@ test "LaTeX package line glue assignments use the same scoped registers as verti
     assert job.source_map.warnings[0].message.ends_with("13.0pt")
     assert job.source_map.warnings[1].message.ends_with("12.0pt:1.0pt:2.0pt")
 }
+
+test "ignoreprimitiveerror is scoped and only bit zero turns split shrink errors into log entries" {
+    let source = r"\catcode123=1 \catcode125=2 \setbox1=\vbox{\vss\hrule height4pt depth1pt}\splitmaxdepth=1pt "
+    let job = TexEngine.new_initialization("$source{\\ignoreprimitiveerror=3 \\global\\setbox2=\\vsplit1 to5pt}\\message{\\the\\ht2:\\the\\dp2:\\the\\ignoreprimitiveerror}\\end")
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 0
+    assert job.source_map.warnings[0].message == "TeX message: 5.0pt:1.0pt:0"
+    assert job.source_map.log_messages[0].diagnostic.message == "TeX diagnostic (log): ignored: Infinite glue shrinkage found in box being split"
+    let strict = TexEngine.new_initialization("$source\\ignoreprimitiveerror=2 \\setbox2=\\vsplit1 to5pt\\end")
+    assert (try strict.run_format_initialization()) is .Err(err) && err.message == "infinite glue shrinkage found in box being split"
+}

@@ -352,13 +352,17 @@ priv fn append_show_context<P>(e: TexEngine<P>, mut p: ShowPrinter, at: latech.c
 }
 
 priv fn report_trace<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, text: str, multiline: bool) fails { latech.core.source.CompileError } {
+    let log = e.interaction == .Batch || number(e.state, .Count(TRACING_ONLINE), 0) <= 0
+    write_trace(mut e, at, text, multiline, log)?
+}
+
+priv fn write_trace<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, text: str, multiline: bool, log: bool) fails { latech.core.source.CompileError } {
     let p = ShowPrinter { newline: number(e.state, .NewLineChar, -1), bytes: !e.native_bootstrap || e.mode == .ClassicBytes, width: e.max_print_line }
     if multiline && (try text.split_once("\n")) is .Ok(parts) {
         p.write(parts.before)
         p.line()
         p.write(parts.after)
     } else { p.write(text) }
-    let log = e.interaction == .Batch || number(e.state, .Count(TRACING_ONLINE), 0) <= 0
     queue_diagnostic(mut e, at, move p.text, log)?
 }
 

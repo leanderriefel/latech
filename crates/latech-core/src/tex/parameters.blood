@@ -2,6 +2,7 @@ namespace latech.core.tex
 
 // Format parameters occupy slots beyond the e-TeX range of user registers.
 priv const MAG: u32 = 41_017
+priv const IGNORE_PRIMITIVE_ERROR: u32 = 41_050
 priv const PDF_MINOR_VERSION: u32 = 41_054
 priv const PDF_OBJ_COMPRESS_LEVEL: u32 = 41_055
 priv const PDF_DECIMAL_DIGITS: u32 = 41_057
@@ -89,6 +90,7 @@ priv fn format_parameter(name: str) -> Option<Slot> {
         "tracingoutput" => .Count(TRACING_OUTPUT)
         "tracingscantokens" => .Count(TRACING_SCAN_TOKENS)
         "tracingnesting" => .Count(TRACING_NESTING)
+        "ignoreprimitiveerror" => .Count(IGNORE_PRIMITIVE_ERROR)
         "tracingrestores" => .Count(TRACING_RESTORES)
         "tracingstats" => .Count(41_023)
         "tracinglostchars" => .Count(TRACING_LOST_CHARS)
