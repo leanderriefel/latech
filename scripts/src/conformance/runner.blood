@@ -27,24 +27,19 @@ priv fn execute_native(item: Case, args: Conformance, binary: str, dir: str, tim
     let cwd = std.path.join(dir, "native")
     std.sys.Fs.create_dir(dir)?
     let argv = native_command(spec, item.catalog, args, binary, cwd)?
-    let stdout_path = std.path.join(dir, "native.stdout.log")
-    let stderr_path = std.path.join(dir, "native.stderr.log")
-    let started_utc = std.time.format_rfc3339(std.sys.Clock.wall())
-    let run = run_logged(argv, cwd, .Some(native_env(cwd)), timeout, stdout_path, stderr_path, LOG_LIMIT)?
-    let record = ProcessLog {
-        argv, cwd: cwd.clone(), started_utc, stdout_path: stdout_path.clone(), stderr_path: stderr_path.clone(),
-        pid: run.pid, exit: run.exit, timed_out: run.timed_out, log_limit: run.log_limit, wall_ms: run.elapsed_ms
-    }
-    std.sys.write_text(std.path.join(dir, "native.process.json"), std.json.encode(record))?
-    result.process = .Some(record)
+    let run = check_process(argv, cwd, dir, "native", timeout)?
+    result.process = .Some(run.clone())
     if run.timed_out || run.log_limit {
         result.status = if run.timed_out { "TIMEOUT" } else { "LIMIT" }
         result.reason = .Some("owned process stopped after resource bound")
         return
     }
-    let stdout = std.sys.Fs.read_regular_bounded(stdout_path, LOG_LIMIT)?.into_str_lossy()
-    let stderr = std.sys.Fs.read_regular_bounded(stderr_path, LOG_LIMIT)?.into_str_lossy()
-    classification(spec, run.exit, stdout, stderr, cwd, args.reference, mut result)?
+    let stdout = std.sys.Fs.read_regular_bounded(run.stdout_path, LOG_LIMIT)?.into_str_lossy()
+    let stderr = std.sys.Fs.read_regular_bounded(run.stderr_path, LOG_LIMIT)?.into_str_lossy()
+    classification(spec, run.exit, stdout, stderr, cwd, mut result)?
+    if result.status == "PASS" && args.reference && spec.reference.is_some() {
+        compare_job(spec, item.catalog, args.reference_bin, "$stdout$stderr", dir, timeout, mut result)?
+    }
 }
 
 priv fn final_status(status: str, strict: bool) -> bool {
@@ -102,8 +97,8 @@ priv fn execute_suite(args: Conformance, binary: str, timeout: f64, run_id: str,
         try {
             execute_native(item, args, binary, std.path.join(dir, item.id), timeout, mut result)?
         } catch {
-            Problem { message } => result.reason = .Some(message.clone()),
-            std.sys.IoError { path, kind } => result.reason = .Some("$path: $kind")
+            Problem { message } => { result.status = "ERROR"; result.reason = .Some(message.clone()) },
+            std.sys.IoError { path, kind } => { result.status = "ERROR"; result.reason = .Some("$path: $kind") }
         }
         let line = serialize(item, result)
         w.raw(line) catch { std.json.Bad { .. } => fail Problem { message: "cannot serialize case ${item.id}" } }

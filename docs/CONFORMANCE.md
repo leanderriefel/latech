@@ -8,20 +8,20 @@ and stability checks as well as source execution.
 
 ## Short local loop
 
-Python 3.10+ runs the harness using only its standard library. Rust and the
-local Latech crates build the native tools. Neither a TeX
-distribution nor Git is needed for the default offline smoke cases.
+Blood builds the native tools and runs the offline smoke cases. A TeX
+distribution and Git are optional for this loop.
 
-```powershell
-cargo build --workspace --locked
-cargo test --workspace --locked
-python scripts/conformance.py --suite smoke --strict
-python scripts/verify_conformance.py
+```sh
+blood build --dev latech.cli.main -o target/debug/latech
+blood run latech.scripts.conformance.main -- --suite smoke --strict
+blood test scripts/src/conformance/verify_conformance_tests.blood --engine native
 ```
 
-The Rust checks include independently captured e-TeX DVI positions, frozen
-shipout bytes, source-file ownership and unchanged licensed Type1 font data.
-They are regression checks for those contracts, not proof of a complete engine.
+The runner records expected rejections separately from successful executions.
+Use `--reference` to compare declared events and generated files against an
+installed reference engine. The runner stages a separate copy of the fixture,
+disables shell escape and stops processes that exceed the time or log limit.
+Reference jobs run only for cases that declare a comparison.
 
 `latech.scripts.check_frontends.main` exercises actual stdio LSP sessions and the public
 WASM/TypeScript API after the workspace and browser package have been built.
@@ -385,7 +385,7 @@ Fetch the pinned, unchanged source data once with Git:
 ```powershell
 python scripts/conformance-corpus.py fetch
 python scripts/conformance-corpus.py verify
-python scripts/conformance.py --suite upstream --filter texlive-source.expanded --strict
+blood run latech.scripts.conformance.main -- --suite upstream --filter texlive-source.expanded --strict
 ```
 
 The `plain-pdftex.lvt` adapter needs an explicitly supplied local TeX
@@ -1168,9 +1168,9 @@ preserved. Process trees are owned and cleaned up, with time and output bounds.
 ## Longer local runs
 
 ```powershell
-python scripts/conformance.py --suite full --strict
-python scripts/conformance.py --suite full --filter diagnostic- --strict
-python scripts/conformance.py --suite smoke --reference --reference-bin D:/texlive/2026/bin/windows --strict
+blood run latech.scripts.conformance.main -- --suite full --strict
+blood run latech.scripts.conformance.main -- --suite full --filter diagnostic- --strict
+blood run latech.scripts.conformance.main -- --suite smoke --reference --reference-bin D:/texlive/2026/bin/windows --strict
 ```
 
 `--filter`, `--limit`, `--timeout`, `--binary` and `--run-id` select and bound work.
@@ -1192,8 +1192,8 @@ coverage. Smoke remains usable without the catalog or upstream cache.
 A real-kernel article with a preexisting auxiliary file is separately opt-in:
 
 ```powershell
-cargo build --release --workspace --locked
-python scripts/check-kernel.py --texmf-root D:/texlive/2026/texmf-dist
+blood build latech.cli.main -o target/release/latech.exe
+blood run latech.scripts.check_kernel.main -- --texmf-root D:/texlive/2026/texmf-dist
 ```
 
 It permits an explicit 512-million-token initialization budget and a 150-second

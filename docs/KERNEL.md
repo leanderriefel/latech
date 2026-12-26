@@ -173,7 +173,8 @@ It ships one semantic page and reads then rewrites an explicitly managed
 There are no residual executable document tokens in that fixture. The default
 PDF backend rejects PostScript specials. The [dvips backend](SOURCE-PDF.md)
 executes supported PostScript headers and paints explicitly mapped glyphs
-and rules. The opt-in local check is `scripts/check-kernel.py`.
+and rules. Run the [opt-in kernel check](CONFORMANCE.md#longer-local-runs)
+with `blood run latech.scripts.check_kernel.main -- --texmf-root <tree>`.
 The upstream NFSS path resolves fonts and builds a strut using
 `\setbox`, `\hbox`, and `\vrule`; these operations are not bypassed.
 The unformatted initialization API runs upstream `latex.ltx` directly, loads its
