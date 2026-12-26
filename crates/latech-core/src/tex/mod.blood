@@ -508,6 +508,10 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 show_stack(mut e, op == .Showgroups, at)?
                 continue
             }
+            .Primitive(.Extra(.Showlists)) => {
+                show_activities(mut e, at)?
+                continue
+            }
             .Primitive(.Extra(.Showbox)) => {
                 let index = register_index(mut e, at)?
                 show_register(mut e, index, at)?

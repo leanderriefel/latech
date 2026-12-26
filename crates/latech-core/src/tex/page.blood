@@ -26,6 +26,9 @@ priv struct Page {
     generation: u64 = 0
     deadcycles: i64 = 0
     in_output: bool = false
+    held_insertions: Vec<Node> = []
+    outer_prev_depth: i64 = IGNORE_DEPTH
+    outer_prev_graf: i64 = 0
     started: bool = false
     insert_penalties: i64 = 0
     insertions: Map<u32, InsertClass> = []
@@ -208,6 +211,8 @@ priv fn break_page<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, pe
     let depth = e.page.pending.prev_depth
     let graf = e.page.pending.prev_graf
     let held: Vec<Node> = []
+    e.page.outer_prev_depth = depth
+    e.page.outer_prev_graf = graf
     output_page(mut e, penalty, at, mut held)?
     e.page.discards.clear()
     e.page.pending.prev_depth = depth
@@ -251,12 +256,14 @@ priv fn output_page<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, p
     if box_id(e.state, 255).is_some() { fail e.source_map.error(at, "box255 is not void before output") }
     store_box(mut e.state, 255, .Some(id), true)
     e.page.in_output = true
+    e.page.held_insertions = std.mem.take(mut held)
     e.page.deadcycles += 1
     routine.push(TexToken { kind: .Character('}', .EndGroup), origin: at })
     replay_tokens(mut e, move routine, at, false, false)?
     begin_group(mut e, at, .Output)
     consume_group(mut e, at)?
     e.page.in_output = false
+    held = std.mem.take(mut e.page.held_insertions)
     e.page.insert_penalties = 0
     if box_id(e.state, 255).is_some() { fail e.source_map.error(at, "output routine did not use all of box255") }
 }

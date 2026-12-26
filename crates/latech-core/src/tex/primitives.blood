@@ -28,6 +28,7 @@ pub enum Command {
     Showthe
     Showtokens
     Showbox
+    Showlists
     Showgroups
     Showifs
 }
@@ -465,6 +466,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "showthe" => .Extra(.Showthe)
         "showtokens" => .Extra(.Showtokens)
         "showbox" => .Extra(.Showbox)
+        "showlists" => .Extra(.Showlists)
         "showifs" => .Extra(.Showifs)
         "showgroups" => .Extra(.Showgroups)
         "ignorespaces" => .Extra(.Ignorespaces)

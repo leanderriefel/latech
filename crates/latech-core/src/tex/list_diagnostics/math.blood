@@ -1,0 +1,146 @@
+namespace latech.core.tex
+
+priv fn activity_hex(code: u32) -> str {
+    let value = ""
+    value.push_hex_u64_upper(code.to_u64(), 1)
+    value
+}
+
+priv fn activity_math_character(mut d: ListDisplay, family: u8, code: u8) {
+    d.text.push("${d.escape}fam$family ")
+    d.text.push_scalar(code.to_u32())
+}
+
+priv fn activity_fraction(mut d: ListDisplay, f: IncompleteFraction) {
+    d.text.push("${d.escape}fraction, thickness ")
+    if f.thickness is .Some(width) { d.text.push(print_scaled(width)) }
+    else { d.text.push("= default") }
+    if f.left.code != 0 { d.text.push(", left-delimiter \"${activity_hex(f.left.code)}") }
+    if f.right.code != 0 { d.text.push(", right-delimiter \"${activity_hex(f.right.code)}") }
+}
+
+priv fn activity_math_class(kind: latech.core.tex.math_list.MathClass) -> str {
+    match kind {
+        .Ord => "mathord"
+        .Op => "mathop"
+        .Bin => "mathbin"
+        .Rel => "mathrel"
+        .Open => "mathopen"
+        .Close => "mathclose"
+        .Punct => "mathpunct"
+        .Inner => "mathinner"
+    }
+}
+
+priv fn activity_math_field<P>(e: TexEngine<P>, mut d: ListDisplay, field: MathField, prefix: str) fails { latech.core.source.CompileError } {
+    match field {
+        .Empty => ()
+        .List(id, _) => activity_math_nodes(e, mut d, prefix, [], e.page.math.lists[id].atoms, true)?
+        .Glyph(family, code, _) => {
+            if activity_line(e, mut d, prefix, 0)? { activity_math_character(mut d, family, code) }
+        }
+        .Material(id) => {
+            if activity_line(e, mut d, prefix, 0)? { display_node(e, mut d, e.page.math.material[id], prefix.len().to_i64())? }
+        }
+        .Center(id, _) => {
+            if activity_line(e, mut d, prefix, 0)? { display_box(e, mut d, id, 0, prefix.len().to_i64())? }
+        }
+        _ => fail e.source_map.error(d.origin, "invalid field in math activity list")
+    }
+}
+
+priv fn activity_mu_glue(mut d: ListDisplay, glue: Glue) {
+    d.text.push("${d.escape}glue(${d.escape}mskip) ${print_scaled(glue.width)}mu")
+    for (label, f) in [(" plus ", glue.stretch), (" minus ", glue.shrink)] {
+        if f.value == 0 { continue }
+        d.text.push(label)
+        d.text.push(print_scaled(f.value))
+        d.text.push(if f.order == 0 { "mu" } else { flex_unit(f.order) })
+    }
+}
+
+priv fn activity_math_atom<P>(e: TexEngine<P>, mut d: ListDisplay, atom: MathAtom, prefix: str) fails { latech.core.source.CompileError } {
+    let escape = d.escape.clone()
+    let nested = prefix.clone()
+    nested.push(".")
+    match atom.nucleus {
+        .Material(id) if atom.class.is_none() => {
+            display_node(e, mut d, e.page.math.material[id], prefix.len().to_i64())?
+            return
+        }
+        .Style(style) => {
+            let cmd = match style { .Display => "displaystyle", .Text => "textstyle", .Script => "scriptstyle", .ScriptScript => "scriptscriptstyle" }
+            d.text.push("$escape$cmd")
+            return
+        }
+        .MuKern(width) => { d.text.push("${escape}mkern${print_scaled(width)}mu"); return }
+        .MuGlue(glue) => { activity_mu_glue(mut d, glue); return }
+        .Nonscript => { d.text.push("${escape}glue(${escape}nonscript)"); return }
+        .Fence(side, delim) => {
+            let cmd = match side { .Left => "left", .Right => "right", .Middle => "middle" }
+            d.text.push("$escape$cmd\"${activity_hex(delim.code)}")
+            return
+        }
+        .Choice(branches) => {
+            d.text.push("${escape}mathchoice")
+            let markers = ["D", "T", "S", "s"]
+            for i in 0..4 {
+                let child = prefix.clone()
+                child.push(markers[i])
+                activity_math_nodes(e, mut d, child, [], e.page.math.lists[branches[i]].atoms, false)?
+            }
+            return
+        }
+        .Fraction(id) => {
+            let frame: view MathFrame = e.page.math.lists[id]
+            let .Some(f) = frame.fraction else { fail e.source_map.error(d.origin, "missing fraction in math activity list") }
+            activity_fraction(mut d, f)
+            activity_math_nodes(e, mut d, "$prefix\\", [], e.page.math.lists[f.numerator].atoms, true)?
+            activity_math_nodes(e, mut d, "$prefix/", [], frame.atoms, true)?
+            return
+        }
+        .Center(_, _) => d.text.push("${escape}vcenter")
+        _ => {
+            match atom.decoration {
+                .Some(.Overline) => d.text.push("${escape}overline")
+                .Some(.Underline) => d.text.push("${escape}underline")
+                .Some(.Radical(code)) => d.text.push("${escape}radical\"${activity_hex(code)}")
+                .Some(.Accent(family, code)) => {
+                    d.text.push("${escape}accent")
+                    activity_math_character(mut d, family, code)
+                }
+                .None => {
+                    let cls = atom.class ?? latech.core.tex.math_list.MathClass.Ord
+                    d.text.push(escape)
+                    d.text.push(activity_math_class(cls))
+                    if atom.limits == .Limits { d.text.push("${escape}limits") }
+                    if atom.limits == .NoLimits { d.text.push("${escape}nolimits") }
+                }
+            }
+        }
+    }
+    activity_math_field(e, mut d, atom.nucleus, nested)?
+    activity_math_field(e, mut d, atom.sup, "$prefix^")?
+    activity_math_field(e, mut d, atom.sub, "${prefix}_")?
+}
+
+priv fn activity_math_nodes<P>(e: TexEngine<P>, mut d: ListDisplay, prefix: str, earlier: [MathAtom], atoms: [MathAtom], empty: bool) fails { latech.core.source.CompileError } {
+    let count = earlier.len() + atoms.len()
+    if count == 0 && empty && activity_line(e, mut d, prefix, 0)? { d.text.push("{}") }
+    for i in 0..count {
+        if !activity_line(e, mut d, prefix, i)? { break }
+        let atom: view MathAtom = if i < earlier.len() { earlier[i] } else { atoms[i - earlier.len()] }
+        activity_math_atom(e, mut d, atom, prefix)?
+    }
+}
+
+priv fn math_activity<P>(e: TexEngine<P>, mut d: ListDisplay, frame: MathFrame) fails { latech.core.source.CompileError } {
+    if frame.fraction is .Some(f) {
+        activity_math_nodes(e, mut d, "", [], frame.atoms, false)?
+        d.text.push("\nthis will begin denominator of:")
+        if activity_line(e, mut d, "", 0)? {
+            activity_fraction(mut d, f)
+            activity_math_nodes(e, mut d, "\\", frame.prefix, e.page.math.lists[f.numerator].atoms, true)?
+        }
+    } else { activity_math_nodes(e, mut d, "", frame.prefix, frame.atoms, false)? }
+}

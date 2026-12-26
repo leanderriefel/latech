@@ -1,0 +1,76 @@
+namespace latech.core.tex
+
+test "showlists walks nested builders without consuming words, boxes or deferred actions" {
+    let source = r"\catcode123=1 \catcode125=2 \font\f=lig \f\showboxdepth=2 \showboxbreadth=10 \shipout\vbox{\hbox{\kern1pt}\hbox{AB\write16{sent}\showlists C}}\end"
+    let job = TexEngine.initialization_with_provider(source, "lists.tex", ligature_files(0x80410042)?)
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 1
+    let report = job.source_map.log_messages[0].diagnostic.message.clone()
+    assert report.contains("\n### restricted horizontal mode entered at line 1\n\\f A\n\\f B\n\\write*{sent}\nspacefactor 999")
+    assert report.contains("\n### internal vertical mode entered at line 1\n\\hbox(0.0+0.0)x1.0\n.\\kern 1.0")
+    assert report.ends_with("\n### vertical mode entered at line 0\nprevdepth ignored")
+    assert job.source_map.warnings.len() == 2 && job.source_map.warnings[1].message.ends_with("sent")
+    assert job.shipped_pages()[0].items.len() == 3
+}
+
+test "showlists reflects page totals and bounded display breadth and depth" {
+    let source = r"\catcode123=1 \catcode125=2 \showboxbreadth=2 \showboxdepth=0 \vsize=21pt \topskip=0pt \hbox{\kern1pt}\vskip3pt plus2fil minus1pt \kern4pt \showlists\penalty-10000\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    let report = job.source_map.log_messages[0].diagnostic.message.clone()
+    assert report.contains("\n### current page:")
+    assert report.contains("\n\\hbox(0.0+0.0)x1.0 []\netc.")
+    assert report.contains("\ntotal height 3.0 plus 2.0fil minus 1.0\n goal height 21.0\n### recent contributions:\n\\kern 4.0")
+    assert job.shipped_pages()[0].height_sp == 21 * UNITY
+}
+
+test "showlists separates recent contributions and language changes from a live paragraph" {
+    let source = r"\catcode123=1 \catcode125=2 \font\f=lig \f\hsize=20pt \vsize=25pt \parfillskip=0pt plus1fil \showboxdepth=3 "
+    source.push(r"\noindent AB\language=4 C\showlists\par\kern3pt \showlists\end")
+    let job = TexEngine.initialization_with_provider(source, "paragraph.tex", ligature_files(0x80410042)?)
+    job.enable_source_typesetting()?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 2
+    let logs = job.source_map.log_messages
+    assert logs[0].diagnostic.message.contains("### horizontal mode entered at line 1")
+    assert logs[0].diagnostic.message.contains("spacefactor 999, current language 4")
+    assert logs[1].diagnostic.message.contains("\n### recent contributions:\n\\kern 3.0")
+    assert logs[1].diagnostic.message.contains("prevgraf 1 line")
+}
+
+test "showlists distinguishes output material and held over split insertions" {
+    let source = r"\catcode123=1 \catcode125=2 \vsize=20pt \count7=1000 \dimen7=6pt \splittopskip=9pt \showboxdepth=2 "
+    source.push(r"\output{\showlists\shipout\vbox{\box255\unvbox7}}")
+    source.push(r"\hrule width1pt height1pt\insert7{\splittopskip=4pt \hrule width1pt height3pt\penalty-10000\vskip6pt\hrule width2pt height2pt}")
+    source.push(r"\showlists\penalty-10000\hrule width1pt height1pt\penalty-10000\end")
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 3 && job.shipped_pages().len() == 2
+    let logs = job.source_map.log_messages
+    assert logs[0].diagnostic.message.contains(r"\insert7 adds 3.0, #1 might split")
+    assert logs[1].diagnostic.message.contains(r"(\output routine)")
+    assert logs[1].diagnostic.message.contains("\n### current page: (held over for next output)\n\\insert7")
+    assert !logs[2].diagnostic.message.contains("held over")
+}
+
+test "showlists preserves math scripts, active fractions and a suspended math list in a box" {
+    let source = r"\showboxdepth=5 \showboxbreadth=16 \shipout\hbox{$A^A_A\hbox{\showlists}\over A\showlists$}\end"
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 2
+    let logs = job.source_map.log_messages
+    assert logs[0].diagnostic.message.contains("\n### math mode entered at line 1\n\\mathord\n.\\fam1 A\n^\\fam1 A\n_\\fam1 A")
+    assert logs[1].diagnostic.message.contains("\nthis will begin denominator of:\n\\fraction, thickness = default\n\\\\mathord")
+    assert job.shipped_pages()[0].items.len() >= 4
+}
+
+
+test "showlists keeps the path through a superscript when it descends into a box" {
+    let source = r"\showboxdepth=6 \showboxbreadth=12 \shipout\hbox{$A^{\hbox{\kern2pt}}\mkern-3mu\mskip4mu plus1fil\showlists$}\end"
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 1
+    let report = job.source_map.log_messages[0].diagnostic.message.clone()
+    assert report.contains("\n^\\hbox(0.0+0.0)x2.0\n^.\\kern 2.0")
+    assert report.contains("\n\\mkern-3.0mu\n\\glue(\\mskip) 4.0mu plus 1.0fil")
+}

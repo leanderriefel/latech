@@ -3,6 +3,7 @@ namespace latech.core.tex
 priv const TRACING_OUTPUT: u32 = 41_026
 
 priv struct ListDisplay {
+    prefix: str = ""
     text: str
     escape: str
     depth: i64
@@ -161,7 +162,9 @@ priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: 
             if node.leaders is .Some(leader) {
                 if level >= d.depth { d.text.push(" []"); return }
                 d.text.push("\n")
-                for _ in 0..(level + 1).to_u64() { d.text.push(".") }
+                let parent = d.prefix.clone()
+                d.prefix.push(".")
+                d.text.push(d.prefix)
                 match leader.view().body {
                     .Box(id) => display_box(e, mut d, id, 0, level + 1)?
                     .Rule { width, height, depth, origin } => {
@@ -169,6 +172,7 @@ priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: 
                         display_node(e, mut d, rule, level + 1)?
                     }
                 }
+                d.prefix = move parent
             }
         }
         .Discretionary => {
@@ -295,14 +299,16 @@ priv fn display_child_nodes<P>(e: TexEngine<P>, mut d: ListDisplay, value: Packe
 priv fn display_fragment_nodes<P>(e: TexEngine<P>, mut d: ListDisplay, value: PackedBox, level: i64, marker: str) fails { latech.core.source.CompileError } {
     if value.nodes.is_empty() { return }
     if level >= d.depth { d.text.push(" []"); return }
+    let parent = d.prefix.clone()
+    d.prefix.push(marker)
     for i in 0..value.nodes.len() {
         d.text.push("\n")
-        for _ in 0..level.to_u64() { d.text.push(".") }
-        d.text.push(marker)
+        d.text.push(d.prefix)
         if i >= d.breadth { d.text.push("etc."); break }
         display_node(e, mut d, value.nodes[i], level + 1)?
         if d.text.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(d.origin, "TeX list diagnostic exceeds 1 MiB") }
     }
+    d.prefix = move parent
 }
 
 priv fn list_display<P>(e: TexEngine<P>, header: str, origin: latech.core.source.Origin) -> ListDisplay {

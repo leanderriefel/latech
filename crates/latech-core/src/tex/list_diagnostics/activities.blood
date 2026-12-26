@@ -1,0 +1,126 @@
+namespace latech.core.tex
+
+priv fn activity_line<P>(e: TexEngine<P>, mut d: ListDisplay, prefix: str, i: u64) -> bool fails { latech.core.source.CompileError } {
+    if prefix.len().to_i64() > d.depth { d.text.push(" []"); return false }
+    if d.text.len() + prefix.len() + 1 > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(d.origin, "TeX list diagnostic exceeds 1 MiB") }
+    d.text.push("\n")
+    d.text.push(prefix)
+    d.prefix = prefix.clone()
+    if i >= d.breadth { d.text.push("etc."); return false }
+    true
+}
+
+priv fn activity_nodes<P>(e: TexEngine<P>, mut d: ListDisplay, nodes: [Node]) fails { latech.core.source.CompileError } {
+    for i in 0..nodes.len() {
+        if !activity_line(e, mut d, "", i)? { break }
+        display_node(e, mut d, nodes[i], 0)?
+    }
+}
+
+priv fn vertical_aux(mut d: ListDisplay, depth: i64, lines: i64) {
+    d.text.push("\nprevdepth ")
+    if depth <= -65_536_000 { d.text.push("ignored") } else { d.text.push(print_scaled(depth)) }
+    if lines != 0 {
+        d.text.push(", prevgraf $lines line")
+        if lines != 1 { d.text.push("s") }
+    }
+}
+
+priv fn activity_builder<P>(e: TexEngine<P>, mut d: ListDisplay, builder: Builder, level: u64) fails { latech.core.source.CompileError } {
+    let line: i64 = if builder.context is .Paragraph(start) { start }
+        else if builder.body_depth > 0 && builder.body_depth <= e.group_depth() { e.state.groups[builder.body_depth - 1].line }
+        else { 0 }
+    for frame in e.page.math.frames {
+        if frame.builder_depth == level {
+            let display = builder.body_depth > 0 && e.state.groups[builder.body_depth - 1].entry == .DisplayMath
+            let mode = if display { "display math" } else { "math" }
+            d.text.push("\n### $mode mode entered at line $line")
+            math_activity(e, mut d, frame)?
+            return
+        }
+    }
+    let mode = if builder.paragraph { "horizontal" } else if builder.vertical { "internal vertical" } else { "restricted horizontal" }
+    d.text.push("\n### $mode mode entered at line $line")
+    let language = builder.initial_language
+    if builder.paragraph && (language.language != 0 || language.left_min != 2 || language.right_min != 3) {
+        d.text.push(" (language${language.language}:hyphenmin${language.left_min},${language.right_min})")
+    }
+    activity_nodes(e, mut d, builder.nodes)?
+    if builder.vertical { vertical_aux(mut d, builder.prev_depth, builder.prev_graf) }
+    else {
+        d.text.push("\nspacefactor ${builder.spacefactor}")
+        if builder.paragraph && builder.language > 0 { d.text.push(", current language ${builder.language}") }
+    }
+}
+
+priv fn display_page_totals<P>(e: TexEngine<P>, mut d: ListDisplay) fails { latech.core.source.CompileError } {
+    let totals = e.page.dimensions
+    d.text.push("\ntotal height ${print_scaled(totals[1])}")
+    for i in 2..7 {
+        if totals[i] == 0 { continue }
+        d.text.push(if i == 6 { " minus " } else { " plus " })
+        d.text.push(print_scaled(totals[i]))
+        d.text.push(flex_unit(i - 2))
+    }
+    d.text.push("\n goal height ${print_scaled(totals[0])}")
+    if e.page.insertions.is_empty() { return }
+    let ordinals: [u64; 255] = [0; 255]
+    for j in 0..e.page.pending.nodes.len() {
+        let .Insertion(node) = e.page.pending.nodes[j].kind else { continue }
+        let class = node.view().class
+        if e.page.insertions.lookup(class) is .Some(item) && item.split is .Some((index, _)) && j <= index {
+            ordinals[class.to_u64()] += 1
+        }
+    }
+    for i in 0..255 {
+        let class = i.to_u32()
+        let .Some(item) = e.page.insertions.lookup(class) else { continue }
+        let amount = weighted_insertion(e, item.height, slot_value(e, .Count(class)), d.origin)?
+        d.text.push("\n${d.escape}insert$class adds ${print_scaled(amount)}")
+        if item.split.is_some() { d.text.push(", #${ordinals[i]} might split") }
+    }
+}
+
+priv fn show_activities<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let d = list_display(e, "", at)
+    for i in 0..e.builders.len() {
+        let level = e.builders.len() - i
+        activity_builder(e, mut d, e.builders[level - 1], level)?
+    }
+    if e.page.in_output {
+        let line: i64 = 0
+        for g in e.state.groups { if g.entry == .Output { line = g.line } }
+        d.text.push("\n### internal vertical mode entered at line $line (\\output routine)")
+        activity_nodes(e, mut d, e.page.pending.nodes)?
+        vertical_aux(mut d, e.page.pending.prev_depth, e.page.pending.prev_graf)
+    }
+    d.text.push("\n### vertical mode entered at line 0")
+    // The page builder keeps a trailing kern beside accepted nodes until its
+    // successor determines whether it is a breakpoint. It is still pending.
+    let n = e.page.pending.nodes.len()
+    let deferred = !e.page.in_output && n != 0 && e.page.pending.nodes[n - 1].kind is .Kern
+    let accepted = if deferred { n - 1 } else { n }
+    if e.page.in_output && !e.page.held_insertions.is_empty() {
+        d.text.push("\n### current page: (held over for next output)")
+        activity_nodes(e, mut d, e.page.held_insertions)?
+    } else if !e.page.in_output && accepted != 0 {
+        d.text.push("\n### current page:")
+        activity_nodes(e, mut d, e.page.pending.nodes[0..accepted])?
+        if e.page.started { display_page_totals(e, mut d)? }
+    }
+    if deferred || !e.page.contributions.is_empty() {
+        d.text.push("\n### recent contributions:")
+        let count = e.page.contributions.len() + (if deferred { 1 } else { 0 })
+        for i in 0..count {
+            if !activity_line(e, mut d, "", i)? { break }
+            if deferred && i == 0 { display_node(e, mut d, e.page.pending.nodes[n - 1], 0)? }
+            else {
+                let j = if deferred { i - 1 } else { i }
+                display_node(e, mut d, e.page.contributions[j], 0)?
+            }
+        }
+    }
+    if e.page.in_output { vertical_aux(mut d, e.page.outer_prev_depth, e.page.outer_prev_graf) }
+    else { vertical_aux(mut d, e.page.pending.prev_depth, e.page.pending.prev_graf) }
+    report_box(mut e, d.text, at, true)?
+}
