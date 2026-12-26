@@ -473,6 +473,10 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 break
             }
             .Primitive(.Runtime(.End)) => {
+                if e.typeset && (!e.page.pending.nodes.is_empty() || e.page.deadcycles != 0) {
+                    complete_source_page(mut e, t)?
+                    continue
+                }
                 if !e.page.pending.nodes.is_empty() { output_page(mut e, -10000, at)? }
                 if e.page.header.is_some() && !e.page.shipped.is_empty() { fix_pdf_header(mut e, at)? }
                 finish(mut e)?

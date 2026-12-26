@@ -119,6 +119,13 @@ priv fn output_page<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, p
         shipout(mut e, id, at)?
         return
     }
+    let cycles = e.page.deadcycles
+    if cycles >= slot_value(e, .Count(MAX_DEAD_CYCLES)) {
+        if !recovery_active(e) { fail e.source_map.error(at, "output loop: $cycles consecutive dead cycles") }
+        report_error(mut e, at, "Output loop---$cycles consecutive dead cycles")?
+        shipout(mut e, id, at)?
+        return
+    }
     if box_id(e.state, 255).is_some() { fail e.source_map.error(at, "box255 is not void before output") }
     store_box(mut e.state, 255, .Some(id), true)
     e.page.in_output = true
@@ -129,4 +136,17 @@ priv fn output_page<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, p
     consume_group(mut e, at)?
     e.page.in_output = false
     if box_id(e.state, 255).is_some() { fail e.source_map.error(at, "output routine did not use all of box255") }
+}
+
+// The final output routine distinguishes TeX's end sentinel from an ordinary
+// eject. Reexecute the original stop token after the routine has run.
+priv fn complete_source_page<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, token: TexToken) fails { latech.core.source.CompileError } {
+    let at = token.origin
+    if e.page.in_output || !e.builders.is_empty() { fail e.source_map.error(at, "cannot end a job in an output routine or box") }
+    unread(mut e, token)
+    let width = slot_value(e, .Dimen(HSIZE))
+    let id = pack(mut e, Builder { vertical: false }, .Some(width), 0, at)?
+    append_node(mut e, Node { kind: .Box(id), width, origin: at })?
+    append_node(mut e, Node { kind: .Glue(Flex { value: UNITY, order: 2 }, Flex {}), origin: at })?
+    append_node(mut e, Node { kind: .Penalty(-1_073_741_824), origin: at })?
 }

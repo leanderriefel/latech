@@ -80,3 +80,23 @@ test "box dimension assignments preserve defining levels and separate copies" {
     job.run_format_initialization()?
     assert job.source_map.warnings[0].message == "TeX message: 2.0pt:5.0pt:0.0pt:6.0pt:0.0pt"
 }
+
+test "the end sentinel lets an output routine dispose of late deferred writes without a blank page" {
+    let source = r"\catcode123=1 \catcode125=2 \hsize=9pt \output{\ifnum\outputpenalty<-10000 \setbox1=\box255 \deadcycles=0 \else \shipout\box255 \fi}\noindent\kern9pt\par\penalty-10000 \write16{ignored}\end"
+    let job = TexEngine.new_initialization(source)
+    job.enable_source_typesetting()?
+    assert job.next()?.is_none()
+    assert job.shipped_pages().len() == 1 && job.source_map.warnings.is_empty()
+}
+
+test "a repeated output routine hits maxdeadcycles and recovers with default shipout" {
+    let source = r"\catcode123=1 \catcode125=2 \maxdeadcycles=2 \output{\setbox1=\box255}\hbox{}\end"
+    let strict = TexEngine.new_initialization(source)
+    strict.enable_source_typesetting()?
+    assert (try strict.next()) is .Err(err) && err.message == "output loop: 2 consecutive dead cycles"
+    let job = TexEngine.new_initialization(source)
+    job.enable_source_typesetting()?
+    job.enable_error_recovery(.Nonstop)?
+    assert job.next()?.is_none()
+    assert job.shipped_pages().len() == 1 && job.diagnostic_count() == 1
+}
