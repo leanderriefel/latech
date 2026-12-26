@@ -104,6 +104,24 @@ At 72 dpi, the PGFPlots paper differed in 192 pixels, Beamer in 0, 0, 13,
 1,227. Two REVTeX links still differed in their destination x coordinates
 on this build, which predates the math kerning fix.
 
+The [replay at `0dcda905`](DOCUMENT-MATRIX.md#full-replay-after-pdf-text-positioning)
+kept the same page and pass counts. The PGFPlots paper and all five Beamer
+slides matched every comparison at both resolutions. The ACM and REVTeX
+papers still failed the pixel comparison. All 11 REVTeX links matched,
+including the two destinations for equation 5.
+
+| Project | Differing pixels at 72 dpi by page | Differing pixels at 144 dpi by page |
+| --- | --- | --- |
+| PGFPlots paper | 0 | 0 |
+| Beamer slides | 0, 0, 0, 0, 0 | 0, 0, 0, 0, 0 |
+| ACM paper | 117 | 848 |
+| REVTeX paper | 30, 0 | 210, 0 |
+
+The 144 dpi run compiled all four projects again in fresh workspaces.
+Seven of nine pages matched in RGB. Rendering those PDFs at 72 dpi
+reproduced every native and reference page hash from the full run.
+Only the ACM PDF changed bytes between builds, in its XMP metadata.
+
 These are local compatibility checks. The published four-engine gallery
 and its timings remain unchanged.
 

@@ -436,8 +436,57 @@ pixels.** The remaining case, `document-thermal-ring`, differed in pixels
 and in two links to equation 5 on page 1. All 11 link rectangles matched.
 The two destination x coordinates were 383.380 versus 383.657 PDF points,
 outside the 0.25-point tolerance. This run predates the ordinary math
-pair kerning fix at `11b35261`. Its effect on the links still needs a
-separate replay. The documented REVTeX text exception remains in force.
+pair kerning fix at `11b35261`.
+
+### Full replay after PDF text positioning
+
+The Linux release CLI at `0dcda905` (source tree `e548b5db`) passed **130
+of 137 cases**. Two inputs were rejected as expected, five failed and none
+were skipped. Strict mode exited 1. This run used the same `cc88bb9d`
+verifier, manifest, [saved format and tools](#images-and-table-alignment)
+as `736b5885`. It retained all 58 earlier passes and added 72.
+
+All 135 valid cases compiled to 193 pages. All 434 expected text fragments
+matched and all five native article PDFs matched their pinned bytes.
+Of 131 reference checks, 123 matched every comparison, two matched with
+the existing color exceptions, one confirmed a rejection and five differed
+only in rendered pixels. All 130 reference PDFs were byte-identical to the
+previous run.
+
+At 72 dpi, **175 of 186 pages** matched in RGB, up from 85. Independent
+renders confirmed all 90 new matches and no losses. Five of the 11 differing
+pages came from the existing `source-color` and `source-xcolor` exceptions.
+The other six pages account for all five failures.
+
+| Case | Page | Differing pixels at 72 dpi | Differing pixels at 144 dpi |
+| --- | --- | ---: | ---: |
+| `document-rain-gauge` | 1, 2 | 246, 117 | 876, 731 |
+| `document-thermal-ring` | 1 | 30 | 210 |
+| `document-lost-sample` | 1 | 117 | 848 |
+| `source-book` | 7 | 53 | 155 |
+| `package-titlesec` | 1 | 52 | 95 |
+
+Two experiments on copies of the generated PDFs isolated these differences.
+The counts above use the original files. The 144 dpi column comes from
+rendering the affected pages again.
+
+- Changing one CMBX12 width per PDF fixed the REVTeX title (`s`, 443.8 to
+  443.7), the book heading (`v`, 593.8 to 593.7) and the styled heading
+  (`y`, 593.8 to 593.7). The reference width of `s` was 443.8 in the book,
+  so the correction depends on the font instance.
+- Grouping the horizontally scaled glyphs into `TJ` runs with the reference
+  spacing fixed both rain-gauge pages. The font, size, scale, starting
+  position and glyph codes stayed the same. In the ACM paper, grouping
+  reduced the differences to 38 pixels at 72 dpi and 88 at 144 dpi.
+  Correcting 11 CMR7 widths from 569.4 to 569.5 as well brought both
+  counts to zero. Changing those widths alone left both counts unchanged.
+
+All 11 REVTeX link rectangles and destinations now matched exactly. Both
+links to equation 5 landed at (383.657, 187.663) PDF points. The existing
+text exception still applied. The two PDFs differed in six CMEX10 character
+mappings, including delimiters and accents. The
+[four gallery projects](BLOOD-SCRIPTS.md#gallery-reference-verification)
+also ran in fresh workspaces at 144 dpi.
 
 ## Current coverage and limits
 
