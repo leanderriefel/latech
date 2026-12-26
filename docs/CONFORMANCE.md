@@ -472,6 +472,20 @@ parameter marker where the reference printed two. In `m3str002`,
 `\tex_mdfivesum:D` remained unexpanded. Another 13 cases failed to complete
 the expected frame and exit. The strict run exited 1.
 
+The Linux release CLI at `606a1c1a` passed **131 of 140** on a fresh
+run. All six previously unsupported cases passed, bringing the unsupported
+count to zero. They were `m3keyval004`, `m3prop005` through `m3prop007`,
+`m3tl-analysis002` and `m3tl009`. All 125 earlier passes held and all
+140 live reference transcripts again matched their pins. The strict run
+exited 1 for the same two transcript differences and seven incomplete jobs.
+
+| Final native error in an incomplete job | Cases |
+| --- | --- |
+| Expected an internal number or dimension | `m3ior003`, `m3prg005`, `m3skip005` |
+| Missing closing parenthesis in expression | `m3compare001`, `m3skip004` |
+| Dimension too large | `m3intarray001` |
+| Extra closing brace in macro argument | `m3token002` |
+
 The original seven checks cover:
 
 - `m3clist006` checks comma-list reversal, including empty and grouped items.
