@@ -74,7 +74,7 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
                 let task = action.clone()
                 emit_output(mut e, task, origin)?
             }
-            .Penalty(_) | .Mark(_) => ()
+            .Penalty(_) | .Mark(_) | .Language(_) => ()
         }
     }
 }

@@ -1,0 +1,133 @@
+namespace latech.core.tex
+
+@derive(Copy, Eq, Show)
+pub struct Language {
+    pub language: u8
+    pub left_min: u8
+    pub right_min: u8
+}
+
+priv fn source_language<P>(e: TexEngine<P>, n: i64) -> Language {
+    Language {
+        language: latech.core.tex.hyphenation.language(n),
+        left_min: std.num.clamp(slot_value(e, .Count(41_032)), 1, 63).to_u8(),
+        right_min: std.num.clamp(slot_value(e, .Count(41_033)), 1, 63).to_u8()
+    }
+}
+
+priv fn fix_source_language<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, i: u64, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if !e.builders[i].paragraph { return }
+    let lang = slot_value(e, .Count(LANGUAGE))
+    if e.builders[i].language == latech.core.tex.hyphenation.language(lang) { return }
+    let value = source_language(e, lang)
+    append_node(mut e, Node { kind: .Language(value), origin })?
+    e.builders[i].language = value.language
+}
+
+priv fn set_source_language<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if e.builders.is_empty() || e.builders[e.builders.len() - 1].vertical {
+        fail e.source_map.error(origin, "setlanguage requires horizontal mode")
+    }
+    let i = e.builders.len() - 1
+    let j = e.builders[i].nodes.len()
+    // The integer scanner must see this whatsit in lastnodetype.
+    let initial = source_language(e, 0)
+    append_node(mut e, Node { kind: .Language(initial), origin })?
+    let n = integer(mut e, origin)?
+    let value = source_language(e, n)
+    e.builders[i].nodes[j].kind = .Language(value)
+    e.builders[i].language = value.language
+}
+
+priv fn hyphenate_word<P>(mut e: TexEngine<P>, nodes: [Node], start: u64, initial: Language,
+                          mut choices: Map<u64, Node>, mut words: u64) fails { latech.core.source.CompileError } {
+    let i = start
+    let language = initial
+    let font: u16 = 0
+    while i < nodes.len() {
+        match nodes[i].kind {
+            .Language(value) => language = value
+            .Character { character, font: id } => {
+                let code = hyphenation_code(e, language.language, false, character)
+                if code != 0 {
+                    if code != character && slot_value(e, .Count(41_031)) <= 0 { return }
+                    font = id
+                    break
+                }
+            }
+            .Special(_) | .Deferred(_) | .Form(_) => ()
+            _ => return
+        }
+        i += 1
+    }
+    if font == 0 { return }
+    let hyphen = e.state.fonts.parameters[font].hyphenchar
+    if hyphen < 0 || hyphen > 255 { return }
+    let first = i
+    let letters: [u32; 63] = [0; 63]
+    while i < nodes.len() && i - first < letters.len() {
+        let .Character { character, font: id } = nodes[i].kind else { break }
+        if id != font { break }
+        let lower = hyphenation_code(e, language.language, false, character)
+        if lower == 0 { break }
+        letters[i - first] = lower
+        i += 1
+    }
+    let n = i - first
+    let left = language.left_min.to_u64()
+    let right = language.right_min.to_u64()
+    if n < left + right { return }
+    // A following rule or box vetoes the word, even if separated by punctuation.
+    while i < nodes.len() && nodes[i].kind is .Character { .. } { i += 1 }
+    if i < nodes.len() && nodes[i].kind is .Box(_) | .Rule { return }
+    let at = nodes[first].origin
+    words += 1
+    if words > 65_536 { fail e.source_map.error(at, "paragraph hyphenation eligibility exceeds 65536 words") }
+    let points = e.state.hyphenation.match_letters(language.language, letters[..n], left, right) catch {
+        _ => fail e.source_map.error(at, "invalid hyphenation word")
+    }
+    if points.is_empty() { return }
+    let ch = hyphen.to_u32()
+    let present = e.font_character_present(font, ch, at)?
+    let metrics: Option<[i64; 4]> = if present { glyph_metrics(mut e, font, ch, at)? } else { .None }
+    for point in points {
+        let pos = first + point.offset
+        let origin = nodes[pos - 1].origin
+        let value = if metrics is .Some(m) {
+            Node { kind: .Character { character: ch, font }, width: m[0], height: m[1], depth: m[2], origin }
+        } else { Node { kind: .Kern, origin } }
+        choices.insert(pos, move value)
+    }
+}
+
+priv fn add_hyphenation_breaks<P>(mut e: TexEngine<P>, nodes: [Node], initial: Language,
+                                  mut breaks: Vec<latech.core.tex.line_break.Breakpoint>, mut choices: Map<u64, Node>) fails { latech.core.source.CompileError } {
+    if e.initialization { e.state.hyphenation.freeze_patterns() }
+    let (patterns, _, exceptions) = e.hyphenation_statistics()
+    if patterns == 0 && exceptions == 0 { return }
+    let language = initial
+    let words: u64 = 0
+    // Each scan starts just after glue and stops no later than the next
+    // glue. Its letter prefix and suffix are disjoint, bounded by the list.
+    for i in 0..nodes.len() {
+        if i % 1024 == 0 && e.cancelled is .Some(check) && check() {
+            fail e.source_map.error(nodes[i].origin, "TeX execution cancelled")
+        }
+        if nodes[i].kind is .Language(value) { language = value }
+        if nodes[i].kind is .Glue(_, _) { hyphenate_word(mut e, nodes, i + 1, language, mut choices, mut words)? }
+    }
+    if choices.is_empty() { return }
+    let before = std.mem.take(mut breaks)
+    let pos: u64 = 0
+    for b in move before {
+        while pos < b.at {
+            if choices.get_view(pos) is .Some(hyphen) {
+                let pre = latech.core.tex.line_break.Widths { width: hyphen.width }
+                let penalty = slot_value(e, .Count(if hyphen.kind is .Kern { 41_004 } else { 41_003 }))
+                breaks.push(latech.core.tex.line_break.Breakpoint { at: pos, next: pos, pre, penalty, hyphenated: true })
+            }
+            pos += 1
+        }
+        breaks.push(move b)
+    }
+}

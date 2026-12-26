@@ -66,6 +66,12 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                     }
                     put_tokens(mut w, tokens)?
                 }
+                .Language(lang) => {
+                    put_byte(mut w, 13)?
+                    put_byte(mut w, lang.language)?
+                    put_byte(mut w, lang.left_min)?
+                    put_byte(mut w, lang.right_min)?
+                }
                 .Special(tokens) => {
                     put_byte(mut w, 7)?
                     put_tokens(mut w, tokens)?
@@ -159,6 +165,15 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
                 10 => {
                     let stream = read_signed(mut r)?
                     .Deferred(.Write(stream, read_tokens(mut r)?))
+                }
+                13 => {
+                    let language = read_byte(mut r)?
+                    let left_min = read_byte(mut r)?
+                    let right_min = read_byte(mut r)?
+                    if left_min < 1 || left_min > 63 || right_min < 1 || right_min > 63 {
+                        fail bad_format("invalid hyphenation minima in a stored language node")
+                    }
+                    .Language(Language { language, left_min, right_min })
                 }
                 _ => fail bad_format("invalid node tag in Blood snapshot")
             }

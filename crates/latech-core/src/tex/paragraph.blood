@@ -69,11 +69,9 @@ priv fn paragraph_indent<P: latech.core.project.InputProvider>(mut e: TexEngine<
             let skip = glue_value(e.state, .Skip(43_000))
             append_node(mut e, glue_node(skip, at))?
         }
-        let language = latech.core.tex.hyphenation.language(slot_value(e, .Count(LANGUAGE)))
-        let left_min = std.num.clamp(slot_value(e, .Count(41_032)), 1, 63).to_u64()
-        let right_min = std.num.clamp(slot_value(e, .Count(41_033)), 1, 63).to_u64()
+        let initial_language = source_language(e, slot_value(e, .Count(LANGUAGE)))
         let body_depth = e.group_depth()
-        e.builders.push(Builder { vertical: false, paragraph: true, language, left_min, right_min, body_depth })
+        e.builders.push(Builder { vertical: false, paragraph: true, language: initial_language.language, initial_language, body_depth })
     }
     if indent {
         let width = slot_value(e, .Dimen(42_000))

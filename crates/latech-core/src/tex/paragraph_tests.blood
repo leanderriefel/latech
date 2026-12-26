@@ -100,3 +100,65 @@ test "a repeated output routine hits maxdeadcycles and recovers with default shi
     assert job.next()?.is_none()
     assert job.shipped_pages().len() == 1 && job.diagnostic_count() == 1
 }
+
+test "automatic hyphenation respects both minima and keeps the originating glyph span" {
+    let source = r"\catcode123=1 \catcode125=2 \lccode97=97 \patterns{a1a} \hyphenchar\font=45 \lefthyphenmin=3 \righthyphenmin=3 \pretolerance=-1 \hsize=19pt \vsize=100pt \rightskip=0pt plus1fil \noindent\hskip0pt aaaaaa\par\end"
+    let job = TexEngine.new_initialization(source)
+    job.configure_resident_font(latech.core.font.Font.bundled()?, 10 * UNITY)?
+    job.enable_source_typesetting()?
+    assert job.next()?.is_none()
+    let glyphs = ""
+    for item in job.shipped_pages()[0].display_list() {
+        if item is .Glyph { character, origin, .. } {
+            glyphs.push_scalar(character)
+            assert job.source_map.source_slice(origin.span) == .Some("a")
+        }
+    }
+    assert glyphs == "aaa-aaa" && job.paragraph_statistics().lines == 2
+}
+
+test "hyphenation attempts start after glue and exclude a following box or disabled hyphen" {
+    let font = latech.core.font.Font.bundled()?
+    let prefix = r"\catcode123=1 \catcode125=2 \hyphenation{aaa-aaa} \hyphenchar\font=45 \pretolerance=-1 \hsize=19pt \rightskip=0pt plus1fil \noindent"
+    let cases: Vec<str> = [r" aaaaaa", r"\hskip0pt aaaaaa\hbox{}", r"\hyphenchar\font=-1 \hskip0pt aaaaaa", r"\hskip0pt Aaaaaa"]
+    for input in cases {
+        let job = TexEngine.new_initialization("$prefix$input\\par\\end")
+        job.configure_resident_font(font, 10 * UNITY)?
+        job.enable_source_typesetting()?
+        assert job.next()?.is_none()
+        assert job.paragraph_statistics().lines == 1
+        assert job.shipped_pages()[0].items.len() == 6
+    }
+}
+
+test "a mid-paragraph language switch captures new minima and a stored language whatsit round trips" {
+    let source = r"\catcode123=1 \catcode125=2 \language=7 \hyphenation{aa-a-aaa} \language=0 \hyphenchar\font=45 \pretolerance=-1 \hsize=19pt \rightskip=0pt plus1fil \noindent\hskip0pt \language=7 \lefthyphenmin=3 \righthyphenmin=3 aaaaaa\par\end"
+    let job = TexEngine.new_initialization(source)
+    job.configure_resident_font(latech.core.font.Font.bundled()?, 10 * UNITY)?
+    job.enable_source_typesetting()?
+    assert job.next()?.is_none()
+    assert job.paragraph_statistics().lines == 2 && job.shipped_pages()[0].items[3] is .Glyph { character, .. } && character == '-'
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \setbox1=\hbox{\setlanguage\lastnodetype}\dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    assert fmt.to_bytes()? == bytes
+    let restored = fmt.start_job(r"\shipout\hbox{\unhbox1\message{\the\lastnodetype}}\end", "lang.tex")?
+    restored.run_format_initialization()?
+    assert restored.source_map.warnings[0].message == "TeX message: 9"
+}
+
+test "language nodes are invisible and have no advance in the native box renderer" {
+    let font = latech.core.font.Font.bundled()?
+    let job = TexEngine.new(r"\hbox{A\setlanguage7 B}\hbox{AB}")
+    job.configure_resident_font(font, 10 * UNITY)?
+    while job.next()? is .Some(_) {}
+    let first = job.take_box_output() ?? fail NotFound {}
+    let second = job.take_box_output() ?? fail NotFound {}
+    let count: u64 = 0
+    let with_language = latech.core.tex_box_render.render(first, job, font, 10.0, mut count)?
+    let bare = latech.core.tex_box_render.render(second, job, font, 10.0, mut count)?
+    assert with_language.pieces.len() == 2 && count == 5
+    assert with_language.width == bare.width && with_language.pieces[1].x == bare.pieces[1].x
+}

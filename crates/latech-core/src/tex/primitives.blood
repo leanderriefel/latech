@@ -189,6 +189,7 @@ pub enum Command {
     Unhcopy
     Unvbox
     Unvcopy
+    Setlanguage
     Lastnodetype
     Lastbox
     Lastskip
@@ -491,6 +492,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "unhcopy" => .Box(.Unhcopy)
         "unvbox" => .Box(.Unvbox)
         "unvcopy" => .Box(.Unvcopy)
+        "setlanguage" => .Box(.Setlanguage)
         "lastnodetype" => .Box(.Lastnodetype)
         "lastbox" => .Box(.Lastbox)
         "lastskip" => .Box(.Lastskip)

@@ -45,15 +45,20 @@ priv fn paragraph_candidates<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, mut r
     breaks.push(latech.core.tex.line_break.Breakpoint.end(nodes.len()))
 }
 
-priv fn solve_paragraph<P>(e: TexEngine<P>, widths: [latech.core.tex.line_break.Widths],
-                           breaks: [latech.core.tex.line_break.Breakpoint], move p: latech.core.tex.line_break.Parameters,
+priv fn solve_paragraph<P>(mut e: TexEngine<P>, nodes: [Node], initial: Language, widths: [latech.core.tex.line_break.Widths],
+                           mut breaks: Vec<latech.core.tex.line_break.Breakpoint>, mut choices: Map<u64, Node>,
+                           move p: latech.core.tex.line_break.Parameters,
                            at: latech.core.source.Origin) -> latech.core.tex.line_break.ParagraphBreaks fails { latech.core.source.CompileError } {
     let solver = latech.core.tex.line_break.SolverScratch.new()
     let check = e.cancelled
     let emergency = slot_value(e, .Dimen(42_015))
     for pass in 0..3 {
         if pass == 0 && p.threshold < 0 { continue }
-        if pass == 1 { p.threshold = slot_value(e, .Count(TOLERANCE)); p.final_pass = emergency <= 0 }
+        if pass == 1 {
+            add_hyphenation_breaks(mut e, nodes, initial, mut breaks, mut choices)?
+            p.threshold = slot_value(e, .Count(TOLERANCE))
+            p.final_pass = emergency <= 0
+        }
         if pass == 2 { p.emergency_stretch = emergency; p.final_pass = true }
         let result = solver.solve(widths, breaks, p) { if check is .Some(f) { f() } else { false } } catch {
             err => if err == .NoFeasibleSolution && !p.final_pass { continue }
@@ -66,6 +71,7 @@ priv fn solve_paragraph<P>(e: TexEngine<P>, widths: [latech.core.tex.line_break.
 }
 
 priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move list: Builder, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let initial = list.initial_language
     let nodes = list.nodes
     if nodes[nodes.len() - 1].kind is .Glue(_, _) { nodes.truncate(nodes.len() - 1) }
     nodes.push(Node { kind: .Penalty(10_000), origin: at })
@@ -92,7 +98,8 @@ priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P
         final_hyphen_demerits: slot_value(e, .Count(41_015)), adjacent_fitness_demerits: slot_value(e, .Count(41_016)),
         last_line_fit: slot_value(e, .Count(41_060)), looseness: slot_value(e, .Count(41_019))
     }
-    let result = solve_paragraph(e, widths, breaks, move params, at)?
+    let choices: Map<u64, Node> = []
+    let result = solve_paragraph(mut e, nodes, initial, widths, mut breaks, mut choices, move params, at)?
     if result.par_fill_adjustment is .Some(delta) {
         let n = nodes.len() - 1
         nodes[n].width += delta
@@ -111,6 +118,9 @@ priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P
         for j in start..stop {
             let n = std.mem.replace(mut nodes[j], Node { kind: .Kern, origin: at })
             if n.kind is .Mark(_) { marks.push(n) } else { content.nodes.push(n) }
+        }
+        if b.hyphenated && choices.remove(b.at) is .Some(hyphen) && !(hyphen.kind is .Kern) {
+            content.nodes.push(move hyphen)
         }
         content.nodes.push(glue_node(right, at))
         let id = pack(mut e, move content, .Some(line.geometry.width), 0, at)?

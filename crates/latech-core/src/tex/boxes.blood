@@ -19,6 +19,7 @@ pub enum NodeKind {
     Rule
     Box(u64)
     Form(u64)
+    Language(Language)
     Special(Vec<TexToken>)
     Deferred(DeferredOutput)
     Mark(Vec<TexToken>)
@@ -44,8 +45,7 @@ priv struct Builder {
     prev_depth: i64 = IGNORE_DEPTH
     prev_graf: i64 = 0
     language: u8 = 0
-    left_min: u64 = 1
-    right_min: u64 = 1
+    initial_language: Language = Language { language: 0, left_min: 1, right_min: 1 }
     body_depth: u64 = 0
     spacefactor: i64 = 1000
     max_depth: i64 = MAX_DIMENSION
@@ -111,7 +111,7 @@ priv fn last_node_type<P>(e: TexEngine<P>) -> i64 {
         .Character { .. } => 0
         .Rule => 3
         .Mark(_) => 5
-        .Special(_) | .Deferred(_) | .Form(_) => 9
+        .Language(_) | .Special(_) | .Deferred(_) | .Form(_) => 9
         .Glue(_, _) => 11
         .Kern => 12
         .Penalty(_) => 13
@@ -315,6 +315,7 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
             let p = integer(mut e, origin)?
             append_node(mut e, Node { kind: .Penalty(p), origin })?
         }
+        .Setlanguage => set_source_language(mut e, origin)?
         .Indent | .Noindent => paragraph_indent(mut e, op == .Indent, origin)?
         .Unskip | .Unkern | .Unpenalty => remove_last_node(mut e, op, origin)?
         .Splitdiscards => {
