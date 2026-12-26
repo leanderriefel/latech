@@ -1,0 +1,187 @@
+namespace latech.scripts.conformance
+
+@derive(cli.Command)
+@cli.Command(about: "Write a comparison PDF using reference fonts and exact DVI positions.")
+priv struct ExactPdf {
+    @cli.Command(positional: true)
+    reference_pdf: str
+    @cli.Command(positional: true)
+    reference_dvi: str
+    tfm_root: str
+    output: str
+}
+
+priv fn exact_bp(sp: i64) -> str {
+    std.text.fmt_f64_fixed_ties_even(sp.to_f64() * (7200.0 / 473628672.0), 10)
+}
+
+priv fn exact_stream(ops: [latech.scripts.inspect_dvi.Operation], fonts: Map<str, str>) -> str fails { Problem } {
+    let body = ""
+    for op in ops {
+        let x = exact_bp(4736287 + op.x)
+        let y = exact_bp(55380990 - 4736287 - op.y)
+        match op.paint {
+            .Glyph { font, size, code, .. } => {
+                if code > 255 { fail Problem { message: "reference font has a non-byte encoding" } }
+                let .Some(key) = fonts.lookup(font.upper()) else { fail Problem { message: "missing reference font $font" } }
+                let glyph = std.enc.hex_str([code.to_u8()]).upper()
+                body.push("BT $key ${exact_bp(size.to_i64())} Tf 1 0 0 1 $x $y Tm <$glyph> Tj ET\n")
+            },
+            .Rule { width, height } => body.push("$x $y ${exact_bp(width)} ${exact_bp(height)} re f\n"),
+            .Special(_) => fail Problem { message: "DVI special requires a separate semantic oracle" }
+        }
+        if body.len() > 67108864 { fail Problem { message: "DVI page exceeds 64 MiB of PDF operators" } }
+    }
+    body
+}
+
+priv fn escaped_pdf_name(raw: [u8]) -> str {
+    let result = "/"
+    for b in raw {
+        if b <= 32 || b >= 127 || "()<>[]{}/%#".contains(std.text.from_scalar(b.to_u32())) {
+            result.push("#${std.enc.hex_str([b]).upper()}")
+        } else { result.push(std.text.from_scalar(b.to_u32())) }
+    }
+    result
+}
+
+// Copy only direct values in the page dictionary. Leave indirect references
+// intact for the PDF package to follow and renumber when it writes the result.
+priv fn page_value(data: [u8], doc: pdf.Doc, id: pdf.ObjId, content: u64, depth: u64, mut out: std.bytes.Bytes)
+    fails { Problem } {
+    if depth > 64 || out.len() > 268435456 { fail Problem { message: "reference PDF exceeds page rewrite limits" } }
+    match pdf.arena_get(doc.arena, id) {
+        .Null => out.push_str("null"),
+        .Bool(flag) => out.push_str(if flag { "true" } else { "false" }),
+        .Int(n) => out.push_str("$n"),
+        .Real(span) => pdf.push_span(mut out, data, doc.arena.pool(), doc.objstm_pool, span),
+        .Ref { num, gen } => out.push_str("$num $gen R"),
+        .Str(span) | .Name(span) => {
+            let raw = std.bytes.Bytes.new()
+            pdf.push_span(mut raw, data, doc.arena.pool(), doc.objstm_pool, span)
+            if pdf.arena_get(doc.arena, id) is .Name(_) { out.push_str(escaped_pdf_name(raw)) }
+            else { out.push_str("<${std.enc.hex_str(raw)}>") }
+        },
+        .Array { .. } => {
+            out.push_str("[")
+            for item in pdf_items(doc, id)? {
+                page_value(data, doc, item, content, depth + 1, mut out)?
+                out.push_str(" ")
+            }
+            out.push_str("]")
+        },
+        .Dict { start, len } => {
+            out.push_str("<< ")
+            for i in 0..len.to_u64() {
+                let entry = doc.arena.entries()[start.to_u64() + i]
+                if depth == 0 && pdf.span_eq(data, doc.arena.pool(), doc.objstm_pool, entry.key, "Contents") { continue }
+                let raw = std.bytes.Bytes.new()
+                pdf.push_span(mut raw, data, doc.arena.pool(), doc.objstm_pool, entry.key)
+                out.push_str("${escaped_pdf_name(raw)} ")
+                page_value(data, doc, entry.val, content, depth + 1, mut out)?
+                out.push_str(" ")
+            }
+            if depth == 0 { out.push_str("/Contents $content 0 R ") }
+            out.push_str(">>")
+        },
+        .Stream { .. } => fail Problem { message: "unexpected direct stream in page dictionary" }
+    }
+}
+
+priv fn revision_entry(mut xref: str, number: u64, generation: u64, offset: u64) {
+    xref.push("$number 1\n")
+    std.text.push_u64_pad_start(mut xref, offset, 10, std.text.Char('0'))
+    xref.push(" ")
+    std.text.push_u64_pad_start(mut xref, generation, 5, std.text.Char('0'))
+    xref.push(" n \n")
+}
+
+priv fn replacement_pdf(data: [u8], streams: [str]) -> std.bytes.Bytes fails { Problem, pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    let pages = pdf.collect_pages_strict(data, mut doc)?
+    if streams.len() != pages.len() { fail Problem { message: "reference PDF/DVI page count differs" } }
+    let .Some((root, gen)) = doc.root_ref else { fail Problem { message: "reference PDF has no root" } }
+    let trimmed = data.trim_ascii_end()
+    let .Some(marker) = trimmed.rfind("startxref") else { fail Problem { message: "missing reference PDF xref" } }
+    if !trimmed.ends_with("%%EOF") || marker + 9 > trimmed.len() - 5 { fail Problem { message: "invalid reference PDF trailer" } }
+    let previous = pdf_number(std.text.from_utf8_slice(trimmed[marker + 9..trimmed.len() - 5].trim_ascii()) ?? "")?
+    let updated = std.bytes.Bytes.new()
+    updated.push_bytes(data)
+    updated.push_str("\n")
+    let xref = "xref\n"
+    let indices: Vec<u64> = []
+    let base = std.num.max(doc.declared_size, doc.xref_count)
+    for i in 0..pages.len() {
+        let page = pages[i]
+        let stream = base + i
+        let node = pdf.get_obj(data, mut doc, page.obj_num)?
+        revision_entry(mut xref, page.obj_num.to_u64(), page.gen.to_u64(), updated.len())
+        updated.push_str("${page.obj_num} ${page.gen} obj\n")
+        page_value(data, doc, node, stream, 0, mut updated)?
+        updated.push_str("\nendobj\n")
+        revision_entry(mut xref, stream, 0, updated.len())
+        updated.push_str("$stream 0 obj\n<< /Length ${streams[i].len()} >>\nstream\n")
+        updated.push_str(streams[i])
+        updated.push_str("\nendstream\nendobj\n")
+        indices.push(i)
+    }
+    let at = updated.len()
+    updated.push_str("${xref}trailer\n<< /Size ${base+pages.len()} /Root $root $gen R /Prev $previous >>\nstartxref\n$at\n%%EOF\n")
+    let revised = pdf.parse_doc(updated)?
+    let selected = pdf.collect_pages_strict(updated, mut revised)?
+    let writer = pdf.Writer.new(updated.len())
+    pdf.append_doc_pages(mut writer, updated, mut revised, selected, indices)?
+    pdf.finish_pdf(mut writer)?
+    writer.out
+}
+
+priv fn dvi_exact_pdf(data: [u8], dvi: latech.scripts.inspect_dvi.Document) -> std.bytes.Bytes fails { Problem, pdf.Error } {
+    if dvi.mag != 1000 { fail Problem { message: "unsupported DVI magnification" } }
+    let doc = pdf.parse_doc(data)?
+    let pages = pdf.collect_pages_strict(data, mut doc)?
+    if pages.len() != dvi.pages.len() { fail Problem { message: "reference PDF/DVI page count differs" } }
+    let streams: Vec<str> = []
+    let total: u64 = 0
+    for i in 0..pages.len() {
+        let faces = page_fonts(data, mut doc, pages[i])?
+        let names: Map<str, str> = []
+        for key in faces.keys_view() {
+            let .Some(id) = faces.lookup(key) else { continue }
+            let .Some(base) = pdf_get(data, mut doc, id, "BaseFont")? else { fail Problem { message: "missing reference font name" } }
+            let name = source_font_name(pdf_name(data, doc, base)?)?
+            names.insert(name, escaped_pdf_name(key))
+        }
+        let body = exact_stream(dvi.pages[i].ops, names)?
+        total += body.len()
+        if total > 134217728 { fail Problem { message: "DVI exceeds 128 MiB of PDF operators" } }
+        streams.push(move body)
+    }
+    replacement_pdf(data, streams)?
+}
+
+pub fn exact_pdf_main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = cli.parse<ExactPdf>(std.os.args()) catch { usage => return cli.report(usage) }
+    let error = try {
+        let target = std.path.resolve(args.output)?
+        if target == std.path.resolve(args.reference_pdf)? || target == std.path.resolve(args.reference_dvi)? {
+            fail Problem { message: "use a separate comparison output" }
+        }
+        let data = std.sys.Fs.read_regular_bounded(args.reference_pdf, 134217728)?
+        let dvi = latech.scripts.inspect_dvi.load(args.reference_dvi, args.tfm_root)?
+        let result = dvi_exact_pdf(data, dvi)?
+        std.sys.Fs.write_atomic(args.output, result)?
+        return 0
+    } catch {
+        Problem { message } | latech.scripts.inspect_dvi.Invalid { message } => message.clone(),
+        std.sys.IoError { path, kind } => "$path: $kind",
+        e => pdf.format_pdf_error(e)
+    }
+    std.sys.Stdio.eprintln(error)
+    2
+}
+
+namespace latech.scripts.dvi_exact_pdf
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    latech.scripts.conformance.exact_pdf_main()
+}

@@ -28,14 +28,9 @@ WASM/TypeScript API after the workspace and browser package have been built.
 It checks unsaved edits, native/WASM output parity, source locations and failed
 compile preservation. See its `--help` for explicit Node and artifact paths.
 
-`scripts/inspect_source_pdf.py native.pdf reference.dvi` is a separate, read-only
-manual geometry inspector. It compares ordered glyph names, actual TFM integer
-advances, scaled-point positions, sizes and rules against a real classic TeX DVI.
-Supply `--tfm-root` and `--pfb-root` for the explicit reference fonts. Existing
-local pypdf tooling is required only by this inspection command, never by the
-Rust engine or the standard-library conformance runner. Unsupported DVI units,
-specials and PDF graphics operations fail explicitly. A geometry match alone
-does not establish text extraction, font-program, color or raster equivalence.
+The [source PDF geometry inspector](#compare-classic-dvi-files) compares ordered
+glyph names, actual TFM integer advances, scaled-point positions, sizes and
+rules against a classic TeX DVI using Blood's PDF package.
 
 ```powershell
 ./scripts/build-wasm.ps1
@@ -345,7 +340,7 @@ nested runs, copied boxes, leaders and restored formats.
 
 ## Compare classic DVI files
 
-`scripts/inspect_dvi.py` uses the Python standard library. Point it at a
+Point the Blood DVI inspector at a
 directory containing the TFM files used by both runs. It checks the page
 chain, font records, stack balance, units and trailer, then compares the
 page metadata and ordered operations. It ignores comments, font numbers
@@ -354,8 +349,27 @@ them. Exit status 0 means the decoded contents match, 1 signals a difference
 and 2 signals an unreadable or unsupported input.
 
 ```powershell
-python scripts/inspect_dvi.py actual.dvi reference.dvi --tfm-root ./metrics
+blood run latech.scripts.inspect_dvi.main -- actual.dvi reference.dvi --tfm-root ./metrics
+blood run latech.scripts.inspect_source_pdf.main -- native.pdf reference.dvi --tfm-root ./metrics --pfb-root ./fonts
 ```
+
+Both commands write JSON and leave their inputs unchanged. The PDF inspector
+expects explicitly encoded Type 1 glyphs and untransformed rules. Set
+`--origin-sp` and `--paper-height-sp` to override the one-inch origin and A4
+page height. Unsupported DVI units, specials and PDF operations fail explicitly.
+A geometry match alone does not establish text extraction, font-program, color
+or raster equivalence.
+
+To isolate position rounding for a raster comparison, make a **separate**
+PDF from the matching reference PDF and DVI. The following command reuses
+the reference page fonts and writes new painting commands at the DVI positions.
+
+```powershell
+blood run latech.scripts.dvi_exact_pdf.main -- reference.pdf reference.dvi --tfm-root ./metrics --output exact.pdf
+```
+
+Label this file as a repositioned comparison artifact. Keep the original
+reference PDF for comparisons against the engine's default placement.
 
 ## Fetch the upstream corpus
 

@@ -46,3 +46,25 @@ test "PFB parsing observes the first segment length and literal encoding" {
     assert glyphs.len() == 2 && glyphs.lookup(65) == .Some("A")
     assert (try pfb_encoding(bytes.view_of()[0..10])).is_err()
 }
+
+test "DVI comparison PDF reuses reference font dictionaries and exact positions" {
+    let ops: Vec<latech.scripts.inspect_dvi.Operation> = [
+        latech.scripts.inspect_dvi.Operation { x: -12, y: 7, paint: .Glyph { font: "cmr10", size: 655360, code: 65, advance: 0 } },
+        latech.scripts.inspect_dvi.Operation { x: 6, y: -7, paint: .Rule { width: 100, height: 7 } }
+    ]
+    let fonts: Map<str, str> = []
+    fonts.insert("CMR10", "/F1")
+    let content = exact_stream(ops, fonts)?
+    let data = replacement_pdf(source_fixture("0 0 1 1 re f"), [content])?
+    let pages = source_placements(data, 4736287, 55380990)?
+    assert pages.len() == 1 && pages[0].len() == 2
+    assert pages[0][0] == Placement { kind: "glyph", x_sp: -12, y_sp: 7, font: .Some("CMR10"), glyph: .Some("A"), size_sp: .Some(655360) }
+    assert pages[0][1] == Placement { kind: "rule", x_sp: 6, y_sp: -7, width_sp: .Some(100), height_sp: .Some(7) }
+    let wrong_count: Option<std.bytes.Bytes> = try replacement_pdf(source_fixture(""), [])
+    assert wrong_count.is_none()
+    assert (try exact_stream(ops, [])).is_err()
+    ops[0].paint = .Special("aa")
+    assert (try exact_stream(ops, fonts)).is_err()
+    ops[0].paint = .Glyph { font: "cmr10", size: 655360, code: 256, advance: 0 }
+    assert (try exact_stream(ops, fonts)).is_err()
+}

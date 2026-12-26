@@ -94,12 +94,16 @@ priv fn pdf_name(data: [u8], doc: pdf.Doc, id: pdf.ObjId) -> str fails { Problem
     pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool, span)
 }
 
+priv fn source_font_name(raw: str) -> str fails { Problem } {
+    if regex.is_match(compile_pattern(r#"^[A-Z]{6}\+"#)?, raw) { raw[7..].upper() } else { raw.upper() }
+}
+
 priv fn type1_face(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Type1Face fails { pdf.Error, Problem } {
     let .Some(subtype) = pdf_get(data, mut doc, id, "Subtype")? else { fail Problem { message: "missing font subtype" } }
     if pdf_name(data, doc, subtype)? != "Type1" { fail Problem { message: "expected explicitly encoded Type1 source fonts" } }
     let .Some(base) = pdf_get(data, mut doc, id, "BaseFont")? else { fail Problem { message: "missing font name" } }
     let raw = pdf_name(data, doc, base)?
-    let name = if regex.is_match(compile_pattern(r#"^[A-Z]{6}\+"#)?, raw) { raw[7..].upper() } else { raw.upper() }
+    let name = source_font_name(raw)?
     let face = Type1Face { name }
     let .Some(encoding) = pdf_get(data, mut doc, id, "Encoding")? else { fail Problem { message: "missing Type1 encoding" } }
     let .Some(diff) = pdf_get(data, mut doc, encoding, "Differences")? else { fail Problem { message: "missing Type1 encoding differences" } }

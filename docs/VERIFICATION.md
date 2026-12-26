@@ -2649,8 +2649,9 @@ examples retain exact PDF bytes and actual DVI geometry. Evidence:
 The former `pdf-performance` verifier checkout and its ignored historical
 oracles are absent at this checkpoint. Earlier recorded 990-run results above
 remain historical; this milestone does not claim to have freshly replayed them.
-The durable manual `scripts/inspect_source_pdf.py` replaces the missing helper
-for current work. It was checked against five surviving actual DVI/product
+The manual geometry inspector, now available as
+[`latech.scripts.inspect_source_pdf.main`](CONFORMANCE.md#compare-classic-dvi-files),
+replaced the missing helper. The original inspector was checked against five surviving actual DVI/product
 pairs, with zero glyph/rule SP mismatches, and explicitly rejects malformed or
 unsupported inputs. A separately recorded union of the surviving product glyph
 maps covers 61 names; it is not the missing historical expanded CMEX map and
