@@ -40,23 +40,76 @@ priv fn set_source_language<P: latech.core.project.InputProvider>(mut e: TexEngi
     e.builders[i].language = value.language
 }
 
+priv struct HyphenPlan {
+    words: u64 = 0
+    scan: u64
+    work: u64 = 16_000_000
+    size: u64
+    replacements: Vec<WordReplacement> = []
+}
+
+priv fn scan_hyphen_step(mut plan: HyphenPlan, sources: latech.core.source.SourceMap, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    plan.scan += 1
+    if plan.scan > MAX_NODE_WORK { fail sources.error(at, "paragraph hyphenation eligibility exceeds the node-work budget") }
+}
+
+priv fn reconstruct_word<P>(e: TexEngine<P>, nodes: [Node], font: u16, letters: [ShippedGlyphComponent],
+                            points: [latech.core.tex.hyphenation.HyphenationPoint], hyphen: u8, right: Option<u8>,
+                            mut work: u64, mut word: WordReplacement) fails { latech.core.source.CompileError } {
+    let .Some(tfm) = e.state.fonts.instances[font.to_u64() - 1].metrics else { return }
+    let origin = letters[0].origin
+    let budget = std.num.min(work, MAX_NODE_WORK)
+    let w = CutWord { font, origin, budget, input: [CutLetter { code: .None, origin }] }
+    let first: u64 = if nodes[word.start].left_boundary_hit { 0 } else { 1 }
+    if word.start > 0 && nodes[word.start - 1].kind is .Character { character, font: id } {
+        first = 0
+        if id == font {
+            word.start -= 1
+            let previous: view Node = nodes[word.start]
+            if !(previous.left_boundary_hit && previous.components is .Some(parts) && parts.is_empty()) {
+                w.input[0] = CutLetter { code: .Some(character.to_u8()), origin: previous.origin }
+                w.initial = previous.components.clone()
+                w.left_hit = previous.left_boundary_hit
+            }
+        }
+    }
+    for part in letters {
+        if part.character > 255 { fail e.source_map.error(part.origin, "invalid original-character context for font-aware hyphenation") }
+        w.input.push(CutLetter { code: .Some(part.character.to_u8()), origin: part.origin })
+    }
+    for point in points { w.points[point.offset] = true }
+    reconstitute(mut w, tfm, e.source_map, first, right, hyphen, mut word) catch {
+        err => {
+            err.notes.push(latech.core.source.TraceNote { span: points[0].origin.span, message: "hyphenation candidate defined here" })
+            fail err
+        }
+    }
+    work -= budget - w.budget
+}
+
 priv fn hyphenate_word<P>(mut e: TexEngine<P>, nodes: [Node], start: u64, initial: Language,
-                          mut choices: Map<u64, Node>, mut words: u64) fails { latech.core.source.CompileError } {
+                          mut plan: HyphenPlan) fails { latech.core.source.CompileError } {
     let i = start
     let language = initial
     let font: u16 = 0
     while i < nodes.len() {
+        scan_hyphen_step(mut plan, e.source_map, nodes[start - 1].origin)?
         match nodes[i].kind {
             .Language(value) => language = value
             .Character { character, font: id } => {
-                let code = hyphenation_code(e, language.language, false, character)
+                let ch = character
+                if nodes[i].components is .Some(parts) {
+                    if parts.is_empty() { i += 1; continue }
+                    ch = parts[0].character
+                }
+                let code = hyphenation_code(e, language.language, false, ch)
                 if code != 0 {
-                    if code != character && slot_value(e, .Count(41_031)) <= 0 { return }
+                    if code != ch && slot_value(e, .Count(41_031)) <= 0 { return }
                     font = id
                     break
                 }
             }
-            .Special(_) | .Deferred(_) | .Form(_) => ()
+            .Special(_) | .Deferred(_) | .Form(_) | .FontKern => ()
             _ => return
         }
         i += 1
@@ -64,71 +117,154 @@ priv fn hyphenate_word<P>(mut e: TexEngine<P>, nodes: [Node], start: u64, initia
     if font == 0 { return }
     let hyphen = e.state.fonts.parameters[font].hyphenchar
     if hyphen < 0 || hyphen > 255 { return }
-    let first = i
-    let letters: [u32; 63] = [0; 63]
-    while i < nodes.len() && i - first < letters.len() {
-        let .Character { character, font: id } = nodes[i].kind else { break }
-        if id != font { break }
-        let lower = hyphenation_code(e, language.language, false, character)
-        if lower == 0 { break }
-        letters[i - first] = lower
-        i += 1
-    }
-    let n = i - first
     let left = language.left_min.to_u64()
     let right = language.right_min.to_u64()
-    if n < left + right { return }
-    // A following rule or box vetoes the word, even if separated by punctuation.
-    while i < nodes.len() && nodes[i].kind is .Character { .. } { i += 1 }
-    if i < nodes.len() && nodes[i].kind is .Box(_) | .Rule { return }
+    if left + right > 63 { return }
+    let first = i
     let at = nodes[first].origin
-    words += 1
-    if words > 65_536 { fail e.source_map.error(at, "paragraph hyphenation eligibility exceeds 65536 words") }
+    let boundary: Option<u8> = if e.state.fonts.instances[font.to_u64() - 1].metrics is .Some(tfm) {
+        tfm.tfm().boundary_char()
+    } else { .None }
+    let next_char: Option<u8> = .None
+    let letters: [u32; 63] = [0; 63]
+    let original: Vec<ShippedGlyphComponent> = []
+    while i < nodes.len() {
+        scan_hyphen_step(mut plan, e.source_map, at)?
+        if nodes[i].kind is .FontKern { next_char = boundary; i += 1; continue }
+        let .Character { character, font: id } = nodes[i].kind else { break }
+        if id != font { break }
+        let base = original.len()
+        if nodes[i].components is .Some(parts) {
+            if !parts.is_empty() { next_char = .Some(parts[0].character.to_u8()) }
+            // A ligature is eligible as a unit. Never split the 63-letter
+            // prefix partway through its original source components.
+            for part in parts {
+                scan_hyphen_step(mut plan, e.source_map, at)?
+                if original.len() == letters.len() { break }
+                let lower = hyphenation_code(e, language.language, false, part.character)
+                if lower == 0 { break }
+                letters[original.len()] = lower
+                original.push(part)
+            }
+            if original.len() != base + parts.len() { original.truncate(base); break }
+            next_char = if nodes[i].right_boundary_hit { boundary } else { .None }
+        } else {
+            if character <= 255 { next_char = .Some(character.to_u8()) }
+            if base == letters.len() { break }
+            let lower = hyphenation_code(e, language.language, false, character)
+            if lower == 0 { break }
+            letters[base] = lower
+            original.push(ShippedGlyphComponent { character, origin: nodes[i].origin })
+            next_char = .None
+        }
+        i += 1
+    }
+    let n = original.len()
+    if n < left + right { return }
+    let end = i
+    // A following rule or box vetoes the word, even if separated by punctuation.
+    while i < nodes.len() {
+        scan_hyphen_step(mut plan, e.source_map, at)?
+        if nodes[i].kind is .Box(_) | .Rule { return }
+        if !(nodes[i].kind is .Character { .. } | .FontKern) { break }
+        i += 1
+    }
+    plan.words += 1
+    if plan.words > 65_536 { fail e.source_map.error(at, "paragraph hyphenation eligibility exceeds 65536 words") }
     let points = e.state.hyphenation.match_letters(language.language, letters[..n], left, right) catch {
         _ => fail e.source_map.error(at, "invalid hyphenation word")
     }
     if points.is_empty() { return }
     let ch = hyphen.to_u32()
-    let present = e.font_character_present(font, ch, at)?
-    let metrics: Option<[i64; 4]> = if present { glyph_metrics(mut e, font, ch, at)? } else { .None }
-    for point in points {
-        let pos = first + point.offset
-        let origin = nodes[pos - 1].origin
-        let value = if metrics is .Some(m) {
-            Node { kind: .Character { character: ch, font }, width: m[0], height: m[1], depth: m[2], origin }
-        } else { Node { kind: .Kern, origin } }
-        choices.insert(pos, move value)
+    let word = WordReplacement { start: first, end }
+    if e.source_font_is_tfm(font) {
+        reconstruct_word(e, nodes, font, original, points, ch.to_u8(), next_char, mut plan.work, mut word)?
+    } else {
+        // Resident faces have no TFM pair programs. Keep their source nodes
+        // intact and insert only the discretionary branches.
+        word.end = first
+        let present = e.font_character_present(font, ch, at)?
+        let metrics: Option<[i64; 4]> = if present { glyph_metrics(mut e, font, ch, at)? } else { .None }
+        for point in points {
+            let origin = original[point.offset - 1].origin
+            let choice = BreakAlternative { at: point.offset, next: point.offset }
+            if metrics is .Some(m) {
+                choice.pre.push(Node { kind: .Character { character: ch, font }, width: m[0], height: m[1], depth: m[2], origin })
+            } else { word.missing.push(origin) }
+            word.alternatives.push(move choice)
+        }
     }
+    if slot_value(e, .Count(TRACING_LOST_CHARS)) > 0 {
+        for origin in word.missing { transcript(mut e, origin, "warning", "Missing character: $ch in font $font")? }
+    }
+    plan.size -= word.end - word.start
+    plan.size += word.nodes.len() + word.alternatives.len()
+    for choice in word.alternatives { plan.size += choice.pre.len() + choice.post.len() }
+    if plan.size > 1_000_000 { fail e.source_map.error(at, "hyphenated paragraph node limit exceeded") }
+    plan.replacements.push(move word)
 }
 
-priv fn add_hyphenation_breaks<P>(mut e: TexEngine<P>, nodes: [Node], initial: Language,
-                                  mut breaks: Vec<latech.core.tex.line_break.Breakpoint>, mut choices: Map<u64, Node>) fails { latech.core.source.CompileError } {
+priv fn branch_width(nodes: [Node], sources: latech.core.source.SourceMap) -> latech.core.tex.line_break.Widths fails { latech.core.source.CompileError } {
+    let width: i64 = 0
+    for node in nodes {
+        width = width.checked_add(node.width) catch { _ => fail sources.error(node.origin, "discretionary branch width overflow") }
+    }
+    latech.core.tex.line_break.Widths { width }
+}
+
+priv fn add_hyphenation_breaks<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, initial: Language,
+                                  mut widths: Vec<latech.core.tex.line_break.Widths>, mut breaks: Vec<latech.core.tex.line_break.Breakpoint>,
+                                  mut choices: Map<u64, BreakAlternative>) fails { latech.core.source.CompileError } {
     if e.initialization { e.state.hyphenation.freeze_patterns() }
     let (patterns, _, exceptions) = e.hyphenation_statistics()
     if patterns == 0 && exceptions == 0 { return }
     let language = initial
-    let words: u64 = 0
-    // Each scan starts just after glue and stops no later than the next
-    // glue. Its letter prefix and suffix are disjoint, bounded by the list.
+    let plan = HyphenPlan { scan: nodes.len(), size: nodes.len() }
     for i in 0..nodes.len() {
         if i % 1024 == 0 && e.cancelled is .Some(check) && check() {
             fail e.source_map.error(nodes[i].origin, "TeX execution cancelled")
         }
         if nodes[i].kind is .Language(value) { language = value }
-        if nodes[i].kind is .Glue(_, _) { hyphenate_word(mut e, nodes, i + 1, language, mut choices, mut words)? }
+        if nodes[i].kind is .Glue(_, _) { hyphenate_word(mut e, nodes, i + 1, language, mut plan)? }
     }
-    if choices.is_empty() { return }
-    let before = std.mem.take(mut breaks)
+    if plan.replacements.is_empty() { return }
+
+    // Rebuild once in order. The unbroken branch lives directly in nodes.
+    // The line breaker replaces [at,next) with pre and post only if chosen.
+    let rebuilt: Vec<Node> = []
+    let alternatives: Vec<BreakAlternative> = []
     let pos: u64 = 0
-    for b in move before {
-        while pos < b.at {
-            if choices.get_view(pos) is .Some(hyphen) {
-                let pre = latech.core.tex.line_break.Widths { width: hyphen.width }
-                let penalty = slot_value(e, .Count(if hyphen.kind is .Kern { 41_004 } else { 41_003 }))
-                breaks.push(latech.core.tex.line_break.Breakpoint { at: pos, next: pos, pre, penalty, hyphenated: true })
-            }
-            pos += 1
+    let empty = e.source_map.main_origin()
+    for word in move plan.replacements {
+        if word.start < pos || word.end > nodes.len() { fail e.source_map.error(empty, "invalid overlapping hyphenation source ranges") }
+        for j in pos..word.start {
+            rebuilt.push(std.mem.replace(mut nodes[j], Node { kind: .Kern, origin: empty }))
         }
-        breaks.push(move b)
+        let offset = rebuilt.len()
+        for choice in move word.alternatives {
+            choice.at += offset
+            choice.next += offset
+            alternatives.push(move choice)
+        }
+        for node in move word.nodes { rebuilt.push(move node) }
+        pos = word.end
     }
+    for j in pos..nodes.len() { rebuilt.push(std.mem.replace(mut nodes[j], Node { kind: .Kern, origin: empty })) }
+    nodes = move rebuilt
+    widths.clear()
+    breaks.clear()
+    let reported = true
+    paragraph_candidates(mut e, mut nodes, mut reported, mut widths, mut breaks)?
+    let before = std.mem.take(mut breaks)
+    let i: u64 = 0
+    for choice in move alternatives {
+        while i < before.len() && before[i].at < choice.at { breaks.push(before[i].clone()); i += 1 }
+        let pre = branch_width(choice.pre, e.source_map)?
+        let post = branch_width(choice.post, e.source_map)?
+        let penalty = slot_value(e, .Count(if choice.pre.is_empty() { 41_004 } else { 41_003 }))
+        let index = breaks.len()
+        breaks.push(latech.core.tex.line_break.Breakpoint { at: choice.at, next: choice.next, pre, post, penalty, hyphenated: true })
+        choices.insert(index, move choice)
+    }
+    for j in i..before.len() { breaks.push(before[j].clone()) }
 }

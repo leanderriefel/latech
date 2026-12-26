@@ -1,0 +1,248 @@
+namespace latech.core.tex
+
+// TeX's cut-prefix machine. Stop at a boundary where the rest of the word
+// can be shaped independently. A hyphen can change either side of that cut.
+priv const RECONSTRUCTION_LIMIT: str = "font-aware hyphenation exceeds its instruction-work budget"
+
+@derive(Copy)
+priv struct CutLetter {
+    code: Option<u8>
+    origin: latech.core.source.Origin
+}
+
+priv struct CutWord {
+    font: u16
+    origin: latech.core.source.Origin
+    input: Vec<CutLetter>
+    points: [bool; 64] = [false; 64]
+    initial: Option<Vec<ShippedGlyphComponent>> = .None
+    left_hit: bool = false
+    budget: u64
+}
+
+@derive(Copy)
+priv struct PendingLigature {
+    code: u8
+    consume: bool = false
+}
+
+priv struct LigatureCut {
+    j: u64
+    last: u64
+    boundary: Option<u8>
+    hyphen: Option<u8>
+    passed: u64 = 0
+    left: Option<u8>
+    right: Option<u8> = .None
+    probe: Option<u8> = .None
+    ligature: bool = false
+    left_hit: bool = false
+    right_hit: bool = false
+    stack: Vec<PendingLigature> = []
+    parts: Vec<ShippedGlyphComponent> = []
+}
+
+priv fn cut_input(mut c: LigatureCut, w: CutWord, sources: latech.core.source.SourceMap) fails { latech.core.source.CompileError } {
+    let source = w.input[c.j]
+    let code = source.code ?? fail sources.error(source.origin, "invalid character in hyphenation reconstruction")
+    if c.parts.len() == MAX_LIST_NODES { fail sources.error(w.origin, "hyphenation ligature component limit exceeded") }
+    c.parts.push(ShippedGlyphComponent { character: code.to_u32(), origin: source.origin })
+}
+
+priv fn cut_right(mut c: LigatureCut, w: CutWord) {
+    c.right = if c.j < c.last { w.input[c.j + 1].code } else { c.boundary }
+    c.probe = if w.points[c.j] { c.hyphen } else { .None }
+}
+
+priv fn pop_cut(mut c: LigatureCut, w: CutWord, sources: latech.core.source.SourceMap) fails { latech.core.source.CompileError } {
+    let top = c.stack.pop() ?? fail sources.error(w.origin, "empty ligature stack in hyphenation reconstruction")
+    if top.consume {
+        c.j += 1
+        cut_input(mut c, w, sources)?
+    }
+    if c.stack.is_empty() { cut_right(mut c, w) }
+    else { c.right = .Some(c.stack[c.stack.len() - 1].code) }
+}
+
+priv fn wrap_cut(mut c: LigatureCut, w: CutWord, tfm: latech.core.tfm.ScaledTfm, sources: latech.core.source.SourceMap,
+                 right_hit: bool, mut out: Vec<Node>) fails { latech.core.source.CompileError } {
+    if out.len() + (if c.ligature { 1 } else { c.parts.len() }) > MAX_LIST_NODES {
+        fail sources.error(w.origin, "hyphenation reconstruction node limit exceeded")
+    }
+    if c.ligature {
+        let origin = if c.parts.is_empty() { w.input[c.j].origin }
+            else { combined_origin(c.parts, LigSlot { count: c.parts.len() }, sources) }
+        let code = c.left ?? fail sources.error(origin, "invalid output ligature in word reconstruction")
+        let glyph = tfm_glyph_node(tfm, w.font, code, origin, sources)?
+        glyph.components = .Some(std.mem.take(mut c.parts))
+        glyph.left_boundary_hit = c.left_hit
+        glyph.right_boundary_hit = right_hit
+        out.push(move glyph)
+        c.ligature = false
+        c.left_hit = false
+    } else {
+        for part in c.parts {
+            out.push(tfm_glyph_node(tfm, w.font, part.character.to_u8(), part.origin, sources)?)
+        }
+        c.parts.clear()
+    }
+}
+
+// Return the first unconsumed input index and the first crossed hyphen.
+priv fn translate_cut(mut w: CutWord, tfm: latech.core.tfm.ScaledTfm, sources: latech.core.source.SourceMap,
+                      first: u64, last: u64, boundary: Option<u8>, hyphen: Option<u8>,
+                      mut out: Vec<Node>) -> (u64, u64) fails { latech.core.source.CompileError } {
+    if first > last || last >= w.input.len() { fail sources.error(w.origin, "invalid cut-prefix cursor in hyphenation reconstruction") }
+    let c = LigatureCut { j: first, last, boundary, hyphen, left: w.input[first].code }
+    if first == 0 && w.initial is .Some(parts) {
+        c.ligature = true
+        c.left_hit = w.left_hit
+        c.parts = parts.clone()
+    } else if c.left.is_some() { cut_input(mut c, w, sources)? }
+    cut_right(mut c, w)
+    loop {
+        if w.budget <= 1 { fail sources.error(w.origin, RECONSTRUCTION_LIMIT) }
+        w.budget -= 1
+        let target = if c.probe.is_some() { c.probe } else { c.right }
+        let step = pair_step(tfm, c.left, target, mut w.budget, sources, w.origin, RECONSTRUCTION_LIMIT)?
+        if c.probe.is_some() {
+            if step.is_some() { c.passed = c.j; c.hyphen = .None }
+            c.probe = .None
+            continue
+        }
+        let kern: i64 = 0
+        if step is .Some(s) {
+            if c.hyphen.is_some() && w.points[c.j] { c.passed = c.j; c.hyphen = .None }
+            if s.op >= 128 {
+                let index = (s.op.to_u64() - 128) * 256 + s.remainder.to_u64()
+                kern = tfm.kern_sp(index) ?? fail sources.error(w.origin, "missing font kern in word reconstruction")
+            } else {
+                if c.left.is_none() { c.left_hit = true }
+                if c.j == last && c.stack.is_empty() { c.right_hit = true }
+                let code = s.remainder
+                match s.op {
+                    1 | 5 => { c.left = .Some(code); c.ligature = true }
+                    2 | 6 => {
+                        c.right = .Some(code)
+                        if !c.stack.is_empty() { c.stack[c.stack.len() - 1].code = code }
+                        else {
+                            if c.j == last { c.boundary = .None }
+                            c.stack.push(PendingLigature { code, consume: c.j < last })
+                        }
+                    }
+                    3 => {
+                        if c.stack.len() == MAX_LIST_NODES { fail sources.error(w.origin, "hyphenation ligature stack limit exceeded") }
+                        c.right = .Some(code)
+                        c.stack.push(PendingLigature { code })
+                    }
+                    7 | 11 => {
+                        wrap_cut(mut c, w, tfm, sources, false, mut out)?
+                        c.left = .Some(code)
+                        c.ligature = true
+                    }
+                    _ => {
+                        c.left = .Some(code)
+                        c.ligature = true
+                        if !c.stack.is_empty() { pop_cut(mut c, w, sources)? }
+                        else if c.j == last {
+                            wrap_cut(mut c, w, tfm, sources, c.right_hit, mut out)?
+                            return (c.j + 1, c.passed)
+                        } else {
+                            c.j += 1
+                            cut_input(mut c, w, sources)?
+                            cut_right(mut c, w)
+                        }
+                    }
+                }
+                if s.op <= 4 || s.op == 7 { continue }
+            }
+        }
+        let terminal = c.right_hit && c.stack.is_empty()
+        wrap_cut(mut c, w, tfm, sources, terminal, mut out)?
+        if terminal { c.right_hit = false }
+        if kern != 0 {
+            if out.len() == MAX_LIST_NODES { fail sources.error(w.origin, "hyphenation reconstruction node limit exceeded") }
+            out.push(Node { kind: .FontKern, width: kern, origin: w.input[c.j].origin })
+        }
+        if c.stack.is_empty() { return (c.j + 1, c.passed) }
+        c.left = .Some(c.stack[c.stack.len() - 1].code)
+        c.ligature = true
+        pop_cut(mut c, w, sources)?
+    }
+}
+
+priv struct BreakAlternative {
+    at: u64
+    next: u64
+    pre: Vec<Node> = []
+    post: Vec<Node> = []
+}
+
+priv struct WordReplacement {
+    start: u64
+    end: u64
+    nodes: Vec<Node> = []
+    alternatives: Vec<BreakAlternative> = []
+    missing: Vec<latech.core.source.Origin> = []
+}
+
+priv fn append_cut(mut target: Vec<Node>, move fragment: Vec<Node>, sources: latech.core.source.SourceMap, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if target.len() + fragment.len() > MAX_LIST_NODES { fail sources.error(at, "hyphenation reconstruction node limit exceeded") }
+    for node in move fragment { target.push(move node) }
+}
+
+priv fn reconstitute(mut w: CutWord, tfm: latech.core.tfm.ScaledTfm, sources: latech.core.source.SourceMap, first: u64,
+                      right: Option<u8>, hyphen: u8, mut word: WordReplacement) fails { latech.core.source.CompileError } {
+    let n = w.input.len() - 1
+    let boundary = tfm.tfm().boundary_char()
+    let restart = tfm.tfm().boundary_program().is_some()
+    let visible = tfm.has_glyph(hyphen)
+    let j = first
+    while j <= n {
+        let l = j
+        let replacement: Vec<Node> = []
+        let (next, crossed) = translate_cut(mut w, tfm, sources, j, n, right, .Some(hyphen), mut replacement)?
+        j = next
+        let passed = crossed
+        if passed == 0 {
+            append_cut(mut word.nodes, std.mem.take(mut replacement), sources, w.origin)?
+            if w.points[j - 1] { l = j; passed = j - 1 }
+        }
+        while passed > 0 {
+            let at = word.nodes.len()
+            let pre: Vec<Node> = []
+            let post: Vec<Node> = []
+            let origin = w.input[passed].origin
+            w.points[passed] = false
+            let i = passed + (if visible { 1 } else { 0 })
+            let saved = w.input[i]
+            if visible { w.input[i] = CutLetter { code: .Some(hyphen), origin } }
+            else { word.missing.push(origin) }
+            while l <= i {
+                let (cursor, _) = translate_cut(mut w, tfm, sources, l, i, boundary, .None, mut pre)?
+                l = cursor
+            }
+            if visible { w.input[i] = saved; l = i }
+            // Restart the new line with the font's implicit left boundary.
+            // Align both branches at the same original input position.
+            let left = w.input[passed]
+            if restart { l -= 1; w.input[l] = CutLetter { code: .None, origin } }
+            while l < j {
+                while l < j {
+                    let (cursor, _) = translate_cut(mut w, tfm, sources, l, n, right, .None, mut post)?
+                    if restart && l == passed { w.input[passed] = left }
+                    l = cursor
+                }
+                while l > j {
+                    let (cursor, _) = translate_cut(mut w, tfm, sources, j, n, right, .None, mut replacement)?
+                    j = cursor
+                }
+            }
+            // TeX forgets a break whose replacement count exceeds seven bits.
+            let fits = replacement.len() <= 127
+            append_cut(mut word.nodes, std.mem.take(mut replacement), sources, w.origin)?
+            if fits { word.alternatives.push(BreakAlternative { at, next: word.nodes.len(), pre, post }) }
+            passed = if w.points[j - 1] { j - 1 } else { 0 }
+        }
+    }
+}

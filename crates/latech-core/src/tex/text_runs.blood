@@ -20,19 +20,21 @@ priv struct LigMachine {
     hit_right: bool = false
 }
 
-priv fn pair_step(tfm: latech.core.tfm.ScaledTfm, left: LigSlot, right: LigSlot, mut budget: u64,
-                  sources: latech.core.source.SourceMap, at: latech.core.source.Origin) -> Option<latech.core.tfm.TfmLigKernStep> fails { latech.core.source.CompileError } {
+priv fn pair_step(tfm: latech.core.tfm.ScaledTfm, left: Option<u8>, target: Option<u8>, mut budget: u64,
+                  sources: latech.core.source.SourceMap, at: latech.core.source.Origin, limit_error: str) -> Option<latech.core.tfm.TfmLigKernStep> fails { latech.core.source.CompileError } {
     let metric: view latech.core.tfm.Tfm = tfm.tfm()
-    let target: Option<u8> = if right.code.is_none() { metric.boundary_char() } else { right.code }
     let .Some(ch) = target else { return .None }
-    let start = if left.code is .Some(code) { metric.lig_kern_start(code) } else { metric.boundary_program() }
+    let start = if left is .Some(code) { tfm.lig_kern_start_tag(code) } else { metric.boundary_program() }
     let .Some(first) = start else { return .None }
     let i = first.to_u64()
     let program = metric.lig_kern()
+    let initial = left.is_some()
     loop {
-        if budget == 0 { fail sources.error(at, "font ligature machine instruction-work limit exceeded") }
+        if budget == 0 { fail sources.error(at, limit_error) }
         budget -= 1
         let step = program[i]
+        if initial && step.operation() is .Restart(addr) { initial = false; i = addr.to_u64(); continue }
+        initial = false
         if step.skip <= 128 && step.next_char == ch { return .Some(step) }
         let .Some(next) = step.next_step(i) else { return .None }
         i = next
@@ -61,13 +63,18 @@ priv fn combined_origin(word: [ShippedGlyphComponent], slot: LigSlot, sources: l
     origin
 }
 
+priv fn tfm_glyph_node(tfm: latech.core.tfm.ScaledTfm, font: u16, code: u8, origin: latech.core.source.Origin,
+                       sources: latech.core.source.SourceMap) -> Node fails { latech.core.source.CompileError } {
+    let glyph = tfm.glyph(code) ?? fail sources.error(origin, "font ligature program refers to a missing character")
+    Node { kind: .Character { font, character: code.to_u32() }, width: glyph.width_sp,
+           height: glyph.height_sp, depth: glyph.depth_sp, origin }
+}
+
 priv fn wrap_slot(mut m: LigMachine, slot: LigSlot, pending: bool, tfm: latech.core.tfm.ScaledTfm, font: u16,
                   word: [ShippedGlyphComponent], sources: latech.core.source.SourceMap, kern: Option<i64>) fails { latech.core.source.CompileError } {
     let origin = combined_origin(word, slot, sources)
     if slot.code is .Some(code) {
-        let glyph = tfm.glyph(code) ?? fail sources.error(origin, "font ligature program refers to a missing character")
-        let node = Node { kind: .Character { font, character: code.to_u32() }, width: glyph.width_sp,
-                          height: glyph.height_sp, depth: glyph.depth_sp, origin }
+        let node = tfm_glyph_node(tfm, font, code, origin, sources)?
         if slot.ligature {
             node.components = .Some(word[slot.first..slot.first + slot.count].to_vec())
             node.left_boundary_hit = m.hit_left
@@ -103,7 +110,8 @@ priv fn shape_tfm_word(tfm: latech.core.tfm.ScaledTfm, font: u16, word: [Shipped
             fail sources.error(at, "font ligature machine work limit exceeded")
         }
         let right = m.stack.pop() ?? fail sources.error(at, "font ligature machine missing right operand")
-        let instruction = pair_step(tfm, left, right, mut m.instructions, sources, at)?
+        let target = if right.code.is_none() { tfm.tfm().boundary_char() } else { right.code }
+        let instruction = pair_step(tfm, left.code, target, mut m.instructions, sources, at, "font ligature machine instruction-work limit exceeded")?
         let kern: Option<i64> = .None
         if instruction is .Some(step) {
             match step.operation() {

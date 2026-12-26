@@ -90,3 +90,75 @@ test "a boundary program kern obeys noboundary on either side of a source word" 
     assert job.shipped_pages()[0].items[0] is .Glyph { x_sp: 81_920, .. }
     assert job.shipped_pages()[1].items[0] is .Glyph { x_sp: 0, .. }
 }
+
+priv const BREAK_SETUP: str = r"\catcode123=1 \catcode125=2 \font\t=lig \t\lccode65=65 \lccode66=66 \lccode67=67 \hyphenchar\t=67 \pretolerance=-1 \hyphenpenalty=-10000 \baselineskip=12pt \rightskip=0pt plus1fil \hsize=10pt \vsize=100pt "
+
+test "a forced break inside a chained ligature rebuilds the prefix and shapes the suffix" {
+    let suffix = r"\hyphenation{A-AA} \noindent\hskip0pt AAA\par\end"
+    let job = TexEngine.initialization_with_provider("$BREAK_SETUP$suffix", "job.tex", ligature_files(0x80410042)?)
+    job.enable_source_typesetting()?
+    assert job.next()?.is_none()
+    assert job.paragraph_statistics().lines == 2
+    let items = job.shipped_pages()[0].display_list()
+    assert items.len() == 3
+    let .Glyph { character: 'A', baseline_sp, origin, .. } = items[0] else { fail NotFound {} }
+    assert items[1] is .Glyph { character: 'C', x_sp: 327_680, origin: h, .. } && h == origin
+    let .Glyph { character: 'B', components: .Some(parts), x_sp: 0, baseline_sp: y, origin: o, .. } = items[2] else { fail NotFound {} }
+    assert parts.len() == 2 && y == baseline_sp + 12 * UNITY
+    assert job.source_map.source_slice(o.span) == .Some("AA") && o.span.start == origin.span.end
+}
+
+test "only the selected branch drops a normal font kern at a hyphenation point" {
+    let suffix = r"\hyphenation{C-A} \noindent\hskip0pt CA\par\hyphenpenalty=10000 \noindent\hskip0pt CA\par\end"
+    let job = TexEngine.initialization_with_provider("$BREAK_SETUP$suffix", "job.tex", ligature_files(0x80410042)?)
+    job.enable_source_typesetting()?
+    assert job.next()?.is_none()
+    assert job.paragraph_statistics().lines == 3
+    let items = job.shipped_pages()[0].display_list()
+    assert items.len() == 5
+    assert items[0] is .Glyph { character: 'C', .. } && items[1] is .Glyph { character: 'C', x_sp: 327_680, .. }
+    assert items[2] is .Glyph { character: 'A', x_sp: 0, .. }
+    assert items[3] is .Glyph { character: 'C', .. } && items[4] is .Glyph { character: 'A', x_sp: 245_760, .. }
+}
+
+test "a nonselected ligature break retains its original source components" {
+    let suffix = r"\hyphenation{A-AA} \hyphenpenalty=10000 \noindent\hskip0pt AAA\par\end"
+    let job = TexEngine.initialization_with_provider("$BREAK_SETUP$suffix", "job.tex", ligature_files(0x80410042)?)
+    job.enable_source_typesetting()?
+    assert job.next()?.is_none()
+    let items = job.shipped_pages()[0].display_list()
+    assert items.len() == 1
+    assert items[0] is .Glyph { character: 'C', components: .Some(parts), .. } && parts.len() == 3
+}
+
+test "the proposed hyphen can ligate with the prefix even when the ordinary pair does not" {
+    let suffix = r"\hyphenchar\t=65 \hyphenation{A-C} \noindent\hskip0pt AC\par\end"
+    let job = TexEngine.initialization_with_provider("$BREAK_SETUP$suffix", "job.tex", ligature_files(0x80410042)?)
+    job.enable_source_typesetting()?
+    assert job.next()?.is_none()
+    let items = job.shipped_pages()[0].display_list()
+    assert items.len() == 2 && job.paragraph_statistics().lines == 2
+    let .Glyph { character: 'B', components: .Some(parts), .. } = items[0] else { fail NotFound {} }
+    assert parts.len() == 2 && parts[0] == parts[1] && items[1] is .Glyph { character: 'C', x_sp: 0, .. }
+}
+
+test "missing hyphen glyphs use exhyphenpenalty and retain an origin warning" {
+    let suffix = r"\hyphenchar\t=45 \tracinglostchars=1 \hyphenpenalty=10000 \exhyphenpenalty=-10000 \hyphenation{A-C} \noindent\hskip0pt AC\par\end"
+    let job = TexEngine.initialization_with_provider("$BREAK_SETUP$suffix", "job.tex", ligature_files(0x80410042)?)
+    job.enable_source_typesetting()?
+    assert job.next()?.is_none()
+    let items = job.shipped_pages()[0].display_list()
+    assert items.len() == 2 && job.paragraph_statistics().lines == 2
+    assert items[0] is .Glyph { character: 'A', .. } && items[1] is .Glyph { character: 'C', x_sp: 0, .. }
+    let warning = job.source_map.warnings[0]
+    assert warning.message.contains("Missing character: 45") && job.source_map.source_slice(warning.span) == .Some("A")
+}
+
+test "a repeating ligature on the hyphen branch fails with the defining exception note" {
+    let suffix = r"\hyphenchar\t=65 \hyphenation{A-C} \noindent\hskip0pt AC\par\end"
+    let job = TexEngine.initialization_with_provider("$BREAK_SETUP$suffix", "job.tex", ligature_files(0x80410341)?)
+    job.enable_source_typesetting()?
+    let .Err(err) = try job.next() else { fail NotFound {} }
+    assert err.message == "hyphenation ligature stack limit exceeded"
+    assert err.notes.len() > 0 && err.notes[err.notes.len() - 1].message == "hyphenation candidate defined here"
+}
