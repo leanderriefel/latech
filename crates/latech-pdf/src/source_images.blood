@@ -148,7 +148,8 @@ pub enum ImageSlot {
 
 pub struct PositionedImage {
     pub origin: Option<latech.core.source.Origin> = .None
-    /// Count preceding TeX items and positioned graphics, excluding other images.
+    /// Count preceding TeX items and positioned graphics, including nonempty
+    /// page-start color, shipped commands and supplied operations. Exclude images.
     pub before: u64
     pub image: ImageSlot
     pub point_sp: [i64; 2]

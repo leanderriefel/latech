@@ -281,6 +281,59 @@ priv fn surface_items(surface: Surface, pages: [latech.core.tex.ShippedPage],
     }
 }
 
+priv fn shipped_graphics(surface: Surface, pages: [latech.core.tex.ShippedPage],
+    forms: [latech.core.tex.ShippedForm]) -> [latech.core.tex.ShippedGraphics] from { pages, forms } {
+    match surface {
+        .Page(i) => pages[i].graphics.view_of()
+        .Form { index, .. } => forms[index].graphics.view_of()
+    }
+}
+
+priv fn initial_graphics(surface: Surface, pages: [latech.core.tex.ShippedPage])
+    -> Vec<latech.pdf.source_objects.PositionedGraphics> {
+    let .Page(i) = surface else { return [] }
+    let page: view latech.core.tex.ShippedPage = pages[i]
+    if page.initial_color == latech.core.tex.PdfColor.empty() { return [] }
+    [.{ origin: .Some(page.origin), before: 0, point_sp: [0, 0], operation: .Color(page.initial_color.clone()) }]
+}
+
+priv fn needs_space_font(pages: [latech.core.tex.ShippedPage], forms: [latech.core.tex.ShippedForm]) -> bool {
+    for page in pages {
+        for op in page.graphics { if op.operation is .FakeSpace | .InterwordSpace(true) { return true } }
+    }
+    for form in forms {
+        for op in form.graphics { if op.operation is .FakeSpace | .InterwordSpace(true) { return true } }
+    }
+    false
+}
+
+// Borrow literal and color operands throughout the merge. At a shared boundary
+// the page-start color precedes TeX commands, then caller-supplied graphics.
+priv struct GraphicRef {
+    before: u64
+    origin: Option<latech.core.source.Origin>
+    point_sp: [i64; 2]
+    operation: view latech.core.tex.PdfGraphicsOperation
+    shipped: bool = false
+}
+
+priv fn positioned(op: latech.pdf.source_objects.PositionedGraphics) -> GraphicRef {
+    .{ before: op.before, origin: op.origin, point_sp: op.point_sp, operation: op.operation }
+}
+
+priv fn next_graphic(initial: [latech.pdf.source_objects.PositionedGraphics],
+    shipped: [latech.core.tex.ShippedGraphics], supplied: [latech.pdf.source_objects.PositionedGraphics],
+    cursor: u64, shipped_cursor: u64) -> Option<GraphicRef> from { initial, shipped, supplied } {
+    if cursor < initial.len() { return .Some(positioned(initial[cursor])) }
+    let at = cursor - initial.len() - shipped_cursor
+    if shipped_cursor < shipped.len() && (at == supplied.len() || shipped[shipped_cursor].before <= supplied[at].before) {
+        let op: view latech.core.tex.ShippedGraphics = shipped[shipped_cursor]
+        return .Some(.{ before: op.before, origin: .Some(op.origin), point_sp: op.point_sp, operation: op.operation, shipped: true })
+    }
+    if at < supplied.len() { return .Some(positioned(supplied[at])) }
+    .None
+}
+
 priv fn surface_page_index(surface: Surface) -> u64 {
     match surface { .Page(i) => i, .Form { page, .. } => page }
 }
@@ -450,7 +503,7 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     let bank = inputs.allocate(definitions, mut first_font, settings.final_compression)?
     let fields = font_attributes(data, definitions, mut notices)?
     let first_page = first_page_id(data, fields)?.checked_add(first_font - 3) ?? fail Error { message: "too many PDF font objects" }
-    let space_font: Option<u32> = if definitions.needs_space_font() { .Some(first_page) } else { .None }
+    let space_font: Option<u32> = if definitions.needs_space_font() || needs_space_font(pages, forms) { .Some(first_page) } else { .None }
     if space_font.is_some() {
         first_page = first_page.checked_add(3) ?? fail Error { message: "too many PDF font objects" }
     }
@@ -492,13 +545,22 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
             .Form { index, .. } => .Form(forms[index].slot)
         }
         let empty: Vec<latech.pdf.source_objects.PositionedGraphics> = []
-        let operations = definitions.operations(key) ?? empty.view_of()
-        if !operations.is_empty() && operations[operations.len() - 1].before > raw.len() {
-            fail Error { message: "PDF graphics outside the shipped display list", origin: operations[operations.len() - 1].origin }
+        let supplied = definitions.operations(key) ?? empty.view_of()
+        if !supplied.is_empty() && supplied[supplied.len() - 1].before > raw.len() {
+            fail Error { message: "PDF graphics outside the shipped display list", origin: supplied[supplied.len() - 1].origin }
         }
+        let initial = initial_graphics(surface, pages)
+        let shipped = shipped_graphics(surface, pages, forms)
+        let last: u64 = 0
+        for op in shipped {
+            if op.before < last { fail Error { message: "PDF graphics must follow display list order", origin: .Some(op.origin) } }
+            if op.before > raw.len() { fail Error { message: "PDF graphics outside the shipped display list", origin: .Some(op.origin) } }
+            last = op.before
+        }
+        let operation_count = supplied.len() + shipped.len() + initial.len()
         let no_images: Vec<latech.pdf.source_images.PositionedImage> = []
         let placements = definitions.images(key) ?? no_images.view_of()
-        if !placements.is_empty() && placements[placements.len() - 1].before > raw.len() + operations.len() {
+        if !placements.is_empty() && placements[placements.len() - 1].before > raw.len() + operation_count {
             fail Error { message: "PDF image outside the shipped display list", origin: placements[placements.len() - 1].origin }
         }
         let entries: Option<view latech.core.pdf_input.objects.PdfEntries> = match surface {
@@ -506,10 +568,10 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
             .Page(index) => definitions.page_resources(index)
         }
         let graphics = latech.pdf.source_graphics.PdfGraphicsState.new()
-        let count = operations.len() + placements.len() + (if data.packets.is_none() { raw.len() } else { 0 })
+        let count = operation_count + placements.len() + (if data.packets.is_none() { raw.len() } else { 0 })
         if count > remaining { fail Error { message: "source PDF exceeds the 2000000-item limit" } }
         remaining -= count
-        let expanded = expand_virtual(data, raw, mut remaining, !operations.is_empty() || !placements.is_empty())?
+        let expanded = expand_virtual(data, raw, mut remaining, operation_count != 0 || !placements.is_empty())?
         let items = if data.packets.is_some() { expanded.items.view_of() } else { raw }
         for (origin, message) in expanded.notices {
             if warned.insert(message.clone()) { notices.push((origin, message.clone())) }
@@ -531,16 +593,19 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
         location = .Some(owner)
         if surface is .Page(_) { colors.paint_page(has_specials, g.width, g.height, mut content)? }
         let cursor: u64 = 0
+        let shipped_cursor: u64 = 0
+        let next_op = next_graphic(initial, shipped, supplied, cursor, shipped_cursor)
+        let last_graphic = owner
         let image_cursor: u64 = 0
         let interword = false
         let previous_end: Option<[i64; 2]> = .None
         for item_index in 0..(items.len() + 1) {
-            while cursor < operations.len() || image_cursor < placements.len() {
+            while cursor < operation_count || image_cursor < placements.len() {
                 // Graphics have TeX-list boundaries. Images count both kinds of
                 // preceding entry, so the two ordered lists can be merged once.
-                let image_next = image_cursor < placements.len() &&
-                    (cursor == operations.len() || placements[image_cursor].before <= operations[cursor].before + cursor)
-                let raw_index = if image_next { placements[image_cursor].before - cursor } else { operations[cursor].before }
+                let boundary = match next_op { .Some(op) => op.before, .None => raw.len() }
+                let image_next = image_cursor < placements.len() && placements[image_cursor].before <= boundary + cursor
+                let raw_index = if image_next { placements[image_cursor].before - cursor } else { boundary }
                 let before = if expanded.boundaries.is_empty() { raw_index } else { expanded.boundaries[raw_index] }
                 if before != item_index { break }
                 if image_next {
@@ -552,8 +617,10 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
                     if content.len() > content_remaining { fail Error { message: "source PDF content exceeds 256 MiB" } }
                     continue
                 }
-                let op: view latech.pdf.source_objects.PositionedGraphics = operations[cursor]
-                location = .Some(op.origin ?? owner)
+                let op = next_op ?? fail Error { message: "missing PDF graphics operation" }
+                if op.shipped { shipped_cursor += 1 }
+                last_graphic = op.origin ?? owner
+                location = .Some(last_graphic)
                 match op.operation {
                     .InterwordSpace(enabled) => interword = enabled
                     .FakeSpace => {
@@ -572,6 +639,7 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
                 }
                 if content.len() > 268435456 { fail Error { message: "source PDF content exceeds 256 MiB" } }
                 cursor += 1
+                next_op = next_graphic(initial, shipped, supplied, cursor, shipped_cursor)
             }
             if item_index == items.len() { break }
             location = .Some(item_origin(items[item_index]))
@@ -617,7 +685,7 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
             }
             if content.len() > 268435456 { fail Error { message: "source PDF content exceeds 256 MiB" } }
         }
-        location = if operations.is_empty() { .Some(owner) } else { .Some(operations[operations.len() - 1].origin ?? owner) }
+        location = .Some(last_graphic)
         graphics.finish(mut content)?
         location = .Some(owner)
         if content.len() > content_remaining { fail Error { message: "source PDF content exceeds 256 MiB" } }

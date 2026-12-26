@@ -252,7 +252,9 @@ pub struct PageEntries {
 }
 
 /// The boundary is in the original TeX list, before virtual glyph expansion.
-/// A boundary equal to the list length follows the final item.
+/// A boundary equal to the list length follows the final item. At equal
+/// boundaries, page-start color and shipped TeX commands run before these
+/// additional operations, which keep their order in the supplied list.
 pub struct PositionedGraphics {
     pub origin: Option<latech.core.source.Origin> = .None
     pub before: u64

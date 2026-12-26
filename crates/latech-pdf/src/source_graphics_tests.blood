@@ -113,7 +113,11 @@ test "PDF graphics boundaries span a virtual glyph as one original item" {
     fonts.supply(loaded("single.vf", vf_bytes("", [rule])))?
     fonts.bind(mut job.pages)?
     let objects = latech.pdf.source_objects.SourceObjects.new()
-    objects.set_graphics(.Page(0), [direct_literal(0, "q")?, direct_literal(1, "Q")?])?
+    objects.set_graphics(.Page(0), [direct_literal(0, "q")?])?
+    let origin = job.pages.pages()[0].origin
+    job.pages.shipped[0].graphics = [
+        .{ origin, before: 1, point_sp: [0, 0], operation: .Literal(latech.core.tex.PdfLiteral.new(.Direct, "Q")?) }
+    ]
     let painted = job.pages.paint_with_objects(.{}, objects)?
     let d = painted.pdf.view_of()
     let a = d.find(0, d.len(), " re f\n")
@@ -180,4 +184,81 @@ test "fully shrunk space tolerance is one tenth bp and line breaks stay distinct
     assert !word_gap([0, 0], 64783 - 6579, 0, .Some(64783))
     assert !word_gap([0, 0], 65536, 1, .Some(64783))
     assert !word_gap([0, 0], 65536, 0, .None)
+}
+
+test "live page color stacks seed each page but leave form content and non-page stacks alone" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=1 \count0=\pdfcolorstackinit page direct{1 0 0 rg .25 G}\count1=\pdfcolorstackinit direct{0 0 1 rg}\setbox0=\hbox{\vrule width5bp height10bp}\pdfxform0 \shipout\hbox{\vrule width5bp height10bp}\shipout\hbox{\pdfrefxform1}\end")?
+    job.pages.shipped[0].pdf_precision = .Some(3)
+    job.pages.shipped[1].pdf_precision = .Some(3)
+    let bytes = job.pages.render(square_page())?
+    let d = bytes.view_of()
+    verify_xref(d, 8)
+    let first = d.find(0, d.len(), "stream\n1 0 0 rg\n0.25 G\n0 90 5 10 re f\n")
+    let second = d.find(0, d.len(), "stream\n1 0 0 rg\n0.25 G\nq\n")
+    let form = d.find(0, d.len(), "stream\n0 0 5 10 re f\n")
+    assert first < second && second < form && form < d.len()
+    assert d.find(0, d.len(), "0 0 1 rg") == d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 2
+}
+
+test "shipped graphics preserve equal boundaries and merge with supplied graphics and images" {
+    let job = graphics_job()?
+    let origin = job.pages.pages()[0].origin
+    job.pages.shipped[0].initial_color = latech.core.tex.PdfColor.parse("1 0 0 rg")?
+    job.pages.shipped[0].graphics = [
+        .{ origin, before: 0, point_sp: [1644544, 3289088], operation: .Save },
+        .{ origin, before: 0, point_sp: [0, 0], operation: .Color(latech.core.tex.PdfColor.parse("0 1 0 rg")?) },
+        .{ origin, before: 1, point_sp: [0, 0], operation: .Restore }
+    ]
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.set_graphics(.Page(0), [
+        graphics_at(0, .Color(latech.core.tex.PdfColor.parse("0.5 G")?)),
+        graphics_at(1, .Color(latech.core.tex.PdfColor.parse("0.2 g")?))
+    ])?
+    objects.set_images(.Page(0), [blue_at(3), blue_at(7)])?
+    let inputs = latech.pdf.source_images.SourceImages.new([blue_image()], [])
+    let painted = job.pages.paint_with_images(square_page(), objects, move inputs)?
+    let d = painted.pdf.view_of()
+    let first = d.find(0, d.len(), "stream\n1 0 0 rg\nq\n0 1 0 rg\nq\n25 0 0 25 25 50 cm\n/Im4 Do")
+    let last = d.find(0, d.len(), "0.5 G\n0 90 5 10 re f\nQ\n1 0 0 1 25 -50 cm\n0.2 g\nq\n25 0 0 25 25 50 cm\n/Im4 Do")
+    assert first < last && last < d.len()
+}
+
+test "shipped form graphics use local resources, local points and a shared space font" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \setbox0=\hbox{\vrule width5bp height10bp}\pdfxform resources{/ExtGState << /Local << /ca .8 >> >>}0 \shipout\hbox{\pdfrefxform1\pdfrefxform1}\end")?
+    job.pages.shipped[0].pdf_precision = .Some(3)
+    let origin = job.pages.forms()[0].origin
+    job.pages.forms[0].graphics = [
+        .{ origin, before: 0, point_sp: [0, 0], operation: .Color(latech.core.tex.PdfColor.parse("/Local gs 0 0 1 rg")?) },
+        .{ origin, before: 1, point_sp: [0, 0], operation: .FakeSpace }
+    ]
+    let bytes = job.pages.render(square_page())?
+    let d = bytes.view_of()
+    verify_xref(d, 9)
+    assert d.find(0, d.len(), "stream\n/Local gs\n0 0 1 rg\n0 0 5 10 re f\nBT /F3 9.9626 Tf 0 10 Td ( ) Tj ET\n") < d.len()
+    let first = d.find(0, d.len(), "/Fm8 Do")
+    assert first < d.len() && d.find(first + 1, d.len(), "/Fm8 Do") < d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 1
+}
+
+test "invalid shipped graphics report the failing operation, including the final boundary" {
+    let job = graphics_job()?
+    let page = job.pages.pages()[0].origin
+    let origin = latech.core.source.Origin { span: .{ start: 17, end: 29 }, expansion: .Some(7) }
+    job.pages.shipped[0].initial_color = latech.core.tex.PdfColor.parse("/Missing gs")?
+    assert (try job.pages.render(square_page())) is .Err(e) && e.origin == .Some(page) && e.message.contains("missing PDF literal resources")
+    job.pages.shipped[0].initial_color = latech.core.tex.PdfColor.empty()
+    job.pages.shipped[0].graphics = [.{ origin, before: 2, point_sp: [0, 0], operation: .Restore }]
+    assert (try job.pages.render(square_page())) is .Err(e) && e.origin == .Some(origin) && e.message.contains("outside")
+    job.pages.shipped[0].graphics[0].before = 1
+    assert (try job.pages.render(square_page())) is .Err(e) && e.origin == .Some(origin) && e.message.contains("unmatched PDF graphics restore")
+    job.pages.shipped[0].graphics[0].operation = .Save
+    assert (try job.pages.render(square_page())) is .Err(e) && e.origin == .Some(origin) && e.message.contains("unmatched PDF graphics save")
+    job.pages.shipped[0].graphics = [
+        .{ origin: page, before: 1, point_sp: [0, 0], operation: .Save },
+        .{ origin, before: 0, point_sp: [0, 0], operation: .Restore }
+    ]
+    assert (try job.pages.render(square_page())) is .Err(e) && e.origin == .Some(origin) && e.message.contains("display list order")
 }
