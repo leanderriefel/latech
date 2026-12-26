@@ -77,6 +77,7 @@ priv fn format_parameter(name: str) -> Option<Slot> {
         "looseness" => .Count(41_019)
         "tracingonline" => .Count(TRACING_ONLINE)
         "tracingscantokens" => .Count(TRACING_SCAN_TOKENS)
+        "tracingnesting" => .Count(TRACING_NESTING)
         "tracingrestores" => .Count(TRACING_RESTORES)
         "tracingstats" => .Count(41_023)
         "tracinglostchars" => .Count(TRACING_LOST_CHARS)

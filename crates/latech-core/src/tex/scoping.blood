@@ -8,7 +8,8 @@ pub fn TexEngine.group_origin<P>(e: TexEngine<P>) -> Option<latech.core.source.O
 }
 
 priv fn begin_group<P>(mut e: TexEngine<P>, origin: latech.core.source.Origin, entry: GroupEntry) {
-    e.state.groups.push(Group { origin, entry })
+    let line = input_line_number(e)
+    e.state.groups.push(Group { origin, entry, line })
 }
 
 priv fn end_group<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, close: GroupEntry) fails { latech.core.source.CompileError } {
@@ -39,6 +40,7 @@ priv fn end_group<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, close: 
         e.state.saved_entries -= entries
     }
     let group = e.state.groups.pop() ?? fail e.source_map.error(at, "missing TeX group")
+    check_group_scope(mut e, group.entry, group.line, at)?
     for value in group.saved.bindings.values_view() { release_binding(mut e.state, value) }
     if font { sync_font(mut e) }
     replay_tokens(mut e, group.after, at, false, false)?

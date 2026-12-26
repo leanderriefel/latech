@@ -127,6 +127,6 @@ priv fn expand_scantokens<P: latech.core.project.InputProvider>(mut e: TexEngine
     let _ = e.source_map.push_source("$prefix$index", move text, span, .Some(origin))
     e.source_map.pseudo_sources.push(index)
     if e.initialization && origin.expansion is .Some(trace) { let _ = e.deferred_traces.insert(trace) }
-    e.input.push(InputFrame { index, replay_depth: e.replay.len(), pseudo: .Some(input) })
+    push_input_frame(mut e, index, .Some(input))
     if input.traced { input_boundary(mut e, origin, "( ", true)? }
 }

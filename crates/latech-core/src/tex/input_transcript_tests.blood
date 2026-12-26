@@ -33,3 +33,39 @@ test "scantokens boundary tracing is captured on entry and excludes untraced pse
     assert job.source_map.warnings.len() == 1
     assert job.source_map.warnings[0].message == "TeX input: ( )"
 }
+
+test "tracingnesting reports closures of caller groups and conditionals from inside an input" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("close.tex", r"\endgroup\fi")?
+    let source = "\\tracingnesting=1\n\\iftrue\n\\begingroup\\input close.tex \\end"
+    let job = TexEngine.initialization_with_provider(source, "main.tex", move files)
+    job.set_max_print_line(200)?
+    job.run_format_initialization()?
+    assert job.source_map.warnings.len() == 4
+    assert job.source_map.warnings[1].message == "TeX diagnostic: Warning: end of semi simple group (level 1) entered at line 3 of a different file"
+    assert job.source_map.warnings[2].message == "TeX diagnostic: Warning: end of \\iftrue entered on line 2 of a different file"
+    assert job.source_map.warnings[3].message == "TeX input: )"
+}
+
+test "scantokens exposes incomplete groups and reversed conditionals at its own EOF" {
+    let source = r"\catcode123=1 \catcode125=2 \tracingnesting=2 \scantokens{\begingroup\unless\iftrue\else X}\fi\endgroup\end"
+    let job = TexEngine.new_initialization(source)
+    job.set_max_print_line(200)?
+    assert drain(mut job)? == "X"
+    assert job.source_map.warnings.len() == 1
+    let report = job.source_map.warnings[0].message.clone()
+    assert report.contains("Warning: end of file when semi simple group (level 1) entered at line 1 is incomplete\n")
+    assert report.contains("Warning: end of file when \\unless\\iftrue\\else entered on line 1 is incomplete\n")
+    assert report.contains("l.2 ")
+}
+
+test "child closures stay recorded if tracing starts after a deeper input replaces a group" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("outer.tex", r"\input inner.tex \tracingnesting=1 ")?
+    files.insert("inner.tex", r"\endgroup\begingroup")?
+    let job = TexEngine.initialization_with_provider(r"\begingroup\input outer.tex \endgroup\end", "main.tex", move files)
+    job.set_max_print_line(200)?
+    job.run_format_initialization()?
+    assert job.source_map.warnings.len() == 3
+    assert job.source_map.warnings[1].message.contains("end of file when semi simple group (level 1) entered at line 1 is incomplete")
+}

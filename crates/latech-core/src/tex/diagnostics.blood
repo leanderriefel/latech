@@ -358,3 +358,28 @@ priv fn report_trace<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, text
     let log = e.interaction == .Batch || number(e.state, .Count(TRACING_ONLINE), 0) <= 0
     queue_diagnostic(mut e, at, move p.text, log)?
 }
+
+priv fn report_nesting<P>(mut e: TexEngine<P>, message: str, tracing: i64, at: latech.core.source.Origin, eof: bool) fails { latech.core.source.CompileError } {
+    let p = ShowPrinter { newline: number(e.state, .NewLineChar, -1), bytes: !e.native_bootstrap || e.mode == .ClassicBytes, width: e.max_print_line }
+    for line in message.split("\n") {
+        if p.column != 0 { p.line() }
+        p.write(line)
+    }
+    if tracing > 1 {
+        p.line()
+        if e.replay.len() > replay_floor(e) && e.replay[e.replay.len() - 1].body_trace.is_some() { p.line() }
+        if eof {
+            let frame = e.input[e.input.len() - 1].clone()
+            frame.line_number = std.num.max(1, frame.line_number) + 1
+            if frame.eof_hook {
+                frame.line_number += 1
+                frame.line_start = frame.cursor
+                frame.end = frame.cursor
+            }
+            append_context_lines(mut p, input_context(e, frame, at)?, true)
+        } else { append_show_context(e, mut p, at)? }
+    }
+    if p.text.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(at, "TeX file nesting diagnostic exceeds 1 MiB") }
+    let log = e.interaction == .Batch
+    queue_diagnostic(mut e, at, move p.text, log)?
+}

@@ -38,6 +38,7 @@ priv enum GroupEntry { Brace, Explicit, Frontend, Hbox, AdjustedHbox, Vbox, Vtop
 
 priv struct Group {
     origin: latech.core.source.Origin
+    line: i64
     entry: GroupEntry
     saved: Registers = Registers {}
     save_order: Vec<RestoreKey> = []

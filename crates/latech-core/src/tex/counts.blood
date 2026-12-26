@@ -180,7 +180,7 @@ priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
         .Primitive(.Image(.LastForm)) => e.forms.len().to_i64()
         .Primitive(.Page(.Outputpenalty)) => e.page.penalty
         .Primitive(.Page(.Deadcycles)) => e.page.deadcycles
-        .Primitive(.Stream(.Inputlineno)) => if e.input.is_empty() { 0 } else { e.input[e.input.len() - 1].line_number }
+        .Primitive(.Stream(.Inputlineno)) => input_line_number(e)
         .Primitive(.Runtime(op)) => runtime_integer(e, op, t.origin)?
         _ => fail e.source_map.error(t.origin, "expected an internal number or dimension")
     }

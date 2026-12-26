@@ -4,6 +4,7 @@ namespace latech.core.tex
 priv struct Conditional {
     origin: latech.core.source.Origin
     type_code: i64
+    line: i64
     pending: bool = true
     in_else: bool = false
 }
@@ -46,7 +47,7 @@ priv fn extra_delimiter<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, n
 priv fn skipping<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, saved: u64, accept_else: bool, branches: i64) fails { latech.core.source.CompileError } {
     let depth: u64 = 0
     let left = branches
-    let start = if e.input.is_empty() { 0 } else { e.input[e.input.len() - 1].line_number }
+    let start = input_line_number(e)
     while read_raw_normal(mut e)? is .Some(t) {
         if !e.raw_noexpand && !e.frozen && is_outer(e, t.kind) {
             incomplete_conditional(mut e, t, start)?
@@ -62,7 +63,7 @@ priv fn skipping<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, save
                 depth -= 1
                 continue
             }
-            e.conditionals.truncate(e.conditionals.len() - 1)
+            end_condition(mut e, t.origin)?
             if e.conditionals.len() == saved { return }
         }
         if depth != 0 || !accept_else || e.conditionals.len() != saved + 1 { continue }
@@ -93,7 +94,7 @@ priv fn delimiter<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op:
     }
     let i = e.conditionals.len() - 1
     let top = e.conditionals[i]
-    if op == .Conditional(.Fi) { e.conditionals.truncate(i) }
+    if op == .Conditional(.Fi) { end_condition(mut e, at)? }
     else if op == .Conditional(.Else) && top.in_else { extra_delimiter(mut e, at, "else", "duplicate \\else")? }
     else if op == .Conditional(.Or) && (top.type_code != 17 || top.in_else) {
         extra_delimiter(mut e, at, "or", "unexpected \\or outside an active \\ifcase branch")?
@@ -174,7 +175,8 @@ priv fn conditional<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
     let code = conditional_code(op)
     // Operand expansion can leave another condition open. Finish the saved
     // comparison first and let subsequent delimiters close its children.
-    e.conditionals.push(Conditional { origin: at, type_code: if invert { -code } else { code } })
+    let line = input_line_number(e)
+    e.conditionals.push(Conditional { origin: at, line, type_code: if invert { -code } else { code } })
     let branches: i64 = 0
     let take = match op {
         .Conditional(.Iftrue) => true

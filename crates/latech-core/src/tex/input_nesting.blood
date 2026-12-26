@@ -20,6 +20,8 @@ priv struct InputFrame {
     restore_at: Option<CatCode> = .None
     resource: Option<u64> = .None
     pseudo: Option<PseudoInput> = .None
+    groups: u64 = 0
+    conditionals: u64 = 0
 }
 
 @derive(Copy)
@@ -215,6 +217,10 @@ priv fn read_raw_normal<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { late
                 if finish_resource(mut e, resource)? { e.input[i] = frame; continue }
             }
             if frame.restore_at is .Some(saved) { set_number(mut e.state, .CatCode('@'), saved.number(), false) }
+            if frame.index != e.source_map.main_source {
+                e.input[i] = frame
+                finish_input_scope(mut e, i)?
+            }
             trace_input_close(mut e, i, false)?
             e.input.truncate(i)
             continue
@@ -255,6 +261,106 @@ pub fn TexEngine.input_file<P: latech.core.project.InputProvider>(mut e: TexEngi
     }
     let index = record_input(mut e, move file, origin)?
     if generated { e.source_map.generated_sources.push(index) }
-    e.input.push(InputFrame { index, replay_depth: e.replay.len() })
+    push_input_frame(mut e, index, .None)
     trace_input_open(mut e, index, origin)?
+}
+
+priv const TRACING_NESTING: u32 = 41_049
+
+priv fn input_line_number<P>(e: TexEngine<P>) -> i64 {
+    if e.input.is_empty() { 0 } else { e.input[e.input.len() - 1].line_number }
+}
+
+priv fn push_input_frame<P>(mut e: TexEngine<P>, index: u64, pseudo: Option<PseudoInput>) {
+    e.input.push(InputFrame {
+        index, pseudo, replay_depth: e.replay.len(), groups: e.state.groups.len(), conditionals: e.conditionals.len()
+    })
+}
+
+priv fn group_label(entry: GroupEntry) -> str {
+    match entry {
+        .Brace | .Frontend => "simple"
+        .Explicit => "semi simple"
+        .Hbox => "hbox"
+        .AdjustedHbox => "adjusted hbox"
+        .Vbox => "vbox"
+        .Vtop => "vtop"
+        .Output => "output"
+    }
+}
+
+priv fn conditional_label<P>(e: TexEngine<P>, c: Conditional) -> str {
+    let labels = ["", "if", "ifcat", "ifnum", "ifdim", "ifodd", "ifvmode", "ifhmode", "ifmmode", "ifinner",
+        "ifvoid", "ifhbox", "ifvbox", "ifx", "ifeof", "iftrue", "iffalse", "ifcase", "ifdefined",
+        "ifcsname", "iffontchar", "ifincsname", "", "ifpdfabsnum", "ifpdfabsdim"]
+    let escape = diagnostic_escape(e)
+    let name = labels[c.type_code.abs().to_u64()]
+    if c.type_code < 0 { "${escape}unless$escape$name" } else { "$escape$name" }
+}
+
+priv fn check_group_scope<P>(mut e: TexEngine<P>, entry: GroupEntry, line: i64, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if e.input.is_empty() { return }
+    let i = e.input.len() - 1
+    let n = e.state.groups.len()
+    if e.input[i].groups <= n { return }
+    e.input[i].groups = n
+    let tracing = slot_value(e, .Count(TRACING_NESTING))
+    if tracing > 0 {
+        let level = n + 1
+        let name = group_label(entry)
+        report_nesting(mut e, "Warning: end of $name group (level $level) entered at line $line of a different file", tracing, at, false)?
+    }
+}
+
+priv fn end_condition<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let c = e.conditionals.pop() ?? fail e.source_map.error(at, "unexpected end of conditional")
+    if e.input.is_empty() { return }
+    let i = e.input.len() - 1
+    if e.input[i].conditionals <= e.conditionals.len() { return }
+    e.input[i].conditionals = e.conditionals.len()
+    let tracing = slot_value(e, .Count(TRACING_NESTING))
+    if tracing > 0 {
+        let name = conditional_label(e, c)
+        let line = c.line
+        report_nesting(mut e, "Warning: end of $name entered on line $line of a different file", tracing, at, false)?
+    }
+}
+
+// These depths track the smallest number of inherited entries still open.
+// A replacement at the same depth belongs to the child, even if a grandchild
+// consumed the original entry while tracing was disabled.
+priv fn finish_input_scope<P>(mut e: TexEngine<P>, i: u64) fails { latech.core.source.CompileError } {
+    let groups = e.input[i].groups
+    let conditions = e.input[i].conditionals
+    if i != 0 {
+        e.input[i - 1].groups = std.num.min(groups, e.input[i - 1].groups)
+        e.input[i - 1].conditionals = std.num.min(conditions, e.input[i - 1].conditionals)
+    }
+    let n = e.state.groups.len() - groups
+    let m = e.conditionals.len() - conditions
+    if n + m == 0 { return }
+    let tracing = slot_value(e, .Count(TRACING_NESTING))
+    if tracing <= 0 { return }
+    let at = e.source_map.sources[e.input[i].index].included_from ?? return
+    if n + m > MAX_DIAGNOSTIC_BYTES / 32 { fail e.source_map.error(at, "TeX file nesting diagnostic exceeds 1 MiB") }
+    let message = ""
+    for k in 0..n {
+        let level = e.state.groups.len() - k
+        let line = e.state.groups[level - 1].line
+        let name = group_label(e.state.groups[level - 1].entry)
+        if k != 0 { message.push("\n") }
+        message.push("Warning: end of file when $name group (level $level) entered at line $line is incomplete")
+        if message.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(at, "TeX file nesting diagnostic exceeds 1 MiB") }
+    }
+    for k in 0..m {
+        let c = e.conditionals[e.conditionals.len() - 1 - k]
+        let name = conditional_label(e, c)
+        let line = c.line
+        if n + k != 0 { message.push("\n") }
+        message.push("Warning: end of file when $name")
+        if c.in_else { message.push(diagnostic_escape(e)); message.push("else") }
+        message.push(" entered on line $line is incomplete")
+        if message.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(at, "TeX file nesting diagnostic exceeds 1 MiB") }
+    }
+    report_nesting(mut e, message, tracing, at, true)?
 }
