@@ -25,7 +25,7 @@ pub fn TexEngine.enable_format_capture<P>(mut e: TexEngine<P>) fails { latech.co
 }
 
 pub fn TexEngine.initialization_output_allowed<P>(e: TexEngine<P>, kind: TexTokenKind) -> bool {
-    (kind is .Space | .Character(_, .BeginGroup | .EndGroup)) || meaning(e, kind) == .Primitive(.Par)
+    (kind is .Space | .Character(_, .BeginGroup | .EndGroup)) || e.is_paragraph_end_primitive(kind)
 }
 
 pub fn TexEngine.run_format_initialization<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) fails { latech.core.source.CompileError } {

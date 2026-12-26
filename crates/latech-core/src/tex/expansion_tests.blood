@@ -102,3 +102,41 @@ test "ignorespaces consumes a noexpanded macro but executes a noexpanded special
     assert drain(mut job)? == "Y"
     assert job.shipped_pages()[0].items[0] is .Special { payload, .. } && payload == b"kept"
 }
+
+test "a format may replace par while retaining a separately named paragraph primitive" {
+    let source = "\\catcode123=1 \\catcode125=2 \\let\\savedpar\\par\\protected\\def\\par{\\relax\\savedpar}\n\n\\end"
+    let job = TexEngine.new_initialization(source)
+    let t = job.next()? ?? fail NotFound {}
+    if t.kind == .Space { t = job.next()? ?? fail NotFound {} }
+    assert t.kind is .Control(id) && job.name(id) == "savedpar"
+    assert job.initialization_output_allowed(t.kind)
+    job.run_format_initialization()?
+}
+
+test "short macro arguments reject a literal par token but accept its alias" {
+    let accepted = TexEngine.new(r"\let\savedpar\par\def\discard#1{Y}\discard\savedpar")
+    assert drain(mut accepted)? == "Y"
+    let runaway = TexEngine.new(r"\def\par{A}\def\discard#1{Y}\discard\par")
+    assert (try runaway.next()) is .Err(err) && err.message == "paragraph ended before macro argument was complete"
+}
+
+test "a saved math primitive retains its identity for format declarations and outside-math diagnostics" {
+    let source = r"\catcode123=1 \catcode125=2 \let\sqrtsign\radical\let\accentholder\mathaccent\let\fence\delimiter\dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\ifx\sqrtsign\radical A\fi\meaning\sqrtsign:\meaning\accentholder:\meaning\fence\end", "job.tex")?
+    assert drain(mut job)? == r"A\radical:\mathaccent:\delimiter"
+    let invalid = fmt.start_job(r"\sqrtsign", "job.tex")?
+    assert (try invalid.next()) is .Err(err) && err.message == r"encoded TeX primitive \radical requires an active source math list"
+}
+
+test "INITEX tracingstats is an integer parameter with ordinary grouping and snapshot behavior" {
+    let init = TexEngine.new_initialization(r"\tracingstats1 \begingroup\tracingstats2 \count0=\tracingstats\endgroup\dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\the\tracingstats\the\count0\end", "job.tex")?
+    assert drain(mut job)? == "10"
+}

@@ -360,10 +360,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 continue
             }
             .Primitive(.Relax | .NoexpandRelax) => continue
-            .Primitive(.Par) => {
-                e.errors_since_paragraph = 0
-                t.kind = .Control(intern(mut e, "par"))
-            }
+            .Primitive(.Par) => e.errors_since_paragraph = 0
             .Primitive(.Aftergroup) => {
                 let saved = raw_required(mut e, at)?
                 let len = e.group_depth()
@@ -380,6 +377,10 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 continue
             }
             .Primitive(.Character(.Mathchar)) => t.kind = .MathCharacter(math_character(mut e, at)?)
+            .Primitive(.Character(op)) if op is .Mathaccent | .Delimiter | .Radical => {
+                let name = match op { .Mathaccent => "mathaccent", .Delimiter => "delimiter", _ => "radical" }
+                fail e.source_map.error(at, "encoded TeX primitive \\$name requires an active source math list")
+            }
             .Primitive(.Character(.Lowercase | .Uppercase)) => {
                 let upper = meaning(e, t.kind) == .Primitive(.Character(.Uppercase))
                 convert_case(mut e, at, upper)?

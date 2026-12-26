@@ -71,6 +71,7 @@ priv fn format_parameter(name: str) -> Option<Slot> {
         "adjdemerits" => .Count(41_016)
         "delimiterfactor" => .Count(41_018)
         "looseness" => .Count(41_019)
+        "tracingstats" => .Count(41_023)
         "tracinglostchars" => .Count(TRACING_LOST_CHARS)
         "language" => .Count(41_030)
         "uchyph" => .Count(41_031)

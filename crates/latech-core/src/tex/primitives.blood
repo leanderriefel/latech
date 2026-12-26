@@ -136,6 +136,9 @@ pub enum Command {
     Uppercase
     Mathchar
     Mathchardef
+    Mathaccent
+    Delimiter
+    Radical
 }
 
 namespace latech.core.tex.boxes
@@ -416,6 +419,9 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "uppercase" => .Character(.Uppercase)
         "mathchar" => .Character(.Mathchar)
         "mathchardef" => .Character(.Mathchardef)
+        "mathaccent" => .Character(.Mathaccent)
+        "delimiter" => .Character(.Delimiter)
+        "radical" => .Character(.Radical)
         "setbox" => .Box(.Setbox)
         "everyhbox" => .Box(.Everyhbox)
         "everyvbox" => .Box(.Everyvbox)

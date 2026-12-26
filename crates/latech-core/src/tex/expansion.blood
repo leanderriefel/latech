@@ -78,7 +78,9 @@ priv fn argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, delimite
     let close: u64 = 0
     loop {
         let t = read_raw(mut e)? ?? fail argument_eof(e, e.source_map.main_source, at)
-        if !long && meaning(e, t.kind) == .Primitive(.Par) {
+        // Runaway detection compares the literal paragraph token, even if a
+        // format has redefined it and kept the primitive under another name.
+        if !long && t.kind is .Control(id) && e.name(id) == "par" {
             fail e.source_map.error(t.origin, "paragraph ended before macro argument was complete")
         }
         if delimiter.is_empty() && result.is_empty() && t.kind == .Space { continue }
