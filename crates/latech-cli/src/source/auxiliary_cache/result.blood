@@ -12,7 +12,8 @@ priv struct BuildResult {
 priv fn open_result(options: SourceOptions, args: [str], source: latech.core.project.InputSnapshot, output: str,
     captured: Option<view Captured>, files: latech.host.LocalFiles, before: std.time.Timestamp) -> Option<BuildResult>
     needs { std.sys.Fs, std.sys.Env } {
-    if !options.build || options.fresh || options.verbose || options.execution.interaction.is_some() ||
+    if !options.build || options.fresh || options.verbose || options.paint.backend is .Dvips { .. } ||
+        options.execution.interaction.is_some() ||
         options.bibtex || options.biber || std.sys.Env.var("LATECH_BUILD_CACHE") != .Some("1") { return .None }
     let .Some(init) = captured else { return .None }
     let format = options.format.clone() ?? init.cache.clone()?
