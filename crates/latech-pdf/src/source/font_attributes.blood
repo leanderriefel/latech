@@ -44,12 +44,12 @@ priv fn font_attributes(data: SourceRenderData, definitions: latech.pdf.source_o
         }
         if face.bitmap.is_some() {
             for name in ["Name", "FontMatrix", "FontBBox", "CharProcs", "Resources"] {
-                if entries.contains(name) { fail Error { message: "\\pdffontattr conflicts with Type 3 /$name" } }
+                if entries.contains(name) { fail Error { message: "\\pdffontattr conflicts with Type 3 /$name", origin: entries.origin() } }
             }
         }
         if face.snapshot.source is .TrueType { .. } {
-            if entries.contains("DescendantFonts") { fail Error { message: "\\pdffontattr conflicts with Type 0 /DescendantFonts" } }
-            if entries.contains("ToUnicode") { fail Error { message: "a source /ToUnicode CMap requires byte-sized TeX character slots" } }
+            if entries.contains("DescendantFonts") { fail Error { message: "\\pdffontattr conflicts with Type 0 /DescendantFonts", origin: entries.origin() } }
+            if entries.contains("ToUnicode") { fail Error { message: "a source /ToUnicode CMap requires byte-sized TeX character slots", origin: entries.origin() } }
         }
     }
     for face in data.faces {
@@ -60,7 +60,7 @@ priv fn font_attributes(data: SourceRenderData, definitions: latech.pdf.source_o
         if face.local && owner == id { continue }
         let .Some(entries) = definitions.font_attributes.get_view(owner) else { continue }
         fields.size += entries.encoded_size_bound()
-        if fields.size > 16777216 { fail Error { message: "source PDF font mappings and attributes exceed 16 MiB" } }
+        if fields.size > 16777216 { fail Error { message: "source PDF font mappings and attributes exceed 16 MiB", origin: entries.origin() } }
         fields.owners.insert(id, owner)
         if entries.contains("ToUnicode") { fields.external.insert(id) }
     }

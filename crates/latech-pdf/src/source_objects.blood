@@ -13,14 +13,14 @@ pub fn check_attributes(entries: latech.core.pdf_input.objects.PdfEntries, form:
                 "F" | "FFilter" | "FDecodeParms" | "DL" => form
             _ => false
         }
-        if generated { fail conflict(key) }
+        if generated { fail conflict(key).with_origin(entries.origin()) }
     }
 }
 
 pub fn check_resources(entries: latech.core.pdf_input.objects.PdfEntries, has_fonts: bool,
     images: latech.pdf.source_images.PageImages) fails { latech.pdf.Error } {
-    if has_fonts && entries.contains("Font") { fail conflict("Font") }
-    if images.has_xobjects() && entries.contains("XObject") { fail conflict("XObject") }
+    if has_fonts && entries.contains("Font") { fail conflict("Font").with_origin(entries.origin()) }
+    if images.has_xobjects() && entries.contains("XObject") { fail conflict("XObject").with_origin(entries.origin()) }
 }
 
 pub struct ObjectIds {
@@ -52,7 +52,7 @@ pub fn ObjectIds.resolve(map: ObjectIds, source: u32) -> u32 fails { latech.pdf.
 pub fn ObjectIds.append(map: ObjectIds, mut output: std.bytes.Bytes, entries: latech.core.pdf_input.objects.PdfEntries)
     fails { latech.pdf.Error } {
     let encoded = entries.encode({ id => resolve_id(map, id) }) catch {
-        e => fail latech.pdf.Error { message: e.message }
+        e => fail latech.pdf.Error { message: e.message, origin: entries.origin() }
     }
     output.push_bytes(encoded)
 }
@@ -184,15 +184,17 @@ priv fn SourceObjects.number(objects: SourceObjects, mut output: NumberedObjects
         for key in entries.keys() {
             match std.text.from_utf8_lossy(key) {
                 "Type" | "Subtype" | "BaseFont" | "FirstChar" | "LastChar" | "Widths" |
-                    "FontDescriptor" | "Encoding" => fail conflict(key)
+                    "FontDescriptor" | "Encoding" => fail conflict(key).with_origin(entries.origin())
                 _ => ()
             }
         }
-        for reference in entries.references() { let _ = output.ids.resolve(reference)? }
+        for reference in entries.references() {
+            let _ = output.ids.resolve(reference) catch { error => fail error.with_origin(entries.origin()) }
+        }
         if entries.contains("ToUnicode") {
             if entries.indirect_reference("ToUnicode") is .Some(source) &&
                 output.source_object(source) is .Some(body) && body.is_stream() { continue }
-            fail latech.pdf.Error { message: "\\pdffontattr /ToUnicode must reference a PDF stream object" }
+            fail latech.pdf.Error { message: "\\pdffontattr /ToUnicode must reference a PDF stream object", origin: entries.origin() }
         }
     }
     next_id = next
@@ -252,6 +254,7 @@ pub struct PageEntries {
 /// The boundary is in the original TeX list, before virtual glyph expansion.
 /// A boundary equal to the list length follows the final item.
 pub struct PositionedGraphics {
+    pub origin: Option<latech.core.source.Origin> = .None
     pub before: u64
     pub point_sp: [i64; 2]
     pub operation: latech.core.tex.PdfGraphicsOperation
@@ -270,7 +273,7 @@ pub fn SourceObjects.set_graphics(mut objects: SourceObjects, key: SurfaceKey, m
     if ops.len() > 2000000 - objects.count { fail latech.pdf.Error { message: "source PDF exceeds the 2000000-item limit" } }
     let last: u64 = 0
     for op in ops {
-        if op.before < last { fail latech.pdf.Error { message: "PDF graphics must follow display list order" } }
+        if op.before < last { fail latech.pdf.Error { message: "PDF graphics must follow display list order", origin: op.origin } }
         last = op.before
     }
     objects.count += ops.len()
@@ -300,7 +303,7 @@ pub fn SourceObjects.set_images(mut objects: SourceObjects, key: SurfaceKey, mov
     if images.len() > 2000000 - objects.count { fail latech.pdf.Error { message: "source PDF exceeds the 2000000-item limit" } }
     let last: u64 = 0
     for image in images {
-        if image.before < last { fail latech.pdf.Error { message: "PDF images must follow display list order" } }
+        if image.before < last { fail latech.pdf.Error { message: "PDF images must follow display list order", origin: image.origin } }
         last = image.before
     }
     objects.count += images.len()

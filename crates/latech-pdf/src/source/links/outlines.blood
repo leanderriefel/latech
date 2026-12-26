@@ -29,24 +29,26 @@ priv fn write_outlines(mut doc: latech.pdf.Pdf, outlines: [latech.core.pdf_input
         body.push_str(" /Title ${latech.pdf.pdfmark.hex(entry.title)} /A ")
         let keyed: Option<u32> = .None
         if entry.structure is .Some(key) {
-            let id = plan.structure.get_cloned(key) ?? fail error("undefined PDF structure destination")
+            let id = plan.structure.get_cloned(key) ?? fail error("undefined PDF structure destination").with_origin(entry.origin)
             keyed = .Some(id)
         }
         let target = outline_target(entry.target)
-        body.push_str(action_text(target, keyed, entry.action_structure, entry.action_next, plan, objects, mut state, 0)?)
+        body.push_str(action_text(target, keyed, entry.action_structure, entry.action_next, plan, objects, mut state, 0) catch {
+            failure => fail failure.with_origin(entry.origin)
+        })
         if entry.flags is .Some(flags) { body.push_str(" /F $flags") }
         if entry.structure_element is .Some(element) {
-            doc.require_version(.V1_6, "PDF outline /SE")?
+            doc.require_version(.V1_6, "PDF outline /SE") catch { failure => fail failure.with_origin(entry.origin) }
             match element {
                 .Reference(source) => {
                     let id = objects.resolve_structure_element(source) catch {
-                        e => fail error("PDF outline /SE reference $source 0 R: ${e.message}")
+                        e => fail error("PDF outline /SE reference $source 0 R: ${e.message}").with_origin(entry.origin)
                     }
                     body.push_str(" /SE $id 0 R")
                 }
                 .Direct(dict) => {
                     body.push_str(" /SE <<")
-                    objects.ids().append(mut body, dict) catch { e => fail error("PDF outline /SE dictionary: ${e.message}") }
+                    objects.ids().append(mut body, dict) catch { e => fail error("PDF outline /SE dictionary: ${e.message}").with_origin(entry.origin) }
                     body.push_str(" >>")
                 }
             }

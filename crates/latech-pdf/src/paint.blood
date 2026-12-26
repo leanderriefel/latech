@@ -98,7 +98,7 @@ priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex
     let keys: Vec<Set<GlyphKey>> = []
     for face in data.faces {
         if face.bitmap.is_none() && face.type1.is_none() && !(face.snapshot.source is .TrueType { .. }) {
-            fail Error { message: "no explicit PDF font binding for source font ${face.snapshot.id} (${face.snapshot.name})" }
+            fail Error { message: "no explicit PDF font binding for source font ${face.snapshot.id} (${face.snapshot.name})", origin: face.first_origin }
         }
         keys.push([])
     }
@@ -110,10 +110,12 @@ priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex
         let items = if data.packets.is_some() { expanded.items.view_of() } else { raw }
         for item_index in 0..items.len() {
             let item: view latech.core.tex.ShippedItem = items[item_index]
-            if item is .Glyph { font, character, components, .. } {
-                let index = data.index.get_cloned(font) ?? fail Error { message: "no explicit PDF font binding for source font $font on page ${surface_page_index(surface) + 1}" }
-                let key = glyph_key(data.faces[index], character, components, expanded.logical.get_cloned(item_index))?
-                register_mapping(mut keys[index], move key, mut mapping_bytes)?
+            if item is .Glyph { font, character, components, origin, .. } {
+                let index = data.index.get_cloned(font) ?? fail Error { message: "no explicit PDF font binding for source font $font on page ${surface_page_index(surface) + 1}", origin: .Some(origin) }
+                let key = glyph_key(data.faces[index], character, components, expanded.logical.get_cloned(item_index)) catch {
+                    error => fail error.with_origin(.Some(origin))
+                }
+                register_mapping(mut keys[index], move key, mut mapping_bytes) catch { error => fail error.with_origin(.Some(origin)) }
             }
         }
     }
@@ -815,24 +817,24 @@ priv fn expand_virtual(data: SourceRenderData, items: [latech.core.tex.ShippedIt
         if positions { result.boundaries.push(result.items.len()) }
         if item is .Glyph { font, character, x_sp, baseline_sp, expansion, components, origin, .. } &&
             packets.get(font, character, expansion) is .Some(marks) {
-            if marks.len() > remaining { fail Error { message: "virtual font expansion exceeds 2000000 placed items" } }
+            if marks.len() > remaining { fail Error { message: "virtual font expansion exceeds 2000000 placed items", origin: .Some(origin) } }
             remaining -= marks.len()
             let left: u64 = 0
             let text = ""
             let offset: u64 = 0
             if components is .Some(parts) {
                 for mark in marks { if mark.ink is .Glyph { .. } { left += 1 } }
-                if left == 0 && !parts.is_empty() { fail Error { message: "virtual ligature has no glyph to carry its logical text" } }
-                text = virtual_text(data, font, parts)?
+                if left == 0 && !parts.is_empty() { fail Error { message: "virtual ligature has no glyph to carry its logical text", origin: .Some(origin) } }
+                text = virtual_text(data, font, parts) catch { error => fail error.with_origin(.Some(origin)) }
             }
             for mark in marks {
-                let x = x_sp.checked_add(mark.x) ?? fail Error { message: "virtual font position overflow" }
-                let y = baseline_sp.checked_add(mark.y) ?? fail Error { message: "virtual font position overflow" }
+                let x = x_sp.checked_add(mark.x) ?? fail Error { message: "virtual font position overflow", origin: .Some(origin) }
+                let y = baseline_sp.checked_add(mark.y) ?? fail Error { message: "virtual font position overflow", origin: .Some(origin) }
                 match mark.ink {
                     .Glyph { font: local, character: code, size, advance } => {
                         if components.is_some() {
                             left -= 1
-                            let part = physical_text(data, local, code)?
+                            let part = physical_text(data, local, code) catch { error => fail error.with_origin(.Some(origin)) }
                             let end = if left > 0 && text[offset..].starts_with(part) { offset + part.len() } else { text.len() }
                             result.logical.insert(result.items.len(), text[offset..end].clone())
                             offset = end
@@ -848,7 +850,7 @@ priv fn expand_virtual(data: SourceRenderData, items: [latech.core.tex.ShippedIt
                 }
             }
         } else {
-            if remaining == 0 { fail Error { message: "virtual font expansion exceeds 2000000 placed items" } }
+            if remaining == 0 { fail Error { message: "virtual font expansion exceeds 2000000 placed items", origin: .Some(item_origin(item)) } }
             remaining -= 1
             result.items.push(item.clone())
         }

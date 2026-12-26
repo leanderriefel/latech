@@ -3,6 +3,11 @@ namespace latech.pdf
 @derive(Show)
 pub struct Error {
     pub message: str
+    pub origin: Option<latech.core.source.Origin> = .None
+}
+
+pub fn Error.with_origin(error: Error, fallback: Option<latech.core.source.Origin>) -> Error {
+    Error { message: error.message.clone(), origin: if error.origin.is_some() { error.origin } else { fallback } }
 }
 
 /// An unset version may increase to fit imported resources.

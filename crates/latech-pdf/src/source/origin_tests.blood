@@ -1,0 +1,90 @@
+namespace latech.pdf
+
+test "native special errors preserve the expanded token and the macro's exact call site" {
+    let source = r"\catcode123=1 \catcode125=2 \def\bad{\special{unknown: op}}\shipout\hbox{}\shipout\hbox{\special{}\bad}\end"
+    let engine = latech.core.tex.TexEngine.new_initialization(source)
+    let job = execute_source(mut engine)?
+    let .Special { origin, .. } = job.pages.display_list(1)[1] else { fail NotFound {} }
+    let .Err(error) = try job.pages.paint(.{}) else { fail NotFound {} }
+    assert error.message == "unsupported source-page special on page 2: unknown: op"
+    assert error.origin == .Some(origin) && origin.expansion.is_some()
+    let diagnostic = job.map.error(origin, error.message)
+    assert job.map.source_slice(origin.span) == .Some(r"\special")
+    assert job.map.source_slice(diagnostic.span) == .Some(r"\bad")
+    assert !diagnostic.notes.is_empty()
+}
+
+test "preflight errors and invalid paper declarations carry the failing special's origin" {
+    for payload in ["color push hsb 1 1 1", "papersize=bad"] {
+        let src = "\\catcode123=1 \\catcode125=2 \\shipout\\hbox{\\special{}\\special{$payload}\\special{}}\\end"
+        let engine = latech.core.tex.TexEngine.new_initialization(src)
+        let job = execute_source(mut engine)?
+        let .Special { origin, .. } = job.pages.display_list(0)[1] else { fail NotFound {} }
+        assert (try job.pages.render(.{})) is .Err(e) && e.origin == .Some(origin)
+    }
+}
+
+test "form failures retain the declaration or nested command and never blame the last page item" {
+    let bad = form_job(r"\catcode123=1 \catcode125=2 \setbox0=\hbox{}\pdfxform attr{/BBox [0 0 1 1]}0 \shipout\hbox{\pdfrefxform1}\end")?
+    assert (try bad.pages.render(.{})) is .Err(e) && e.origin == .Some(bad.pages.forms()[0].origin)
+    let nested = form_job(r"\catcode123=1 \catcode125=2 \setbox0=\hbox{\special{bad}}\pdfxform0 \shipout\hbox{\pdfrefxform1}\end")?
+    let .Special { origin, .. } = nested.pages.forms()[0].items()[0] else { fail NotFound {} }
+    assert (try nested.pages.render(.{})) is .Err(e) && e.origin == .Some(origin)
+}
+
+test "a missing binding and a bad glyph or rule coordinate retain item provenance" {
+    let job = virtual_job("AB")?
+    let .Glyph { origin, .. } = job.pages.display_list(0)[0] else { fail NotFound {} }
+    assert (try job.pages.render(.{})) is .Err(e) && e.origin == .Some(origin)
+    let bad = graphics_job()?
+    let .Rule { origin: rule, .. } = bad.pages.display_list(0)[0] else { fail NotFound {} }
+    bad.pages.shipped[0].items[0] = .Rule { x_sp: 0, y_sp: std.i64.MAX, width_sp: 1, height_sp: 1, origin: rule }
+    assert (try bad.pages.render(.{})) is .Err(e) && e.origin == .Some(rule)
+    bad.pages.shipped[0].pdf_page_dimensions_sp = .Some([-1, 200000])
+    assert (try bad.pages.render(.{})) is .Err(e) && e.origin == .Some(bad.pages.pages()[0].origin)
+}
+
+test "graphics, image and page dictionary failures prefer a supplied location over the shipout" {
+    let job = graphics_job()?
+    let .Rule { origin, .. } = job.pages.display_list(0)[0] else { fail NotFound {} }
+    let graphics = latech.pdf.source_objects.SourceObjects.new()
+    graphics.set_graphics(.Page(0), [.{ before: 0, point_sp: [0, 0], operation: .Restore, origin: .Some(origin) }])?
+    assert (try job.pages.paint_with_objects(.{}, graphics)) is .Err(e) && e.origin == .Some(origin)
+    let images = latech.pdf.source_objects.SourceObjects.new()
+    let item = blue_at(0)
+    item.origin = .Some(origin)
+    images.set_images(.Page(0), [item])?
+    assert (try job.pages.paint_with_objects(.{}, images)) is .Err(e) && e.origin == .Some(origin)
+    let pages = latech.pdf.source_objects.SourceObjects.new()
+    let budget = latech.core.pdf_input.Budget.new()
+    let fields = latech.core.pdf_input.objects.PdfEntries.parse_with_budget("/Parent 0", mut budget, .Some(origin))?
+    pages.set_page(0, .{ attributes: .Some(fields) })?
+    assert (try job.pages.paint_with_objects(.{}, pages)) is .Err(e) && e.origin == .Some(origin)
+    assert Error { message: "no source" }.origin.is_none()
+}
+
+test "deferred link actions and duplicate destinations point to their own originating commands" {
+    let job = graphics_job()?
+    let .Rule { origin, .. } = job.pages.display_list(0)[0] else { fail NotFound {} }
+    let links = latech.pdf.source_objects.SourceObjects.new()
+    links.set_marks(0, [source_link(origin, 5, .GoToNumber(3))])?
+    assert (try job.pages.paint_with_objects(.{}, links)) is .Err(e) && e.origin == .Some(origin) && e.message.contains("undefined")
+    let destinations = latech.pdf.source_objects.SourceObjects.new()
+    destinations.set_marks(0, [
+        .Destination { name: b"same", point_sp: [0, 0], view: .Fit, origin: job.map.main_origin() },
+        .Destination { name: b"same", point_sp: [0, 0], view: .Fit, origin }
+    ])?
+    assert (try job.pages.paint_with_objects(.{}, destinations)) is .Err(e) && e.origin == .Some(origin) && e.message.contains("duplicate")
+}
+
+test "a rejected virtual special points to its shipped glyph" {
+    let job = virtual_job("A")?
+    let .Glyph { origin, .. } = job.pages.display_list(0)[0] else { fail NotFound {} }
+    let fonts = virtual_loader(job)?
+    let packet: Vec<u8> = [239, 3, 98, 97, 100]
+    fonts.supply(loaded("single.vf", vf_bytes("", [packet])))?
+    fonts.bind(mut job.pages)?
+    let .Err(error) = try job.pages.render(.{}) else { fail NotFound {} }
+    assert error.message.contains("special on page 1: bad") && error.origin == .Some(origin)
+    assert job.map.source_slice(origin.span) == .Some("A")
+}

@@ -120,50 +120,52 @@ priv fn append_page(mut plan: Plan, page: u64, marks: [latech.core.tex.ShippedPd
     let page_id = plan.pages[page]
     for i in 0..marks.len() {
         let mark: view latech.core.tex.ShippedPdfMark = marks[i]
-        match mark {
-            .Destination { name, point_sp, view: target, .. } => {
-                if plan.named.destinations.len() + numbers.len() >= 4095 { fail error("PDF /Dests exceeds the 4095-name limit") }
-                plan.named.destination(name.clone(), .{ index: page, target: destination_view(g, point_sp, target)? })?
-            }
-            .NumericDestination { number, point_sp, view: target, .. } => {
-                if plan.named.destinations.len() + numbers.len() >= 4095 { fail error("PDF /Dests exceeds the 4095-name limit") }
-                if numbers.contains(number) { fail error("duplicate pdfmark /DEST number") }
-                numbers.insert(number, destination_view(g, point_sp, target)?.write_on(page_id))
-            }
-            .StructureDestination { key, target, point_sp, view: dest, .. } => {
-                if structures.len() >= 4095 { fail error("PDF structure destinations exceed the 4095-name limit") }
-                if structures.contains(key) { fail error("duplicate PDF structure destination") }
-                let object = match target {
-                    .FirstPage => page_id
-                    .Object(source) => objects.resolve_structure_element(source)?
+        try {
+            match mark {
+                .Destination { name, point_sp, view: target, .. } => {
+                    if plan.named.destinations.len() + numbers.len() >= 4095 { fail error("PDF /Dests exceeds the 4095-name limit") }
+                    plan.named.destination(name.clone(), .{ index: page, target: destination_view(g, point_sp, target)? })?
                 }
-                structures.insert(key.clone(), destination_view(g, point_sp, dest)?.write_on(object))
-            }
-            .Link { link, rect_sp, .. } => {
-                let id = annotation_id(mut plan, objects, link.source_id)?
-                if link.subtype == .Widget && objects.reserved_link(link.source_id) == .Some(id) {
-                    let parent: Option<u32> = if link.entries is .Some(entries) { entries.indirect_reference("Parent") } else { .None }
-                    plan.annotation_parents.insert(link.source_id, parent)
+                .NumericDestination { number, point_sp, view: target, .. } => {
+                    if plan.named.destinations.len() + numbers.len() >= 4095 { fail error("PDF /Dests exceeds the 4095-name limit") }
+                    if numbers.contains(number) { fail error("duplicate pdfmark /DEST number") }
+                    numbers.insert(number, destination_view(g, point_sp, target)?.write_on(page_id))
                 }
-                links.push(id)
-                plan.slots.insert(id, .Annotation { page, index: i, rect: rectangle(g, rect_sp)? })
-            }
-            .Annotation { annotation, rect_sp, .. } => {
-                let id = annotation_id(mut plan, objects, annotation.source_id)?
-                if objects.reserved_link(annotation.source_id) == .Some(id) {
-                    plan.annotation_parents.insert(annotation.source_id, annotation.entries.indirect_reference("Parent"))
+                .StructureDestination { key, target, point_sp, view: dest, .. } => {
+                    if structures.len() >= 4095 { fail error("PDF structure destinations exceed the 4095-name limit") }
+                    if structures.contains(key) { fail error("duplicate PDF structure destination") }
+                    let object = match target {
+                        .FirstPage => page_id
+                        .Object(source) => objects.resolve_structure_element(source)?
+                    }
+                    structures.insert(key.clone(), destination_view(g, point_sp, dest)?.write_on(object))
                 }
-                annotations.push(id)
-                plan.slots.insert(id, .Annotation { page, index: i, rect: rectangle(g, rect_sp)? })
+                .Link { link, rect_sp, .. } => {
+                    let id = annotation_id(mut plan, objects, link.source_id)?
+                    if link.subtype == .Widget && objects.reserved_link(link.source_id) == .Some(id) {
+                        let parent: Option<u32> = if link.entries is .Some(entries) { entries.indirect_reference("Parent") } else { .None }
+                        plan.annotation_parents.insert(link.source_id, parent)
+                    }
+                    links.push(id)
+                    plan.slots.insert(id, .Annotation { page, index: i, rect: rectangle(g, rect_sp)? })
+                }
+                .Annotation { annotation, rect_sp, .. } => {
+                    let id = annotation_id(mut plan, objects, annotation.source_id)?
+                    if objects.reserved_link(annotation.source_id) == .Some(id) {
+                        plan.annotation_parents.insert(annotation.source_id, annotation.entries.indirect_reference("Parent"))
+                    }
+                    annotations.push(id)
+                    plan.slots.insert(id, .Annotation { page, index: i, rect: rectangle(g, rect_sp)? })
+                }
+                .Thread { rect_sp, bead, .. } => beads.push(add_bead(mut plan, page_id, rectangle(g, rect_sp)?, bead)?)
             }
-            .Thread { rect_sp, bead, .. } => beads.push(add_bead(mut plan, page_id, rectangle(g, rect_sp)?, bead)?)
-        }
+        } catch { failure => fail failure.with_origin(.Some(mark.origin())) }
     }
     let count = annotations.len() + links.len()
     if count > 8191 { fail error("PDF /Annots exceeds the 8191-link page limit") }
     if definitions.page(page) is .Some(entries) && entries.attributes is .Some(attrs) {
-        if count > 0 && attrs.contains("Annots") { fail error("source PDF entry /Annots conflicts with a generated dictionary entry") }
-        if !beads.is_empty() && attrs.contains("B") { fail error("source PDF entry /B conflicts with a generated dictionary entry") }
+        if count > 0 && attrs.contains("Annots") { fail error("source PDF entry /Annots conflicts with a generated dictionary entry").with_origin(attrs.origin()) }
+        if !beads.is_empty() && attrs.contains("B") { fail error("source PDF entry /B conflicts with a generated dictionary entry").with_origin(attrs.origin()) }
     }
     let body = ""
     if count > 0 {
@@ -234,7 +236,9 @@ pub fn write(mut doc: latech.pdf.Pdf, definitions: latech.pdf.source_objects.Sou
             .Annotation { page, index, rect } => {
                 let marks = definitions.marks(page) ?? fail error("missing PDF page marks")
                 body.clear()
-                write_annotation(mut body, marks[index], rect, plan, objects)?
+                write_annotation(mut body, marks[index], rect, plan, objects) catch {
+                    failure => fail failure.with_origin(.Some(marks[index].origin()))
+                }
                 doc.object(id, body)?
             }
             .Article(i) => {

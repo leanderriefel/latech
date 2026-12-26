@@ -146,8 +146,8 @@ pub enum ImageSlot {
     Pdf(u64)
 }
 
-@derive(Copy)
 pub struct PositionedImage {
+    pub origin: Option<latech.core.source.Origin> = .None
     /// Count preceding TeX items and positioned graphics, excluding other images.
     pub before: u64
     pub image: ImageSlot
@@ -184,7 +184,9 @@ pub fn SourceImages.allocate(move inputs: SourceImages, definitions: latech.pdf.
     for (_, image) in definitions.image_references() { inputs.register(image, mut next, compression)? }
     for key in definitions.image_surfaces() {
         let .Some(placements) = definitions.images(key) else { continue }
-        for placement in placements { inputs.register(placement.image, mut next, compression)? }
+        for placement in placements {
+            inputs.register(placement.image, mut next, compression) catch { error => fail error.with_origin(placement.origin) }
+        }
     }
     let forms = inputs.imports.allocate(mut next)?
     next_id = next
