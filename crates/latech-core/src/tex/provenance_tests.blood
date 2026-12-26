@@ -29,3 +29,26 @@ test "token assignments and grouped scanners diagnose a missing opening brace at
         assert err.span.start == body.len() - (if body.ends_with("A") { 1 } else { 4 })
     }
 }
+
+test "a saved box does not pin unrelated recursive initialization calls" {
+    let source = r"\catcode123=1 \catcode125=2 \setbox1=\hbox{\kern1pt}\def\run{\advance\count0 by1 \ifnum\count0<40 \expandafter\run\fi}\run\the\count0\end"
+    let engine = TexEngine.new_initialization(source)
+    assert drain(mut engine)? == "40"
+    assert engine.source_map.expansions.len() == 1
+}
+
+test "deferred writes, specials and marks retain the trace that captured them" {
+    for node in [r"\write16{entry}", r"\special{entry}", r"\mark{entry}"] {
+        let source = "\\catcode123=1 \\catcode125=2 \\def\\run{\\setbox0=\\hbox{$node}\\advance\\count0 by1 \\ifnum\\count0<4 \\expandafter\\run\\fi}\\run\\end"
+        let engine = TexEngine.new_initialization(source)
+        engine.run_format_initialization()?
+        assert engine.source_map.expansions.len() == 4
+    }
+}
+
+test "a pending replacement argument keeps direct recursion observable" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \def\run#1{\advance\count0 by1 \ifnum\count0<4 \expandafter\run\fi X#1}\run A\end"
+    let engine = TexEngine.new_initialization(source)
+    assert drain(mut engine)? == "XXXXA"
+    assert engine.source_map.expansions.len() == 4
+}

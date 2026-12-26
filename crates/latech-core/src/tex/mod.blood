@@ -81,6 +81,7 @@ pub struct TexEngine<P> {
     priv dimension_depth: u64 = 0
     priv unproductive: u64 = 0
     priv trace_ids: Map<TraceIdentity, u32> = []
+    priv deferred_traces: Set<u32> = []
     priv definition_index: latech.core.source.DefinitionIndex
     priv after_assignment: Option<TexToken> = .None
     priv conditionals: Vec<Conditional> = []

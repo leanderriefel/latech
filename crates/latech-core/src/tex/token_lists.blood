@@ -8,6 +8,7 @@ priv struct Replay {
     stop: bool = false
     frozen: bool = false
     noexpand: bool = false
+    body_trace: Option<u32> = .None
     unread: bool = false
     close_frontend: Option<(latech.core.source.Origin, u64)> = .None
 }

@@ -182,6 +182,7 @@ priv fn read_raw<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { latech.core
                 continue
             }
             let token = e.replay[last].tokens[pos]
+            if e.replay[last].body_trace is .Some(trace) { token.origin.expansion = .Some(trace) }
             e.replay[last].pos += 1
             e.frozen = e.replay[last].frozen
             e.raw_noexpand = e.replay[last].noexpand && token_command_expandable(e, token.kind)

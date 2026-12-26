@@ -7,8 +7,26 @@ priv struct TraceIdentity {
     name: u32
 }
 
+// Only material that can be replayed holds an execution reference. A
+// completed rule box must not keep unrelated recursive callers alive.
+priv fn retain_deferred_traces(mut captured: Set<u32>, node: Node) {
+    let tokens: [TexToken] = match node.kind {
+        .Mark(list) | .Special(list) | .Deferred(.Write(_, list)) => list.view_of()
+        .Deferred(.Open(_, _) | .Close(_)) => []
+        _ => return
+    }
+    if node.origin.expansion is .Some(id) { let _ = captured.insert(id) }
+    for t in tokens {
+        if t.origin.expansion is .Some(id) { let _ = captured.insert(id) }
+    }
+}
+
 priv fn pending_trace<P>(e: TexEngine<P>, trace: u32) -> bool {
     for frame in e.replay {
+        if frame.body_trace is .Some(id) {
+            if frame.pos < frame.tokens.len() && id == trace { return true }
+            continue
+        }
         for i in frame.pos..frame.tokens.len() {
             if frame.tokens[i].origin.expansion == .Some(trace) { return true }
         }
@@ -23,7 +41,7 @@ priv fn pending_trace<P>(e: TexEngine<P>, trace: u32) -> bool {
         if c.origin.expansion == .Some(trace) { return true }
     }
     if e.after_assignment is .Some(t) && t.origin.expansion == .Some(trace) { return true }
-    !e.builders.is_empty() || !e.page.pending.nodes.is_empty() || !e.state.packed.is_empty()
+    e.deferred_traces.contains(trace)
 }
 
 priv fn trace_call<P>(mut e: TexEngine<P>, t: TexToken, definition: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
