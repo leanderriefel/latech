@@ -53,3 +53,37 @@ test "upstream runtime staging rejects changed membership, modified bytes, colli
         assert unpinned.is_none()
     }
 }
+
+test "l3kernel format replay requires the exact pinned suite, DVI mode and reviewed output grants" {
+    let source = "l3kernel/testfiles/m3fixture.lvt"
+    let contract = std.json.decode<Contract>(r#"{"path":"target/conformance/upstream/latex3/l3kernel/testfiles/m3fixture.lvt","expectedfile":"target/conformance/upstream/latex3/l3kernel/testfiles/m3fixture.tlg","profile":"l3build-latex3-format","max_tokens":512000000,"managed_outputs":["m3fixture.aux"]}"#)?
+    let config = L3Config { configuration: "review", checkruns: 1, diagnostics: true }
+    let spec = L3Case { upstream: "latex3", source: source.clone(), l3build: config }
+    let plan = CatalogPlan { lock_sha256: "", suites: [
+        SuitePlan { upstream: "latex3", profile: "l3build-latex3-format", configuration: "review", resolution: "", checkruns: 1,
+            cases: [ReviewedCase { source, managed_outputs: ["m3fixture.aux"], diagnostics: .Some(true) }] }
+    ] }
+    check_format_contract(contract, spec, plan)?
+    spec.l3build.pdf_output = true
+    assert (try check_format_contract(contract, spec, plan)).is_err()
+    spec.l3build.pdf_output = false
+    spec.l3build.diagnostics = false
+    assert (try check_format_contract(contract, spec, plan)).is_err()
+    spec.l3build.diagnostics = true
+    spec.l3build.typeset = true
+    assert (try check_format_contract(contract, spec, plan)).is_err()
+    spec.l3build.typeset = false
+    contract.managed_outputs.push("extra.aux")
+    assert (try check_format_contract(contract, spec, plan)).is_err()
+}
+
+test "l3kernel transcripts retain input events and only explicitly recovered diagnostic errors" {
+    let stderr = "x:1:1: warning: TeX input: (job.tex\nx:1:2: warning: TeX write: hello\nx:1:3: error: TeX diagnostic: ! expected\nx:1:4: note: stop"
+    assert transcript(stderr, .Events) == "hello"
+    assert select_transcript(stderr, .Events, true) == "(job.tex\nhello"
+    assert select_transcript(stderr, .RecoveredEvents, true) == "(job.tex\nhello\n! expected"
+    for name in ["expl3.lua", "expl3.ltx", "support.cls", "support.sty", "support.tex", "l3backend-test.def", "l3names.def", "l3str-x.def"] {
+        assert staged_support(name)
+    }
+    for name in ["l3.ins", "arbitrary.lua", "other.def", "test.aux", "test.tlg", "test.lvt"] { assert !staged_support(name) }
+}

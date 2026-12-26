@@ -77,6 +77,9 @@ priv struct Outcome {
     renderer: Option<Renderer> = .None
     context: Option<PlainContext> = .None
     runtime: Option<UpstreamRuntime> = .None
+    kernel_context: Option<KernelContext> = .None
+    kernel_runtime: Option<KernelProcessReport> = .None
+    kernel_observations: Option<KernelObservation> = .None
     observations: Option<Observations> = .None
     errors: Vec<str> = []
 }
@@ -98,6 +101,9 @@ priv fn serialize(item: Case, result: Outcome) -> str {
     w.field_opt("renderer", result.renderer)
     w.field_opt("context", result.context)
     w.field_opt("upstreamRuntime", result.runtime)
+    w.field_opt("context", result.kernel_context)
+    w.field_opt("upstreamRuntime", result.kernel_runtime)
+    w.field_opt("observations", result.kernel_observations)
     if !result.errors.is_empty() || result.status == "FAIL" { w.field("contractErrors", result.errors) }
     if result.observations is .Some(obs) {
         w.key("observations")

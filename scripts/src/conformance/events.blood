@@ -17,6 +17,10 @@ priv fn diagnostic_line(line: str) -> str {
 priv enum Channel { Events, RecoveredEvents, Log, Terminal }
 
 priv fn transcript(stderr: str, channel: Channel) -> str {
+    select_transcript(stderr, channel, false)
+}
+
+priv fn select_transcript(stderr: str, channel: Channel, include_input: bool) -> str {
     let lines: Vec<str> = []
     let active = false
     for line in stderr.lines() {
@@ -32,7 +36,8 @@ priv fn transcript(stderr: str, channel: Channel) -> str {
                 .Terminal => !label.ends_with(" (log)"),
                 .Events | .RecoveredEvents => {
                     let name = label.strip_suffix(" (log)") ?? label.clone()
-                    (message.before == "warning" && (name == "TeX message" || name == "TeX write" || name == "TeX diagnostic")) ||
+                    (message.before == "warning" && (name == "TeX message" || name == "TeX write" || name == "TeX diagnostic" ||
+                        (include_input && label == "TeX input"))) ||
                         (channel == .RecoveredEvents && message.before == "error" && label == "TeX diagnostic")
                 }
             }

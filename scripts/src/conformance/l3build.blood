@@ -84,6 +84,10 @@ priv struct UpstreamRuntime {
 priv struct L3Config {
     checkruns: u64
     configuration: str
+    typeset: bool = false
+    diagnostics: bool = false
+    compare_final_pass: bool = false
+    pdf_output: bool = false
     runtime_files: Vec<CatalogFile> = []
     support_files: Vec<CatalogFile> = []
     runtime_trees: Vec<CatalogTree> = []
@@ -154,10 +158,32 @@ asciiengines = {"pdftex"}
 recordstatus = false
 checkruns = 1
 os_newline = "\n"
-package.path = arg[1] .. "/?.lua"
+package.path, package.cpath = "", ""
+function require(name)
+  assert(name == "l3build-async", "unexpected l3build module")
+  return dofile(arg[1] .. "/l3build-async.lua")
+end
 dofile(arg[1] .. "/l3build-check.lua")
 rewrite_log(arg[2], arg[3], "pdftex", {tonumber(arg[4])})
 "#
+
+priv struct Normalizer { tool: str, driver: str, root: str }
+
+// l3build-async probes for an optional native extension. Keep that probe
+// on its portable fallback and restrict imports to the pinned Lua sources.
+priv fn normalize_log(lua: Normalizer, input: str, output: str, exit: i64,
+    dir: str, label: str, timeout: f64) -> ProcessLog
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
+    verify_normalizer(lua.root)?
+    if std.sys.Fs.read_regular_bounded_nofollow(lua.driver, NORMALIZER.len())?.into_str_lossy() != NORMALIZER {
+        fail Problem { message: "l3build normalization driver changed" }
+    }
+    let args: Vec<str> = [lua.tool.clone(), lua.driver.clone(), lua.root.clone(), input.clone(), output.clone(), "$exit"]
+    let env = environment([], ["LUAINPUTS", "LUA_INIT", "LUA_INIT_5_3", "LUA_INIT_5_4", "LUA_PATH", "LUA_CPATH"])
+    let process = recorded_process(args, dir, dir, "$label-normalize", timeout, env)?
+    if std.sys.Fs.exists(output)? && std.sys.Fs.stat(output)?.len > LOG_LIMIT { process.log_limit = true }
+    process
+}
 
 priv struct PlainSession {
     directory: str
@@ -269,11 +295,11 @@ priv fn plain_session(item: Case, spec: L3Case, dir: str, args: Conformance, tim
         runtime, normalizer, loader, expl3, docstrip, source })
 }
 
-priv fn checked_plain_case(item: Case, args: Conformance, c: Contract, spec: L3Case) needs { std.sys.Fs }
+priv fn checked_catalog_case(item: Case, args: Conformance, c: Contract, spec: L3Case) needs { std.sys.Fs }
     fails { Problem, std.sys.IoError } {
     if !item.catalog || c.purpose != "compatibility" || c.path != "$CORPUS/${spec.upstream}/${spec.source}" ||
         c.expectedfile.is_none() || c.expected_hash.is_none() || c.sha256.is_none() {
-        fail Problem { message: "expected a pinned plain catalog case" }
+        fail Problem { message: "expected a pinned l3build catalog case" }
     }
     if spec.upstream == "latex3" && (!args.include_dir.is_empty() || !c.include_dirs.is_empty()) {
         fail Problem { message: "reviewed expl3 plain context does not accept additional native include roots" }
@@ -290,7 +316,7 @@ priv fn checked_plain_case(item: Case, args: Conformance, c: Contract, spec: L3C
                 break
             }
         }
-        if !matched { fail Problem { message: "custom plain case differs from the reviewed catalog" } }
+        if !matched { fail Problem { message: "custom l3build case differs from the reviewed catalog" } }
     }
     let doc = json_doc(item.spec, item.id)?
     let known: Map<str, str> = []
@@ -345,11 +371,9 @@ priv fn plain_setup(s: PlainSession, c: Contract, mut result: Outcome) -> bool
 
 priv fn normalize_plain(s: PlainSession, path: str, role: str, exit: i64, mut result: Outcome)
     -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
-    verify_normalizer(s.normalizer)?
     let output = std.path.join(s.directory, "$role.tlg")
-    let args: Vec<str> = [s.texlua.clone(), std.path.join(s.directory, "normalize.lua"), s.normalizer.clone(), path.clone(), output.clone(), "$exit"]
-    let process = check_process(args, s.directory, s.directory, "$role-normalize", s.timeout)?
-    if std.sys.Fs.exists(output)? && std.sys.Fs.stat(output)?.len > LOG_LIMIT { process.log_limit = true }
+    let lua = Normalizer { tool: s.texlua.clone(), driver: std.path.join(s.directory, "normalize.lua"), root: s.normalizer.clone() }
+    let process = normalize_log(lua, path, output, exit, s.directory, role, s.timeout)?
     if result.runtime.take() is .Some(runtime) {
         runtime.normalization_processes.push(process.clone())
         result.runtime = .Some(runtime)
@@ -483,7 +507,7 @@ priv fn execute_plain(item: Case, args: Conformance, binary: str, dir: str, time
     }
     let c = std.json.decode<Contract>(item.spec) catch { std.json.Bad { .. } => fail Problem { message: "invalid plain contract" } }
     let spec = std.json.decode<L3Case>(item.spec) catch { std.json.Bad { .. } => fail Problem { message: "invalid l3build configuration" } }
-    checked_plain_case(item, args, c, spec)?
+    checked_catalog_case(item, args, c, spec)?
     let .Some(session) = plain_session(item, spec, dir, args, timeout, mut result)? else { return }
     let baseline = within(".", c.expectedfile ?? "")?
     let expected = read_text(baseline, LOG_LIMIT)?.replace("\r\n", "\n")

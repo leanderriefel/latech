@@ -9,7 +9,7 @@ priv fn native_env(cwd: str) -> Vec<str> needs { std.sys.Env } {
     environment(patch, [])
 }
 
-priv fn execute_native(item: Case, args: Conformance, binary: str, dir: str, timeout: f64, mut result: Outcome)
+priv fn execute_native(item: Case, args: Conformance, binary: str, dir: str, timeout: f64, mut cache: KernelCache, mut result: Outcome)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
     if !item.adapted {
         result.status = "UNADAPTED"
@@ -18,6 +18,10 @@ priv fn execute_native(item: Case, args: Conformance, binary: str, dir: str, tim
     }
     if item.profile == .Some("l3build-plain") {
         execute_plain(item, args, binary, dir, timeout, mut result)?
+        return
+    }
+    if item.profile == .Some("l3build-latex3-format") {
+        execute_kernel(item, args, binary, dir, timeout, mut cache, mut result)?
         return
     }
     if item.profile is .Some(profile) && profile.starts_with("l3build-") {
@@ -99,10 +103,11 @@ priv fn execute_suite(args: Conformance, binary: str, timeout: f64, run_id: str,
     let count: u64 = 0
     let counts: Map<str, u64> = []
     let success = true
+    let cache = KernelCache {}
     for item in selected {
         let result = Outcome {}
         try {
-            execute_native(item, args, binary, std.path.join(dir, item.id), timeout, mut result)?
+            execute_native(item, args, binary, std.path.join(dir, item.id), timeout, mut cache, mut result)?
         } catch {
             Problem { message } => { result.status = "ERROR"; result.reason = .Some(message.clone()) },
             std.sys.IoError { path, kind } => { result.status = "ERROR"; result.reason = .Some("$path: $kind") }

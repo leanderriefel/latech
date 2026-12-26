@@ -41,7 +41,7 @@ A skipped or unsupported case cannot establish compatibility.
 
 | Script or helper | Blood command or test | Coverage still requiring the older implementation |
 | --- | --- | --- |
-| `conformance.py` | `conformance` | The LaTeX2e and LaTeX3 format suites still need their complete multi-stage adapters. Local contracts, reference comparisons, PNG signatures and both plain l3build cases run in Blood. |
+| `conformance.py` | `conformance` | The LaTeX2e format suites still need their complete multi-stage adapters. Blood covers local contracts, reference comparisons, PNG signatures, plain l3build and the reviewed one-pass LaTeX3 format protocol. |
 | `verify_conformance.py` | `verify_conformance_tests.blood`, `l3build_tests.blood`, `raster_tests.blood` | Full adapter, protocol and process-bound regression coverage |
 | `check-document-matrix.py` | `check_document_matrix` | Original PyMuPDF extraction and pixel baseline. Blood runs [reference jobs and full-page comparisons](DOCUMENT-MATRIX.md) with explicit local tools. |
 | `verify_document_matrix.py` | `verify_document_matrix_tests.blood` | PyMuPDF-specific and process lifecycle regression coverage |

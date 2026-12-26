@@ -417,7 +417,7 @@ error came from the extracted loader and that no document tokens remain.
 blood run latech.scripts.conformance.main -- --suite upstream --filter upstream.latex3.m3plain002 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 60 --binary target/release/latech.exe
 ```
 
-The `l3build-latex3-format` adapter checks 140 reviewed macro tests in a
+The `l3build-latex3-format` adapter selects from 140 reviewed macro tests in a
 one-pass DVI source-format replay. It extracts expl3 with the pinned `l3.ins`
 and uses the LaTeX base, Unicode data, and regression support bundled in the
 same LaTeX3 revision. The live pdfTeX oracle loads the pinned `latex.ini`.
@@ -429,8 +429,39 @@ and match the original pdfTeX `.tlg` through the pinned normalizer. Cases
 reviewed as intentional diagnostics require nonzero exits from both engines and
 run native replay with `--interaction=nonstopmode`; other cases require exit
 zero. Native replay also checks for residual tokens and grants only the case's
-own auxiliary file where needed. A separate stock `pdflatex.ini` oracle run
-matched these baselines.
+own auxiliary file where needed. A separate historical stock `pdflatex.ini`
+oracle run matched these baselines.
+
+The following Blood command selects three contracts for diagnostics, managed
+output and string processing. It uses the pinned catalog and a prebuilt CLI.
+
+```sh
+blood run latech.scripts.conformance.main -- --suite upstream --strict \
+  --case upstream.latex3.m3basics004.41a30727a25a \
+  --case upstream.latex3.m3clist006.691279ca61b8 \
+  --case upstream.latex3.m3str002.d02b701675e5 \
+  --binary target/release/latech --timeout 150 --reference \
+  --reference-bin /usr/bin --texmf-root /usr/share/texlive/texmf-dist
+```
+
+Only this opt-in verification path runs installed `pdftex -no-shell-escape`
+for DocStrip extraction, reference initialization and reference tests. It
+uses installed `texlua` with the two independently pinned l3build modules for
+log normalization. Each invocation has a time and log size limit. The run's
+`shared-runtime/latex3-format-1/setup.json` records tool versions and hashes,
+staged inputs, installed font metrics and both format hashes on successful
+setup. Cases share that setup within one run and have separate job directories.
+Missing required programs or metric directories cause a strict run to fail
+with explicit skips.
+
+On Linux with the release CLI at `457589e1` and again at `fa638992`, the
+shared native format built once per run and all 140 live pdfTeX 1.40.28
+reference transcripts matched the
+pinned files. Three native cases matched (`m3bitset001`, `m3bitset002` and
+`m3regex013`). Of the 90 failures, 87 stopped at an assignment after
+`\global`, `m3coffins002` expected a box, and the complete transcripts of
+`m3debug001` and `m3expan004` differed. The other 47 cases reported
+`\tex_scantokens:D` as unsupported. The strict run exited 1.
 
 The original seven checks cover:
 
@@ -457,15 +488,16 @@ integer arrays, I/O, keys, messages, program flow, property lists, quark
 tables, regular expressions, sequences, skips and string conversion. Thirty-one
 run without evaluated typesetting; `m3skip005` uses evaluated native
 typesetting, and all 32 require nonzero exits from both engines with no managed
-outputs. They match the complete normalized `.tlg` baselines under the reviewed
-`max_print_line=9999` transcript environment. The catalog records each exact
+outputs. The archived Rust runs matched the complete normalized `.tlg`
+baselines under the reviewed `max_print_line=9999` transcript environment.
+The catalog records each exact
 reviewed path. The newest `m3keys008` and `m3show002` cases use one-pass DVI
 source-format replay as non-typeset diagnostic-exit transcripts with no
 managed outputs. The newest `m3compare001` case also uses one-pass DVI
 source-format replay with a reviewed diagnostic exit and no managed output.
 
 ```powershell
-python scripts/conformance.py --suite upstream `
+blood run latech.scripts.conformance.main -- --suite upstream `
   --case upstream.latex3.m3clist006.691279ca61b8 `
   --case upstream.latex3.m3fp-logic003.3b65a4923ae5 `
   --case upstream.latex3.m3keyval005.8bc2736076b6 `
