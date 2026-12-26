@@ -366,9 +366,9 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
         .Setlanguage => set_source_language(mut e, origin)?
         .Indent | .Noindent => paragraph_indent(mut e, op == .Indent, origin)?
         .Unskip | .Unkern | .Unpenalty => remove_last_node(mut e, op, origin)?
-        .Splitdiscards => {
+        .Pagediscards | .Splitdiscards => {
             if !vertical { fail e.source_map.error(origin, "incompatible box mode") }
-            let saved = std.mem.take(mut e.page.split_discards)
+            let saved = if op == .Pagediscards { std.mem.take(mut e.page.discards) } else { std.mem.take(mut e.page.split_discards) }
             for node in move saved { append_node(mut e, move node)? }
         }
         .Unhbox | .Unhcopy | .Unvbox | .Unvcopy => {

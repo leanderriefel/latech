@@ -14,7 +14,7 @@ test "source paragraphs are opt in and raw jobs expose text" {
 test "outer paragraphs pack source glyphs with indentation, hanging widths and baselines" {
     let files = latech.core.project.MemoryFiles.new()
     files.insert_binary("face.ttf", latech.core.bundled_font.bytes()?)?
-    let source = r"\catcode123=1 \catcode125=2 \font\face=face.ttf at 10pt \face\hsize=50pt \baselineskip=14pt \parindent=3pt \hangindent=5pt \hangafter=1 \parfillskip=0pt plus1fil A\hfil\penalty-10000 B\par\message{\the\prevgraf:\the\hangindent}\end"
+    let source = r"\catcode123=1 \catcode125=2 \font\face=face.ttf at 10pt \face\hsize=50pt \vsize=100pt \baselineskip=14pt \parindent=3pt \hangindent=5pt \hangafter=1 \parfillskip=0pt plus1fil A\hfil\penalty-10000 B\par\message{\the\prevgraf:\the\hangindent}\end"
     let job = TexEngine.initialization_with_provider(source, "source.tex", move files)
     job.enable_source_typesetting()?
     assert job.next()?.is_none()

@@ -29,3 +29,85 @@ test "the winning page penalty is assigned globally before a locally adjustable 
     assert job.source_map.warnings[0].message == "TeX message: -10001"
     assert job.source_map.warnings[1].message == "TeX message: 4"
 }
+
+test "forced breaks returned by the output routine start new cycles only after the group closes" {
+    let source = r"\catcode123=1 \catcode125=2 \output{\message{P=\the\outputpenalty}\shipout\box255\ifnum\outputpenalty=-10000 \hrule width2pt height1pt\penalty-10005 \hrule width3pt height1pt\penalty-10006 \message{RETURN}\fi}\hrule width1pt height1pt\penalty-10000 \end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.source_map.warnings.len() == 4
+    assert job.source_map.warnings[0].message == "TeX message: P=-10000"
+    assert job.source_map.warnings[1].message == "TeX message: RETURN"
+    assert job.source_map.warnings[2].message == "TeX message: P=-10005"
+    assert job.source_map.warnings[3].message == "TeX message: P=-10006"
+    assert job.shipped_pages().len() == 3
+    for i in 0..3 {
+        assert job.shipped_pages()[i].display_list()[0] is .Rule { width_sp, .. } && width_sp == (i + 1).to_i64() * UNITY
+    }
+}
+
+test "returned output material precedes the remaining stream after a natural break" {
+    let source = r"\catcode123=1 \catcode125=2 \vsize=10pt \output{\shipout\box255\ifnum\outputpenalty=1 \hrule width2pt height1pt\penalty-10006 \fi}\hrule width1pt height8pt\penalty1 \hrule width3pt height3pt\penalty-10000 \end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.shipped_pages().len() == 3
+    for i in 0..3 {
+        assert job.shipped_pages()[i].display_list()[0] is .Rule { width_sp, .. } && width_sp == (i + 1).to_i64() * UNITY
+    }
+}
+
+test "the output routine can remove its own uncommitted material" {
+    let source = r"\catcode123=1 \catcode125=2 \output{\shipout\box255\hbox{}\kern1pt\unkern\penalty-10005 \unpenalty\setbox0=\lastbox\ifvoid0\message{VOID}\fi}\hrule\penalty-10000 \end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.shipped_pages().len() == 1
+    assert job.source_map.warnings.is_empty()
+}
+
+test "a needspace reservation selects the best earlier break before the negative skip cancels it" {
+    let source = r"\catcode123=1 \catcode125=2 \vsize=10pt \output{\message{P=\the\outputpenalty}\shipout\box255}\hrule width1pt height3pt\vskip0pt plus9pt\penalty-100 \vskip0pt plus-9pt \vskip9pt\penalty9999 \vskip-9pt\hrule width2pt height2pt\penalty-10000 \end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.shipped_pages().len() == 2
+    assert job.source_map.warnings[0].message == "TeX message: P=-100"
+    assert job.source_map.warnings[1].message == "TeX message: P=-10000"
+    assert job.shipped_pages()[1].display_list()[0] is .Rule { width_sp, .. } && width_sp == 2 * UNITY
+}
+
+test "page glue breakpoints take effect before accounting and preserve the best goal" {
+    let source = r"\catcode123=1 \catcode125=2 \vsize=10pt \output{\message{P=\the\outputpenalty,H=\the\ht255}\shipout\box255}\hrule height9pt width1pt\vskip3pt \pagegoal=8pt \hrule height2pt width1pt\penalty-10000 \end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.shipped_pages().len() == 2
+    assert job.source_map.warnings[0].message == "TeX message: P=10000,H=10.0pt"
+    assert job.source_map.warnings[1].message == "TeX message: P=-10000,H=10.0pt"
+}
+
+test "a pending kern becomes breakable only when followed by glue" {
+    let source = r"\catcode123=1 \catcode125=2 \vsize=10pt \hrule height9pt width1pt\kern4pt \relax\the\pagetotal\relax\vskip1pt \hrule height1pt width1pt\penalty-10000 \end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "9.0pt"
+    assert job.shipped_pages().len() == 2
+    assert job.shipped_pages()[1].display_list()[0] is .Rule { y_sp, .. } && y_sp == 0
+}
+
+test "saved page discards are transferable once while the output routine holds the page" {
+    let source = r"\catcode123=1 \catcode125=2 \savingvdiscards=1 \output{\setbox0=\vbox{\pagediscards}\setbox1=\vbox{\pagediscards}\message{D=\the\ht0,\the\ht1}\shipout\box255}\vskip2pt \kern1pt \hrule height1pt \penalty-10000 \end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: D=3.0pt,0.0pt"
+}
+
+test "an infinite shrink on retained page glue raises an explicit page diagnostic" {
+    let job = TexEngine.new_initialization(r"\vsize=10pt \hrule height2pt \vss \penalty-10000 \end")
+    assert (try job.run_format_initialization()) is .Err(err) && err.message == "infinite glue shrinkage found on current page"
+}
+
+test "the zero INITEX page goal is a real target and breaks at the first legal glue" {
+    let source = r"\hrule width1pt height1pt\vskip1pt \hrule width2pt height2pt\penalty-10000 \end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.shipped_pages().len() == 2
+    assert job.shipped_pages()[0].height_sp == 0 && job.shipped_pages()[1].height_sp == 0
+    assert job.shipped_pages()[0].display_list().len() == 1
+    assert job.shipped_pages()[1].display_list().len() == 1
+}

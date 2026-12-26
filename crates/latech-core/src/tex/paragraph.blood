@@ -101,7 +101,7 @@ priv fn prepare_paragraph_token<P: latech.core.project.InputProvider>(mut e: Tex
             ((count > 1 && e.builders[count - 2].vertical && e.builders[count - 2].body_depth == e.group_depth()) ||
              (count == 1 && e.group_depth() > 0 && e.state.groups[e.group_depth() - 1].entry == .Output))
         if closes { finish_paragraph(mut e, t.origin)? }
-        else if m is .Primitive(.Runtime(.End | .Dump) | .Box(.Vskip | .Vfil | .Vfill | .Vfilneg | .Vss | .Hrule | .Unvbox | .Unvcopy | .Splitdiscards)) {
+        else if m is .Primitive(.Runtime(.End | .Dump) | .Box(.Vskip | .Vfil | .Vfill | .Vfilneg | .Vss | .Hrule | .Unvbox | .Unvcopy | .Pagediscards | .Splitdiscards)) {
             // The paragraph macro may take the backed-up command as an argument.
             unread(mut e, t)
             let par = intern(mut e, "par")

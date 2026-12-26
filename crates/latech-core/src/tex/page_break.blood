@@ -1,0 +1,56 @@
+namespace latech.core.tex
+
+@derive(Copy)
+priv struct PageCandidate {
+    index: u64
+    cost: i64
+    goal: i64
+}
+
+priv fn page_badness<P>(e: TexEngine<P>, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
+    let totals = e.page.dimensions
+    let amount = totals[0] - totals[1]
+    if amount > 0 && (totals[3] != 0 || totals[4] != 0 || totals[5] != 0) { return 0 }
+    if amount <= 0 && -amount > totals[6] { return AWFUL_BAD }
+    let available = if amount > 0 { totals[2] } else { totals[6] }
+    latech.core.tex.line_break.badness(if amount > 0 { amount } else { -amount }, available) catch {
+        _ => fail e.source_map.error(at, "invalid page break badness")
+    }
+}
+
+// Evaluate before accounting for the glue, kern or penalty that permits
+// a break. Later candidates win ties. The goal can change after selection.
+priv fn consider_page_break<P>(mut e: TexEngine<P>, index: u64, penalty: i64, at: latech.core.source.Origin) -> bool fails { latech.core.source.CompileError } {
+    if penalty >= 10_000 { return false }
+    let badness = page_badness(e, at)?
+    let cost = if badness == AWFUL_BAD || e.page.insert_penalties >= 10_000 { AWFUL_BAD }
+        else if penalty <= EJECT_PENALTY { penalty }
+        else if badness < 10_000 { badness + penalty + e.page.insert_penalties }
+        else { 100_000 }
+    if e.page.candidate is .None || (e.page.candidate is .Some(previous) && cost <= previous.cost) {
+        e.page.candidate = .Some(PageCandidate { index, cost, goal: e.page.dimensions[0] })
+    }
+    cost == AWFUL_BAD || penalty <= EJECT_PENALTY
+}
+
+priv fn fire_page<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move current: Node, mut returned: Vec<Node>) fails { latech.core.source.CompileError } {
+    let best = e.page.candidate ?? fail e.source_map.error(current.origin, "page break has no selected candidate")
+    returned.push(current)
+    while e.page.pending.nodes.len() > best.index {
+        returned.push(e.page.pending.nodes.pop() ?? break)
+    }
+    let i = returned.len() - 1
+    let at = returned[i].origin
+    let penalty = if returned[i].kind is .Penalty(n) { n } else { 10_000 }
+    if penalty != 10_000 { returned[i].kind = .Penalty(10_000) }
+    break_page(mut e, penalty, at, mut returned)?
+}
+
+priv fn finite_page_shrink<P>(mut e: TexEngine<P>, mut node: Node) fails { latech.core.source.CompileError } {
+    let .Glue(plus, minus) = node.kind else { return }
+    if minus.value == 0 || minus.order == 0 { return }
+    if !recovery_active(e) { fail e.source_map.error(node.origin, "infinite glue shrinkage found on current page") }
+    report_diagnostic(mut e, node.origin, "Infinite glue shrinkage found on current page", .None, false,
+        "The page about to be output contains some infinitely\nshrinkable glue, e.g., `\\vss' or `\\vskip 0pt minus 1fil'.\nSuch glue doesn't belong there; but you can safely proceed,\nsince the offensive shrinkability has been made finite.")?
+    node.kind = .Glue(plus, Flex { value: minus.value })
+}

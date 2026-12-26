@@ -177,6 +177,7 @@ pub enum Command {
     Vtop
     Vsplit
     Splitdiscards
+    Pagediscards
     Box
     Copy
     Wd
@@ -541,6 +542,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "vbox" => .Box(.Vbox)
         "vtop" => .Box(.Vtop)
         "vsplit" => .Box(.Vsplit)
+        "pagediscards" => .Box(.Pagediscards)
         "splitdiscards" => .Box(.Splitdiscards)
         "box" => .Box(.Box)
         "copy" => .Box(.Copy)
