@@ -157,3 +157,78 @@ test "classic checksum filename quotes and format capture preserve the frozen re
     assert drain(mut job)? == "900150983CD24FB0D6963F7D28E17F72"
     assert job.checksummed_file_inputs().is_empty()
 }
+
+test "pdfTeX string conversion primitives are gated and preserve aliases across formats" {
+    let source = r"\ifdefined\pdfescapename N\fi\ifdefined\pdfescapestring S\fi\ifdefined\pdfescapehex H\fi\ifdefined\pdfunescapehex U\fi\end"
+    let raw = TexEngine.new_initialization(source)
+    assert drain(mut raw)? == ""
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \let\hex\pdfescapehex \def\x{abc}\dump")
+    init.set_input_mode(.ClassicBytes)?
+    init.enable_pdftex_compatibility()?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let restored = fmt.start_job(r"\edef\y{\hex{\x}}\message{\y:\pdfescapestring{\x}}\end", "job.tex")?
+    assert drain(mut restored)? == ""
+    assert restored.source_map.warnings[0].message == "TeX message: 616263:abc"
+}
+
+test "pdfTeX escapes expanded bytes including parentheses backslashes NUL and non ASCII" {
+    let source = r"\catcode123=1 \catcode125=2 \def\bytes{\pdfunescapehex{00 20 28 29 5c 25 7F 80 FF 41}}\message{\pdfescapestring{\bytes}}"
+    source.push(r"\message{\pdfescapename{\bytes\pdfunescapehex{232f3c3e5b5d7b7d}}}\message{\pdfescapehex{\bytes}}\end")
+    let job = pdf_job(source)?
+    assert job.source_map.warnings[0].message == r"TeX message: \000\040\(\)\\%\177\200\377A"
+    assert job.source_map.warnings[1].message == r"TeX message: #20#28#29\#25#7F#80#FFA#23#2F#3C#3E#5B#5D#7B#7D"
+    assert job.source_map.warnings[2].message == "TeX message: 002028295C257F80FF41"
+}
+
+test "pdfunescapehex ignores other bytes pads on the right and returns inert tokens" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \edef\x{\pdfunescapehex{7 b-5C4z1 2:0 23 7d 4}}\message{\x}\message{\pdfescapehex{Å}}\end"
+    let job = pdf_job(source)?
+    assert job.source_map.warnings[0].message == r"TeX message: {\A #}@"
+    assert job.source_map.warnings[1].message == "TeX message: C385"
+}
+
+test "pdfTeX conversion preserves protected and frozen controls and reports undefined source spans" {
+    let source = r"\catcode123=1 \catcode125=2 \protected\def\Prot{ab}\message{\pdfescapehex{\Prot}:\pdfescapehex{\string\foo}}\escapechar=33 \message{\pdfescapehex{\noexpand\foo}}\end"
+    let job = pdf_job(source)?
+    assert job.source_map.warnings[0].message == "TeX message: 5C50726F7420:5C666F6F"
+    assert job.source_map.warnings[1].message == "TeX message: 21666F6F20"
+    let bad = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \pdfescapehex{\bad}")
+    bad.set_input_mode(.ClassicBytes)?
+    bad.enable_pdftex_compatibility()?
+    let .Err(err) = try drain(mut bad) else { fail NotFound {} }
+    assert bad.source_map.source_slice(err.span) == .Some(r"\bad")
+    assert err.message == r"undefined control sequence in \pdfescapehex expansion: \bad"
+}
+
+test "pdfunescapehex output shares the primitive origin and treats only ASCII space as a space" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfunescapehex{6120627B7D2520}\end"
+    let job = TexEngine.new_initialization(source)
+    job.set_input_mode(.ClassicBytes)?
+    job.enable_pdftex_compatibility()?
+    let kinds: Vec<TexTokenKind> = [
+        .Character('a', .Other), .Space, .Character('b', .Other), .Character('{', .Other),
+        .Character('}', .Other), .Character('%', .Other), .Space
+    ]
+    for kind in kinds {
+        let t = job.next()? ?? fail NotFound {}
+        assert t.kind == kind
+        assert job.source_map.source_slice(t.origin.span) == .Some(r"\pdfunescapehex")
+    }
+    assert job.next()?.is_none()
+}
+
+test "malformed PDF conversions use the balanced scanner and its source location" {
+    for suffix in ["", "{abc"] {
+        let source = r"\catcode123=1 \catcode125=2 \pdfescapehex"
+        source.push(suffix)
+        let job = TexEngine.new_initialization(source)
+        job.set_input_mode(.ClassicBytes)?
+        job.enable_pdftex_compatibility()?
+        let .Err(err) = try drain(mut job) else { fail NotFound {} }
+        assert err.message == "file ended while scanning a balanced token list"
+        assert err.span.start == source.len() && err.span.end == source.len()
+        assert job.source_map.source_slice(err.notes[0].span) == .Some(r"\pdfescapehex")
+    }
+}

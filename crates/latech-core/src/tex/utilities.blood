@@ -1,7 +1,7 @@
 namespace latech.core.tex.utilities
 
 @derive(Copy, Eq)
-pub enum Command { Filesize, Strcmp, Md5, ColorStackInit, Match, LastMatch, LeftMarginKern, RightMarginKern }
+pub enum Command { Filesize, Strcmp, Md5, ColorStackInit, Match, LastMatch, LeftMarginKern, RightMarginKern, EscapeString, EscapeName, EscapeHex, UnescapeHex }
 
 namespace latech.core.tex
 
@@ -94,6 +94,7 @@ priv fn expand_utility<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
             "$index"
         }
         .Md5 => expand_md5(mut e, at)?
+        .EscapeString | .EscapeName | .EscapeHex | .UnescapeHex => pdf_conversion(mut e, cmd, at)?
         .Match => expand_pdf_match(mut e, at)?
         .LastMatch => expand_pdf_last_match(mut e, at)?
         .Strcmp => {
@@ -138,4 +139,66 @@ priv fn initialize_color_stack<P: latech.core.project.InputProvider>(mut e: TexE
             0
         }
     }
+}
+
+// Byte conversions return one scalar per output byte. The caller replays
+// these as space / other tokens, even when a byte has a special catcode.
+priv fn pdf_conversion<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, cmd: latech.core.tex.utilities.Command, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let limit: u64 = 1024 * 1024
+    let context = match cmd {
+        .EscapeName => r"\pdfescapename"
+        .EscapeString => r"\pdfescapestring"
+        .EscapeHex => r"\pdfescapehex"
+        .UnescapeHex => r"\pdfunescapehex"
+        _ => fail e.source_map.error(at, "invalid PDF string conversion")
+    }
+    let previous = e.scanner
+    e.scanner = .Some(.Absorbing(at))
+    defer { e.scanner = previous }
+    scan_conversion_open(mut e, at)?
+    let list = collect_body_context(mut e, at, true, .None, limit, context)?
+    let bytes = special_bytes(e, list, at)?
+    if cmd == .UnescapeHex { return unescape_pdf_hex(bytes) }
+    if cmd == .EscapeHex {
+        if bytes.len() > limit / 2 { fail e.source_map.error(at, "utility string exceeds 1 MiB") }
+        return std.enc.hex_str_in(bytes, .Upper)
+    }
+    let text = ""
+    for byte in bytes {
+        let c = byte.to_u32()
+        if cmd == .EscapeName {
+            if c == 0 { continue }
+            if c <= ' ' || c >= 127 || c is '#' | '%' | '(' | ')' | '/' | '<' | '>' | '[' | ']' | '{' | '}' {
+                text.push("#")
+                text.push_scalar(std.enc.hex_digit_upper(byte.to_u64() >> 4).to_u32())
+                text.push_scalar(std.enc.hex_digit_upper(byte.to_u64()).to_u32())
+            } else { text.push_scalar(c) }
+        } else if c < '!' || c > '~' {
+            text.push("\\")
+            text.push_scalar('0' + (c >> 6))
+            text.push_scalar('0' + ((c >> 3) & 7))
+            text.push_scalar('0' + (c & 7))
+        } else {
+            if c is '(' | ')' | '\\' { text.push("\\") }
+            text.push_scalar(c)
+        }
+        if text.len() > limit { fail e.source_map.error(at, "utility string exceeds 1 MiB") }
+    }
+    text
+}
+
+// pdfTeX ignores non-hexadecimal input and pads an odd final nibble on
+// the right. Decoding can produce arbitrary bytes, including NUL.
+priv fn unescape_pdf_hex(bytes: [u8]) -> str {
+    let text = ""
+    let high: Option<u32> = .None
+    for byte in bytes {
+        let .Some(nibble) = std.enc.hex_nibble(byte) else { continue }
+        if high is .Some(prefix) {
+            text.push_scalar(prefix | nibble.to_u32())
+            high = .None
+        } else { high = .Some(nibble.to_u32() << 4) }
+    }
+    if high is .Some(prefix) { text.push_scalar(prefix) }
+    text
 }

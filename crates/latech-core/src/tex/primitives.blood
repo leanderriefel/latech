@@ -403,6 +403,10 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "pdfcompresslevel" => .Pdfcompresslevel
         "leftmarginkern" => .Utility(.LeftMarginKern)
         "rightmarginkern" => .Utility(.RightMarginKern)
+        "pdfescapestring" => .Utility(.EscapeString)
+        "pdfescapename" => .Utility(.EscapeName)
+        "pdfescapehex" => .Utility(.EscapeHex)
+        "pdfunescapehex" => .Utility(.UnescapeHex)
         "pdfmatch" => .Utility(.Match)
         "pdflastmatch" => .Utility(.LastMatch)
         "pdfsave" => .PdfGraphics(.Save)
