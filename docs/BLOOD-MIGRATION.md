@@ -39,7 +39,7 @@ example `crates/latech-core/src/tex/boxes.rs` becomes
 | `crates/latech-alloc-observer` | Rust `latech-alloc-observer` | Allocation diagnostics or Blood equivalent |
 | `packages/latech-fast-math` | TypeScript Fast Math | Blood package; keep only the thin unavoidable npm/WASM bootstrap in JS |
 | `packages/latech-workbench` | Workbench TS/JS/CSS/HTML | Evaluate `pkg/ui.web` and Blood browser packages |
-| `scripts` | Python/PowerShell verification and benchmark tools | Port to Blood entry points |
+| `scripts` | Python/PowerShell verification and benchmark tools | [Blood commands and remaining checks](BLOOD-SCRIPTS.md) |
 
 ## Reuse before porting
 

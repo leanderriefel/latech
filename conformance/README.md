@@ -3,9 +3,9 @@
 Build once, then run the quick offline contracts:
 
 ```powershell
-cargo build -p latech-cli
-python scripts/conformance.py --suite smoke --strict
-python scripts/verify_conformance.py
+blood build --dev latech.cli.main -o target/debug/latech
+blood run latech.scripts.conformance.main -- --suite smoke --strict
+blood test scripts/src/conformance/verify_conformance_tests.blood --engine native
 ```
 
 No GitHub Actions job, downloads, reference TeX process or PDF renderer starts

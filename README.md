@@ -523,21 +523,23 @@ Always use pstack when working in this repository. Read [AGENTS.md](AGENTS.md)
 and follow the [pstack guide](docs/pstack.md) before starting.
 
 ```powershell
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-cargo build --workspace --release --locked
+blood check
+blood lint
+blood test --engine native
+blood build --dev latech.cli.main -o target/debug/latech
 ```
 
 Run the local conformance contracts and their runner checks:
 
 ```powershell
-python scripts/conformance.py --suite smoke --strict
-python scripts/verify_conformance.py
+blood run latech.scripts.conformance.main -- --suite smoke --strict
+blood test scripts/src/conformance/verify_conformance_tests.blood --engine native
 ```
 
 The user requested a durable written suite on 15 October 2026, superseding the
 earlier manual-only policy. Continue checking actual framed LSP sessions, PDF text
 and rendered pages. See [the conformance guide](docs/CONFORMANCE.md) for pinned
 TeX/e-TeX/pdfTeX/LaTeX inputs, optional reference engines and longer local runs.
-No automatic GitHub Actions conformance job or schedule is installed.
+The [verification tool map](docs/BLOOD-SCRIPTS.md) lists the available Blood
+commands and the remaining compatibility checks. No automatic GitHub Actions
+conformance job or schedule is installed.

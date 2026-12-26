@@ -1,0 +1,57 @@
+# Local verification tools
+
+Run these commands from the workspace root with Blood. The compiler and
+editor operate independently of the verification tools. The flags
+`--reference` and `--renderer` select local comparison programs for isolated
+fixtures. Only the corpus `fetch` command needs network access.
+
+```sh
+blood build --dev latech.cli.main -o target/debug/latech
+blood build --dev latech.lsp.main -o target/debug/latech-lsp
+blood run latech.scripts.conformance.main -- --suite smoke --strict
+blood run latech.scripts.check_frontends.main -- --only lsp
+blood test scripts/src/conformance --engine native
+```
+
+For Windows, append `.exe` to executable output paths. Each table lists a
+command name for `blood run latech.scripts.<name>.main -- --help` or a path
+for `blood test scripts/src/conformance/<file> --engine native`.
+
+## Commands moved to Blood
+
+| Former script | Blood command | Purpose |
+| --- | --- | --- |
+| `inspect_dvi.py` | `inspect_dvi`, `dvi_exact_pdf` | DVI positions and a separate comparison PDF |
+| `inspect_source_pdf.py` | `inspect_source_pdf` | Native source PDF structure and paint checks |
+| `check-packages.py` | `packages` | Local packaging and import probes |
+| `check-frontends.py` | `check_frontends` | Framed LSP sessions and Node checks of a supplied WASM build |
+| `check-kernel.py` | `check_kernel` | Kernel contracts using a supplied TeX tree |
+| `conformance-corpus.py` | `conformance_corpus` | Explicit fetch, offline verification and catalog generation from pinned checkouts |
+
+## Checks still in transition
+
+The Python files in this table remain available for the missing coverage.
+A skipped or unsupported case cannot establish compatibility.
+
+| Script or helper | Blood command or test | Coverage still requiring the older implementation |
+| --- | --- | --- |
+| `conformance.py` | `conformance` | The LaTeX2e and LaTeX3 format suites still need their complete multi-stage adapters. Local contracts, reference comparisons, PNG signatures and both plain l3build cases run in Blood. |
+| `verify_conformance.py` | `verify_conformance_tests.blood`, `l3build_tests.blood`, `raster_tests.blood` | Full adapter, protocol and process-bound regression coverage |
+| `check-trip.py` | `check_trip` | Complete TRIP and e-TRIP protocol stages and normalization |
+| `check-document-matrix.py` | `check_document_matrix` | Reference jobs and full-page renderer comparisons. Blood skips cases requiring the reference engine. |
+| `verify_document_matrix.py` | `verify_document_matrix_tests.blood` | Reference execution and image comparison regressions |
+| `compare-engines.py` | `compare` | New paired timing runs. Use `--from-run` for offline replay. |
+| `compare_oracle.py` | `compare` | Fresh layout extraction, font, outline, link and RGB fingerprints |
+| `showcase.py` | `showcase` | New four-engine timing runs. Use `--verify-run` for a stored run. |
+| `showcase_pdf.py` | `showcase` | Live full-page measurement with PyMuPDF. Blood generates previews with an explicit Poppler renderer. |
+| `publish-showcase.py` | `showcase` | Independent PyMuPDF reinspection and publication of runs with changing PDF bytes. Blood checks stable bytes and can stage new previews with `--from-run` and `--renderer`. |
+| `check-cross-platform.py` | `check_cross_platform` | Legacy Python probes and Windows process handling |
+| `test_check_cross_platform.py` | `cross_platform_tests.blood` | Remaining Windows-specific regression probes |
+| `check-memory.py` | `check_memory` | Windows peak working set and private commit counters |
+| `test_check_memory.py` | `budgets_tests.blood` | System-specific counters and process lifecycle tests |
+| `check-allocations.py` | `check_allocations` | Full observer and platform-specific build verification |
+| `test_check_allocations.py` | `budgets_tests.blood` | Remaining observer and platform-specific test cases |
+
+See [conformance](CONFORMANCE.md), [pinned corpus inputs](../conformance/UPSTREAMS.md),
+[gallery refresh](showcase/README.md#refresh-locally) and [package checks](PACKAGES.md)
+for tool-specific setup and evidence requirements.

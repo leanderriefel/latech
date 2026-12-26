@@ -10,13 +10,15 @@ of the other macro cases.
 Run the bounded local contracts with no external TeX installation:
 
 ```powershell
-python scripts/conformance.py --manifest conformance/diagnostics.json --suite full --filter diagnostic- --strict
+blood run latech.scripts.conformance.main -- --manifest conformance/diagnostics.json --suite full --filter diagnostic- --strict
 ```
 
 The same nine declarations are included in `conformance/cases.json`, so the
-default full suite tracks them too. Eight currently match their complete
-reference transcripts; `outer.tex` remains unsupported. The focused manifest
-retains the same inputs and expectations and does not hide that gap.
+default full suite tracks them too. The archived Rust baseline matched eight
+complete transcripts. The Blood CLI at `415e9586` reported all nine cases as
+`UNSUPPORTED`. Five stopped at `\show` and the others at `\outer`, `\?`,
+`\showtokens` or `\showthe`. Rerun the focused manifest to check a new
+revision against the same inputs and expectations.
 
 The nine complete reference frames contain 105 intentional diagnostic reports.
 `printing.tex` explicitly sets caret category 7 before its byte probes and
