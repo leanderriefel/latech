@@ -48,7 +48,7 @@ priv fn plain(status: str, message: str) -> Response {
 }
 
 priv fn read_asset(root: str, item: Asset) -> Response needs { std.sys.Fs } fails { std.sys.IoError } {
-    let path = std.path.join(root, item.path)
+    let path = std.path.normalize_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), root, item.path))
     if !std.sys.Fs.exists(path)? {
         let hint = if item.build == "" { "Check the local checkout." }
             else { "Run blood run latech.scripts.web.main -- build ${item.build}." }

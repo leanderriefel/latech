@@ -1,9 +1,9 @@
 # Local web demos
 
 Run these commands from the repository root with Blood `0.0.23` installed.
-The builder targets `wasm32` and copies the JavaScript and TypeScript
-declarations from the repository. The Node commands `node scripts/web.mjs build`
-and `node scripts/web.mjs serve` forward to the same Blood entry point.
+The native Blood command builds the `wasm32` modules, copies JavaScript
+bindings and TypeScript declarations, and serves the demos on loopback.
+Use port `0` to choose a free port. The server prints its address and PID.
 
 ```sh
 blood run latech.scripts.web.main -- build all

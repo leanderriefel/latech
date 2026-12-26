@@ -32,7 +32,7 @@ test "cross-platform check parses ELF, thin Mach-O and indirect PE signatures" {
 }
 
 test "version and rejection validate text as well as result codes" {
-    let plans = check_plans("latech", "blood", .None)
+    let plans = check_plans("latech", "blood")
     let errors: Vec<str> = []
     assert check_platform_text(plans[0], 0, "latech 0.1.0\n", "", mut errors)? == .Some("0.1.0")
     assert errors.is_empty()
@@ -57,7 +57,7 @@ test "host coverage requires all checks including optional hosts' local prerequi
     assert rows[0].verified && !rows[1].verified && !rows[2].verified
     let changed = platform_summary(mut rows, checks, .Some("binary changed"))
     assert changed.result == "ERROR" && !rows[0].verified
-    checks.push(PlatformCheck { id: "node.web-help", kind: "node", status: "SKIP" })
+    checks.push(PlatformCheck { id: "blood.web-help", kind: "blood", status: "SKIP" })
     let partial = platform_summary(mut rows, checks, .None)
     assert partial.result == "INCOMPLETE" && partial.verified_hosts.is_empty()
     checks.push(PlatformCheck { id: "cli.compile", kind: "cli", status: "FAIL" })
@@ -75,12 +75,16 @@ test "compile output must have a PDF header and trailer and identical bytes" {
     }
 }
 
-test "script checks require nonempty successful Blood trials and mark missing Node skipped" {
+test "host probes run the native Blood web entry and require nonempty successful trials" {
     let ids: Set<str> = []
-    let plans = check_plans("latech", "blood", .None)
+    let plans = check_plans("latech", "blood")
     for plan in plans {
         assert ids.insert(plan.id.clone())
-        if plan.kind == "node" { assert plan.skip.is_some() }
+        if plan.id.starts_with("blood.web-") {
+            let option = if plan.id == "blood.web-invalid" { "invalid" } else { "--help" }
+            assert plan.argv == ["blood", "run", "--dev", "latech.scripts.web.main", "--", option]
+            assert plan.kind == "blood"
+        }
         if plan.kind == "cli" { assert plan.argv[0] == "latech" }
         if plan.unit_test {
             let errors: Vec<str> = []
@@ -90,6 +94,7 @@ test "script checks require nonempty successful Blood trials and mark missing No
             assert !errors.is_empty()
         }
     }
+    assert ids.len() == 15 && ids.contains("blood.web-help") && ids.contains("blood.web-invalid")
     assert ids.contains("blood.document-matrix-selftest") && ids.contains("blood.package-release-selftest")
 }
 
@@ -106,12 +111,11 @@ test "Blood test summaries must match all three counts with no skipped or refuse
 }
 
 test "host probes require help tokens on the right streams and reject signalled exits" {
-    let plans = check_plans("latech", "blood", .Some("node"))
+    let plans = check_plans("latech", "blood")
     for plan in plans {
         if plan.required.is_empty() { continue }
-        assert plan.skip.is_none()
         let text = std.text.join(plan.required, "\n")
-        let err = plan.id == "node.web-invalid"
+        let err = plan.id == "blood.web-invalid"
         let status: i64 = if plan.nonzero { 1 } else { 0 }
         let errors: Vec<str> = []
         let _ = check_platform_text(plan, status, if err { "" } else { text.clone() }, if err { text.clone() } else { "" }, mut errors)?

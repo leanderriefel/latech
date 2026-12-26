@@ -76,7 +76,7 @@ example `crates/latech-core/src/tex/boxes.rs` becomes
 
 ### Browser code still in the tree
 
-The audit at `bcf6196f` found 30 tracked product and conformance files with
+After removal of the Node web launcher, 29 product and conformance files have
 JavaScript, TypeScript, HTML or CSS extensions. This count excludes the
 repository's development skills under `.agents/`. All three TypeScript files
 are declarations. No product Rust, Python or PowerShell sources remain.
@@ -87,7 +87,6 @@ are declarations. No product Rust, Python or PowerShell sources remain.
 | Both math packages' `demo/` directories | 4 | Browser examples, styles and interactive render controls |
 | `packages/latech-workbench` | 12 | DOM, styles, icons, editor events, workers, structured cloning, browser file access and IndexedDB. The app also coordinates project changes, bundle capture and compile requests. |
 | `packages/latech-fast-math/bench`, `packages/latech-math/test/parity.mjs`, `conformance/check-wasm.mjs` | 8 | npm API assertions, differential cases, benchmark inputs, browser layout measurements and native/WASM comparisons |
-| `scripts/web.mjs` | 1 | Compatibility entry point that starts the Blood web command and forwards termination signals |
 
 The npm bindings pass requests into Blood's WASM modules and handle
 JavaScript callbacks, retained buffers and worker transfers. There is no
@@ -100,9 +99,9 @@ transitions, request scheduling and bundle assembly. These files
 still contain application behavior that could move to Blood. The benchmark
 drivers also contain corpus and timing logic beyond browser API access.
 Keep the browser tests that exercise the actual npm interfaces when moving
-these parts. Removing the Node web launcher would require migrating the
-[web commands](WEB.md) and [cross-platform checks](CONFORMANCE.md) for
-help and invalid arguments, plus rechecking [process cleanup](BLOOD-SCRIPTS.md).
+these parts. The [web commands](WEB.md) and their
+[cross-platform checks](CONFORMANCE.md#cross-platform-regression-checks)
+now run directly in Blood.
 
 ## Reuse before porting
 

@@ -6,7 +6,6 @@ priv struct CheckCrossPlatform {
     blood: Option<str>
     @cli.Command(help: "Directory containing prebuilt check-trip, check-memory, check-allocations, check-document-matrix and package-release")
     tools_dir: Option<str>
-    node: Option<str>
     @cli.Command(default: "60")
     timeout: str
     @cli.Command(default: "1048576")
@@ -123,7 +122,6 @@ priv struct CommandPlan {
     required: Vec<str> = []
     nonzero: bool = false
     unit_test: bool = false
-    skip: Option<str> = .None
 }
 
 @derive(std.Json)
@@ -188,7 +186,7 @@ priv fn platform_summary(mut rows: Vec<Platform>, checks: Vec<PlatformCheck>, er
     report
 }
 
-priv fn check_plans(binary: str, blood: str, node: Option<str>) -> Vec<CommandPlan> {
+priv fn check_plans(binary: str, blood: str) -> Vec<CommandPlan> {
     let plans: Vec<CommandPlan> = [
         CommandPlan { id: "cli.version", kind: "cli", argv: [binary.clone(), "--version"] },
         CommandPlan { id: "cli.help", kind: "cli", argv: [binary.clone(), "--help"], required: ["Latech:", "Usage:", "latech compile"] },
@@ -197,9 +195,9 @@ priv fn check_plans(binary: str, blood: str, node: Option<str>) -> Vec<CommandPl
     ]
     for (id, arg) in [("web-help", "--help"), ("web-invalid", "invalid")] {
         plans.push(CommandPlan {
-            id: "node.$id", kind: "node", argv: [node.clone() ?? "node", "scripts/web.mjs", arg.clone()], nonzero: arg == "invalid",
-            required: ["node scripts/web.mjs build [all|workbench|fast]", "node scripts/web.mjs serve [port]"],
-            skip: if node.is_none() { .Some("Node executable not found, pass --node <executable>") } else { .None }
+            id: "blood.$id", kind: "blood", nonzero: arg == "invalid",
+            argv: [blood.clone(), "run", "--dev", "latech.scripts.web.main", "--", arg.clone()],
+            required: ["blood run latech.scripts.web.main -- build [all|workbench|fast]", "blood run latech.scripts.web.main -- serve [port]"]
         })
     }
     for (id, file, filter) in [("memory", "conformance/budgets_tests", "memory"), ("allocations", "conformance/budgets_tests", "allocation"),
@@ -234,7 +232,7 @@ priv fn complete_blood_tests(output: str) -> bool {
 
 priv fn check_platform_text(plan: CommandPlan, exit: i64, stdout: str, stderr: str, mut errors: Vec<str>) -> Option<str> fails { Problem } {
     if (plan.nonzero && exit <= 0) || (!plan.nonzero && exit != 0) { errors.push("unexpected exit: $exit") }
-    let output = if plan.id == "node.web-invalid" { stderr } else { stdout }
+    let output = if plan.id == "blood.web-invalid" { stderr } else { stdout }
     for token in plan.required { if !output.contains(token) { errors.push("output missing '$token'") } }
     if plan.unit_test && !complete_blood_tests("$stdout\n$stderr") {
         errors.push("missing positive Blood test count with zero failures, skips and refusals")
@@ -324,11 +322,6 @@ priv fn platform_attempt(run: CrossRun, plan: CommandPlan, label: str, mut check
 priv fn execute_platform_plan(run: CrossRun, plan: CommandPlan) -> PlatformCheck
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let check = PlatformCheck { id: plan.id.clone(), kind: plan.kind.clone() }
-    if plan.skip.is_some() {
-        check.status = "SKIP"
-        check.reason = plan.skip.clone()
-        return check
-    }
     for label in ["first", "repeat"] {
         try { platform_attempt(run, plan, label, mut check)? } catch {
             Problem { message } => check.errors.push(message.clone()),
@@ -350,10 +343,10 @@ priv fn execute_platform_plan(run: CrossRun, plan: CommandPlan) -> PlatformCheck
     check
 }
 
-// Preserve argv[0] for multicall executables and Node shims.
+// Preserve argv[0] for multicall executables.
 priv fn local_tool(explicit: Option<str>, name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } fails { Problem, std.sys.IoError } {
     let .Some(given) = explicit else { return std.sys.which(name, .BinaryOnly) }
-    let path = if std.path.is_abs(given) { given.clone() } else { std.path.join(std.path.resolve(".")?, given) }
+    let path = if std.path.is_abs_in(std.path.host_flavor(), given) { given.clone() } else { std.path.join(std.path.resolve(".")?, given) }
     if std.sys.Fs.exists(path)? {
         if std.sys.which(path, .BinaryOnly).is_none() { fail Problem { message: "$name is not executable: $path" } }
         return .Some(path)
@@ -422,10 +415,9 @@ priv fn run_platform(args: CheckCrossPlatform) -> u8
     let digest = std.enc.hex_32(std.crypto.sha256(data))
     let blood = local_tool(args.blood, "blood")? ?? ""
     if blood.is_empty() { fail Problem { message: "Blood toolchain unavailable" } }
-    let node = local_tool(args.node, "node")?
-    let plans = check_plans(binary, blood, node)
+    let plans = check_plans(binary, blood)
     if args.tools_dir is .Some(path) { prepare_tools(mut plans, path)? }
-    let inputs: Vec<str> = ["examples/project/main.tex", "examples/broken.tex", "scripts/web.mjs"]
+    let inputs: Vec<str> = ["examples/project/main.tex", "examples/broken.tex", "scripts/src/web.blood"]
     for plan in plans { if plan.unit_test { inputs.push(plan.argv[2].clone()) } }
     for file in inputs {
         if !std.sys.Fs.exists(file)? || !(std.sys.Fs.stat(file)?.kind is .File) { fail Problem { message: "missing input: $file" } }
@@ -436,7 +428,6 @@ priv fn run_platform(args: CheckCrossPlatform) -> u8
     for sub in ["logs", "artifacts"] { std.sys.Fs.create_dir(std.path.join(dir, sub))? }
     let run = CrossRun { root: std.path.resolve(".")?, run: dir, limit: args.max_log_bytes, timeout, env: platform_env(binary) }
     let blood_version = platform_tool_version(run, "blood", blood)
-    let node_version: Option<str> = if node is .Some(path) { platform_tool_version(run, "node", path) } else { .None }
     let checks: Vec<PlatformCheck> = []
     let version: Option<str> = .None
     let lines = ""
@@ -452,7 +443,7 @@ priv fn run_platform(args: CheckCrossPlatform) -> u8
     let summary = platform_summary(mut rows, checks, changed)
     let w = std.json.Writer.new()
     w.begin_object()
-    w.field_u64("schemaVersion", 1)
+    w.field_u64("schemaVersion", 2)
     w.field_object("bounds") { mut b =>
         b.field("perProcessTimeoutSeconds", timeout)
         b.field_u64("maxLogBytes", args.max_log_bytes)
@@ -479,11 +470,6 @@ priv fn run_platform(args: CheckCrossPlatform) -> u8
             b.field("version", version)
         }
         t.field_object("blood") { mut b => b.field_str("path", blood); b.field("version", blood_version) }
-        t.field_object("node") { mut n =>
-            n.field_bool("available", node.is_some())
-            n.field("path", node)
-            n.field("version", node_version)
-        }
     }
     w.field("platforms", rows)
     w.field("checks", checks)

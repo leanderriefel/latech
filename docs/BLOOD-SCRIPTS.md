@@ -76,7 +76,7 @@ the offline import check. The packed math consumer reached
 `compileSourceDvi` and failed with `sourceDviUnavailable`.
 
 ```sh
-node scripts/web.mjs build all
+blood run latech.scripts.web.main -- build all
 blood run latech.scripts.packages.main -- --artifacts target/package-check
 node packages/latech-math/test/parity.mjs
 ```

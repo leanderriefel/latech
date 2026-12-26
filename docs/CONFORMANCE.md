@@ -46,8 +46,8 @@ fails its case. Later checks still run if the server is responsive.
 
 ## Cross-platform regression checks
 
-The host runner executes 15 local checks against a supplied CLI binary, the
-Blood toolchain and Node. Build the CLI for the current host and run the
+The host runner executes 15 local checks against a supplied CLI binary and the
+Blood toolchain. Build the CLI for the current host and run the
 platform tests from the workspace root.
 
 ```sh
@@ -57,7 +57,8 @@ blood run latech.scripts.check_cross_platform.main -- \
   --binary target/debug/latech --output target/cross-platform
 ```
 
-Use `--blood <executable>` and `--node <executable>` to select tools explicitly.
+Use `--blood <executable>` to select the Blood toolchain. Both web checks
+run `latech.scripts.web.main` through `blood run --dev`.
 By default the TRIP self-test and four help probes use `blood run --dev`.
 To reuse prebuilt checkers, pass `--tools-dir <directory>` containing
 `check-trip`, `check-allocations`, `check-memory`, `check-document-matrix` and
@@ -75,8 +76,8 @@ directory under `--output` containing its logs, report and two compile artifacts
 | `cli.help` | CLI | `Latech:`, `Usage:` and `latech compile` usage text |
 | `cli.compile` | CLI | Two compiles of `examples/project/main.tex`, valid `%PDF-`/`%%EOF` outputs, page/output line and identical SHA-256 bytes |
 | `cli.check-reject` | CLI | Nonzero exit plus `broken.tex:3:14: Error L0002:` on `examples/broken.tex` |
-| `node.web-help` | Node | `scripts/web.mjs --help` prints both build and serve usage lines |
-| `node.web-invalid` | Node | `scripts/web.mjs invalid` exits nonzero with both usage lines on stderr |
+| `blood.web-help` | Blood | `latech.scripts.web.main -- --help` prints both build and serve usage lines |
+| `blood.web-invalid` | Blood | `latech.scripts.web.main -- invalid` exits nonzero with both usage lines on stderr |
 | `blood.memory-selftest` | Blood | Memory accounting and budget tests pass |
 | `blood.allocations-selftest` | Blood | Allocation report and budget tests pass |
 | `blood.package-release-selftest` | Blood | Release archive and malformed input tests pass |
@@ -93,8 +94,7 @@ Statuses are explicit and counted separately:
   matched. It increments `summary.passed`.
 - `FAIL` means a launch error, timeout, log bound, exit mismatch or output
   contract mismatch. It increments `summary.failed`.
-- `SKIP` means a host check could not run, such as missing Node without
-  `--node`. It increments `summary.skipped`, never `passed`, leaves
+- `SKIP` means a host check could not run. It increments `summary.skipped`, leaves
   `summary.hostChecksPassed` false and makes the command return nonzero with
   `result=INCOMPLETE`.
 - `BLOCKED` is a native-host plan row only, never a check result. On Linux the
@@ -104,7 +104,7 @@ Statuses are explicit and counted separately:
   ran.
 
 `report.json` records the host architecture, target, path separator and
-executable suffix. It lists `tools.blood` and `tools.node` paths and versions,
+executable suffix. Schema 2 records the `tools.blood` path and version,
 the CLI binary format and hash, the check logs and the compile output hashes.
 `summary.txt` gives the outcome and the platform rows. The process plan uses
 a separate process group with grouped `SIGKILL` cleanup on POSIX. On Windows
@@ -117,12 +117,12 @@ A Linux run can verify the Linux row only. The Windows and macOS rows stay
 host. Testing platform plans on Linux cannot verify native executables or
 process cleanup.
 
-- **Windows** requires a native PE build such as `target\release\latech.exe`,
-  Blood and Node. Run `latech.scripts.check_memory.main` for [peak working
+- **Windows** requires a native PE build such as `target\release\latech.exe`
+  and Blood. Run `latech.scripts.check_memory.main` for [peak working
   set and private commit](PERFORMANCE.md#windows-blood-memory-budgets).
   The [native process tests](BLOOD-SCRIPTS.md#native-process-verification)
   cover assignment failure and cleanup independently of the full host suite.
-- **macOS** requires a native Mach-O build, Blood and Node. Run
+- **macOS** requires a native Mach-O build and Blood. Run
   `latech.scripts.check_memory.main` with BSD time and an explicit `--rss-mib`.
 - On each host, run `latech.scripts.check_allocations.main` with explicit
   `--requests` and `--bytes` budgets outside Linux. Run
