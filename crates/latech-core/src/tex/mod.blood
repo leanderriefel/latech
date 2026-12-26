@@ -256,8 +256,12 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
                 }
                 bind(mut e.state, key, value, force)
             }
-            .Primitive(.Extra(.Countdef | .Toksdef | .Chardef)) | .Primitive(.Dimension(.Dimendef | .Skipdef | .Muskipdef)) => {
+            .Primitive(.Extra(.Countdef | .Toksdef | .Chardef)) | .Primitive(.Dimension(.Dimendef | .Skipdef | .Muskipdef)) |
+            .Primitive(.Character(.Mathchardef)) => {
                 let (key, _) = target(mut e, at)?
+                // Numeric lookahead can reach the first use of the new alias.
+                // TeX hides its old meaning even before scanning an optional '='.
+                bind(mut e.state, key, .Primitive(.Relax), force)
                 optional_equals(mut e)?
                 let value: Meaning = match m {
                     .Primitive(.Extra(.Countdef)) => .Register(.Count(register_index(mut e, at)?))
@@ -265,6 +269,7 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
                     .Primitive(.Dimension(.Dimendef)) => .Register(.Dimen(register_index(mut e, at)?))
                     .Primitive(.Dimension(.Skipdef)) => .Register(.Skip(register_index(mut e, at)?))
                     .Primitive(.Dimension(.Muskipdef)) => .Register(.Muskip(register_index(mut e, at)?))
+                    .Primitive(.Character(.Mathchardef)) => .Token(.MathCharacter(math_character(mut e, at)?))
                     _ => .Character(character_code(mut e, at)?)
                 }
                 bind(mut e.state, key, value, force)
@@ -340,12 +345,6 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
                 let id = read_box(mut e, at, callback, false, .Set(index, force))?
                 store_box(mut e.state, index, id, force)
                 return true
-            }
-            .Primitive(.Character(.Mathchardef)) => {
-                let (key, _) = target(mut e, at)?
-                optional_equals(mut e)?
-                let code = math_character(mut e, at)?
-                bind(mut e.state, key, .Token(.MathCharacter(code)), force)
             }
             .Primitive(.Runtime(.Interactionmode)) => {
                 optional_equals(mut e)?

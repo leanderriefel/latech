@@ -43,3 +43,15 @@ test "errhelp is literal, scoped and attached to its own source location" {
     assert map.recovered_errors[1].diagnostic.notes[0].message == r"\errhelp tokens start here"
     assert map.recovered_errors[2].diagnostic.notes.is_empty()
 }
+
+test "hypht2 can immediately assign a token register whose name was a macro" {
+    let source = r"\catcode123=1 \catcode125=2 \def\L{X}\def\S{Y}\toks0={old}\begingroup\lccode`-`-\lccode`Y0\countdef\i0\toksdef\L0\L{}\toksdef\S2\S{8-7 --8 }\edef\got{\the\toks2}\def\expected{8-7 --8 }\the\toks0:\ifx\got\expected OK\else BAD\fi:\endgroup\L\S\the\toks0\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == ":OK:XYold"
+}
+
+test "shorthands hide the old meaning before equals and preserve local and global scope" {
+    let source = r"\catcode123=1 \catcode125=2 \def\A{X}\def\index{\ifx\A\relax=3\else=9\fi}\begingroup\countdef\A\index\A=6 \the\count3:\dimendef\A\index\A=2pt \the\dimen3:\skipdef\A\index\A=4pt\relax\the\skip3:\muskipdef\A\index\A=5mu\relax\the\muskip3:\chardef\A\index\relax\number\A:\mathchardef\A\index\relax\number\A:\endgroup\A\begingroup\global\toksdef\A\index\global\A{done}\endgroup\the\A\the\toks3\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "6:2.0pt:4.0pt:5.0mu:3:3:Xdonedone"
+}
