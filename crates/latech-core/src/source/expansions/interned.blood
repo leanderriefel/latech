@@ -81,6 +81,30 @@ priv fn limit_error(budget: u64) -> SourceError {
     SourceError { message: "expansion provenance storage limit exceeded ($budget bytes)" }
 }
 
+// A snapshot can reuse a previously validated definition if both its name and
+// the entire definition origin match. A cache miss or noncompact call leaves
+// the row for the full decoder, including its diagnostics and budget checks.
+@inline
+pub fn ExpansionTraces.append_known_format_call(mut rows: ExpansionTraces, lookup: DefinitionIndex,
+    call: Origin, definition: Origin, name: u32) -> bool {
+    let index = rows.len()
+    if index >= MAX_FORMAT_TRACE_ENTRIES || name.to_u64() >= lookup.recent.len() { return false }
+    let hint = lookup.recent[name]
+    if hint == 0 || hint.to_u64() > rows.definitions.len() { return false }
+    let stored = rows.definitions[hint - 1]
+    if stored.name != name || stored.origin.tag >> 24 == WIDE ||
+        unpack_origin(stored.origin, hint - 1, rows.definition_ends) != definition { return false }
+    let .Ok(packed) = try pack_origin(call) else { return false }
+    let row = compact_row(index, packed, hint - 1) ?? return false
+    // Format rows precede the repeated-call region. Even the worst-case
+    // allocation for MAX_FORMAT_TRACE_ENTRIES fits MAX_TRACE_BYTES.
+    if index % BLOCK == 0 {
+        rows.blocks.push(TraceBlock { full_before: rows.full.len().to_u32(), repeated_before: 0 })
+    }
+    rows.compact.push(row)
+    true
+}
+
 pub fn ExpansionTraces.push(mut rows: ExpansionTraces, trace: ExpansionTrace, mut lookup: DefinitionIndex, budget: u64) -> u32 fails { SourceError } {
     let call = pack_origin(trace.call)?
     let origin = pack_origin(trace.definition)?

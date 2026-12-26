@@ -63,6 +63,57 @@ priv fn encode_format(mut w: FormatWriter, fmt: TexFormat) fails { FormatError }
     encode_glyphs(mut w, fmt.state.glyphs)?
 }
 
+// Try a run of 28-byte traces whose calls all belong to the same source.
+// Definitions accepted by the index were already checked against file bounds,
+// the name table and the number of earlier traces. Stop before any mismatch.
+priv fn append_snapshot_calls(mut r: FormatReader, mut rows: latech.core.source.ExpansionTraces,
+    lookup: latech.core.source.DefinitionIndex, count: u64, file: latech.core.source.Span) {
+    let bytes = r.input.view_of()
+    let pos = r.input.pos()
+    let index = r.traces
+    while index < count && bytes.len() - pos >= 28 {
+        let start = bytes.load_u32_le(pos).to_u64()
+        let end = bytes.load_u32_le(pos + 4).to_u64()
+        let parent = bytes.load_u32_le(pos + 8)
+        if start < file.start || end > file.end || start > end || parent.to_u64() > index { break }
+        let call = latech.core.source.Origin {
+            span: latech.core.source.Span { start, end }
+            expansion: if parent == 0 { .None } else { .Some(parent - 1) }
+        }
+        let previous = bytes.load_u32_le(pos + 20)
+        let definition = latech.core.source.Origin {
+            span: latech.core.source.Span { start: bytes.load_u32_le(pos + 12).to_u64(), end: bytes.load_u32_le(pos + 16).to_u64() }
+            expansion: if previous == 0 { .None } else { .Some(previous - 1) }
+        }
+        if !rows.append_known_format_call(lookup, call, definition, bytes.load_u32_le(pos + 24)) { break }
+        index += 1
+        pos += 28
+    }
+    let _ = r.input.skip((index - r.traces) * 28)
+    r.traces = index
+}
+
+priv fn decode_traces(mut r: FormatReader) -> latech.core.source.ExpansionTraces fails { FormatError } {
+    let count = read_count(mut r, latech.core.source.MAX_FORMAT_TRACE_ENTRIES, 192)?
+    let rows = latech.core.source.ExpansionTraces.with_capacity(count) catch {
+        latech.core.source.SourceError { message } => fail bad_format(message)
+    }
+    let lookup = latech.core.source.DefinitionIndex.for_format(r.names, count)
+    while r.traces < count {
+        let call = read_origin(mut r)?
+        let file = r.cached_file
+        let definition = read_origin(mut r)?
+        let name = read_control(mut r)?
+        let entry = latech.core.source.ExpansionTrace { call, definition, name }
+        let _ = rows.push(entry, mut lookup, latech.core.source.MAX_TRACE_BYTES) catch {
+            latech.core.source.SourceError { message } => fail bad_format(message)
+        }
+        r.traces += 1
+        if file is .Some(range) { append_snapshot_calls(mut r, mut rows, lookup, count, range) }
+    }
+    rows
+}
+
 priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
     read_claim(mut r, 4096)?
     let mode: TexInputMode = if read_flag(mut r)? { .ClassicBytes } else { .Unicode }
@@ -109,22 +160,7 @@ priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
         r.file_ends.push(span.end)
         total += n
     }
-    let traces = read_count(mut r, latech.core.source.MAX_FORMAT_TRACE_ENTRIES, 192)?
-    map.expansions = latech.core.source.ExpansionTraces.with_capacity(traces) catch {
-        latech.core.source.SourceError { message } => fail bad_format(message)
-    }
-    let lookup = latech.core.source.DefinitionIndex.for_format(r.names, traces)
-    for i in 0..traces {
-        r.traces = i
-        let call = read_origin(mut r)?
-        let definition = read_origin(mut r)?
-        let name = read_control(mut r)?
-        let entry = latech.core.source.ExpansionTrace { call, definition, name }
-        let _ = map.expansions.push(entry, mut lookup, latech.core.source.MAX_TRACE_BYTES) catch {
-            latech.core.source.SourceError { message } => fail bad_format(message)
-        }
-    }
-    r.traces = traces
+    map.expansions = decode_traces(mut r)?
     for i in 0..n_sources {
         let tag = read_byte(mut r)?
         if tag != 0 {
