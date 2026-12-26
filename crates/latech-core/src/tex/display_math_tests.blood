@@ -1,0 +1,65 @@
+namespace latech.core.tex
+
+test "numbered displays interrupt and resume paragraphs, use local dimensions, and run math hooks in the right nest" {
+    let source = r"\f\hsize=50pt \baselineskip=12pt \parfillskip=0pt plus1fil \abovedisplayskip=2pt \belowdisplayskip=3pt \everypar{\global\advance\count0 by1 }"
+    source.push(r"\everydisplay{\ifinner\errmessage{inner display}\fi\message{\the\predisplaysize:\the\displaywidth:\the\displayindent:\the\fam}}\everymath{\ifinner\message{equation}\fi}")
+    source.push(r"\shipout\vbox{\hangindent=5pt \hangafter=1 \noindent A$$A\eqno A$$ \ifhmode\message{\the\prevgraf:\the\displayindent}\fi A\par\message{\the\prevgraf:\the\count0}}\end")
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 41.0pt:45.0pt:5.0pt:-1"
+    assert job.source_map.warnings[1].message == "TeX message: equation"
+    assert job.source_map.warnings[2].message == "TeX message: 4:0.0pt"
+    assert job.source_map.warnings[3].message == "TeX message: 5:1"
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.items.len() == 4 && page.height_sp == 29 * UNITY
+    assert page.items[1] is .Glyph { x_sp, baseline_sp, .. } && x_sp == 25 * UNITY && baseline_sp == 14 * UNITY
+    assert page.items[2] is .Glyph { x_sp, baseline_sp, .. } && x_sp == 45 * UNITY && baseline_sp == 14 * UNITY
+    assert page.items[3] is .Glyph { x_sp, baseline_sp, .. } && x_sp == 5 * UNITY && baseline_sp == 29 * UNITY
+}
+
+test "short displays measure active glue before the last visible glyph and apply the configured skips" {
+    let source = r"\hsize=100pt \f\baselineskip=10pt \abovedisplayshortskip=1pt \belowdisplayshortskip=2pt \abovedisplayskip=3pt \belowdisplayskip=4pt \parfillskip=0pt plus1fil "
+    source.push(r"\shipout\vbox{\noindent A$$A$$A\par}\shipout\vbox{\noindent A\hfil A$$A$$A\par}\end")
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    let pages = job.shipped_pages()
+    assert pages.len() == 2 && pages[0].height_sp == 23 * UNITY && pages[1].height_sp == 27 * UNITY
+    assert pages[0].items[1] is .Glyph { x_sp, baseline_sp, .. } && x_sp == 95 * UNITY / 2 && baseline_sp == 11 * UNITY
+    assert pages[1].items[1] is .Glyph { x_sp, .. } && x_sp == 50 * UNITY
+}
+
+test "wide displays split their numbers above left or below right and reset math style" {
+    let source = r"\hsize=25pt \baselineskip=10pt \def\ending{$}\def\choice{\mathchoice{AA}{A}{}{}}\shipout\vbox{\noindent $$\choice\leqno\choice$\ending}\shipout\vbox{\noindent $$\choice\eqno\choice$$}\end"
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    let pages = job.shipped_pages()
+    assert pages.len() == 2 && pages[0].items.len() == 3 && pages[1].items.len() == 3
+    assert pages[0].items[0] is .Glyph { x_sp, baseline_sp, .. } && x_sp == 0 && baseline_sp == 0
+    assert pages[0].items[1] is .Glyph { x_sp, baseline_sp, .. } && x_sp == 15 * UNITY / 2 && baseline_sp == 10 * UNITY
+    assert pages[1].items[2] is .Glyph { x_sp, baseline_sp, .. } && x_sp == 20 * UNITY && baseline_sp == 10 * UNITY
+}
+
+test "equation numbers require one outer display and a second closing math shift" {
+    for source in [r"\hbox{$A\eqno A$}", r"\vbox{\noindent$$A\eqno A\leqno A$$}", r"\vbox{\noindent$$A$A}"] {
+        let job = inline_job(source)?
+        assert (try job.run_format_initialization()) is .Err(err) && (err.message.contains("outer display math") || err.message.contains("Display math should end"))
+    }
+}
+
+test "display shrink can keep an equation number on the formula baseline" {
+    let job = inline_job(r"\hsize=35pt \shipout\vbox{\noindent$$A\mskip4mu minus3mu A\eqno A$$}\end")?
+    job.run_format_initialization()?
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.items.len() == 3 && page.width_sp == 35 * UNITY
+    assert page.items[0] is .Glyph { x_sp, .. } && x_sp == 23 * UNITY / 2
+    assert page.items[1] is .Glyph { x_sp, .. } && x_sp == 37 * UNITY / 2
+    assert page.items[2] is .Glyph { x_sp, baseline_sp, .. } && x_sp == 30 * UNITY && baseline_sp == 0
+}
+
+test "a missing second display shift in nonstop mode leaves following text available" {
+    let job = inline_job(r"\hsize=48pt \f\parfillskip=0pt plus1fil \shipout\vbox{\noindent$$A$A\par}\end")?
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 1 && job.source_map.recovered_errors[0].diagnostic.message.contains(r"Display math should end with $$")
+    assert job.shipped_pages()[0].items.len() == 2
+}

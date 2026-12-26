@@ -16,7 +16,7 @@ priv fn end_group<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, close: 
     let depth = e.group_depth()
     if depth == 0 { fail e.source_map.error(at, "unexpected end of TeX group") }
     let expected = match e.state.groups[depth - 1].entry {
-        .InlineMath => GroupEntry.InlineMath
+        .InlineMath | .DisplayMath | .Equation(_) => GroupEntry.InlineMath
         .Explicit => GroupEntry.Explicit
         .Frontend => GroupEntry.Frontend
         _ => GroupEntry.Brace
@@ -70,7 +70,7 @@ priv fn current_group_type<P>(e: TexEngine<P>) -> i64 {
         .MathGroup => 9
         .Vcenter => 12
         .MathChoice => 13
-        .InlineMath => 15
+        .InlineMath | .DisplayMath | .Equation(_) => 15
         .Explicit => 14
     }
 }

@@ -146,17 +146,18 @@ priv fn open_math_frame<P>(mut e: TexEngine<P>, entry: GroupEntry, at: latech.co
     begin_group(mut e, at, entry)
     let body_depth = e.group_depth()
     let math = MathFrame { builder_depth: e.builders.len() + 1, list_start: e.page.math.lists.len(), node_start: e.page.math.material.len(), saved_count: e.page.math.count }
-    if entry == .InlineMath { e.page.math.count = 0 }
+    if entry is .InlineMath | .DisplayMath { e.page.math.count = 0 }
     e.page.math.frames.push(move math)
     e.builders.push(Builder { vertical: false, body_depth })
 }
 
-priv fn open_inline_math<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+priv fn start_source_math<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     // Look ahead with get_token. Expanding here would observe the enclosing
     // horizontal mode and run before everymath has installed the math fonts.
     let next = read_raw(mut e)? ?? fail e.source_map.error(at, "unclosed source math formula")
     if in_paragraph(e) && current_raw_meaning(e, next.kind) is .Token(.Character(_, .MathShift)) {
-        fail e.source_map.error(at, "source display math is not yet supported")
+        start_display(mut e, at)?
+        return
     }
     open_math_frame(mut e, .InlineMath, at)?
     set_number(mut e.state, .Count(MATH_FAMILY), -1, false)
@@ -168,9 +169,12 @@ priv fn open_inline_math<P: latech.core.project.InputProvider>(mut e: TexEngine<
 priv fn close_math_frame<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, inline: bool, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     let i = e.page.math.frames.len() - 1
     let level = e.group_depth()
-    let expected: GroupEntry = if inline { .InlineMath } else if e.page.math.frames[i].choice_branch.is_some() { .MathChoice } else { .MathGroup }
     let b = e.builders.len() - 1
-    if level == 0 || e.builders[b].body_depth != level || e.state.groups[level - 1].entry != expected {
+    let entry = if level > 0 { e.state.groups[level - 1].entry } else { GroupEntry.Frontend }
+    let valid = if inline { entry is .InlineMath | .DisplayMath | .Equation(_) }
+        else if e.page.math.frames[i].choice_branch.is_some() { entry == .MathChoice }
+        else { entry == .MathGroup }
+    if !valid || e.builders[b].body_depth != level {
         if inline { fail e.source_map.error(at, "unfinished field or group before closing math shift") }
         fail e.source_map.error(at, "mismatched or unfinished math group")
     }
@@ -206,6 +210,10 @@ priv fn close_math_frame<P: latech.core.project.InputProvider>(mut e: TexEngine<
         push_math_field(mut e, field, .Some(.Ord), origin)?
         return
     }
+    if entry != .InlineMath {
+        finish_display(mut e, move frame, entry, origin, at)?
+        return
+    }
     let saved_count = frame.saved_count
     let list_start = frame.list_start
     let node_start = frame.node_start
@@ -232,6 +240,7 @@ priv fn execute_math_command<P: latech.core.project.InputProvider>(mut e: TexEng
             push_math_field(mut e, .Choice([0; 4]), .None, at)?
             open_math_choice(mut e, 0, at)?
         }
+        .Eqno(left) => start_equation_number(mut e, left, at)?
         .Class(class) => e.page.math.frames[i].explicit = .Some(class)
         .Style(style) => push_math_field(mut e, .Style(style), .None, at)?
         .Mkern => {
@@ -260,7 +269,7 @@ priv fn source_math_token<P: latech.core.project.InputProvider>(mut e: TexEngine
     if !in_source_math(e) {
         if e.builders[e.builders.len() - 1].vertical || !(t.kind is .Character(_, .MathShift) | .Active(_) | .Control(_)) { return false }
         if !(meaning(e, t.kind) is .Token(.Character(_, .MathShift))) { return false }
-        open_inline_math(mut e, at)?
+        start_source_math(mut e, at)?
         return true
     }
     let i = e.page.math.frames.len() - 1

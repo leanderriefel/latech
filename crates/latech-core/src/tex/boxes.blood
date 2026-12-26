@@ -446,7 +446,7 @@ priv fn box_condition<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
     match cmd {
         .Ifvmode => vertical
         .Ifhmode => !vertical && !in_source_math(e)
-        .Ifinner => !in_paragraph(e) && (inner || e.page.in_output)
+        .Ifinner => !in_paragraph(e) && !outer_display(e) && (inner || e.page.in_output)
         .Ifmmode => in_source_math(e)
         _ => fail e.source_map.error(at, "expected box conditional")
     }

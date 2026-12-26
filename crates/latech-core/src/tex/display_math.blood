@@ -1,0 +1,201 @@
+namespace latech.core.tex
+
+priv fn outer_display<P>(e: TexEngine<P>) -> bool {
+    if !in_source_math(e) { return false }
+    let depth = e.builders[e.builders.len() - 1].body_depth
+    depth > 0 && depth <= e.group_depth() && e.state.groups[depth - 1].entry == .DisplayMath
+}
+
+// pre_display_size uses the last visible position, not the packed width.
+// Once glue of the active order is crossed, later positions are indeterminate
+// even if the adjustment of that particular glue rounded to zero.
+priv fn predisplay_size<P>(e: TexEngine<P>, line: PackedBox, shift: i64) -> i64 {
+    let plus: [i64; 4] = [0; 4]
+    let minus: [i64; 4] = [0; 4]
+    let natural: i64 = 0
+    for node in line.nodes {
+        natural += node.natural_width_sp ?? node.width
+        if node.kind is .Glue(stretch, shrink) {
+            plus[stretch.order] += stretch.value
+            minus[shrink.order] += shrink.value
+        }
+    }
+    let order: u64 = 3
+    let totals = if line.width > natural { plus } else { minus }
+    while order > 0 && totals[order] == 0 { order -= 1 }
+    let setting = line.width != natural && totals[order] != 0
+    let advance = shift + 2 * (e.source_font_parameter(e.selected_font_identity(), 6) ?? 0)
+    let visible = -MAX_DIMENSION
+    let flexible = false
+    for node in line.nodes {
+        if setting && node.kind is .Glue(stretch, shrink) {
+            let flex = if line.width > natural { stretch } else { shrink }
+            if flex.order == order && flex.value != 0 { flexible = true }
+        }
+        advance += node.natural_width_sp ?? node.width
+        if node.kind is .Character { .. } | .Box(_) | .Rule {
+            if flexible { return MAX_DIMENSION }
+            visible = advance
+        }
+    }
+    visible
+}
+
+priv fn start_display<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    // Interrupt without normal_paragraph: hanging widths, parshape and the
+    // previous line count survive the display and its resumed paragraph.
+    let paragraph = e.builders.pop() ?? fail e.source_map.error(at, "missing pre-display paragraph")
+    let before = -MAX_DIMENSION
+    if !paragraph.nodes.is_empty() && break_paragraph(mut e, move paragraph, true, at)? is .Some((id, shift)) {
+        before = predisplay_size(e, e.state.packed[id], shift)
+    }
+    open_math_frame(mut e, .DisplayMath, at)?
+    set_number(mut e.state, .Count(MATH_FAMILY), -1, false)
+    let geometry = paragraph_shape(e).at(prev_graf(e).to_u64() + 2) catch {
+        _ => fail e.source_map.error(at, "display dimension overflow")
+    }
+    if before.abs() > MAX_DIMENSION || geometry.width.abs() > MAX_DIMENSION || geometry.indent.abs() > MAX_DIMENSION {
+        fail e.source_map.error(at, "display dimension overflow")
+    }
+    set_number(mut e.state, .Dimen(42_009), before, false)
+    set_number(mut e.state, .Dimen(42_010), geometry.width, false)
+    set_number(mut e.state, .Dimen(42_011), geometry.indent, false)
+    let hook = token_list(e.state, .Toks(45_005))
+    replay_tokens(mut e, move hook, at, false, false)?
+}
+
+priv fn start_equation_number<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, left: bool, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if !outer_display(e) || e.group_depth() != e.builders[e.builders.len() - 1].body_depth {
+        fail e.source_map.error(at, "equation number requires the outer display math list")
+    }
+    open_math_frame(mut e, .Equation(left), at)?
+    set_number(mut e.state, .Count(MATH_FAMILY), -1, false)
+    let hook = token_list(e.state, .Toks(45_004))
+    replay_tokens(mut e, move hook, at, false, false)?
+}
+
+priv fn require_display_shift<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let t = expanded(mut e)? ?? fail e.source_map.error(at, r"Display math should end with $$")
+    if !e.raw_noexpand && t.kind is .Character(_, .MathShift) { return }
+    if !recovery_active(e) { fail e.source_map.error(t.origin, r"Display math should end with $$") }
+    unread(mut e, t)
+    let help = "The `$' that I just saw supposedly matches a previous `$$'.\nSo I shall assume that you typed `$$' both times."
+    report_diagnostic(mut e, t.origin, r"Display math should end with $$", .None, false, help)?
+}
+
+priv fn resume_display_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if e.builders.len() >= MAX_BOX_DEPTH { fail e.source_map.error(at, "paragraph/box nesting limit exceeded") }
+    let lines = prev_graf(e) + 3
+    set_prev_graf(mut e, lines)
+    let initial_language = source_language(e, slot_value(e, .Count(LANGUAGE)))
+    let body_depth = e.group_depth()
+    let context = PackingContext.Paragraph(input_line_number(e))
+    e.builders.push(Builder { vertical: false, paragraph: true, language: initial_language.language, initial_language, body_depth, context })
+    // The first expansion happens after unsave, in horizontal mode.
+    if expanded(mut e)? is .Some(t) && (t.kind != .Space || e.raw_noexpand) { unread(mut e, t) }
+}
+
+priv fn display_skip<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, key: u32, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let glue = glue_value(e.state, .Skip(key))
+    append_node(mut e, glue_node(glue, at, key))?
+}
+
+priv fn display_penalty<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, value: i64, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    append_node(mut e, Node { kind: .Penalty(value), origin: at })?
+}
+
+priv fn append_display_formula<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move nodes: Vec<Node>, number: Option<(u64, bool)>, valid: bool, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let line = slot_value(e, .Dimen(42_010))
+    let indent = slot_value(e, .Dimen(42_011))
+    let before = slot_value(e, .Dimen(42_009))
+    let left = number is .Some((_, true))
+    let number_width: i64 = if valid && number is .Some((id, _)) { e.state.packed[id].width } else { 0 }
+    let reserve = if valid && number.is_some() { number_width + math_parameter(e, 2, .Text, 6) } else { 0 }
+    let starts_with_glue = !nodes.is_empty() && nodes[0].kind is .Glue(_, _)
+    let shrink: [i64; 4] = [0; 4]
+    for node in nodes {
+        if node.kind is .Glue(_, minus) { shrink[minus.order] += minus.value }
+    }
+    let formula = pack(mut e, Builder { vertical: false, nodes }, .None, MAX_DIMENSION, at)?
+    let width = e.state.packed[formula].width
+    if width + reserve > line {
+        let target: Option<i64> = if number_width != 0 &&
+            (width - shrink[0] + reserve <= line || shrink[1] != 0 || shrink[2] != 0 || shrink[3] != 0) {
+            .Some(line - reserve)
+        } else {
+            number_width = 0
+            if width > line { .Some(line) } else { .None }
+        }
+        if target.is_some() {
+            // The natural pack has not yet escaped into a list or register.
+            let body = e.state.packed.pop() ?? fail e.source_map.error(at, "missing display box")
+            formula = pack(mut e, Builder { vertical: false, nodes: body.nodes }, target, MAX_DIMENSION, at)?
+            width = e.state.packed[formula].width
+        }
+    }
+    let offset = half_math_dimension(line - width)
+    if number_width > 0 && offset < 2 * number_width {
+        offset = if starts_with_glue { 0 } else { half_math_dimension(line - width - number_width) }
+    }
+    let normal = left || offset + indent <= before
+    let pre = slot_value(e, .Count(41_011))
+    display_penalty(mut e, pre, at)?
+    if left && number_width == 0 && number is .Some((id, _)) {
+        emit_box(mut e, id, indent, at)?
+        display_penalty(mut e, 10_000, at)?
+    } else {
+        display_skip(mut e, if normal { 43_001 } else { 43_003 }, at)?
+    }
+    if number_width != 0 && number is .Some((id, _)) {
+        let gap = math_dimension(e, line - width - number_width - offset, at)?
+        let first = math_box_node(e, if left { id } else { formula }, at)
+        let last = math_box_node(e, if left { formula } else { id }, at)
+        let kern = Node { kind: .FontKern, width: gap, origin: at }
+        if left { offset = 0 }
+        formula = pack(mut e, Builder { vertical: false, nodes: [move first, move kern, move last] }, .None, MAX_DIMENSION, at)?
+    }
+    let shift = math_dimension(e, indent + offset, at)?
+    emit_box(mut e, formula, shift, at)?
+    let separate = number.is_some() && number_width == 0 && !left
+    if separate && number is .Some((id, _)) {
+        display_penalty(mut e, 10_000, at)?
+        let placement = math_dimension(e, indent + line - e.state.packed[id].width, at)?
+        emit_box(mut e, id, placement, at)?
+    }
+    let post = slot_value(e, .Count(41_012))
+    display_penalty(mut e, post, at)?
+    if !separate { display_skip(mut e, if normal { 43_002 } else { 43_004 }, at)? }
+}
+
+priv fn finish_display<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move frame: MathFrame, entry: GroupEntry, opening: latech.core.source.Origin, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    // At the second closing shift the equation number has already left the
+    // math nest but its local assignments still apply to the number.
+    require_display_shift(mut e, at)?
+    let number: Option<(u64, bool)> = .None
+    let origin = opening
+    let formula = if entry is .Equation(left) {
+        let digits: Vec<Node> = if math_fonts_available(mut e, at)? {
+            convert_math_list(mut e, move frame, .Text, false, false, 0, at)?
+        } else { [] }
+        let id = pack(mut e, Builder { vertical: false, nodes: digits }, .None, MAX_DIMENSION, opening)?
+        number = .Some((id, left))
+        end_group(mut e, at, .InlineMath)?
+        if !outer_display(e) || e.group_depth() != e.builders[e.builders.len() - 1].body_depth {
+            fail e.source_map.error(at, "missing outer display math list")
+        }
+        origin = e.state.groups[e.group_depth() - 1].origin
+        e.builders.truncate(e.builders.len() - 1)
+        e.page.math.frames.pop() ?? fail e.source_map.error(at, "missing outer display math list")
+    } else { move frame }
+    let saved_count = formula.saved_count
+    let list_start = formula.list_start
+    let node_start = formula.node_start
+    let valid = math_fonts_available(mut e, at)?
+    let nodes: Vec<Node> = if valid { convert_math_list(mut e, move formula, .Display, false, false, 0, at)? } else { [] }
+    e.page.math.count = saved_count
+    e.page.math.lists.truncate(list_start)
+    e.page.math.material.truncate(node_start)
+    append_display_formula(mut e, move nodes, number, valid, origin)?
+    end_group(mut e, at, .InlineMath)?
+    resume_display_paragraph(mut e, at)?
+}
