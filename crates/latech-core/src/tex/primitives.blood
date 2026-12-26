@@ -173,6 +173,7 @@ pub enum Command {
     Everyvbox
     Hbox
     Vbox
+    Vtop
     Vsplit
     Splitdiscards
     Box
@@ -486,6 +487,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "everyvbox" => .Box(.Everyvbox)
         "hbox" => .Box(.Hbox)
         "vbox" => .Box(.Vbox)
+        "vtop" => .Box(.Vtop)
         "vsplit" => .Box(.Vsplit)
         "splitdiscards" => .Box(.Splitdiscards)
         "box" => .Box(.Box)

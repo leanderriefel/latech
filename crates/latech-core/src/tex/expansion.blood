@@ -67,33 +67,48 @@ priv fn invalid_macro_parameter(m: Macro) -> Option<(latech.core.source.Origin, 
     .None
 }
 
-priv fn matches_suffix(tokens: [TexToken], delimiter: [TexTokenKind]) -> bool {
-    if tokens.len() < delimiter.len() { return false }
-    let start = tokens.len() - delimiter.len()
-    for i in 0..delimiter.len() {
-        if tokens[start + i].kind != delimiter[i] { return false }
+priv fn delimiter_prefixes(delimiter: [TexTokenKind]) -> Vec<u64> {
+    let prefixes: Vec<u64> = []
+    if delimiter.len() < 2 { return prefixes }
+    prefixes.push(0)
+    let matched: u64 = 0
+    for i in 1..delimiter.len() {
+        while matched > 0 && delimiter[i] != delimiter[matched] { matched = prefixes[matched - 1] }
+        if delimiter[i] == delimiter[matched] { matched += 1 }
+        prefixes.push(matched)
     }
-    true
+    prefixes
 }
 
 priv fn argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, delimiter: [TexTokenKind], long: bool) -> Vec<TexToken> fails { latech.core.source.CompileError } {
     let result: Vec<TexToken> = []
     let depth: u64 = 0
     let close: u64 = 0
+    let prefixes = delimiter_prefixes(delimiter)
+    let matched: u64 = 0
     loop {
         let t = read_raw(mut e)? ?? fail argument_eof(e, e.source_map.main_source, at)
-        // Runaway detection compares the literal paragraph token, even if a
-        // format has redefined it and kept the primitive under another name.
+        if delimiter.is_empty() && result.is_empty() && t.kind == .Space { continue }
+        // Only unmatched input is subject to runaway checks. TeX permits
+        // \par even in an abandoned prefix of a non-long macro's delimiter.
+        if depth == 0 && !delimiter.is_empty() {
+            while matched > 0 && t.kind != delimiter[matched] { matched = prefixes[matched - 1] }
+            if t.kind == delimiter[matched] {
+                if matched + 1 == delimiter.len() {
+                    result.truncate(result.len() - matched)
+                    break
+                }
+                if result.len() >= MAX_WHATSIT_TOKENS { fail e.source_map.error(at, "macro argument token budget exceeded") }
+                result.push(t)
+                matched += 1
+                continue
+            }
+        }
         if !long && t.kind is .Control(id) && e.name(id) == "par" {
             fail e.source_map.error(t.origin, "paragraph ended before macro argument was complete")
         }
-        if delimiter.is_empty() && result.is_empty() && t.kind == .Space { continue }
         if result.len() >= MAX_WHATSIT_TOKENS { fail e.source_map.error(at, "macro argument token budget exceeded") }
         result.push(t)
-        if depth == 0 && !delimiter.is_empty() && matches_suffix(result, delimiter) {
-            result.truncate(result.len() - delimiter.len())
-            break
-        }
         if t.kind is .Character(_, .BeginGroup) { depth += 1 }
         if t.kind is .Character(_, .EndGroup) {
             if depth == 0 { fail e.source_map.error(t.origin, "extra closing brace in macro argument") }

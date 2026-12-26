@@ -35,7 +35,7 @@ priv fn meaning<P>(e: TexEngine<P>, kind: TexTokenKind) -> Meaning {
 
 priv fn initial_meaning<P>(e: TexEngine<P>, name: str) -> Meaning {
     if e.native_bootstrap && (name == "end" || (e.builders.is_empty() && (name is "indent" | "noindent" | "kern" | "hskip" | "vskip" | "hfil" | "hfill" | "hss" | "hfilneg" | "vfil" | "vfill" | "vss" | "vfilneg")) ||
-        (e.state.fonts.resident.is_none() && (name is "hbox" | "vbox"))) {
+        (e.state.fonts.resident.is_none() && (name is "hbox" | "vbox" | "vtop"))) {
         return .Undefined
     }
     if e.latex.enabled {
@@ -43,7 +43,8 @@ priv fn initial_meaning<P>(e: TexEngine<P>, name: str) -> Meaning {
         if counter_command(name) is .Some(cmd) { return .Primitive(.Extra(cmd)) }
     }
     if primitive(name) is .Some(op) {
-        if e.native_bootstrap && op is .Parameter(_) && format_parameter(name).is_some() { return .Undefined }
+        if e.native_bootstrap && op is .Parameter(slot) && format_parameter(name).is_some() &&
+            !(slot is .Skip(40_010 | 40_011 | 40_014 | 40_015) | .Dimen(40_012)) { return .Undefined }
         if !e.pdftex && (op is .Image(_) | .Conditional(.Ifpdfabsnum | .Ifpdfabsdim) | .Runtime(.Pdftexversion | .Pdftexrevision | .Pdftexbanner)) {
             return .Undefined
         }

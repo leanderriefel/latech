@@ -68,3 +68,25 @@ test "vsplit recovers missing to, horizontal operands and infinite shrink withou
     assert job.source_map.warnings[0].message == "TeX message: 6.0pt"
     assert job.source_map.warnings[1].message == "TeX message: 5.0pt:1.0pt"
 }
+
+test "vtop takes the first baseline after packing and restores its group on return" {
+    let source = r"\catcode123=1 \catcode125=2 \baselineskip=12pt \setbox1=\vtop{\message{\the\currentgrouptype}\hbox{\vrule width3pt height4pt depth1pt}\hbox{\vrule width4pt height5pt depth2pt}}\setbox2=\vtop to12pt{\kern2pt\hrule width1pt height3pt\vfil}\message{\the\ht1:\the\dp1:\the\ht2:\the\dp2}\ifvbox1\shipout\hbox{\copy1\copy2}\fi\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 5"
+    assert job.source_map.warnings[1].message == "TeX message: 4.0pt:14.0pt:0.0pt:12.0pt"
+    assert job.shipped_pages().len() == 1
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.items.len() == 3
+    assert page.items[0] is .Rule { y_sp, .. } && y_sp == 0
+    assert page.items[1] is .Rule { y_sp, .. } && y_sp == 11 * UNITY
+    assert page.items[2] is .Rule { y_sp, .. } && y_sp == 6 * UNITY
+}
+
+test "LaTeX package line glue assignments use the same scoped registers as vertical boxes" {
+    let job = TexEngine.new(r"\baselineskip=12pt \lineskip=1pt \lineskiplimit=2pt {\baselineskip=13pt \message{\the\baselineskip}}\message{\the\baselineskip:\the\lineskip:\the\lineskiplimit}")
+    job.enable_latex()?
+    let _ = drain(mut job)?
+    assert job.source_map.warnings[0].message.ends_with("13.0pt")
+    assert job.source_map.warnings[1].message.ends_with("12.0pt:1.0pt:2.0pt")
+}

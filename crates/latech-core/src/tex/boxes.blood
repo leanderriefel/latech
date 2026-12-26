@@ -235,7 +235,7 @@ priv fn build_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, ent
     if e.builders.len() >= MAX_BOX_DEPTH { fail e.source_map.error(at, "box nesting depth exceeded") }
     let size: Option<i64> = if keyword(mut e, "to")? { .Some(dimension(mut e, at)?) } else { .None }
     // TeX installs the box group before expanding the opening delimiter.
-    let vertical = entry == .Vbox
+    let vertical = entry is .Vbox | .Vtop
     begin_group(mut e, at, entry)
     let open = required(mut e, at)?
     while current_raw_meaning(e, open.kind) is .Primitive(.Relax | .NoexpandRelax) { open = required(mut e, at)? }
@@ -249,7 +249,20 @@ priv fn build_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, ent
     consume_group(mut e, open.origin)?
     let list = e.builders.pop() ?? fail e.source_map.error(at, "box stack underflow")
     let max_depth = list.max_depth
-    pack(mut e, move list, size, max_depth, at)?
+    let id = pack(mut e, move list, size, max_depth, at)?
+    if entry == .Vtop {
+        // Set the glue and clamp the depth as for a vbox before moving
+        // the reference point. Leading glue, kern or whatsit means height 0.
+        let packed: view PackedBox = e.state.packed[id]
+        let top = if !packed.nodes.is_empty() && (packed.nodes[0].kind is .Box(_) | .Rule) {
+            packed.nodes[0].height
+        } else { 0 }
+        let depth = packed.height + packed.depth - top
+        if depth < -MAX_DIMENSION || depth > MAX_DIMENSION { fail e.source_map.error(at, "box dimension too large") }
+        e.state.packed[id].height = top
+        e.state.packed[id].depth = depth
+    }
+    id
 }
 
 priv fn read_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, callback: Option<TexToken>, adjusted: bool) -> Option<u64> fails { latech.core.source.CompileError } {
@@ -257,6 +270,7 @@ priv fn read_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: 
     match meaning(e, t.kind) {
         .Primitive(.Box(.Hbox)) => .Some(build_box(mut e, if adjusted { .AdjustedHbox } else { .Hbox }, t.origin, callback)?)
         .Primitive(.Box(.Vbox)) => .Some(build_box(mut e, .Vbox, t.origin, callback)?)
+        .Primitive(.Box(.Vtop)) => .Some(build_box(mut e, .Vtop, t.origin, callback)?)
         .Primitive(.Box(.Lastbox)) => {
             let id = remove_last_box(mut e, t.origin)?
             if callback is .Some(item) { unread(mut e, item) }
@@ -356,11 +370,12 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
                 append_node(mut e, move node)?
             }
         }
-        .Hbox | .Vbox | .Vsplit | .Lastbox | .Box | .Copy | .Raise | .Lower | .Moveleft | .Moveright => {
+        .Hbox | .Vbox | .Vtop | .Vsplit | .Lastbox | .Box | .Copy | .Raise | .Lower | .Moveleft | .Moveright => {
             let shift: i64 = 0
             let id: Option<u64> = .None
-            if op is .Hbox | .Vbox {
-                let entry: GroupEntry = if op == .Vbox { .Vbox } else if vertical { .AdjustedHbox } else { .Hbox }
+            if op is .Hbox | .Vbox | .Vtop {
+                let entry: GroupEntry = if op == .Vbox { .Vbox } else if op == .Vtop { .Vtop }
+                    else if vertical { .AdjustedHbox } else { .Hbox }
                 id = .Some(build_box(mut e, entry, origin, .None)?)
             } else if op == .Lastbox { id = remove_last_box(mut e, origin)? }
             else if op == .Vsplit { id = split_box(mut e, origin)? }

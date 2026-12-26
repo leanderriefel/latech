@@ -60,6 +60,7 @@ priv fn current_group_type<P>(e: TexEngine<P>) -> i64 {
         .Hbox => 2
         .AdjustedHbox => 3
         .Vbox => 4
+        .Vtop => 5
         .Output => 8
         .Explicit => 14
     }

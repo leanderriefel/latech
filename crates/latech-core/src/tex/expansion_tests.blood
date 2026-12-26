@@ -140,3 +140,15 @@ test "INITEX tracingstats is an integer parameter with ordinary grouping and sna
     let job = fmt.start_job(r"\the\tracingstats\the\count0\end", "job.tex")?
     assert drain(mut job)? == "10"
 }
+
+test "a literal paragraph may delimit a short argument including abandoned delimiter prefixes" {
+    let e = TexEngine.new(r"\def\body#1\par{#1}\body{ABC}\par\def\finish#1\par X{#1}\def\par{P}\finish A\par Y\par X")
+    assert drain(mut e)? == "ABCAPY"
+    let grouped = TexEngine.new(r"\def\body#1\par{#1}\body{A\par B}\par")
+    assert (try grouped.next()) is .Err(err) && err.message == "paragraph ended before macro argument was complete"
+}
+
+test "overlapping delimiters match only at the top level and strip exactly one whole group" {
+    let e = TexEngine.new(r"\def\take#1aab{[#1]}\take aaaab\take{aab}aab\take{aab}{x}aab")
+    assert drain(mut e)? == "[aa][aab][{aab}{x}]"
+}
