@@ -142,6 +142,7 @@ priv fn layout_field<P>(mut e: TexEngine<P>, field: MathField, style: latech.cor
         .Glyph(family, ch, origin) => return math_fetch(mut e, family, ch, style, origin)?
         .Empty | .Style(_) => return (.None, 0)
         .Choice(_) => fail e.source_map.error(at, "unresolved math choice")
+        .Fraction(id) => math_fraction(mut e, id, style, cramped, depth, at)?
         .List(id, origin) => {
             let frame = std.mem.replace(mut e.page.math.lists[id], MathFrame {})
             let nodes = convert_math_list(mut e, move frame, style, cramped, false, depth + 1, origin)?
@@ -168,15 +169,21 @@ priv fn layout_field<P>(mut e: TexEngine<P>, field: MathField, style: latech.cor
 
 priv fn math_script_box<P>(mut e: TexEngine<P>, field: MathField, style: latech.core.tex.math_list.MathStyle,
                            cramped: bool, depth: u64, at: latech.core.source.Origin) -> Node fails { latech.core.source.CompileError } {
+    let extra = slot_value(e, .Dimen(42_008))
+    clean_math_box(mut e, field, style, cramped, depth, extra, at)?
+}
+
+priv fn clean_math_box<P>(mut e: TexEngine<P>, field: MathField, style: latech.core.tex.math_list.MathStyle,
+                          cramped: bool, depth: u64, extra: i64, at: latech.core.source.Origin) -> Node fails { latech.core.source.CompileError } {
     let (result, italic) = layout_field(mut e, field, style, cramped, depth, at)?
     let node = if result is .Some(value) {
         if value.kind is .Box(_) && value.shift == 0 { value }
         else { math_pack(mut e, [move value], false, at)? }
     } else { math_pack(mut e, [], false, at)? }
-    let .Box(id) = node.kind else { fail e.source_map.error(at, "missing source math script box") }
+    let .Box(id) = node.kind else { fail e.source_map.error(at, "missing clean source math box") }
     // clean_box retains the width of the italic correction while omitting
     // the redundant trailing kern for a single character.
-    node.width = math_dimension(e, node.width + italic + slot_value(e, .Dimen(42_008)), at)?
+    node.width = math_dimension(e, node.width + italic + extra, at)?
     if e.state.packed[id].nodes.len() == 2 && e.state.packed[id].nodes[0].kind is .Character { .. } &&
         e.state.packed[id].nodes[1].kind is .FontKern | .Kern {
         e.state.packed[id].nodes.truncate(1)
@@ -319,4 +326,197 @@ priv fn select_math_choices<P>(mut e: TexEngine<P>, mut atoms: Vec<MathAtom>, in
         }
         atoms.push(atom)
     }
+}
+
+priv fn math_box_size<P>(mut e: TexEngine<P>, mut node: Node, width: i64, height: i64, depth: i64) fails { latech.core.source.CompileError } {
+    let .Box(id) = node.kind else { fail e.source_map.error(node.origin, "missing source math box") }
+    node.width = math_dimension(e, width, node.origin)?
+    node.height = math_dimension(e, height, node.origin)?
+    node.depth = math_dimension(e, depth, node.origin)?
+    e.state.packed[id].width = width
+    e.state.packed[id].height = height
+    e.state.packed[id].depth = depth
+}
+
+priv fn math_rebox<P>(mut e: TexEngine<P>, move value: Node, width: i64, origin: latech.core.source.Origin) -> Node fails { latech.core.source.CompileError } {
+    if value.width == width { return move value }
+    let .Box(id) = value.kind else { fail e.source_map.error(origin, "missing source math box") }
+    if e.state.packed[id].nodes.is_empty() {
+        e.state.packed[id].width = width
+        value.width = width
+        return move value
+    }
+    let fil = Flex { value: UNITY, order: 1 }
+    let nodes: Vec<Node> = [Node { kind: .Glue(fil, fil), origin }]
+    // The clean box may omit the trailing italic correction. Keep its
+    // declared width effective when centering the material between hss.
+    if e.state.packed[id].vertical { nodes.push(move value) }
+    else {
+        let contents = std.mem.take(mut e.state.packed[id].nodes)
+        let correction = if contents.len() == 1 && contents[0].kind is .Character { .. } {
+            math_dimension(e, value.width - contents[0].width, origin)?
+        } else { 0 }
+        for item in move contents { nodes.push(move item) }
+        if correction != 0 { nodes.push(Node { kind: .FontKern, width: correction, origin }) }
+    }
+    nodes.push(Node { kind: .Glue(fil, fil), origin })
+    if nodes.len() > MAX_LIST_NODES || nodes.len() > MAX_NODE_WORK - e.page.node_work {
+        fail e.source_map.error(origin, "source math node work limit exceeded")
+    }
+    e.page.node_work += nodes.len()
+    let packed = pack(mut e, Builder { vertical: false, nodes }, .Some(width), MAX_DIMENSION, origin)?
+    math_box_node(e, packed, origin)
+}
+
+priv fn math_fraction<P>(mut e: TexEngine<P>, id: u64, style: latech.core.tex.math_list.MathStyle, cramped: bool,
+                         depth: u64, origin: latech.core.source.Origin) -> Node fails { latech.core.source.CompileError } {
+    let f = std.mem.replace(mut e.page.math.lists[id].fraction, .None) ?? fail e.source_map.error(origin, "missing source math fraction")
+    let display = style == .Display
+    let smaller: latech.core.tex.math_list.MathStyle = if display { .Text } else { field_style(style) }
+    let default_rule = math_parameter(e, 3, style, 8)
+    let rule = f.thickness ?? default_rule
+    let numerator = clean_math_box(mut e, .List(f.numerator, origin), smaller, cramped, depth, 0, origin)?
+    let denominator = clean_math_box(mut e, .List(id, origin), smaller, true, depth, 0, origin)?
+    let width = std.num.max(numerator.width, denominator.width)
+    let top = math_rebox(mut e, move numerator, width, origin)?
+    let bottom = math_rebox(mut e, move denominator, width, origin)?
+    let up = math_parameter(e, 2, style, if display { 8 } else if rule != 0 { 9 } else { 10 })
+    let down = math_parameter(e, 2, style, if display { 11 } else { 12 })
+    let axis = math_parameter(e, 2, style, 22)
+    let half = half_math_dimension(rule)
+    if rule == 0 {
+        let clearance = default_rule * (if display { 7 } else { 3 })
+        let correction = half_math_dimension(clearance - (up - top.depth - bottom.height + down))
+        if correction > 0 { up += correction; down += correction }
+    } else {
+        let clearance = rule * (if display { 3 } else { 1 })
+        up = std.num.max(up, clearance + top.depth + axis + half)
+        down = std.num.max(down, clearance + bottom.height - axis + half)
+    }
+    let height = math_dimension(e, up + top.height, origin)?
+    let below = math_dimension(e, down + bottom.depth, origin)?
+    let gap = if rule == 0 { up - top.depth - bottom.height + down } else { up - top.depth - axis - half }
+    let parts: Vec<Node> = [move top, Node { kind: .FontKern, width: math_dimension(e, gap, origin)?, origin }]
+    if rule != 0 {
+        let second = math_dimension(e, axis - half - bottom.height + down, origin)?
+        parts.push(Node { kind: .Rule, width: RUNNING, height: rule, origin })
+        parts.push(Node { kind: .FontKern, width: second, origin })
+    }
+    parts.push(move bottom)
+    let body = math_pack(mut e, move parts, true, origin)?
+    // An odd rule thickness changes the natural packed height by one sp.
+    // The explicit baseline from make_fraction takes precedence.
+    math_box_size(mut e, mut body, width, height, below)?
+    let target = math_parameter(e, 2, style, if display { 20 } else { 21 })
+    let left = math_var_delimiter(mut e, f.left, style, target)?
+    let right = math_var_delimiter(mut e, f.right, style, target)?
+    math_pack(mut e, [move left, move body, move right], false, origin)?
+}
+
+priv fn math_delimiter_choice<P>(mut e: TexEngine<P>, delimiter: MathDelimiter, style: latech.core.tex.math_list.MathStyle,
+                                 target: i64) -> Option<(u16, u8, u8)> fails { latech.core.source.CompileError } {
+    let best: Option<(u16, u8, u8)> = .None
+    let tallest: i64 = 0
+    for field in [delimiter.code >> 12, delimiter.code & 0xfff] {
+        if field == 0 { continue }
+        let family = (field >> 8).to_u8()
+        let initial = (field & 255).to_u8()
+        let size = style
+        loop {
+            let font = source_math_font(e, family, size)
+            if font != 0 {
+                let .Some(scaled) = e.state.fonts.instances[font.to_u64() - 1].metrics else {
+                    fail e.source_map.error(delimiter.origin, "source TeX delimiters require genuine TFM font metrics")
+                }
+                let ch = initial
+                while scaled.glyph(ch) is .Some(metric) {
+                    if e.page.node_work >= MAX_NODE_WORK { fail e.source_map.error(delimiter.origin, "source math node work limit exceeded") }
+                    e.page.node_work += 1
+                    if metric.tag is .Extensible(_) { return .Some((font, ch, initial)) }
+                    let extent = metric.height_sp + metric.depth_sp
+                    if extent > tallest {
+                        best = .Some((font, ch, initial))
+                        tallest = extent
+                        if extent >= target { return best }
+                    }
+                    let .NextLarger(next) = metric.tag else { break }
+                    ch = next
+                }
+            }
+            if size == .ScriptScript { size = .Script }
+            else if size == .Script { size = .Text }
+            else { break }
+        }
+    }
+    best
+}
+
+priv fn math_char_box<P>(mut e: TexEngine<P>, font: u16, ch: u8, logical: Option<u8>, origin: latech.core.source.Origin) -> Node fails { latech.core.source.CompileError } {
+    let g = glyph_metrics(mut e, font, ch.to_u32(), origin)? ?? fail e.source_map.error(origin, "missing delimiter glyph")
+    let parts: Vec<ShippedGlyphComponent> = []
+    if logical is .Some(c) { parts.push(ShippedGlyphComponent { character: c.to_u32(), origin }) }
+    let glyph = Node { kind: .Character { font, character: ch.to_u32() }, width: g[0], height: g[1], depth: g[2], components: .Some(move parts), origin }
+    let node = math_pack(mut e, [move glyph], false, origin)?
+    math_box_size(mut e, mut node, g[0] + g[3], g[1], g[2])?
+    node
+}
+
+priv fn math_extensible_delimiter<P>(mut e: TexEngine<P>, font: u16, initial: u8, recipe: latech.core.tfm.TfmExtensibleRecipe,
+                                     target: i64, origin: latech.core.source.Origin) -> Node fails { latech.core.source.CompileError } {
+    let repeat = glyph_metrics(mut e, font, recipe.repeat.to_u32(), origin)? ?? fail e.source_map.error(origin, "missing delimiter repeat glyph")
+    let copies: i64 = if recipe.middle.is_some() { 2 } else { 1 }
+    let increment = (repeat[1] + repeat[2]) * copies
+    let extent: i64 = 0
+    let fixed: u64 = 0
+    for part in [recipe.top, recipe.middle, recipe.bottom] {
+        if part is .Some(ch) {
+            let g = glyph_metrics(mut e, font, ch.to_u32(), origin)? ?? fail e.source_map.error(origin, "missing delimiter glyph")
+            extent += g[1] + g[2]
+            fixed += 1
+        }
+    }
+    let n: i64 = if increment > 0 && extent < target { (target - extent + increment - 1) / increment } else { 0 }
+    extent = math_dimension(e, extent + n * increment, origin)?
+    let count = fixed + (n * copies).to_u64()
+    if count > MAX_LIST_NODES || count > (MAX_NODE_WORK - e.page.node_work) / 2 {
+        fail e.source_map.error(origin, "source math delimiter piece limit exceeded")
+    }
+    let pieces: Vec<u8> = []
+    if recipe.top is .Some(top) { pieces.push(top) }
+    if recipe.middle is .Some(middle) {
+        for _ in 0..n.to_u64() { pieces.push(recipe.repeat) }
+        pieces.push(middle)
+    }
+    for _ in 0..n.to_u64() { pieces.push(recipe.repeat) }
+    if recipe.bottom is .Some(bottom) { pieces.push(bottom) }
+    let nodes: Vec<Node> = []
+    let height: i64 = 0
+    for ch in pieces {
+        let logical: Option<u8> = if nodes.is_empty() { .Some(initial) } else { .None }
+        let piece = math_char_box(mut e, font, ch, logical, origin)?
+        if nodes.is_empty() { height = piece.height }
+        nodes.push(move piece)
+    }
+    let result = math_pack(mut e, move nodes, true, origin)?
+    math_box_size(mut e, mut result, repeat[0] + repeat[3], height, extent - height)?
+    result
+}
+
+priv fn math_var_delimiter<P>(mut e: TexEngine<P>, delimiter: MathDelimiter, style: latech.core.tex.math_list.MathStyle, target: i64) -> Node fails { latech.core.source.CompileError } {
+    let origin = delimiter.origin
+    let node = if math_delimiter_choice(mut e, delimiter, style, target)? is .Some((font, ch, initial)) {
+        let .Some(scaled) = e.state.fonts.instances[font.to_u64() - 1].metrics else { fail e.source_map.error(origin, "missing delimiter font") }
+        let g = scaled.glyph(ch) ?? fail e.source_map.error(origin, "missing delimiter glyph")
+        if g.tag is .Extensible(index) {
+            let recipe = scaled.tfm().extensible_recipes()[index]
+            math_extensible_delimiter(mut e, font, initial, recipe, target, origin)?
+        } else { math_char_box(mut e, font, ch, .Some(initial), origin)? }
+    } else {
+        let blank = math_pack(mut e, [], false, origin)?
+        let width = slot_value(e, .Dimen(42_007))
+        math_box_size(mut e, mut blank, width, 0, 0)?
+        blank
+    }
+    node.shift = math_dimension(e, half_math_dimension(node.height - node.depth) - math_parameter(e, 2, style, 22), origin)?
+    node
 }

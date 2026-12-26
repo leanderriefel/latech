@@ -185,7 +185,9 @@ priv fn finish_display<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
         }
         origin = e.state.groups[e.group_depth() - 1].origin
         e.builders.truncate(e.builders.len() - 1)
-        e.page.math.frames.pop() ?? fail e.source_map.error(at, "missing outer display math list")
+        let outer = e.page.math.frames.pop() ?? fail e.source_map.error(at, "missing outer display math list")
+        complete_math_frame(mut e, mut outer)?
+        outer
     } else { move frame }
     let saved_count = formula.saved_count
     let list_start = formula.list_start

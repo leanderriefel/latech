@@ -135,3 +135,64 @@ test "math tail queries see raw mu units and explicit removal operates on atoms"
     assert job.source_map.warnings[3].message == "TeX message: 30"
     assert job.shipped_pages()[0].width_sp == 10 * UNITY
 }
+
+test "fraction centers the shorter operand in script style with a rule on the math axis" {
+    let job = inline_job(r"\fontdimen8\f=1pt \fontdimen9\f=4pt \fontdimen12\f=3pt \nulldelimiterspace=1pt \shipout\hbox{$A\over AA$}\end")?
+    job.run_format_initialization()?
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.width_sp == 8 * UNITY && page.height_sp == 4 * UNITY && page.depth_sp == 3 * UNITY
+    assert page.items.len() == 4
+    assert page.items[0] is .Glyph { x_sp, baseline_sp, advance_sp, .. } && x_sp == 5 * UNITY / 2 && baseline_sp == 0 && advance_sp == 3 * UNITY
+    let .Rule { x_sp, y_sp, width_sp, height_sp, origin, .. } = page.items[1] else { fail NotFound {} }
+    assert x_sp == UNITY && y_sp == 5 * UNITY / 2 && width_sp == 6 * UNITY && height_sp == UNITY
+    assert job.source_map.source_slice(origin.span) == .Some(r"\over")
+    assert page.items[2] is .Glyph { x_sp, baseline_sp, .. } && x_sp == UNITY && baseline_sp == 7 * UNITY
+}
+
+test "above sets an odd rule exactly and nested atop fractions preserve style changes" {
+    let job = inline_job(r"\fontdimen8\f=1pt \fontdimen9\f=4pt \fontdimen12\f=3pt \shipout\hbox{$A\above3sp A$}\shipout\hbox{$\displaystyle{A\atop A}$}\shipout\hbox{${A\over {A\atop A}}$}\end")?
+    job.run_format_initialization()?
+    let pages = job.shipped_pages()
+    assert pages.len() == 3
+    assert pages[0].height_sp == 4 * UNITY && pages[0].depth_sp == 3 * UNITY
+    assert pages[0].items[1] is .Rule { y_sp, height_sp, .. } && y_sp == 3 * UNITY - 2 && height_sp == 3
+    assert pages[1].items.len() == 2 && pages[1].width_sp == 5 * UNITY
+    assert pages[1].height_sp + pages[1].depth_sp == 7 * UNITY
+    assert pages[2].items.len() == 4 && pages[2].items[3] is .Glyph { advance_sp, .. } && advance_sp == 2 * UNITY
+}
+
+test "delimited fractions consume both delimiters and recover an ambiguous second specification after its width" {
+    let job = inline_job(r"\nulldelimiterspace=1pt \shipout\hbox{$A\overwithdelims..A\abovewithdelims..2pt A$}\end")?
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 1
+    assert job.source_map.recovered_errors[0].diagnostic.message.contains("Ambiguous; you need another { and }")
+    assert job.shipped_pages()[0].width_sp == 8 * UNITY
+    let strict = inline_job(r"\shipout\hbox{$A\atop A\over A$}")?
+    assert (try strict.run_format_initialization()) is .Err(err) && err.message.contains("Ambiguous")
+    let missing = inline_job(r"\shipout\hbox{$A\overwithdelims A.A$}")?
+    assert (try missing.run_format_initialization()) is .Err(bad) && bad.message.contains("Missing delimiter")
+}
+
+test "fraction delimiters follow the TFM size chain and stack repeat pieces with one logical owner" {
+    let source = r"\font\delims=steps \textfont4=\delims \delcode40=4460544 \fontdimen21\f=8pt \shipout\hbox{$A\atopwithdelims(.A$}\end"
+    let job = inline_job(source)?
+    // 'A' grows to extensible 'B'. Each piece 'C' is 5pt wide and 2.5pt tall.
+    let bytes: Vec<u8> = []
+    let sizes: [u16; 12] = [18, 2, 65, 67, 2, 2, 1, 1, 0, 0, 1, 0]
+    let words: [u32; 12] = [5, 10 << 20, 0x01100242, 0x01100300, 0x01100000, 0, 1 << 19, 0, 1 << 18, 0, 0, 67]
+    for v in sizes { bytes.push_u16_be(v) }
+    for v in words { bytes.push_u32_be(v) }
+    job.provider.insert_binary("steps.tfm", bytes)?
+    job.run_format_initialization()?
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.width_sp == 8 * UNITY && page.height_sp == 6 * UNITY && page.depth_sp == 4 * UNITY
+    assert page.items.len() == 6
+    for i in 0..4 {
+        let .Glyph { character, origin, components, baseline_sp, .. } = page.items[i] else { fail NotFound {} }
+        assert character == 'C' && baseline_sp == (i.to_i64() + 1) * 5 * UNITY / 2
+        assert job.source_map.source_slice(origin.span) == .Some("(")
+        let .Some(parts) = components else { fail NotFound {} }
+        if i == 0 { assert parts.len() == 1 && parts[0].character == 'A' } else { assert parts.is_empty() }
+    }
+}

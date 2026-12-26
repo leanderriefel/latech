@@ -32,6 +32,7 @@ priv enum MathField {
     List(u64, latech.core.source.Origin)
     Style(latech.core.tex.math_list.MathStyle)
     Choice([u64; 4])
+    Fraction(u64)
     MuKern(i64)
     MuGlue(Glue)
     Nonscript
@@ -60,6 +61,7 @@ priv struct SourceMath {
 }
 
 priv struct MathFrame {
+    fraction: Option<IncompleteFraction> = .None
     choice_branch: Option<u64> = .None
     saved_count: u64 = 0
     builder_depth: u64 = 0
@@ -182,6 +184,7 @@ priv fn close_math_frame<P: latech.core.project.InputProvider>(mut e: TexEngine<
     e.builders.truncate(b)
     let frame = e.page.math.frames.pop() ?? fail e.source_map.error(at, "missing source math list")
     if frame.target != .Nucleus || frame.explicit.is_some() { fail e.source_map.error(at, "missing math field") }
+    complete_math_frame(mut e, mut frame)?
     if !inline {
         end_group(mut e, at, .Brace)?
         if frame.choice_branch is .Some(branch) {
@@ -240,6 +243,7 @@ priv fn execute_math_command<P: latech.core.project.InputProvider>(mut e: TexEng
             push_math_field(mut e, .Choice([0; 4]), .None, at)?
             open_math_choice(mut e, 0, at)?
         }
+        .Fraction { kind, delimited } => start_math_fraction(mut e, kind, delimited, at)?
         .Eqno(left) => start_equation_number(mut e, left, at)?
         .Class(class) => e.page.math.frames[i].explicit = .Some(class)
         .Style(style) => push_math_field(mut e, .Style(style), .None, at)?
@@ -320,4 +324,84 @@ priv fn open_math_choice<P: latech.core.project.InputProvider>(mut e: TexEngine<
     if !(meaning(e, open.kind) is .Token(.Character(_, .BeginGroup))) {
         fail e.source_map.error(open.origin, "expected left brace for math choice")
     }
+}
+
+priv struct IncompleteFraction {
+    numerator: u64
+    thickness: Option<i64>
+    left: MathDelimiter
+    right: MathDelimiter
+    origin: latech.core.source.Origin
+}
+
+@derive(Copy)
+priv struct MathDelimiter {
+    code: u32 = 0
+    origin: latech.core.source.Origin
+}
+
+priv fn scan_math_delimiter<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> MathDelimiter fails { latech.core.source.CompileError } {
+    let t = next_nonspace_nonrelax(mut e)? ?? fail e.source_map.error(at, "missing math delimiter")
+    let origin = t.origin
+    let op = meaning(e, t.kind)
+    if op is .Undefined {
+        let name = token_text(e, [t], false)
+        fail e.source_map.error(origin, "undefined control sequence in math delimiter: $name")
+    }
+    if t.kind is .Character(ch, .Letter | .Other) {
+        if ch > 255 { fail e.source_map.error(origin, "math delimiter requires a classic byte character") }
+        let value = slot_value(e, .DelCode(ch))
+        if value >= 0 { return MathDelimiter { code: value.to_u32(), origin } }
+    }
+    if op is .Primitive(.Character(.Delimiter)) {
+        let code = integer(mut e, origin)?
+        if code < 0 || code > 0x7ffffff { fail e.source_map.error(origin, "encoded math delimiter must be in 0..134217727") }
+        return MathDelimiter { code: code.to_u32() & 0xffffff, origin }
+    }
+    if !recovery_active(e) { fail e.source_map.error(origin, "Missing delimiter (. inserted)") }
+    unread(mut e, t)
+    report_diagnostic(mut e, origin, "Missing delimiter (. inserted)", .None, false,
+        "I was expecting to see something like `(' or `\\{' or\n`\\}' here. If you typed, e.g., `{' instead of `\\{', you\nshould probably delete the `{' by typing `1' now, so that\nbraces don't get unbalanced. Otherwise just proceed.\nAcceptable delimiters are characters whose \\delcode is\nnonnegative, or you can use `\\delimiter <delimiter code>'.")?
+    MathDelimiter { origin }
+}
+
+priv fn start_math_fraction<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, kind: latech.core.tex.math_execution.FractionKind, delimited: bool, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let i = e.page.math.frames.len() - 1
+    let ambiguous = e.page.math.frames[i].fraction.is_some()
+    let numerator = e.page.math.lists.len()
+    if !ambiguous {
+        if e.page.math.count >= MAX_LIST_NODES || numerator >= MAX_LIST_NODES {
+            fail e.source_map.error(at, "source math-list node limit exceeded")
+        }
+        // Expansion while reading delimiters or thickness sees an empty
+        // denominator, including list queries such as \lastnodetype.
+        let atoms = std.mem.take(mut e.page.math.frames[i].atoms)
+        e.page.math.lists.push(MathFrame { atoms })
+        e.page.math.count += 1
+    }
+    let left = if delimited { scan_math_delimiter(mut e, at)? } else { MathDelimiter { origin: at } }
+    let right = if delimited { scan_math_delimiter(mut e, at)? } else { MathDelimiter { origin: at } }
+    let thickness: Option<i64> = match kind {
+        .Over => .None
+        .Atop => .Some(0)
+        .Above => .Some(dimension(mut e, at)?)
+    }
+    if ambiguous {
+        let message = "Ambiguous; you need another { and }"
+        if !recovery_active(e) { fail e.source_map.error(at, message) }
+        report_diagnostic(mut e, at, message, .None, false,
+            "I'm ignoring this fraction specification, since I don't\nknow whether a construction like `x \\over y \\over z'\nmeans `{x \\over y} \\over z' or `x \\over {y \\over z}'.")?
+        return
+    }
+    e.page.math.frames[i].fraction = .Some(IncompleteFraction { numerator, thickness, left, right, origin: at })
+}
+
+priv fn complete_math_frame<P>(mut e: TexEngine<P>, mut frame: MathFrame) fails { latech.core.source.CompileError } {
+    let .Some(fraction) = std.mem.replace(mut frame.fraction, .None) else { return }
+    let origin = fraction.origin
+    let id = e.page.math.lists.len()
+    if id >= MAX_LIST_NODES { fail e.source_map.error(origin, "source math list limit exceeded") }
+    let atoms = std.mem.take(mut frame.atoms)
+    e.page.math.lists.push(MathFrame { atoms, fraction: .Some(move fraction) })
+    frame.atoms.push(MathAtom { class: .Some(.Inner), origin, nucleus: .Fraction(id) })
 }
