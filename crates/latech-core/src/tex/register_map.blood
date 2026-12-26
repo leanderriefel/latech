@@ -40,6 +40,7 @@ priv struct Group {
     origin: latech.core.source.Origin
     line: i64
     entry: GroupEntry
+    detail: GroupDetail = .Plain
     saved: Registers = Registers {}
     save_order: Vec<RestoreKey> = []
     save_overflow: bool = false

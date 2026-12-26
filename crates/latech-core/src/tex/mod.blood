@@ -337,7 +337,7 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
                 // the box hook. A callback installed by its body belongs to a later assignment.
                 let callback = e.after_assignment
                 e.after_assignment = .None
-                let id = read_box(mut e, at, callback, false)?
+                let id = read_box(mut e, at, callback, false, .Set(index, force))?
                 store_box(mut e.state, index, id, force)
                 return true
             }
@@ -504,6 +504,10 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 t.kind = .Control(intern(mut e, " "))
             }
             .Primitive(.Extra(.Char)) => t.kind = .Character(character_code(mut e, at)?, .Other)
+            .Primitive(.Extra(op)) if op is .Showgroups | .Showifs => {
+                show_stack(mut e, op == .Showgroups, at)?
+                continue
+            }
             .Primitive(.Extra(.Showbox)) => {
                 let index = register_index(mut e, at)?
                 show_register(mut e, index, at)?
@@ -578,7 +582,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 continue
             }
             .Primitive(.Page(.Shipout)) => {
-                if read_box(mut e, at, .None, false)? is .Some(id) { shipout(mut e, id, at)? }
+                if read_box(mut e, at, .None, false, .Shipout)? is .Some(id) { shipout(mut e, id, at)? }
                 continue
             }
             .Primitive(.Page(.Special)) => {

@@ -14,9 +14,10 @@ priv fn legal_fragment(kind: NodeKind) -> bool {
     kind is .Character { .. } | .Box(_) | .Rule | .Kern | .AccentKern | .FontKern | .MarginKern(_)
 }
 
-priv fn discretionary_fragment<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Vec<Node> fails { latech.core.source.CompileError } {
+priv fn discretionary_fragment<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, branch: u64) -> Vec<Node> fails { latech.core.source.CompileError } {
     if e.builders.len() >= MAX_BOX_DEPTH { fail e.source_map.error(at, "discretionary/box nesting depth exceeded") }
     begin_group(mut e, at, .Discretionary)
+    record_group_detail(mut e, .Branch(branch))
     let open = next_nonspace_nonrelax(mut e)? ?? fail e.source_map.error(at, "missing discretionary fragment")
     if !(open.kind is .Character(_, .BeginGroup)) { insert_left_brace(mut e, open)? }
     let body_depth = e.group_depth()
@@ -78,14 +79,14 @@ priv fn execute_discretionary<P: latech.core.project.InputProvider>(mut e: TexEn
     let math = in_source_math(e)
     if !math { let _ = horizontal_builder(e, origin)? }
     append_node(mut e, Node { kind: .Discretionary, origin })?
-    let first = if hyphen { discretionary_hyphen(mut e, origin)? } else { discretionary_fragment(mut e, origin)? }
+    let first = if hyphen { discretionary_hyphen(mut e, origin)? } else { discretionary_fragment(mut e, origin, 0)? }
     let pre = save_fragment(mut e, move first, origin)?
     let post: Option<u64> = .None
     let nodes: Vec<Node> = []
     if !hyphen {
-        let second = discretionary_fragment(mut e, origin)?
+        let second = discretionary_fragment(mut e, origin, 1)?
         post = save_fragment(mut e, move second, origin)?
-        nodes = discretionary_fragment(mut e, origin)?
+        nodes = discretionary_fragment(mut e, origin, 2)?
         if math && !nodes.is_empty() {
             if !recovery_active(e) { fail e.source_map.error(origin, "math discretionary replacement must be empty") }
             report_error(mut e, origin, "Illegal math discretionary")?

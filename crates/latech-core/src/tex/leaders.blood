@@ -84,7 +84,7 @@ priv fn execute_leaders<P: latech.core.project.InputProvider>(mut e: TexEngine<P
                 "I was expecting to see \\hbox or \\vbox or \\copy or \\box or\nsomething like that. So you might find something missing in\nyour output. But keep trying; you can fix this later.")?
             return
         }
-        let id = box_from_token(mut e, t, .None, false)? ?? return
+        let id = box_from_token(mut e, t, .None, false, .Leaders(kind))? ?? return
         .Box(id)
     }
     let token = next_nonspace_nonrelax(mut e)? ?? fail e.source_map.error(at, missing)

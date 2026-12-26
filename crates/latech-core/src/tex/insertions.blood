@@ -53,6 +53,7 @@ priv fn execute_insertion<P: latech.core.project.InputProvider>(mut e: TexEngine
     // save level changes, still in the surrounding horizontal or math list.
     let pre = op == .Adjust && keyword(mut e, "pre")?
     begin_group(mut e, at, .Insert)
+    if pre { record_group_detail(mut e, .PreAdjust) }
     let open = next_nonspace_nonrelax(mut e)? ?? fail e.source_map.error(at, "missing adjustment opening brace")
     if !(meaning(e, open.kind) is .Token(.Character(_, .BeginGroup))) {
         fail e.source_map.error(open.origin, "expected left brace for adjustment")

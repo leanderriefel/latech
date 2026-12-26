@@ -298,13 +298,14 @@ priv fn consume_group<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
     }
 }
 
-priv fn build_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, entry: GroupEntry, at: latech.core.source.Origin, callback: Option<TexToken>) -> u64 fails { latech.core.source.CompileError } {
+priv fn build_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, entry: GroupEntry, at: latech.core.source.Origin, callback: Option<TexToken>, context: BoxContext) -> u64 fails { latech.core.source.CompileError } {
     if e.builders.len() >= MAX_BOX_DEPTH { fail e.source_map.error(at, "box nesting depth exceeded") }
     let size: Option<i64> = if keyword(mut e, "to")? { .Some(dimension(mut e, at)?) } else { .None }
     let spread = if size.is_none() && keyword(mut e, "spread")? { dimension(mut e, at)? } else { 0 }
     // TeX installs the box group before expanding the opening delimiter.
     let vertical = entry is .Vbox | .Vtop | .Vcenter
     begin_group(mut e, at, entry)
+    record_group_detail(mut e, .Packed(context, size, spread))
     let open = required(mut e, at)?
     while current_raw_meaning(e, open.kind) is .Primitive(.Relax | .NoexpandRelax) { open = required(mut e, at)? }
     if !(open.kind is .Character(_, .BeginGroup)) { fail e.source_map.error(open.origin, "expected box contents in braces") }
@@ -334,16 +335,16 @@ priv fn build_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, ent
     id
 }
 
-priv fn read_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, callback: Option<TexToken>, adjusted: bool) -> Option<u64> fails { latech.core.source.CompileError } {
+priv fn read_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, callback: Option<TexToken>, adjusted: bool, context: BoxContext) -> Option<u64> fails { latech.core.source.CompileError } {
     let t = required(mut e, at)?
-    box_from_token(mut e, t, callback, adjusted)?
+    box_from_token(mut e, t, callback, adjusted, context)?
 }
 
-priv fn box_from_token<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken, callback: Option<TexToken>, adjusted: bool) -> Option<u64> fails { latech.core.source.CompileError } {
+priv fn box_from_token<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken, callback: Option<TexToken>, adjusted: bool, context: BoxContext) -> Option<u64> fails { latech.core.source.CompileError } {
     match meaning(e, t.kind) {
-        .Primitive(.Box(.Hbox)) => .Some(build_box(mut e, if adjusted { .AdjustedHbox } else { .Hbox }, t.origin, callback)?)
-        .Primitive(.Box(.Vbox)) => .Some(build_box(mut e, .Vbox, t.origin, callback)?)
-        .Primitive(.Box(.Vtop)) => .Some(build_box(mut e, .Vtop, t.origin, callback)?)
+        .Primitive(.Box(.Hbox)) => .Some(build_box(mut e, if adjusted { .AdjustedHbox } else { .Hbox }, t.origin, callback, context)?)
+        .Primitive(.Box(.Vbox)) => .Some(build_box(mut e, .Vbox, t.origin, callback, context)?)
+        .Primitive(.Box(.Vtop)) => .Some(build_box(mut e, .Vtop, t.origin, callback, context)?)
         .Primitive(.Box(.Lastbox)) => {
             let id = remove_last_box(mut e, t.origin)?
             if callback is .Some(item) { unread(mut e, item) }
@@ -450,7 +451,7 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
             if op is .Hbox | .Vbox | .Vtop {
                 let entry: GroupEntry = if op == .Vbox { .Vbox } else if op == .Vtop { .Vtop }
                     else if vertical { .AdjustedHbox } else { .Hbox }
-                id = .Some(build_box(mut e, entry, origin, .None)?)
+                id = .Some(build_box(mut e, entry, origin, .None, .Append)?)
             } else if op == .Lastbox { id = remove_last_box(mut e, origin)? }
             else if op == .Vsplit { id = split_box(mut e, origin)? }
             else if op is .Box | .Copy {
@@ -460,7 +461,7 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
                 if vertical != (op is .Moveleft | .Moveright) { fail e.source_map.error(origin, "box shift in the wrong list mode") }
                 shift = dimension(mut e, origin)?
                 if op is .Raise | .Moveleft { shift = -shift }
-                id = read_box(mut e, origin, .None, vertical)?
+                id = read_box(mut e, origin, .None, vertical, .Shift(vertical, shift))?
             }
             if id is .Some(i) {
                 if e.native_bootstrap && e.builders.is_empty() {

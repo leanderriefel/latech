@@ -284,7 +284,7 @@ priv fn execute_math_command<P: latech.core.project.InputProvider>(mut e: TexEng
             e.page.math.frames[i].target = .Decoration
         }
         .Vcenter => {
-            let id = build_box(mut e, .Vcenter, at, .None)?
+            let id = build_box(mut e, .Vcenter, at, .None, .Append)?
             push_math_field(mut e, .Center(id, at), .Some(.Ord), at)?
         }
         .Fence(side) => execute_math_fence(mut e, side, at)?
@@ -361,6 +361,7 @@ priv fn source_math_token<P: latech.core.project.InputProvider>(mut e: TexEngine
 // The opening token may itself be a macro that tests the current group.
 priv fn open_math_choice<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, branch: u64, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     open_math_frame(mut e, .MathChoice, at)?
+    record_group_detail(mut e, .Branch(branch))
     let i = e.page.math.frames.len() - 1
     e.page.math.frames[i].choice_branch = .Some(branch)
     let open = next_nonspace_nonrelax(mut e)? ?? fail e.source_map.error(at, "missing math construction opening brace")
@@ -488,6 +489,7 @@ priv fn execute_math_fence<P: latech.core.project.InputProvider>(mut e: TexEngin
         // A middle delimiter starts a fresh local scope. Save the finished
         // prefix separately so an infix fraction only sees the new segment.
         open_math_frame(mut e, .MathLeft, at)?
+        if side == .Middle { record_group_detail(mut e, .Middle) }
         let index = e.page.math.frames.len() - 1
         e.page.math.frames[index].prefix = move prefix
     }

@@ -1,0 +1,65 @@
+namespace latech.core.tex
+
+test "showifs retains the active primitive, inversion, else branch and opening line" {
+    let source = r"\catcode123=1 \catcode125=2 \tracingonline=1 \let\probe=\ifnum \probe1=1 "
+    source.push("\n")
+    source.push(r"\unless\iftrue N\else\let\probe=\relax\escapechar=33 \showifs Y\fi\fi\showifs\end")
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "Y"
+    assert job.diagnostic_count() == 2 && job.source_map.warnings.len() == 2
+    let report = job.source_map.warnings[0].message.clone()
+    assert report.contains("\n### level 2: !unless!iftrue!else entered on line 2\n### level 1: !ifnum entered on line 1\n\n! OK.")
+    assert job.source_map.warnings[1].message.contains("\n### no active conditionals\n\n! OK.")
+}
+
+test "showgroups captures box operands before local aliases, assignments and escape changes" {
+    let source = r"\catcode123=1 \catcode125=2 \let\boxalias=\hbox \dimen0=13pt \global\setbox7=\boxalias to\dimen0{"
+    source.push("\n")
+    source.push(r"\begingroup{\dimen0=2pt \escapechar=33 \showgroups}\endgroup\hfil}\the\wd7\showgroups\end")
+    let job = TexEngine.new_initialization(source)
+    job.set_max_print_line(200)?
+    assert drain(mut job)? == "13.0pt"
+    assert job.diagnostic_count() == 2 && job.source_map.log_messages.len() == 2
+    let body = job.source_map.log_messages[0].diagnostic.message.clone()
+    assert body.contains("\n### simple group (level 3) entered at line 2 ({)\n### semi simple group (level 2) entered at line 2 (!begingroup)")
+    assert body.ends_with("\n### hbox group (level 1) entered at line 1 (!global!setbox7=!hbox to13.0pt{)\n### bottom level")
+    assert job.source_map.log_messages[1].diagnostic.message.ends_with("\n### bottom level")
+}
+
+test "showgroups identifies shipped boxes, signed shifts, leaders and discretionary fragments" {
+    let source = r"\catcode123=1 \catcode125=2 \shipout\hbox{\lower-2pt\hbox spread1pt{\hfil\showgroups}"
+    source.push(r"\cleaders\hbox{\kern1pt\showgroups}\hskip2pt\discretionary{}{\showgroups}{\showgroups}}\end")
+    let job = TexEngine.new_initialization(source)
+    job.set_max_print_line(200)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 4 && job.shipped_pages().len() == 1
+    let messages = job.source_map.log_messages
+    assert messages[0].diagnostic.message.contains(r"(\raise2.0pt\hbox spread1.0pt{)")
+    assert messages[0].diagnostic.message.contains(r"(\shipout\hbox{)")
+    assert messages[1].diagnostic.message.contains(r"(\cleaders\hbox{)")
+    assert messages[2].diagnostic.message.contains(r"(\discretionary{}{)")
+    assert messages[3].diagnostic.message.contains(r"(\discretionary{}{}{)")
+}
+
+test "showgroups distinguishes alignment cells and the suspended row before noalign" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \setbox0=\vbox{\halign to8pt{#\cr\kern8pt\showgroups\cr\noalign{\showgroups}}}\end"
+    let job = TexEngine.new_initialization(source)
+    job.set_max_print_line(200)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 2
+    let messages = job.source_map.log_messages
+    assert messages[0].diagnostic.message.contains("(align entry)")
+    assert messages[0].diagnostic.message.contains(r"(\halign to8.0pt{)")
+    assert messages[1].diagnostic.message.contains(r"(\noalign{)")
+    assert messages[1].diagnostic.message.contains(r"(\cr)")
+}
+
+test "showgroups reports math choices and equation number groups inside nested semantic lists" {
+    let job = inline_job(r"\hsize=50pt \setbox0=\vbox{\noindent$$\mathchoice{A}{A}{\showgroups A}{A}\leqno\showgroups A$$\par}\end")?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 2
+    let messages = job.source_map.log_messages
+    assert messages[0].diagnostic.message.contains(r"(\mathchoice{}{}{)")
+    assert messages[1].diagnostic.message.contains(r"(\leqno)")
+    assert messages[1].diagnostic.message.contains(r"($$)")
+}

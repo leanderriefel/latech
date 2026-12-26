@@ -1,0 +1,112 @@
+namespace latech.core.tex
+
+// Freeze evaluated operands at group entry. The opener can be an alias and
+// the escape character may have changed by the time \showgroups is run.
+@derive(Copy)
+priv enum BoxContext {
+    Append
+    Shipout
+    Set(u32, bool)
+    Leaders(latech.core.tex.leaders.LeaderKind)
+    Shift(bool, i64)
+}
+
+@derive(Copy)
+priv enum GroupDetail {
+    Plain
+    Packed(BoxContext, Option<i64>, i64)
+    Alignment(bool, Option<i64>, i64)
+    Row
+    Branch(u64)
+    Middle
+    PreAdjust
+}
+
+priv fn record_group_detail<P>(mut e: TexEngine<P>, detail: GroupDetail) {
+    let n = e.group_depth()
+    e.state.groups[n - 1].detail = detail
+}
+
+priv fn group_specification(size: Option<i64>, spread: i64) -> str {
+    if size is .Some(target) && target != 0 { return " to${print_scaled(target)}pt" }
+    if spread != 0 { return " spread${print_scaled(spread)}pt" }
+    ""
+}
+
+priv fn box_prefix(context: BoxContext, escape: str) -> str {
+    match context {
+        .Append => ""
+        .Shipout => "${escape}shipout"
+        .Set(index, global) => {
+            let prefix = if global { "${escape}global" } else { "" }
+            "$prefix${escape}setbox$index="
+        }
+        .Leaders(kind) => {
+            let cmd = match kind { .Aligned => "leaders", .Centered => "cleaders", .Expanded => "xleaders" }
+            "$escape$cmd"
+        }
+        .Shift(vertical, amount) => {
+            if amount == 0 { return "" }
+            let cmd = if vertical { if amount < 0 { "moveleft" } else { "moveright" } }
+                else if amount < 0 { "raise" } else { "lower" }
+            "$escape$cmd${print_scaled(amount.abs())}pt"
+        }
+    }
+}
+
+priv fn group_opener(g: Group, escape: str) -> str {
+    match g.entry {
+        .Brace | .Frontend | .MathGroup => "{"
+        .Explicit => "${escape}begingroup"
+        .Output => "${escape}output"
+        .Hbox | .AdjustedHbox | .Vbox | .Vtop | .Vcenter => {
+            let cmd = match g.entry { .Vbox => "vbox", .Vtop => "vtop", .Vcenter => "vcenter", _ => "hbox" }
+            let .Packed(context, size, spread) = g.detail else { return "$escape$cmd{" }
+            "${box_prefix(context, escape)}$escape$cmd${group_specification(size, spread)}{"
+        }
+        .Alignment => {
+            let .Alignment(vertical, size, spread) = g.detail else { return "${escape}halign{" }
+            let cmd = if vertical { "valign" } else { "halign" }
+            "$escape$cmd${group_specification(size, spread)}{"
+        }
+        .AlignEntry => if g.detail is .Row { "${escape}cr" } else { "align entry" }
+        .NoAlign => "${escape}noalign{"
+        .Discretionary | .MathChoice => {
+            let opener = if g.entry == .Discretionary { "${escape}discretionary" } else { "${escape}mathchoice" }
+            if g.detail is .Branch(branch) { for _ in 0..branch { opener.push("{}") } }
+            opener.push("{")
+            opener
+        }
+        .Insert => if g.detail is .PreAdjust { "${escape}insert1{" } else { "${escape}insert0{" }
+        .InlineMath => r"$"
+        .DisplayMath => r"$$"
+        .Equation(left) => if left { "${escape}leqno" } else { "${escape}eqno" }
+        .MathLeft => if g.detail is .Middle { "${escape}middle" } else { "${escape}left" }
+    }
+}
+
+priv fn show_stack<P>(mut e: TexEngine<P>, groups: bool, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let count = if groups { e.group_depth() } else { e.conditionals.len() }
+    let body = ""
+    let escape = diagnostic_escape(e)
+    let too_large = "TeX stack diagnostic exceeds 1 MiB"
+    if count > MAX_DIAGNOSTIC_BYTES / 32 { fail e.source_map.error(at, too_large) }
+    for i in 0..count {
+        let level = count - i
+        if groups {
+            let g: view Group = e.state.groups[level - 1]
+            let name = group_label(g.entry)
+            let opener = group_opener(g, escape)
+            body.push("\n### $name group (level $level) entered at line ${g.line} ($opener)")
+        } else {
+            let c = e.conditionals[level - 1]
+            let name = conditional_label(e, c)
+            if c.in_else { name.push("${escape}else") }
+            body.push("\n### level $level: $name entered on line ${c.line}")
+        }
+        if body.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(at, too_large) }
+    }
+    if groups { body.push("\n### bottom level") }
+    else if count == 0 { body.push("\n### no active conditionals") }
+    report_box(mut e, body, at, true)?
+}
