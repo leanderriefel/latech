@@ -132,7 +132,7 @@ pub fn file_uri_path(raw: str) -> str fails { PathError } {
         && std.text.is_ascii_alpha(decoded.byte(1)) {
         decoded = decoded[1..].clone()
     }
-    if !std.path.is_abs(decoded) { fail PathError { message: "file URI does not name an absolute path" } }
+    if !std.path.is_abs_in(std.path.host_flavor(), decoded) { fail PathError { message: "file URI does not name an absolute path" } }
     decoded
 }
 
@@ -140,7 +140,7 @@ pub fn output_path(raw: str) -> str fails { PathError } {
     if raw.len() >= 5 && raw.is_char_boundary(5) && std.text.eq_ignore_ascii_case(raw[..5], "file:") {
         return file_uri_path(raw)?
     }
-    if !std.path.is_abs(raw) { fail PathError { message: "output must be an absolute path or file URI" } }
+    if !std.path.is_abs_in(std.path.host_flavor(), raw) { fail PathError { message: "output must be an absolute path or file URI" } }
     raw.clone()
 }
 
@@ -149,11 +149,11 @@ pub fn same_path(input: str, output: str) -> bool needs { std.sys.Fs } {
     let a = try std.path.resolve(input)
     let b = try std.path.resolve(output)
     if a is .Ok(x) && b is .Ok(y) { return path_equal(x, y) }
-    let name = std.path.file_name(input) ?? return false
-    let other = std.path.file_name(output) ?? return false
+    let name = std.path.file_name_in(std.path.host_flavor(), input) ?? return false
+    let other = std.path.file_name_in(std.path.host_flavor(), output) ?? return false
     if !path_equal(name, other) { return false }
-    let x = std.path.resolve(std.path.parent(input) ?? return false) ?? return false
-    let y = std.path.resolve(std.path.parent(output) ?? return false) ?? return false
+    let x = std.path.resolve(std.path.parent_in(std.path.host_flavor(), input) ?? return false) ?? return false
+    let y = std.path.resolve(std.path.parent_in(std.path.host_flavor(), output) ?? return false) ?? return false
     path_equal(x, y)
 }
 

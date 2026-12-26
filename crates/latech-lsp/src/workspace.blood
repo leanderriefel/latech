@@ -44,8 +44,8 @@ priv struct Folders {
 }
 
 priv fn workspace_key(path: str) -> str {
-    let normalized = std.path.normalize(path)
-    if std.os.target() is .Windows { normalized.ascii_lower_str() } else { normalized }
+    let normalized = std.path.normalize_in(std.path.host_flavor(), path)
+    if std.os.target() is .Windows { normalized.replace("\\", "/").ascii_lower_str() } else { normalized }
 }
 
 priv fn Folders.update(mut folders: Folders, value: latech.json.Value, add: bool) {

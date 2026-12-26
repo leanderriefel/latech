@@ -5,7 +5,7 @@ Package {
         Dep { name: "latech-core" },
         Dep { name: "latech-host" },
         Dep { name: "latech-json" },
-        Dep { name: "latech-lsp-wire" },
+        Dep { name: "latech-lsp-wire", allow_ffi: true },
         Dep { name: "latech-pdf" },
     ]
     caps: [.Stdio, .Net, .Scheduler, .Fs, .Clock]

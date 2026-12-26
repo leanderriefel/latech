@@ -153,7 +153,7 @@ test "output failure reaches the receiver and closes both queues" {
     assert c.outgoing.usage().items == 0 && c.outgoing.usage().bytes == 0
 }
 
-priv fn denied_stdio() -> bool needs { std.sys.Threads, std.sys.Stdio, std.sys.Poll } {
+priv fn denied_stdio() -> bool needs { std.sys.Threads, std.sys.Stdio, std.sys.Poll, WinStdio } {
     let (c, io) = Connection.stdio(TransportOptions {}) catch { error => return error is .ThreadStart(.Denied) }
     Connection.release(move c)
     IoThreads.detach(move io)
@@ -161,7 +161,7 @@ priv fn denied_stdio() -> bool needs { std.sys.Threads, std.sys.Stdio, std.sys.P
 }
 
 test "stdio startup reports refused threads without leaking the queues" {
-    provide { std.sys.Threads.Denied, std.sys.SystemStdio, std.sys.Poll.Live } { assert denied_stdio() }
+    provide { std.sys.Threads.Denied, std.sys.SystemStdio, std.sys.Poll.Live, WinStdio } { assert denied_stdio() }
 }
 
 test "one-frame queues preserve ordering through repeated reader and writer waits" {
@@ -278,13 +278,17 @@ impl Writer for Sink {
     }
 }
 
-priv fn start_recording(record: Shared<Mutex<Transcript>>, options: TransportOptions) -> (Connection, IoThreads)
-    needs { std.sys.Threads } fails { TransportFailure } {
+priv fn session_input() -> str {
     let stream = framed(r#"{"method":"initialize","jsonrpc":"2.0","id":1}"#)
     stream.push(framed(r#"{"method":"initialized","jsonrpc":"2.0"}"#))
     stream.push(framed(r#"{"method":"shutdown","jsonrpc":"2.0","id":2}"#))
     stream.push(framed(r#"{"method":"exit","jsonrpc":"2.0"}"#))
-    Connection.start(Source { stream, record: record.share() }, Sink { record: record.share() }, options)?
+    stream
+}
+
+priv fn start_recording(record: Shared<Mutex<Transcript>>, options: TransportOptions) -> (Connection, IoThreads)
+    needs { std.sys.Threads } fails { TransportFailure } {
+    Connection.start(Source { stream: session_input(), record: record.share() }, Sink { record: record.share() }, options)?
 }
 
 priv fn serve_recording(c: Connection) -> NormalExit fails { TransportFailure } {
@@ -311,6 +315,46 @@ priv fn serve_recording(c: Connection) -> NormalExit fails { TransportFailure } 
     fail .Closed
 }
 
+priv layer FramedStdio: std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn read_in_max(mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        let stream = session_input()
+        assert stream.len() <= max_bytes
+        into.push_str(stream)
+        stream.len()
+    }
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(_text: str) {}
+    fn is_tty(_fd: i32) -> bool { false }
+}
+
+@target(os: "windows")
+test "Windows stdio worker threads accept framed requests without registering sockets" {
+    provide { std.sys.Threads.Live, FramedStdio, std.sys.Poll.Live, WinStdio } {
+        let (c, threads) = Connection.stdio(TransportOptions {})?
+        defer Connection.release(move c)
+        let token = serve_recording(c) catch {
+            error => { IoThreads.detach(move threads); fail error },
+        }
+        IoThreads.join_after_exit(move threads, token)?
+    }
+}
+
+test "detaching with a one-frame queue closes the stream and releases both workers" {
+    let record = Shared.new_mutex(Transcript {})
+    defer Shared.release_mutex(move record)
+    let options = TransportOptions { inbound: QueueLimits { max_items: 1 } }
+    let (c, threads) = provide { std.sys.Threads.Live } { start_recording(record, options)? }
+    defer Connection.release(move c)
+    let first = try c.incoming.recv()
+    provide { WinStdio } { IoThreads.detach(move threads) }
+    assert first is .Ok(.Some(.Message(.Request(_))))
+    assert c.incoming.usage().closed && c.incoming.usage().items == 0
+    assert c.outgoing.usage().closed
+    assert record.with_mutex { log => log.released } == 2
+}
+
 test "owned devices drain and flush on normal exit with a partial reader" {
     let record = Shared.new_mutex(Transcript {})
     defer Shared.release_mutex(move record)
@@ -318,7 +362,7 @@ test "owned devices drain and flush on normal exit with a partial reader" {
     let (c, threads) = provide { std.sys.Threads.Live } { start_recording(record, options)? }
     defer Connection.release(move c)
     let token = serve_recording(c) catch {
-        error => { IoThreads.detach(move threads); fail error },
+        error => { provide { WinStdio } { IoThreads.detach(move threads) }; fail error },
     }
     IoThreads.join_after_exit(move threads, token)?
     let expected = framed(r#"{"id":1,"jsonrpc":"2.0","result":null}"#)
@@ -335,7 +379,7 @@ test "owned devices are released on configuration and thread creation failures" 
         let options = TransportOptions { inbound: QueueLimits { max_items: n } }
         let result = provide { std.sys.Threads.Denied } { try start_recording(record, options) }
         match move result {
-            .Ok((c, io)) => { Connection.release(move c); IoThreads.detach(move io); fail NotFound {} },
+            .Ok((c, io)) => { Connection.release(move c); provide { WinStdio } { IoThreads.detach(move io) }; fail NotFound {} },
             .Err(error) => if n == 0 { assert error is .InvalidLimit } else { assert error is .ThreadStart(.Denied) },
         }
     }

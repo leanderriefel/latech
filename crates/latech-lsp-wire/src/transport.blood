@@ -60,6 +60,7 @@ priv struct QueueState<T> {
     items: std.VecDeque<(T, u64)>
     changed: Shared<std.sync.WaitFlag>
     io_waker: Option<std.sys.Waker> = .None
+    win_io_thread: u64 = 0
     aborted: bool = false
     owners: u64 = 1
     active: bool = false
@@ -488,8 +489,68 @@ priv fn Pipe.write(mut p: Pipe, bytes: [u8]) needs { std.sys.Poll, std.sys.Stdio
     }
 }
 
-priv fn reader_thread(move c: Connection) needs { std.sys.Stdio, std.sys.Poll } {
+// WSAPoll accepts sockets only. On Windows the existing I/O threads block in
+// ReadFile/WriteFile. Advertise a real thread handle only during a stdio call.
+pub shareable extern service WinStdio {
+    fn current_id() -> u32 = "GetCurrentThreadId"
+    fn open(access: u32, inherit: i32, id: u32) -> u64 = "OpenThread"
+    fn cancel(thread: u64) -> i32 = "CancelSynchronousIo"
+    fn close(thread: u64) -> i32 = "CloseHandle"
+}
+
+priv fn stdio_thread() -> u64 needs { WinStdio } {
+    // CancelSynchronousIo requires THREAD_TERMINATE on our own worker.
+    if std.os.target() is .Windows { WinStdio.open(1, 0, WinStdio.current_id()) } else { 0 }
+}
+
+priv fn close_stdio_thread(handle: u64) needs { WinStdio } {
+    if std.os.target() is .Windows { let _ = WinStdio.close(handle) }
+}
+
+priv fn Queue.begin_stdio<T: std.Portable>(q: Queue<T>, thread: u64) -> bool {
+    q.state.with_mutex { mut s =>
+        if s.aborted { return false }
+        s.win_io_thread = thread
+        true
+    }
+}
+
+priv fn Queue.end_stdio<T: std.Portable>(q: Queue<T>) {
+    q.state.with_mutex { mut s =>
+        s.win_io_thread = 0
+        if s.aborted { wake(mut s) }
+    }
+}
+
+priv fn cancel_stdio<T: std.Portable>(q: Queue<T>) needs { WinStdio } {
+    if std.os.target() is .Windows {
+        loop {
+            let pending: Option<Shared<std.sync.WaitFlag>> = q.state.with_mutex { s =>
+                if s.win_io_thread == 0 { return .None }
+                if std.os.target() is .Windows { let _ = WinStdio.cancel(s.win_io_thread) }
+                .Some(s.changed.share())
+            }
+            let .Some(signal) = move pending else { return }
+            // Cancellation can race the gap between begin_stdio and entry
+            // into the kernel. Retry until the worker acknowledges the abort.
+            let _ = park(move signal, .Some(1_000_000))
+        }
+    }
+}
+
+priv fn reader_thread(move c: Connection) needs { std.sys.Stdio, std.sys.Poll, WinStdio } {
     defer release_io(move c)
+    if std.os.target() is .Windows {
+        let thread = stdio_thread()
+        if thread == 0 { transport_failed(c, .ThreadStart(.Denied)); return }
+        defer close_stdio_thread(thread)
+        c.read_from { mut buf, n =>
+            if !c.incoming.queue.begin_stdio(thread) { return .Ok(0) }
+            defer c.incoming.queue.end_stdio()
+            try { .Ok(std.sys.Stdio.read_in_max(mut buf, n)?) } catch { std.sys.IoError { kind, .. } => .Err(kind) }
+        }
+        return
+    }
     let pipe = Pipe.open(c.incoming.queue, 0, .Readable) catch {
         std.sys.IoError { kind, .. } => {
             let _ = c.incoming.deliver(.Framing(FrameError { kind: .Io(kind) }), 0)
@@ -505,8 +566,19 @@ priv fn reader_thread(move c: Connection) needs { std.sys.Stdio, std.sys.Poll } 
     std.sys.Poll.close(mut pipe.poller) catch { std.sys.IoError { .. } => transport_failed(c, .Closed) }
 }
 
-priv fn writer_thread(move c: Connection) needs { std.sys.Stdio, std.sys.Poll } {
+priv fn writer_thread(move c: Connection) needs { std.sys.Stdio, std.sys.Poll, WinStdio } {
     defer release_io(move c)
+    if std.os.target() is .Windows {
+        let thread = stdio_thread()
+        if thread == 0 { transport_failed(c, .ThreadStart(.Denied)); return }
+        defer close_stdio_thread(thread)
+        c.write_to({ bytes =>
+            if !c.outgoing.queue.begin_stdio(thread) { return .Ok(()) }
+            defer c.outgoing.queue.end_stdio()
+            try { std.sys.Stdio.write_out_no_sigpipe(bytes)?; .Ok(()) } catch { std.sys.IoError { kind, .. } => .Err(kind) }
+        }, { => .Ok(()) })
+        return
+    }
     let pipe = Pipe.open(c.outgoing.queue, 1, .Writable) catch {
         std.sys.IoError { kind, .. } => {
             transport_failed(c, .Output(FrameError { kind: .Io(kind) }))
@@ -536,8 +608,10 @@ pub fn IoThreads.join_after_exit(move io: IoThreads, _normal: NormalExit) fails 
 
 /// Abort admission and interrupt stdio waits. Owned devices must return from
 /// their current calls before Blood can reclaim their thread handles.
-pub fn IoThreads.detach(move io: IoThreads) {
+pub fn IoThreads.detach(move io: IoThreads) needs { WinStdio } {
     io.connection.detach()
+    cancel_stdio(io.connection.incoming.queue)
+    cancel_stdio(io.connection.outgoing.queue)
     let _ = join_io(move io)
 }
 
@@ -570,7 +644,7 @@ pub fn Connection.start<R: ?Discard + std.Portable + Reader, W: ?Discard + std.P
 }
 
 pub fn Connection.stdio(options: TransportOptions) -> (Connection, IoThreads)
-    needs { std.sys.Threads, std.sys.Stdio, std.sys.Poll } fails { TransportFailure } {
+    needs { std.sys.Threads, std.sys.Stdio, std.sys.Poll, WinStdio } fails { TransportFailure } {
     launch((), (), options, { move job => reader_thread(move job.0) },
         { move job => writer_thread(move job.0) }, { move _ => () }, { move _ => () })?
 }

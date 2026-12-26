@@ -24,3 +24,17 @@ test "local file URI strict decoding and exact percent encoding" {
     }
     assert (try output_path("relative.pdf")).is_err()
 }
+
+test "local Windows drive URIs are absolute on Windows and POSIX keeps the leading slash" {
+    let url = "file:///C:/project%20dir/chapter.tex"
+    if std.os.target() is .Windows {
+        assert file_uri_path(url)? == "C:/project dir/chapter.tex"
+        assert output_path("C:\\project dir\\chapter.pdf")? == "C:\\project dir\\chapter.pdf"
+        assert output_uri("C:\\project dir\\chapter.tex") == url
+        assert workspace_key(file_uri_path(url)?) == workspace_key("c:\\project dir\\chapter.tex")
+        assert (try file_uri_path("file:///C:relative")).is_err()
+    } else {
+        assert file_uri_path(url)? == "/C:/project dir/chapter.tex"
+        assert (try output_path("C:\\project dir\\chapter.pdf")).is_err()
+    }
+}
