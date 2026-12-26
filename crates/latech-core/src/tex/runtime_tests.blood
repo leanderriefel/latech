@@ -1,5 +1,17 @@
 namespace latech.core.tex
 
+test "jobname never exports parent directories into metadata or sidecar names" {
+    for (path, expected) in [(r"C:\work\242aa6ce\main.tex", "main.tex"),
+            (r"\\server\share\output folder\paper.v2.tex", "paper.v2.tex"),
+            (r"work/one\two/draft.tex", "draft.tex"),
+            (r"work\one/two\main.tex", "main.tex"),
+            ("/repo.v2/draft", "draft.tex")] {
+        let job = TexEngine.with_provider(r"\jobname.tex", path, latech.core.project.MemoryFiles.new())
+        assert drain(mut job)? == expected
+        assert job.source_map.sources[job.source_map.main_source].path == path
+    }
+}
+
 test "job metadata aliases expose disabled shell access and expand provider timestamps on demand" {
     let source = r"\ifx\shellescape\pdfshellescape T\fi\ifnum\pdfshellescape=0 T\fi\the\shellescape\number\pdfshellescape\edef\stamp{\pdfcreationdate}\stamp"
     let engine = TexEngine.new(source)

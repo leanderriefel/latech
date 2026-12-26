@@ -44,8 +44,10 @@ pub fn TexEngine.set_job_clock<P>(mut e: TexEngine<P>, clock: latech.core.projec
 
 priv fn jobname<P>(e: TexEngine<P>) -> str {
     let path: view str = e.source_map.sources[e.source_map.main_source].path
-    let begin = if (try path.rfind("/")) is .Ok(pos) { pos + 1 } else { 0 }
-    let base: view str = path[begin..]
+    // Providers can supply either separator regardless of the host OS.
+    let slash = if (try path.rfind("/")) is .Ok(pos) { pos + 1 } else { 0 }
+    let backslash = if (try path.rfind("\\")) is .Ok(pos) { pos + 1 } else { 0 }
+    let base: view str = path[std.num.max(slash, backslash)..]
     let end = base.rfind(".") ?? base.len()
     base[..end]
 }
