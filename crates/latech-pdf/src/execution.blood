@@ -102,8 +102,8 @@ pub fn execute_source<P: latech.core.project.InputProvider>(mut engine: latech.c
     let setting = engine.pdf_gen_to_unicode()
     let mappings = engine.take_pdf_glyph_to_unicode()
     pages.pdf_unicode = pdf_unicode_policy(setting, move mappings, engine.take_pdf_no_builtin_to_unicode())
-    pages.pdf_objects = latech.pdf.source_objects.ShippedObjects.capture_with_tree(
-        engine.take_pdf_objects(), form_ids, pages.forms, pages.shipped, move tree) catch {
+    pages.pdf_objects = latech.pdf.source_objects.ShippedObjects.capture_job(
+        engine.take_pdf_objects(), form_ids, pages.forms, mut pages.shipped, move tree) catch {
         e => {
             let map = engine.take_source_map()
             let error = map.error(e.origin ?? map.main_origin(), e.message)
@@ -290,6 +290,9 @@ pub fn SourceExecution.render_dvi(job: SourceExecution) -> Vec<u8> fails { latec
     }
     for form in job.pages.forms() {
         fail job.map.error(form.origin, "classic DVI cannot encode shipped PDF forms")
+    }
+    if job.pages.pdf_objects.first_mark_origin() is .Some(origin) {
+        fail job.map.error(origin, "DVI output cannot represent PDF links or destinations")
     }
     for page in job.pages.pages() {
         if !page.graphics.is_empty() { fail job.map.error(page.graphics[0].origin, "classic DVI cannot encode PDF graphics operations") }

@@ -255,7 +255,7 @@ test "invalid final page-tree keys and references fail at the token register sou
 test "missing metadata and unresolved catalog actions retain the originating control sequence" {
     for (command, message) in [(r"\pdfcatalog{/Metadata 2 0 R}", "2 0 R has no emitted source object"),
         (r"\pdfcatalog{} openaction goto name {absent}", "undefined"),
-        (r"\pdfcatalog{} openaction goto num 3 ", "numeric destination")] {
+        (r"\pdfcatalog{} openaction goto page 3 {/Fit}", "missing page")] {
         let job = form_job("\\catcode123=1 \\catcode125=2 \\pdfoutput=1 $command\\shipout\\hbox{}\\end")?
         let .Err(failure) = try job.pages.render(square_page()) else { fail NotFound {} }
         let origin = failure.origin ?? fail NotFound {}

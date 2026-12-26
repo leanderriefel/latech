@@ -61,6 +61,9 @@ pub fn SourceExecution.check_backend(job: SourceExecution, backend: SourceBacken
     if backend is .Dvips { .. } && page_dictionary_origin(job.pages.pages()) is .Some(origin) {
         fail job.map.error(origin, "pdfTeX dictionaries require the native PDF backend")
     }
+    if backend is .Dvips { .. } && job.pages.pdf_objects.first_mark_origin() is .Some(origin) {
+        fail job.map.error(origin, "pdfTeX links require the native PDF backend")
+    }
     if backend is .Dvips { .. } && job.pages.pdf_objects.first_origin() is .Some(origin) {
         fail job.map.error(origin, "pdfTeX objects require the native PDF backend")
     }

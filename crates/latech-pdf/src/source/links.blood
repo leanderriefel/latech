@@ -110,7 +110,38 @@ priv fn annotation_id(mut plan: Plan, objects: latech.pdf.source_objects.Numbere
     latech.pdf.allocate_id(mut plan.next)?
 }
 
-priv fn append_page(mut plan: Plan, page: u64, marks: [latech.core.tex.ShippedPdfMark], g: latech.pdf.Geometry,
+// Keep both lists borrowed. A caller may add annotations to a page that
+// already has TeX destinations. Both passes must use the same mark indices.
+@derive(Copy)
+priv struct PageMarks {
+    native: Option<[latech.core.tex.ShippedPdfMark]>
+    supplied: Option<[latech.core.tex.ShippedPdfMark]>
+}
+
+priv fn page_marks(definitions: latech.pdf.source_objects.SourceObjects,
+    objects: latech.pdf.source_objects.NumberedObjects, shipped: [latech.core.tex.ShippedPage], page: u64)
+    -> PageMarks from { definitions, objects, shipped } {
+    PageMarks { native: objects.shipped_marks(page, shipped), supplied: definitions.marks(page) }
+}
+
+priv fn PageMarks.len(marks: PageMarks) -> u64 {
+    let count = if marks.native is .Some(list) { list.len() } else { 0 }
+    if marks.supplied is .Some(list) { return count + list.len() }
+    count
+}
+
+priv fn PageMarks.at(marks: PageMarks, index: u64) -> view latech.core.tex.ShippedPdfMark
+    from { marks } fails { latech.pdf.Error } {
+    let at = index
+    if marks.native is .Some(list) {
+        if at < list.len() { return list[at] }
+        at -= list.len()
+    }
+    if marks.supplied is .Some(list) && at < list.len() { return list[at] }
+    fail error("missing PDF page mark")
+}
+
+priv fn append_page(mut plan: Plan, page: u64, marks: PageMarks, g: latech.pdf.Geometry,
     objects: latech.pdf.source_objects.NumberedObjects, mut doc: latech.pdf.Pdf,
     mut numbers: Map<u32, str>, mut structures: Map<latech.core.pdf_input.links.PdfDestinationKey, str>,
     attributes: Option<view latech.core.pdf_input.objects.PdfEntries>) fails { latech.pdf.Error } {
@@ -119,7 +150,7 @@ priv fn append_page(mut plan: Plan, page: u64, marks: [latech.core.tex.ShippedPd
     let beads: Vec<u32> = []
     let page_id = plan.pages[page]
     for i in 0..marks.len() {
-        let mark: view latech.core.tex.ShippedPdfMark = marks[i]
+        let mark = marks.at(i)?
         try {
             match mark {
                 .Destination { name, point_sp, view: target, .. } => {
@@ -220,13 +251,15 @@ pub fn write(mut doc: latech.pdf.Pdf, definitions: latech.pdf.source_objects.Sou
 pub fn write_shipped(mut doc: latech.pdf.Pdf, definitions: latech.pdf.source_objects.SourceObjects,
     objects: latech.pdf.source_objects.NumberedObjects, pages: [u32], geometry: [latech.pdf.Geometry], next: u32,
     shipped: [latech.core.tex.ShippedPage]) fails { latech.pdf.Error } {
-    if !definitions.has_marks() && !definitions.has_reserved_links() && objects.document.catalog.is_none() && definitions.outlines.is_empty() { return }
+    if !definitions.has_marks() && !definitions.has_reserved_links() && objects.document.catalog.is_none() &&
+        definitions.outlines.is_empty() && !objects.has_shipped_marks(shipped) { return }
     if geometry.len() != pages.len() { fail error("missing PDF page geometry") }
     let plan = Plan { pages, next, named: latech.pdf.pdfmark.MarkWriter.new() }
     let numeric: Map<u32, str> = []
     let structures: Map<latech.core.pdf_input.links.PdfDestinationKey, str> = []
     for i in 0..pages.len() {
-        if definitions.marks(i) is .Some(marks) {
+        let marks = page_marks(definitions, objects, shipped, i)
+        if marks.len() > 0 {
             append_page(mut plan, i, marks, geometry[i], objects, mut doc, mut numeric, mut structures, definitions.attributes_for_page(i, shipped)?)?
         }
     }
@@ -240,10 +273,11 @@ pub fn write_shipped(mut doc: latech.pdf.Pdf, definitions: latech.pdf.source_obj
         match slot {
             .Destination(text) => doc.object(id, text)?
             .Annotation { page, index, rect } => {
-                let marks = definitions.marks(page) ?? fail error("missing PDF page marks")
+                let marks = page_marks(definitions, objects, shipped, page)
+                let mark = marks.at(index)?
                 body.clear()
-                write_annotation(mut body, marks[index], rect, plan, objects) catch {
-                    failure => fail failure.with_origin(.Some(marks[index].origin()))
+                write_annotation(mut body, mark, rect, plan, objects) catch {
+                    failure => fail failure.with_origin(.Some(mark.origin()))
                 }
                 doc.object(id, body)?
             }

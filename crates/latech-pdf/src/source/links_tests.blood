@@ -141,3 +141,120 @@ test "byte URI links, explicit page actions and remote page views survive packed
     let reader = pdf.parse_doc(packed.pdf)?
     assert pdf.check_doc(packed.pdf, mut reader)?.pages == 1
 }
+
+test "live TeX names are sorted on the correct page and copied destinations keep their first view" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfdecimaldigits=3 \pdfcatalog{} openaction goto name {target}"
+    source.push(r"\setbox0=\hbox{\kern25bp\pdfdest name{target} xyz zoom 1250 \vrule width5bp height10bp\pdfdest num7 fitbh}")
+    source.push(r"\shipout\hbox{\pdfdest name{start} fit}\shipout\copy0\shipout\box0\end")
+    let job = form_job(source)?
+    for page in job.pages.pages() { assert page.pdf_marks.is_empty() }
+    assert job.map.warnings.len() == 2 && job.map.warnings[0].message.contains("duplicate PDF destination ignored")
+    assert job.map.warnings[1].message.contains("duplicate PDF destination num7 ignored")
+    let bytes = job.pages.render(square_page())?
+    let d = bytes.view_of()
+    verify_xref(d, 12)
+    assert d.find(0, d.len(), "/OpenAction 10 0 R /Names << /Dests 11 0 R >>") < d.len()
+    assert d.find(0, d.len(), "9 0 obj\n[5 0 R /FitBH 90]") < d.len()
+    assert d.find(0, d.len(), "/S /GoTo /D <746172676574>") < d.len()
+    assert d.find(0, d.len(), "/Names [ <7374617274> [3 0 R /Fit] <746172676574> [5 0 R /XYZ 25.0000000000 90.0000000000 1.2500000000] ]") < d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 3
+    assert job.pages.render(square_page())? == bytes
+}
+
+test "numeric open actions use the shipped target or the final page-one fallback and warning" {
+    for number in [7u32, 8] {
+        let source = "\\catcode123=1 \\catcode125=2 \\pdfoutput=1 \\pdfdecimaldigits=3 \\pdfcatalog{} openaction goto num$number "
+        source.push(r"\shipout\hbox{}\shipout\hbox{\kern25bp\pdfdest num7 fitv\vrule width5bp height10bp}\end")
+        let job = form_job(source)?
+        let bytes = job.pages.render(square_page())?
+        let d = bytes.view_of()
+        assert d.find(0, d.len(), "7 0 obj\n[5 0 R /FitV 25]") < d.len()
+        assert d.find(0, d.len(), "/Names") == d.len()
+        if number == 7 {
+            verify_xref(d, 9)
+            assert job.map.warnings.is_empty()
+            assert d.find(0, d.len(), "/OpenAction 8 0 R") < d.len()
+            assert d.find(0, d.len(), "8 0 obj\n<< /S /GoTo /D 7 0 R >>") < d.len()
+        } else {
+            verify_xref(d, 10)
+            assert job.map.warnings.len() == 1 && job.map.warnings[0].message.contains("num8 has been referenced but does not exist")
+            assert job.map.source_slice(job.map.warnings[0].span) == .Some(r"\pdfcatalog")
+            assert d.find(0, d.len(), "8 0 obj\n[3 0 R /Fit]") < d.len()
+            assert d.find(0, d.len(), "9 0 obj\n<< /S /GoTo /D 8 0 R >>") < d.len()
+        }
+        let reader = pdf.parse_doc(d)?
+        assert pdf.check_doc(d, mut reader)?.pages == 2
+    }
+}
+
+test "structure, numeric and byte names stay separate when a caller adds a link to the same page" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfdecimaldigits=3 "
+    source.push(r"\immediate\pdfobj{<< /Type /StructElem /P 1 0 R /S /P >>}")
+    source.push(r"\shipout\hbox{\pdfdest struct1 num7 fit \pdfdest num7 fitb \pdfdest name{num7} fitbh}\end")
+    let job = form_job(source)?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    let origin = job.map.main_origin()
+    let link = latech.core.pdf_input.links.link(80, .{}, .GoToNumber(7), .Some(.Numeric(7)))
+    objects.set_marks(0, [.Link { rect_sp: [0, 0, 1644544, 3289088], link, origin },
+        source_link(origin, 81, .GoTo(b"num7"))])?
+    assert (try objects.set_marks(0, [])) is .Err(e) && e.message.contains("duplicate source PDF page marks")
+    let result = job.pages.paint_with_objects(square_page(), objects)?
+    let d = result.pdf.view_of()
+    verify_xref(d, 11)
+    assert d.find(0, d.len(), "/Annots [ 6 0 R 7 0 R ]") < d.len()
+    assert d.find(0, d.len(), "/S /GoTo /D 9 0 R /SD 8 0 R") < d.len()
+    assert d.find(0, d.len(), "/S /GoTo /D <6E756D37>") < d.len()
+    assert d.find(0, d.len(), "8 0 obj\n[5 0 R /Fit]") < d.len()
+    assert d.find(0, d.len(), "9 0 obj\n[3 0 R /FitB]") < d.len()
+    assert d.find(0, d.len(), "/Names [ <6E756D37> [3 0 R /FitBH 100] ]") < d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 1
+}
+
+test "raw page lists and completed jobs use identical FitR margins without consuming borrowed pages" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfdecimaldigits=3 \pdfdestmargin=1bp \shipout\hbox{\kern25bp\pdfdest name{area} fitr\vrule width5bp height10bp depth5bp}\end"
+    let engine = latech.core.tex.TexEngine.new_initialization(source)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    drain_source(mut engine)?
+    let pages = engine.shipped_pages()
+    let raw = render_source(pages, square_page(), .{})?
+    assert pages[0].pdf_marks.len() == 1
+    let job = form_job(source)?
+    let bytes = job.pages.render(square_page())?
+    assert raw == bytes
+    assert bytes.view_of().find(0, bytes.len(), "<61726561> [3 0 R /FitR 24 84 31 101]") < bytes.len()
+    let .Err(dvi) = try job.render_dvi() else { fail NotFound {} }
+    assert dvi.message.contains("cannot represent PDF links") && job.map.source_slice(dvi.span) == .Some(r"\pdfdest")
+    let .Err(ps) = try job.check_backend(.Dvips { headers: [], eps: [] }) else { fail NotFound {} }
+    assert ps.message.contains("links require the native PDF backend") && ps.span == dvi.span
+}
+
+test "invalid structure targets and conflicting supplied destinations identify the offending mark" {
+    for body in ["", r"\immediate\pdfobj{<< /Type /Example >>}"] {
+        let job = form_job("\\catcode123=1 \\catcode125=2 $body\\shipout\\hbox{\\pdfdest struct1 num7 fit}\\end")?
+        let .Err(failure) = try job.pages.render(square_page()) else { fail NotFound {} }
+        let origin = failure.origin ?? fail NotFound {}
+        assert job.map.source_slice(origin.span) == .Some(r"\pdfdest")
+        assert failure.message.contains("PDF reference 1 0 R")
+    }
+    let job = form_job(r"\catcode123=1 \catcode125=2 \shipout\hbox{\pdfdest name{same} fit}\end")?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    let origin = job.map.main_origin()
+    objects.set_marks(0, [.Destination { name: b"same", point_sp: [0, 0], view: .Fit, origin }])?
+    let .Err(failure) = try job.pages.paint_with_objects(square_page(), objects) else { fail NotFound {} }
+    assert failure.origin == .Some(origin) && failure.message.contains("duplicate pdfmark /DEST name")
+}
+
+test "TeX page annotations conflict only when marks emit an annotation dictionary" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfpageattr{/Annots []}\shipout\hbox{\pdfdest name{label} fit}\end"
+    let job = form_job(source)?
+    let rendered = job.pages.render(square_page())?
+    assert rendered.view_of().find(0, rendered.len(), "<6C6162656C> [3 0 R /Fit]") < rendered.len()
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.set_marks(0, [source_link(job.map.main_origin(), 4, .GoTo(b"label"))])?
+    let .Err(failure) = try job.pages.paint_with_objects(square_page(), objects) else { fail NotFound {} }
+    let origin = failure.origin ?? fail NotFound {}
+    assert failure.message.contains("/Annots conflicts") && job.map.source_slice(origin.span) == .Some("/")
+}

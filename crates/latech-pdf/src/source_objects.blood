@@ -67,6 +67,9 @@ priv struct Definition {
 /// Only materialized TeX objects reach the writer. IDs in these bodies still
 /// belong to the source job, including forward references to other bodies.
 pub struct ShippedObjects {
+    priv marks: Map<u64, Vec<latech.core.tex.ShippedPdfMark>> = []
+    priv mark_count: u64 = 0
+    priv first_mark: Option<latech.core.source.Origin> = .None
     pub catalog: Option<latech.core.pdf_input.catalog.PdfCatalog> = .None
     pub info: Option<latech.core.pdf_input.PdfInfo> = .None
     pub suppress_ptex_info: i64 = 0
@@ -172,6 +175,30 @@ pub fn ShippedObjects.capture_with_tree(move emitted: Vec<latech.core.tex.Shippe
     for pair in form_ids { if used.contains(pair.0) { objects.graphics.push(pair) } }
     objects.graphics.sort_by { a, b => a.0.cmp(b.0) }
     objects
+}
+
+/// Transfer the completed display lists once. Box copies and unresolved
+/// numeric targets have already been reconciled by TeX at this point.
+pub fn ShippedObjects.capture_job(move emitted: Vec<latech.core.tex.ShippedPdfObject>,
+    form_ids: [(u32, u64)], forms: [latech.core.tex.ShippedForm], mut pages: Vec<latech.core.tex.ShippedPage>,
+    move pages_attributes: Option<latech.core.pdf_input.objects.PdfEntries>) -> ShippedObjects fails { latech.pdf.Error } {
+    let objects = ShippedObjects.capture_with_tree(move emitted, form_ids, forms, pages, move pages_attributes)?
+    let source = SourceObjects.new()
+    for i in 0..pages.len() {
+        if pages[i].pdf_marks.is_empty() { continue }
+        let origin = pages[i].pdf_marks[0].origin()
+        if objects.first_mark.is_none() { objects.first_mark = .Some(origin) }
+        source.set_marks(i, std.mem.take(mut pages[i].pdf_marks)) catch {
+            e => fail e.with_origin(.Some(origin))
+        }
+    }
+    objects.mark_count = source.count
+    objects.marks = move source.marks
+    objects
+}
+
+pub fn ShippedObjects.first_mark_origin(objects: ShippedObjects) -> Option<latech.core.source.Origin> {
+    objects.first_mark
 }
 
 pub fn ShippedObjects.page_tree(objects: ShippedObjects) -> Option<view latech.core.pdf_input.objects.PdfEntries> {
@@ -286,6 +313,7 @@ pub fn SourceObjects.document(objects: SourceObjects, shipped: ShippedObjects)
 
 pub struct NumberedObjects {
     pub document: DocumentEntries
+    priv shipped: Option<view ShippedObjects> = .None
     priv ids: ObjectIds
     // Borrow both lists so replaying a job never copies embedded file streams.
     priv bodies: [[Definition]; 2]
@@ -316,7 +344,10 @@ pub fn SourceObjects.allocate_with_images(objects: SourceObjects, mut next_id: u
 pub fn SourceObjects.allocate_shipped(objects: SourceObjects, shipped: ShippedObjects, mut next_id: u32,
     page_ids: [u32], graphics: Map<u64, u32>, images: latech.pdf.source_images.NumberedImages)
     -> NumberedObjects from { objects, shipped } fails { latech.pdf.Error } {
-    let output = NumberedObjects { document: objects.document(shipped)?, ids: ObjectIds.new(),
+    if shipped.mark_count > 2000000 - objects.count {
+        fail latech.pdf.Error { message: "source PDF exceeds the 2000000-item limit", origin: shipped.first_mark }
+    }
+    let output = NumberedObjects { document: objects.document(shipped)?, ids: ObjectIds.new(), shipped: .Some(shipped),
         bodies: [shipped.bodies.view_of(), objects.bodies.view_of()] }
     objects.number(mut output, mut next_id, page_ids, graphics, shipped.graphics, .Some(images))?
     output
@@ -628,6 +659,23 @@ pub fn SourceObjects.marks(objects: SourceObjects, page: u64) -> Option<[latech.
 }
 
 pub fn SourceObjects.has_marks(objects: SourceObjects) -> bool { !objects.marks.is_empty() }
+
+/// Executed jobs own their marks in the captured objects. The direct
+/// render_source entry point instead borrows the untouched display list.
+pub fn NumberedObjects.shipped_marks(objects: NumberedObjects, page: u64, pages: [latech.core.tex.ShippedPage])
+    -> Option<[latech.core.tex.ShippedPdfMark]> from { objects, pages } {
+    if objects.shipped is .Some(job) && job.marks.get_view(page) is .Some(marks) {
+        return .Some(marks.view_of())
+    }
+    if page < pages.len() && !pages[page].pdf_marks.is_empty() { return .Some(pages[page].pdf_marks.view_of()) }
+    .None
+}
+
+pub fn NumberedObjects.has_shipped_marks(objects: NumberedObjects, pages: [latech.core.tex.ShippedPage]) -> bool {
+    if objects.shipped is .Some(job) && job.mark_count > 0 { return true }
+    for page in pages { if !page.pdf_marks.is_empty() { return true } }
+    false
+}
 
 pub fn NumberedObjects.reservation_count(objects: NumberedObjects) -> u64 { objects.reserved_links.len() }
 
