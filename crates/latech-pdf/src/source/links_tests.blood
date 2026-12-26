@@ -258,3 +258,57 @@ test "TeX page annotations conflict only when marks emit an annotation dictionar
     let origin = failure.origin ?? fail NotFound {}
     assert failure.message.contains("/Annots conflicts") && job.map.source_slice(origin.span) == .Some("/")
 }
+
+test "one running TeX link emits three distinct line rectangles with the same page-two target" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfdecimaldigits=3 "
+    source.push(r"\shipout\vbox{\hbox{\kern2bp\pdfstartlink goto num5\vrule width3bp height4bp depth0bp\hbox{\kern2bp}}")
+    source.push(r"\hbox{\vrule width4bp height5bp depth0bp\pdfrunninglinkoff}\hbox{\kern3bp\pdfrunninglinkon}}")
+    source.push(r"\shipout\vbox{\hbox{\vrule width1bp height2bp depth0bp\pdfendlink\kern2bp\pdfdest num5 fit}}")
+    source.push(r"\immediate\pdfobj{<< /First 1 0 R >>}\end")
+    let job = form_job(source)?
+    let bytes = job.pages.render(square_page())?
+    let d = bytes.view_of()
+    verify_xref(d, 12)
+    assert d.find(0, d.len(), "/Annots [ 8 0 R 9 0 R ]") < d.len()
+    assert d.find(0, d.len(), "/Annots [ 10 0 R ]") < d.len()
+    assert d.find(0, d.len(), "7 0 obj\n<< /First 8 0 R >>") < d.len()
+    assert d.find(0, d.len(), "11 0 obj\n[5 0 R /Fit]") < d.len()
+    for rect in ["2.0000000000 96.0000000000 7.0000000000 100.0000000000",
+        "0.0000000000 91.0000000000 4.0000000000 96.0000000000",
+        "0.0000000000 98.0000000000 1.0000000000 100.0000000000"] {
+        assert d.find(0, d.len(), "/Subtype /Link /Rect [ $rect ] /A << /S /GoTo /D 11 0 R >>") < d.len()
+    }
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 2
+}
+
+test "annotation references use the first shipped copy and never materialize discarded boxes" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfdecimaldigits=3 "
+    source.push(r"\setbox0=\hbox{\pdfannot width 10bp height 5bp depth 0bp {/Subtype /Text /Contents (Note)}\vrule width 8bp height 5bp depth 0bp}")
+    source.push(r"\immediate\pdfobj{<< /Ref 1 0 R >>}")
+    let job = form_job("$source\\shipout\\copy0\\shipout\\box0\\end")?
+    let bytes = job.pages.render(square_page())?
+    let d = bytes.view_of()
+    verify_xref(d, 10)
+    assert d.find(0, d.len(), "/Annots [ 8 0 R ]") < d.len()
+    assert d.find(0, d.len(), "/Annots [ 9 0 R ]") < d.len()
+    assert d.find(0, d.len(), "7 0 obj\n<< /Ref 8 0 R >>") < d.len()
+    let engine = latech.core.tex.TexEngine.new_initialization("$source\\shipout\\hbox{}\\end")
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let .Err(failure) = try execute_source(mut engine) else { fail NotFound {} }
+    assert failure.error.message.contains("PDF reference 1 0 R has no emitted source object")
+    assert failure.source_map.view().source_slice(failure.error.span) == .Some(r"\pdfobj")
+}
+
+test "a text reply relocates its source annotation reference" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfdecimaldigits=3 "
+    source.push(r"\shipout\hbox{\pdfannot width10bp height5bp depth0bp {/Subtype /Text /Contents (First)}\kern10bp")
+    source.push(r"\pdfannot width10bp height5bp depth0bp {/Subtype /Text /IRT 1 0 R /Contents (Reply)}\vrule width8bp height5bp}\end")
+    let job = form_job(source)?
+    let bytes = job.pages.render(square_page())?
+    let d = bytes.view_of()
+    verify_xref(d, 7)
+    assert d.find(0, d.len(), "/Annots [ 5 0 R 6 0 R ]") < d.len()
+    assert d.find(0, d.len(), "/Subtype /Text /IRT 5 0 R /Contents <5265706C79>") < d.len()
+}

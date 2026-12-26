@@ -251,8 +251,10 @@ pub fn write(mut doc: latech.pdf.Pdf, definitions: latech.pdf.source_objects.Sou
 pub fn write_shipped(mut doc: latech.pdf.Pdf, definitions: latech.pdf.source_objects.SourceObjects,
     objects: latech.pdf.source_objects.NumberedObjects, pages: [u32], geometry: [latech.pdf.Geometry], next: u32,
     shipped: [latech.core.tex.ShippedPage]) fails { latech.pdf.Error } {
+    let outlines = objects.outlines(definitions)
+    let has_outlines = !outlines[0].is_empty() || !outlines[1].is_empty()
     if !definitions.has_marks() && !definitions.has_reserved_links() && objects.document.catalog.is_none() &&
-        definitions.outlines.is_empty() && !objects.has_shipped_marks(shipped) { return }
+        !has_outlines && !objects.has_shipped_marks(shipped) { return }
     if geometry.len() != pages.len() { fail error("missing PDF page geometry") }
     let plan = Plan { pages, next, named: latech.pdf.pdfmark.MarkWriter.new() }
     let numeric: Map<u32, str> = []
@@ -312,7 +314,7 @@ pub fn write_shipped(mut doc: latech.pdf.Pdf, definitions: latech.pdf.source_obj
     if !plan.named.destinations.is_empty() {
         let _ = plan.named.write(mut doc, pages, objects.ids())?
     }
-    if !definitions.outlines.is_empty() { write_outlines(mut doc, definitions.outlines, plan, objects)? }
+    if has_outlines { write_outlines(mut doc, outlines, plan, objects)? }
 }
 
 priv fn source_object(objects: latech.pdf.source_objects.NumberedObjects, source: u32)

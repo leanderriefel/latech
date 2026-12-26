@@ -55,3 +55,59 @@ test "the shared outline writer rejects mismatched encoded fields before allocat
     assert (try latech.pdf.pdfmark.outline.write_encoded(entries, [], mut doc)) is .Err(_)
     assert doc.next_id()? == 1
 }
+
+test "TeX page links, annotations and outline children share the rendered destination objects" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfdecimaldigits=3 "
+    source.push(r"\pdfoutline goto name{second} count 1 {Top}\pdfoutline goto num7 count 0 {Child}")
+    source.push(r"\shipout\hbox{\kern5bp\pdfstartlink attr{/Border [0 0 0]} goto name{second}")
+    source.push(r"\vrule height 5bp depth 0bp width 20bp\pdfendlink\kern5bp\pdfannot width 10bp height 5bp depth 0bp {/Subtype /Text /Contents (Note)}}")
+    source.push(r"\shipout\hbox{\pdfdest name{second} xyz \pdfdest num7 fit \pdfstartlink user{/Subtype /Link /A << /S /URI /URI (https://example.org/rain) >>}")
+    source.push(r"\vrule width 15bp height 8bp depth 0bp\pdfendlink}\end")
+    let job = form_job(source)?
+    let bytes = job.pages.render(square_page())?
+    let d = bytes.view_of()
+    verify_xref(d, 15)
+    assert d.find(0, d.len(), "/Annots [ 8 0 R 7 0 R ]") < d.len()
+    assert d.find(0, d.len(), "/Annots [ 9 0 R ]") < d.len()
+    assert d.find(0, d.len(), "/Subtype /Link /Rect [ 5.0000000000 95.0000000000 25.0000000000 100.0000000000 ]") < d.len()
+    assert d.find(0, d.len(), "/Subtype /Text /Contents <4E6F7465> /Rect [ 30.0000000000 95.0000000000 40.0000000000 100.0000000000 ]") < d.len()
+    assert d.find(0, d.len(), "/S /URI /URI <68747470733A2F2F6578616D706C652E6F72672F7261696E>") < d.len()
+    assert d.find(0, d.len(), "10 0 obj\n[5 0 R /Fit]") < d.len()
+    assert d.find(0, d.len(), "<7365636F6E64> [5 0 R /XYZ 0.0000000000 92.0000000000 null]") < d.len()
+    assert d.find(0, d.len(), "/Outlines 12 0 R") < d.len()
+    assert d.find(0, d.len(), "/Type /Outlines /Count 2 /First 13 0 R /Last 13 0 R") < d.len()
+    assert d.find(0, d.len(), "/Parent 12 0 R /Title <546F70> /A << /S /GoTo /D <7365636F6E64> >> /Count 1 /First 14 0 R /Last 14 0 R") < d.len()
+    assert d.find(0, d.len(), "/Parent 13 0 R /Title <4368696C64> /A << /S /GoTo /D 10 0 R >>") < d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 2
+    assert job.pages.render(square_page())? == bytes
+}
+
+test "outline-only jobs keep source order when the caller adds another bookmark" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \shipout\hbox{}\pdfoutline goto page 1 {/Fit} count 0 {Page}\end")?
+    let bytes = job.pages.render(square_page())?
+    let d = bytes.view_of()
+    verify_xref(d, 7)
+    assert d.find(0, d.len(), "/Type /Outlines /Count 1 /First 6 0 R /Last 6 0 R") < d.len()
+    assert d.find(0, d.len(), "/Parent 5 0 R /Title <50616765> /A << /S /GoTo /D [3 0 R /Fit] >>") < d.len()
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    let budget = latech.core.pdf_input.Budget.new()
+    objects.outlines.push(latech.core.pdf_input.links.outline("", .Viewer(.Find), .None, .None, [], 0, "Find", mut budget)?)
+    let extended = job.pages.paint_with_objects(square_page(), objects)?
+    let x = extended.pdf.view_of()
+    verify_xref(x, 8)
+    assert x.find(0, x.len(), "/Type /Outlines /Count 2 /First 6 0 R /Last 7 0 R") < x.len()
+    assert x.find(0, x.len(), "/Parent 5 0 R /Title <46696E64> /A << /S /Named /N /Find >>") < x.len()
+    let .Err(dvi) = try job.render_dvi() else { fail NotFound {} }
+    assert dvi.message.contains("PDF outlines") && job.map.source_slice(dvi.span) == .Some(r"\pdfoutline")
+    let .Err(ps) = try job.check_backend(.Dvips { headers: [], eps: [] }) else { fail NotFound {} }
+    assert ps.message.contains("outlines require the native PDF backend") && ps.span == dvi.span
+}
+
+test "outline action failures retain the originating TeX command" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \pdfoutline goto page3 {/Fit}{Absent}\shipout\hbox{}\end")?
+    assert job.map.warnings.len() == 1 && job.map.warnings[0].message.contains("Page 3 has been referenced")
+    let .Err(failure) = try job.pages.render(square_page()) else { fail NotFound {} }
+    let origin = failure.origin ?? fail NotFound {}
+    assert failure.message.contains("missing page") && job.map.source_slice(origin.span) == .Some(r"\pdfoutline")
+}

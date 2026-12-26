@@ -67,7 +67,9 @@ priv struct Definition {
 /// Only materialized TeX objects reach the writer. IDs in these bodies still
 /// belong to the source job, including forward references to other bodies.
 pub struct ShippedObjects {
+    pub outlines: Vec<latech.core.pdf_input.links.PdfOutline> = []
     priv marks: Map<u64, Vec<latech.core.tex.ShippedPdfMark>> = []
+    priv referenced_links: Vec<u32> = []
     priv mark_count: u64 = 0
     priv first_mark: Option<latech.core.source.Origin> = .None
     pub catalog: Option<latech.core.pdf_input.catalog.PdfCatalog> = .None
@@ -88,8 +90,14 @@ pub fn ShippedObjects.capture(move emitted: Vec<latech.core.tex.ShippedPdfObject
     ShippedObjects.capture_with_pages(move emitted, form_ids, forms, [])?
 }
 
+@derive(Copy)
+priv enum ShippedResource {
+    Form(u64)
+    Annotation
+}
+
 priv fn check_references(refs: [u32], origin: Option<latech.core.source.Origin>, ids: Set<u32>,
-    available: Map<u32, u64>, mut used: Set<u32>) fails { latech.pdf.Error } {
+    available: Map<u32, ShippedResource>, mut used: Set<u32>) fails { latech.pdf.Error } {
     for id in refs {
         if ids.contains(id) { continue }
         if !available.contains(id) {
@@ -127,13 +135,13 @@ pub fn ShippedObjects.capture_with_tree(move emitted: Vec<latech.core.tex.Shippe
     }
     let slots: Map<u64, latech.core.source.Origin> = []
     for form in forms { slots.insert(form.slot, form.origin) }
-    let available: Map<u32, u64> = []
+    let available: Map<u32, ShippedResource> = []
     for (id, slot) in form_ids {
         let origin = slots.get_cloned(slot) ?? fail latech.pdf.Error { message: "missing PDF form resource" }
         if id == 0 || available.contains(id) {
             fail latech.pdf.Error { message: "invalid or duplicate PDF object $id", origin: .Some(origin) }
         }
-        available.insert(id, slot)
+        available.insert(id, .Form(slot))
     }
     let ids: Set<u32> = []
     for object in move emitted {
@@ -145,6 +153,22 @@ pub fn ShippedObjects.capture_with_tree(move emitted: Vec<latech.core.tex.Shippe
         latech.pdf.validate_compression(object.compression.level) catch { error => fail error.with_origin(origin) }
         objects.bodies.push(.{ source: id, origin, compression: object.compression, body: move object.body })
     }
+    // A copied box or running link can have multiple page segments with
+    // the same source ID. Only its first emitted segment owns references.
+    for page in pages {
+        for mark in page.pdf_marks {
+            let id = match mark {
+                .Link { link, .. } => link.source_id
+                .Annotation { annotation, .. } => annotation.source_id
+                _ => continue
+            }
+            if available.get_cloned(id) is .Some(.Annotation) { continue }
+            if id == 0 || available.contains(id) || ids.contains(id) {
+                fail latech.pdf.Error { message: "invalid or duplicate PDF object $id", origin: .Some(mark.origin()) }
+            }
+            available.insert(id, .Annotation)
+        }
+    }
     // A reference does not ship a pending object. Only the complete set of
     // emitted IDs is visible, independently of the order of definitions.
     let used: Set<u32> = []
@@ -152,6 +176,19 @@ pub fn ShippedObjects.capture_with_tree(move emitted: Vec<latech.core.tex.Shippe
         check_references(object.body.references(), object.origin, ids, available, mut used)?
     }
     for page in pages {
+        for mark in page.pdf_marks {
+            let entries = match mark {
+                .Annotation { annotation, .. } => annotation.entries.references()
+                .Link { link, .. } => {
+                    let .Some(fields) = link.entries else { continue }
+                    fields.references()
+                }
+                _ => continue
+            }
+            for id in entries {
+                if available.contains(id) { let _ = used.insert(id) }
+            }
+        }
         if page.pdf_attributes is .Some(attrs) {
             let origin: Option<latech.core.source.Origin> = .Some(attrs.origin() ?? page.origin)
             check_attributes(attrs, false) catch { e => fail e.with_origin(origin) }
@@ -172,7 +209,13 @@ pub fn ShippedObjects.capture_with_tree(move emitted: Vec<latech.core.tex.Shippe
         check_tree(entries)?
         check_references(entries.references(), entries.origin(), ids, available, mut used)?
     }
-    for pair in form_ids { if used.contains(pair.0) { objects.graphics.push(pair) } }
+    for id in available.keys_view() {
+        if !used.contains(id) { continue }
+        match available.get_cloned(id) ?? continue {
+            .Form(slot) => objects.graphics.push((id, slot))
+            .Annotation => objects.referenced_links.push(id)
+        }
+    }
     objects.graphics.sort_by { a, b => a.0.cmp(b.0) }
     objects
 }
@@ -386,8 +429,12 @@ priv fn SourceObjects.number(objects: SourceObjects, mut output: NumberedObjects
         }
     }
     let links = objects.links.clone()
+    if output.shipped is .Some(job) {
+        for source in job.referenced_links { links.push(source) }
+    }
     links.sort()
     for source in links {
+        if output.reserved_links.contains(source) { continue }
         let id = latech.pdf.allocate_id(mut next)?
         output.ids.bind(source, id)?
         output.reserved_links.insert(source, id)
@@ -659,6 +706,15 @@ pub fn SourceObjects.marks(objects: SourceObjects, page: u64) -> Option<[latech.
 }
 
 pub fn SourceObjects.has_marks(objects: SourceObjects) -> bool { !objects.marks.is_empty() }
+
+/// Preserve preorder across the TeX job and caller additions. Keep the
+/// action dictionaries and title bytes borrowed across repeated renders.
+pub fn NumberedObjects.outlines(objects: NumberedObjects, definitions: SourceObjects)
+    -> [[latech.core.pdf_input.links.PdfOutline]; 2] from { objects, definitions } {
+    let extra = definitions.outlines.view_of()
+    if objects.shipped is .Some(job) { return [job.outlines.view_of(), extra] }
+    [extra[..0], extra]
+}
 
 /// Executed jobs own their marks in the captured objects. The direct
 /// render_source entry point instead borrows the untouched display list.

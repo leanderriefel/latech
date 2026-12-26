@@ -19,43 +19,52 @@ priv fn outline_target(target: latech.core.pdf_input.links.PdfOutlineTarget) -> 
     }
 }
 
-priv fn write_outlines(mut doc: latech.pdf.Pdf, outlines: [latech.core.pdf_input.links.PdfOutline],
+priv fn encode_outline(mut doc: latech.pdf.Pdf, entry: latech.core.pdf_input.links.PdfOutline,
+    plan: Plan, objects: latech.pdf.source_objects.NumberedObjects, mut state: ActionState)
+    -> Vec<u8> fails { latech.pdf.Error } {
+    let body = std.bytes.Bytes.new()
+    body.push_str(" /Title ${latech.pdf.pdfmark.hex(entry.title)} /A ")
+    let keyed: Option<u32> = .None
+    if entry.structure is .Some(key) {
+        let id = plan.structure.get_cloned(key) ?? fail error("undefined PDF structure destination")
+        keyed = .Some(id)
+    }
+    let target = outline_target(entry.target)
+    body.push_str(action_text(target, keyed, entry.action_structure, entry.action_next, plan, objects, mut state, 0)?)
+    if entry.flags is .Some(flags) { body.push_str(" /F $flags") }
+    if entry.structure_element is .Some(element) {
+        doc.require_version(.V1_6, "PDF outline /SE")?
+        match element {
+            .Reference(source) => {
+                let id = objects.resolve_structure_element(source) catch {
+                    e => fail error("PDF outline /SE reference $source 0 R: ${e.message}")
+                }
+                body.push_str(" /SE $id 0 R")
+            }
+            .Direct(dict) => {
+                body.push_str(" /SE <<")
+                objects.ids().append(mut body, dict) catch { e => fail error("PDF outline /SE dictionary: ${e.message}") }
+                body.push_str(" >>")
+            }
+        }
+    }
+    if entry.color is .Some(color) { body.push_str(" /C ${latech.pdf.pdfmark.numbers(color)}") }
+    body.into_vec()
+}
+
+priv fn write_outlines(mut doc: latech.pdf.Pdf, outlines: [[latech.core.pdf_input.links.PdfOutline]; 2],
     plan: Plan, objects: latech.pdf.source_objects.NumberedObjects) fails { latech.pdf.Error } {
     let entries: Vec<latech.pdf.pdfmark.outline.Outline> = []
     let encoded: Vec<Vec<u8>> = []
     let state = ActionState {}
-    for entry in outlines {
-        let body = std.bytes.Bytes.new()
-        body.push_str(" /Title ${latech.pdf.pdfmark.hex(entry.title)} /A ")
-        let keyed: Option<u32> = .None
-        if entry.structure is .Some(key) {
-            let id = plan.structure.get_cloned(key) ?? fail error("undefined PDF structure destination").with_origin(entry.origin)
-            keyed = .Some(id)
-        }
-        let target = outline_target(entry.target)
-        body.push_str(action_text(target, keyed, entry.action_structure, entry.action_next, plan, objects, mut state, 0) catch {
-            failure => fail failure.with_origin(entry.origin)
-        })
-        if entry.flags is .Some(flags) { body.push_str(" /F $flags") }
-        if entry.structure_element is .Some(element) {
-            doc.require_version(.V1_6, "PDF outline /SE") catch { failure => fail failure.with_origin(entry.origin) }
-            match element {
-                .Reference(source) => {
-                    let id = objects.resolve_structure_element(source) catch {
-                        e => fail error("PDF outline /SE reference $source 0 R: ${e.message}").with_origin(entry.origin)
-                    }
-                    body.push_str(" /SE $id 0 R")
-                }
-                .Direct(dict) => {
-                    body.push_str(" /SE <<")
-                    objects.ids().append(mut body, dict) catch { e => fail error("PDF outline /SE dictionary: ${e.message}").with_origin(entry.origin) }
-                    body.push_str(" >>")
-                }
+    for batch in outlines {
+        for entry in batch {
+            let body = encode_outline(mut doc, entry, plan, objects, mut state) catch {
+                failure => fail failure.with_origin(entry.origin)
             }
+            entries.push(.{ count: entry.count, validate_count: false, fields: .{} })
+            encoded.push(move body)
         }
-        if entry.color is .Some(color) { body.push_str(" /C ${latech.pdf.pdfmark.numbers(color)}") }
-        entries.push(.{ count: entry.count, validate_count: false, fields: .{} })
-        encoded.push(body.into_vec())
     }
     let root = latech.pdf.pdfmark.outline.write_encoded(entries, encoded, mut doc)?
     doc.extend_object(1, " /Outlines $root 0 R")?

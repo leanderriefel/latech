@@ -110,6 +110,7 @@ pub fn execute_source<P: latech.core.project.InputProvider>(mut engine: latech.c
             fail latech.core.project.ProjectError { error, source_map: Box.new(move map) }
         }
     }
+    pages.pdf_objects.outlines = engine.take_pdf_outlines()
     pages.pdf_objects.catalog = engine.take_pdf_catalog()
     pages.pdf_objects.info = engine.take_pdf_info()
     pages.pdf_objects.suppress_ptex_info = engine.pdf_suppress_ptex_info()
@@ -290,6 +291,10 @@ pub fn SourceExecution.render_dvi(job: SourceExecution) -> Vec<u8> fails { latec
     }
     for form in job.pages.forms() {
         fail job.map.error(form.origin, "classic DVI cannot encode shipped PDF forms")
+    }
+    if !job.pages.pdf_objects.outlines.is_empty() {
+        let origin = job.pages.pdf_objects.outlines[0].origin ?? job.map.main_origin()
+        fail job.map.error(origin, "DVI output cannot represent PDF outlines")
     }
     if job.pages.pdf_objects.first_mark_origin() is .Some(origin) {
         fail job.map.error(origin, "DVI output cannot represent PDF links or destinations")
