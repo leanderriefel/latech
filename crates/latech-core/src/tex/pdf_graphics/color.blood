@@ -1,0 +1,149 @@
+namespace latech.core.tex
+
+@derive(Copy, Eq, Show)
+pub enum PdfDeviceColor { Gray(f32), Rgb([f32; 3]), Cmyk([f32; 4]) }
+
+@derive(Eq, Show)
+pub struct PdfColor {
+    pub fill: Option<PdfDeviceColor> = .None
+    pub stroke: Option<PdfDeviceColor> = .None
+    priv states: Vec<Vec<u8>> = []
+}
+
+pub fn PdfColor.graphics_states(color: PdfColor) -> [Vec<u8>] { color.states.view_of() }
+pub fn PdfColor.empty() -> PdfColor { PdfColor {} }
+
+priv fn state_bytes(color: PdfColor) -> u64 {
+    let size: u64 = 0
+    for name in color.states { size += name.len() + 5 }
+    size
+}
+
+priv const INVALID_COLOR: str = "unsupported PDF color stack operand (expected device gray, RGB, CMYK or named gs operators)"
+
+pub fn PdfColor.parse(text: [u8]) -> PdfColor fails { latech.core.pdf_input.Error } {
+    if text.len() > 256 { fail pdf_graphics_error(INVALID_COLOR) }
+    let paint = PdfColor {}
+    let values = [0.0f32; 4]
+    let count: u64 = 0
+    let at: u64 = 0
+    loop {
+        let word = graphics_word(text, mut at)
+        if word.is_empty() { break }
+        if count == 0 && word[0] == '/' {
+            let name = pdf_resource_name(word) ?? fail pdf_graphics_error(INVALID_COLOR)
+            if !graphics_word(text, mut at).eq("gs") { fail pdf_graphics_error(INVALID_COLOR) }
+            paint.states.push(name.to_vec())
+            continue
+        }
+        if pdf_decimal(word) {
+            let value = std.num.parse_f32_bytes(word) ?? fail pdf_graphics_error(INVALID_COLOR)
+            if count == 4 || !value.is_finite() { fail pdf_graphics_error(INVALID_COLOR) }
+            values[count] = if value < 0.0 { 0.0 } else if value > 1.0 { 1.0 } else { value }
+            count += 1
+            continue
+        }
+        let color: PdfDeviceColor = if count == 1 && (word.eq("g") || word.eq("G")) { .Gray(values[0]) }
+            else if count == 3 && (word.eq("rg") || word.eq("RG")) { .Rgb([values[0], values[1], values[2]]) }
+            else if count == 4 && (word.eq("k") || word.eq("K")) { .Cmyk(values) }
+            else { fail pdf_graphics_error(INVALID_COLOR) }
+        if word[0] <= 'Z' { paint.stroke = .Some(color) } else { paint.fill = .Some(color) }
+        count = 0
+    }
+    if count != 0 { fail pdf_graphics_error(INVALID_COLOR) }
+    paint
+}
+
+pub fn PdfColor.from_tokens(tokens: [TexToken]) -> PdfColor fails { latech.core.pdf_input.Error } {
+    PdfColor.parse(graphics_text(tokens, 256, INVALID_COLOR)?)?
+}
+
+pub enum PdfColorAction { Set(str), Push(str), Pop, Current }
+
+priv struct PdfStackValue { paint: PdfColor, skip: bool }
+priv struct PdfStackState { current: PdfStackValue, saved: Vec<PdfStackValue> = [] }
+priv struct PdfStack {
+    page_start: bool
+    initial: PdfStackValue
+    page: PdfStackState
+    form: PdfStackState
+}
+
+pub struct PdfColorStacks {
+    priv stacks: Vec<PdfStack> = []
+    priv work: u64 = 0
+}
+
+pub fn PdfColorStacks.new() -> PdfColorStacks { PdfColorStacks {} }
+pub fn PdfColorStacks.checkpoint_ready(c: PdfColorStacks) -> bool { c.stacks.is_empty() && c.work == 0 }
+
+priv fn color_stack(page_start: bool, text: [u8]) -> PdfStack fails { latech.core.pdf_input.Error } {
+    let initial = PdfStackValue { paint: PdfColor.parse(text)?, skip: text.eq("0 g 0 G") }
+    PdfStack { page_start, page: .{ current: initial.clone() }, form: .{ current: initial.clone() }, initial }
+}
+
+priv fn PdfColorStacks.ensure_default(mut c: PdfColorStacks) fails { latech.core.pdf_input.Error } {
+    if c.stacks.is_empty() { c.stacks.push(color_stack(true, "0 g 0 G")?) }
+}
+
+pub fn PdfColorStacks.allocate(mut c: PdfColorStacks, page_start: bool, text: [u8]) -> u16 fails { latech.core.pdf_input.Error } {
+    c.ensure_default()?
+    if c.stacks.len() >= 32768 { fail pdf_graphics_error("Too many color stacks") }
+    let id = c.stacks.len().to_u16()
+    c.stacks.push(color_stack(page_start, text)?)
+    id
+}
+
+priv fn PdfColorStacks.charge(mut c: PdfColorStacks, n: u64) fails { latech.core.pdf_input.Error } {
+    c.work += n
+    if c.work > 16777216 { fail pdf_graphics_error("PDF color stack work limit exceeded") }
+}
+
+pub fn PdfColorStacks.begin_form(mut c: PdfColorStacks) fails { latech.core.pdf_input.Error } {
+    let count = c.stacks.len()
+    c.charge(count)?
+    for stack in mut c.stacks { stack.form = .{ current: stack.initial.clone() } }
+}
+
+pub fn PdfColorStacks.page_start(mut c: PdfColorStacks) -> PdfColor fails { latech.core.pdf_input.Error } {
+    let count = c.stacks.len()
+    c.charge(count)?
+    let result = PdfColor {}
+    for stack in c.stacks {
+        if !stack.page_start || stack.page.current.skip { continue }
+        let paint: view PdfColor = stack.page.current.paint
+        if paint.fill.is_some() { result.fill = paint.fill }
+        if paint.stroke.is_some() { result.stroke = paint.stroke }
+        for state in paint.states { result.states.push(state.clone()) }
+    }
+    c.charge(state_bytes(result))?
+    result
+}
+
+priv fn color_action(mut state: PdfStackState, action: PdfColorAction) -> Option<PdfColor> fails { latech.core.pdf_input.Error } {
+    match action {
+        .Push(text) | .Set(text) => {
+            let value = PdfStackValue { paint: PdfColor.parse(text)?, skip: text == "0 g 0 G" }
+            if action is .Push(_) { state.saved.push(state.current.clone()) }
+            state.current = move value
+        }
+        .Pop => state.current = state.saved.pop() ?? return .None
+        .Current => ()
+    }
+    .Some(state.current.paint.clone())
+}
+
+/// The optional warning is recoverable at the originating whatsit.
+pub fn PdfColorStacks.apply(mut c: PdfColorStacks, id: u16, action: PdfColorAction, form: bool)
+    -> (PdfColor, Option<str>) fails { latech.core.pdf_input.Error } {
+    c.ensure_default()?
+    if action is .Push(text) | .Set(text) { c.charge(text.len())? }
+    if id.to_u64() >= c.stacks.len() { return (PdfColor {}, .Some("Color stack $id is not initialized for use!")) }
+    let paint = if form { color_action(mut c.stacks[id].form, action)? } else { color_action(mut c.stacks[id].page, action)? }
+    let .Some(color) = paint else {
+        let which = if form { "form" } else { "page" }
+        return (PdfColor {}, .Some("pop empty color $which stack $id"))
+    }
+    c.charge(state_bytes(color))?
+    (color, .None)
+}

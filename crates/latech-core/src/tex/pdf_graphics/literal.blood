@@ -1,0 +1,282 @@
+namespace latech.core.tex
+
+@derive(Copy, Eq, Show)
+pub enum PdfLiteralMode { Positioned, Direct, Page }
+
+@derive(Eq, Show)
+pub struct PdfLiteral {
+    pub mode: PdfLiteralMode
+    priv text: str
+}
+
+pub enum PdfLiteralOp {
+    Resource(latech.core.pdf_input.objects.LiteralResource)
+    BeginMarkedContent(Option<u32>)
+    BeginMarkedContentProperty(Vec<u8>)
+    BeginMarkedContentOcDictionary(Vec<u8>)
+    EndMarkedContent
+    Save
+    Restore
+    Matrix([f64; 6])
+    State
+    Move
+    Draw
+    Clip
+    Paint
+}
+
+pub fn PdfLiteral.new(mode: PdfLiteralMode, move text: str) -> PdfLiteral fails { latech.core.pdf_input.Error } {
+    let bytes: [u8] = text
+    if text.len() > 262144 || !bytes.is_ascii() { fail pdf_graphics_error("unsupported \\pdfliteral token or excessive length") }
+    PdfLiteral { mode, text }
+}
+
+pub fn PdfLiteral.from_tokens(mode: PdfLiteralMode, tokens: [TexToken]) -> PdfLiteral fails { latech.core.pdf_input.Error } {
+    PdfLiteral { mode, text: graphics_text(tokens, 262144, "unsupported \\pdfliteral token")? }
+}
+
+pub fn PdfLiteral.text(literal: PdfLiteral) -> view str { literal.text }
+
+@derive(Copy)
+pub struct PdfLiteralCursor {
+    priv bytes: [u8]
+    priv at: u64 = 0
+}
+
+pub fn PdfLiteral.cursor(literal: PdfLiteral) -> PdfLiteralCursor {
+    PdfLiteralCursor { bytes: literal.text }
+}
+
+priv const INVALID_DRAW: str = "unsupported or malformed \\pdfliteral drawing operator"
+priv const INVALID_RESOURCE: str = "unsupported or malformed \\pdfliteral resource operator"
+priv const INVALID_MARKED: str = "invalid marked content in \\pdfliteral"
+priv const INVALID_LITERAL_NUMBER: str = "invalid or out-of-range \\pdfliteral number"
+
+priv fn literal_number(word: [u8]) -> f64 fails { latech.core.pdf_input.Error } {
+    if word.len() > 64 || !pdf_decimal(word) { fail pdf_graphics_error(INVALID_LITERAL_NUMBER) }
+    let n = std.num.parse_f64_bytes(word) ?? fail pdf_graphics_error(INVALID_LITERAL_NUMBER)
+    if !(n.abs() <= 3.4028234663852886e38) { fail pdf_graphics_error(INVALID_LITERAL_NUMBER) }
+    n
+}
+
+priv fn named_operator(bytes: [u8], mut at: u64) -> PdfLiteralOp fails { latech.core.pdf_input.Error } {
+    let name = pdf_resource_name(graphics_word(bytes, mut at)) ?? fail pdf_graphics_error(INVALID_RESOURCE)
+    let op = graphics_word(bytes, mut at)
+    if op.eq("gs") { return .Resource(.ExtGState(name.to_vec())) }
+    if op.eq("sh") { return .Resource(.Shading(name.to_vec())) }
+    if !op.eq("cs") && !op.eq("CS") { fail pdf_graphics_error(INVALID_RESOURCE) }
+    let components: u64 = 0
+    loop {
+        let word = graphics_word(bytes, mut at)
+        if word.starts_with("/") {
+            let pattern = pdf_resource_name(word) ?? fail pdf_graphics_error(INVALID_RESOURCE)
+            let expected = if op.eq("cs") { "scn" } else { "SCN" }
+            if !graphics_word(bytes, mut at).eq(expected) { fail pdf_graphics_error(INVALID_RESOURCE) }
+            return .Resource(.Pattern { space: name.to_vec(), components, pattern: pattern.to_vec() })
+        }
+        let n = literal_number(word)?
+        if components == 4 || n < 0.0 || n > 1.0 { fail pdf_graphics_error(INVALID_RESOURCE) }
+        components += 1
+    }
+}
+
+priv fn marked_space(bytes: [u8], mut at: u64) {
+    while at < bytes.len() && latech.core.pdf_input.syntax.whitespace(bytes[at]) { at += 1 }
+}
+
+// Reuse the core PDF name and string decoders. Property dictionaries have a
+// smaller grammar than object dictionaries, excluding indirect references.
+priv fn marked_atom(bytes: [u8], mut at: u64) -> latech.core.pdf_input.syntax.Value fails { latech.core.pdf_input.Error } {
+    let parser = latech.core.pdf_input.syntax.Syntax { bytes, offset: at }
+    let budget = latech.core.pdf_input.Budget.new()
+    let item = parser.value(mut budget) ?? fail pdf_graphics_error(INVALID_MARKED)
+    if item is .Name(name) {
+        if name.is_empty() { fail pdf_graphics_error(INVALID_MARKED) }
+        for c in bytes[at + 1..parser.offset] { if c < 33 || c > 126 { fail pdf_graphics_error(INVALID_MARKED) } }
+    }
+    at = parser.offset
+    item
+}
+
+@derive(Copy)
+priv enum PropertyValue { Name, String, Unsigned(Option<u32>), Other }
+
+priv fn marked_value(bytes: [u8], mut at: u64, depth: u64) -> PropertyValue fails { latech.core.pdf_input.Error } {
+    if at >= bytes.len() { fail pdf_graphics_error(INVALID_MARKED) }
+    if bytes[at..].starts_with("<<") {
+        if depth >= 8 { fail pdf_graphics_error(INVALID_MARKED) }
+        let _ = marked_dictionary(bytes, mut at, depth + 1)?
+        return .Other
+    }
+    if bytes[at] == '[' {
+        if depth >= 8 { fail pdf_graphics_error(INVALID_MARKED) }
+        at += 1
+        let n: u64 = 0
+        loop {
+            marked_space(bytes, mut at)
+            if at == bytes.len() { fail pdf_graphics_error(INVALID_MARKED) }
+            if bytes[at] == ']' { at += 1; return .Other }
+            if n == 256 { fail pdf_graphics_error(INVALID_MARKED) }
+            let _ = marked_value(bytes, mut at, depth + 1)?
+            n += 1
+        }
+    }
+    if bytes[at] is '(' | '<' | '/' {
+        let value = marked_atom(bytes, mut at)?
+        return if value is .Name(_) { .Name } else { .String }
+    }
+    let start = at
+    while at < bytes.len() && !latech.core.pdf_input.syntax.separator(bytes[at]) { at += 1 }
+    let word = bytes[start..at]
+    if word.is_empty() { fail pdf_graphics_error(INVALID_MARKED) }
+    if word.eq("true") || word.eq("false") || word.eq("null") { return .Other }
+    let n: u64 = 0
+    for c in word {
+        if !std.text.is_ascii_digit(c) {
+            let _ = literal_number(word) ?? fail pdf_graphics_error(INVALID_MARKED)
+            return .Other
+        }
+        if word.len() <= 10 { n = n * 10 + (c - '0').to_u64() }
+    }
+    if word.len() <= 10 && n <= 2147483647 { return .Unsigned(.Some(n.to_u32())) }
+    .Unsigned(.None)
+}
+
+priv fn marked_dictionary(bytes: [u8], mut at: u64, depth: u64) -> Option<u32> fails { latech.core.pdf_input.Error } {
+    at += 2
+    let keys: Set<Vec<u8>> = []
+    let mcid: Option<u32> = .None
+    loop {
+        marked_space(bytes, mut at)
+        if bytes[at..].starts_with(">>") { at += 2; return mcid }
+        if keys.len() >= 64 || at >= bytes.len() || bytes[at] != '/' { fail pdf_graphics_error(INVALID_MARKED) }
+        let .Name(key) = marked_atom(bytes, mut at)? else { fail pdf_graphics_error(INVALID_MARKED) }
+        if !keys.insert(key.clone()) { fail pdf_graphics_error(INVALID_MARKED) }
+        marked_space(bytes, mut at)
+        let value = marked_value(bytes, mut at, depth)?
+        if depth != 0 { continue }
+        match std.text.from_utf8_lossy(key) {
+            "MCID" => {
+                let .Unsigned(.Some(id)) = value else { fail pdf_graphics_error(INVALID_MARKED) }
+                mcid = .Some(id)
+            }
+            "ActualText" | "Alt" | "E" | "Lang" if !(value is .String) => fail pdf_graphics_error(INVALID_MARKED)
+            "Type" if !(value is .Name) => fail pdf_graphics_error(INVALID_MARKED)
+            _ => ()
+        }
+    }
+}
+
+priv fn named_or_marked(bytes: [u8], mut at: u64) -> PdfLiteralOp fails { latech.core.pdf_input.Error } {
+    let end = at + 1
+    while end < bytes.len() && !(bytes[end] is '<' | '/') && !latech.core.pdf_input.syntax.whitespace(bytes[end]) {
+        end += 1
+    }
+    let tag = bytes[at..end]
+    marked_space(bytes, mut end)
+    let start = end
+    let result: PdfLiteralOp = if bytes[end..].starts_with("<<") {
+        let mcid = marked_dictionary(bytes, mut end, 0)?
+        if tag.eq("/OC") { .BeginMarkedContentOcDictionary(bytes[start..end].to_vec()) }
+        else { .BeginMarkedContent(mcid) }
+    } else if bytes[end..].starts_with("/") {
+        if !tag.eq("/OC") { fail pdf_graphics_error(INVALID_MARKED) }
+        end += 1
+        while end < bytes.len() && !latech.core.pdf_input.syntax.separator(bytes[end]) { end += 1 }
+        let property = pdf_resource_name(bytes[start..end]) ?? fail pdf_graphics_error(INVALID_MARKED)
+        .BeginMarkedContentProperty(property.to_vec())
+    } else if bytes[end..].starts_with("BMC") {
+        .BeginMarkedContent(.None)
+    } else { return named_operator(bytes, mut at)? }
+    marked_space(bytes, mut end)
+    let expected = if end == start { "BMC" } else { "BDC" }
+    if pdf_resource_name(tag).is_none() || !bytes[end..].starts_with(expected) { fail pdf_graphics_error(INVALID_MARKED) }
+    end += 3
+    if end < bytes.len() && !latech.core.pdf_input.syntax.whitespace(bytes[end]) { fail pdf_graphics_error(INVALID_MARKED) }
+    marked_space(bytes, mut end)
+    at = end
+    result
+}
+
+priv fn dash_array(bytes: [u8]) fails { latech.core.pdf_input.Error } {
+    let count: u64 = 0
+    let at: u64 = 0
+    let nonzero = false
+    loop {
+        let word = graphics_word(bytes, mut at)
+        if word.is_empty() { break }
+        let length = literal_number(word)?
+        if count == 256 || length < 0.0 { fail pdf_graphics_error("invalid or excessive \\pdfliteral dash array") }
+        if length > 0.0 { nonzero = true }
+        count += 1
+    }
+    if count > 0 && !nonzero { fail pdf_graphics_error("all-zero \\pdfliteral dash array") }
+}
+
+priv fn draw_operator(word: str, count: u64, values: [f64; 6]) -> PdfLiteralOp fails { latech.core.pdf_input.Error } {
+    let n = values[0]
+    match word {
+        "EMC" if count == 0 => .EndMarkedContent
+        "q" if count == 0 => .Save
+        "Q" if count == 0 => .Restore
+        "cm" if count == 6 => .Matrix(values)
+        "m" if count == 2 => .Move
+        "re" if count == 4 => .Move
+        "l" if count == 2 => .Draw
+        "c" if count == 6 => .Draw
+        "v" | "y" if count == 4 => .Draw
+        "h" if count == 0 => .Draw
+        "W" | "W*" if count == 0 => .Clip
+        "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "n" if count == 0 => .Paint
+        "g" | "G" | "d" if count == 1 => .State
+        "rg" | "RG" if count == 3 => .State
+        "k" | "K" if count == 4 => .State
+        "w" if count == 1 && n >= 0.0 => .State
+        "M" if count == 1 && n >= 1.0 => .State
+        "J" | "j" if count == 1 && (n == 0.0 || n == 1.0 || n == 2.0) => .State
+        "Tr" if count == 1 && n >= 0.0 && n <= 7.0 && n.round() == n => .State
+        _ => fail pdf_graphics_error(INVALID_DRAW)
+    }
+}
+
+pub fn PdfLiteralCursor.next(mut cursor: PdfLiteralCursor) -> Option<PdfLiteralOp> fails { latech.core.pdf_input.Error } {
+    let bytes = cursor.bytes
+    let values = [0.0f64; 6]
+    let count: u64 = 0
+    let dash = false
+    loop {
+        while cursor.at < bytes.len() && std.text.is_ascii_space(bytes[cursor.at]) { cursor.at += 1 }
+        let start = cursor.at
+        if start == bytes.len() {
+            if count > 0 || dash { fail pdf_graphics_error(INVALID_DRAW) }
+            return .None
+        }
+        let ch = bytes[start]
+        if count == 0 && !dash {
+            if ch == '/' { return .Some(named_or_marked(bytes, mut cursor.at)?) }
+            if ch == '[' {
+                let end = bytes.find(start + 1, bytes.len(), "]")
+                if end == bytes.len() { fail pdf_graphics_error(INVALID_DRAW) }
+                dash_array(bytes[start + 1..end])?
+                cursor.at = end + 1
+                dash = true
+                continue
+            }
+        }
+        while cursor.at < bytes.len() && !std.text.is_ascii_space(bytes[cursor.at]) && bytes[cursor.at] != '[' { cursor.at += 1 }
+        let word = bytes[start..cursor.at]
+        if std.text.is_ascii_digit(ch) || ch is '+' | '-' | '.' {
+            if count == 6 { fail pdf_graphics_error(INVALID_DRAW) }
+            values[count] = literal_number(word)?
+            count += 1
+            continue
+        }
+        if dash != word.eq("d") { fail pdf_graphics_error(INVALID_DRAW) }
+        return .Some(draw_operator(std.text.from_utf8_lossy(word), count, values)?)
+    }
+}
+
+pub fn PdfLiteral.validate(literal: PdfLiteral) fails { latech.core.pdf_input.Error } {
+    let cursor = literal.cursor()
+    while cursor.next()?.is_some() {}
+}

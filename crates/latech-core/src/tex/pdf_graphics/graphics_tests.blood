@@ -1,0 +1,87 @@
+namespace latech.core.tex
+
+test "PDF transforms and device colors require bounded decimal operands" {
+    assert PdfTransform.parse(" 1. -.5 +.5 0 ")?.coefficients() == [1.0, -0.5, 0.5, 0.0]
+    for text in ["1 1 1", "1 0 0 1 0 0", "1 0 0 1e1", "--1 0 0 1", "1.1.1 0 0 1", "1 0 0 +"] {
+        assert (try PdfTransform.parse(text)).is_err()
+    }
+    assert (try PdfTransform.parse("1 0 0 1000000000000000000000000000000000000000")) is .Err(e) && e.message.contains("range")
+    let paint = PdfColor.parse("/GS+1 gs 0 g -.2 .375 2 rg 1 0 0 .2 K /B gs")?
+    assert paint.fill == .Some(.Rgb([0.0, 0.375, 1.0]))
+    assert paint.stroke == .Some(.Cmyk([1.0, 0.0, 0.0, 0.2]))
+    assert paint.graphics_states().len() == 2 && paint.graphics_states()[0].view_of().eq("GS+1")
+    for bad in ["0 rg", "1 2 3 4 5 k", "/A g", "1 g 0", "/Bad#20 gs", "1e2 g", "q"] {
+        assert (try PdfColor.parse(bad)).is_err()
+    }
+}
+
+test "PDF color page starts combine stacks in order and isolate form pushes" {
+    let c = PdfColorStacks.new()
+    assert c.checkpoint_ready()
+    assert c.page_start()? == PdfColor.empty()
+    let a = c.allocate(true, "/First gs 1 0 0 rg")?
+    let b = c.allocate(true, "0 g 0 G")?
+    assert a == 1 && b == 2
+    assert c.page_start()?.fill == .Some(.Rgb([1.0, 0.0, 0.0]))
+    let _ = c.apply(b, .Push("/Second gs 0.5 G"), false)?
+    let _ = c.apply(a, .Push("0 g"), true)?
+    let page = c.page_start()?
+    assert page.fill == .Some(.Rgb([1.0, 0.0, 0.0])) && page.stroke == .Some(.Gray(0.5))
+    assert page.graphics_states().len() == 2 && page.graphics_states()[1].view_of().eq("Second")
+    c.begin_form()?
+    assert c.apply(a, .Pop, true)?.1 == .Some("pop empty color form stack 1")
+    assert c.apply(16, .Current, false)?.1 == .Some("Color stack 16 is not initialized for use!")
+    assert c.apply(a, .Current, true)?.0.fill == .Some(.Rgb([1.0, 0.0, 0.0]))
+    assert c.apply(b, .Pop, false)?.0.fill == .Some(.Gray(0.0))
+    assert c.page_start()?.stroke.is_none()
+    let _ = c.apply(b, .Set("0 g 0 G "), false)?
+    assert c.page_start()?.stroke == .Some(.Gray(0.0))
+}
+
+priv fn check_literal_text(text: str) fails { latech.core.pdf_input.Error } {
+    PdfLiteral.new(.Page, text.clone())?.validate()?
+}
+
+test "PDF literal cursor validates numeric ranges, path arities, matrices and dash syntax" {
+    let literal = PdfLiteral.new(.Positioned, "q 1 0 0 -1 +.5 50 cm 0 1 m 2 3 l W* n [1 .5 0] 0 d 3 Tr Q")?
+    let c = literal.cursor()
+    assert c.next()? is .Some(.Save)
+    assert c.next()? is .Some(.Matrix(m)) && m[4] == 0.5
+    assert c.next()? is .Some(.Move) && c.next()? is .Some(.Draw)
+    assert c.next()? is .Some(.Clip) && c.next()? is .Some(.Paint)
+    assert c.next()? is .Some(.State) && c.next()? is .Some(.State)
+    assert c.next()? is .Some(.Restore) && c.next()?.is_none()
+    check_literal_text("0 Tr 7 Tr []0 d 1 j 2 J 0 w 1 M 0 0 0 0 k")?
+    for text in ["-1 Tr", "8 Tr", "1.5 Tr", "1 2 Tr", "Tr", "12e3 w", "1 0 0 cm", "[0 0] 0 d",
+        "[-1] 0 d", "[] 0 w", "1 d", "[]", "1[", "4 j", "0 M", "1 0 R", "0 0 m BT", "false", "a", "1 1"] {
+        assert (try check_literal_text(text)).is_err()
+    }
+}
+
+test "literal resources and inline optional content distinguish names, dictionaries and patterns" {
+    let literal = PdfLiteral.new(.Direct, "/A gs /Sh sh /RGB cs 0 .2 1 /Tile scn /OC/ocA BDC EMC /OC <</Type/OCG /Name (X)>> BDC EMC")?
+    let cursor = literal.cursor()
+    assert cursor.next()? is .Some(.Resource(.ExtGState(name))) && name.view_of().eq("A")
+    assert cursor.next()? is .Some(.Resource(.Shading(name))) && name.view_of().eq("Sh")
+    assert cursor.next()? is .Some(.Resource(.Pattern { components, pattern, .. })) && components == 3 && pattern.view_of().eq("Tile")
+    assert cursor.next()? is .Some(.BeginMarkedContentProperty(name)) && name.view_of().eq("ocA")
+    assert cursor.next()? is .Some(.EndMarkedContent)
+    assert cursor.next()? is .Some(.BeginMarkedContentOcDictionary(dict)) && dict.view_of().eq("<</Type/OCG /Name (X)>>")
+    assert cursor.next()? is .Some(.EndMarkedContent) && cursor.next()?.is_none()
+    for bad in ["/OC /bad#20 BDC", "/Span /ocA BDC", "/OC /ocA BDCX", "/RGB CS 2 /P SCN", "/RGB cs /P SCN", "/Image Do"] {
+        assert (try check_literal_text(bad)).is_err()
+    }
+}
+
+test "literal marked content decodes escaped property names, validates types and forbids references" {
+    let literal = PdfLiteral.new(.Direct, "/Span\x00<</M#43ID\x00 5 /Lang(en-US) /ActualText(a(b)c) /Alt <FEFF> /Type/Layout /A [1 2.5 /Name true false null <</MCID -1>>]>>\x00BDC\x00EMC")?
+    let cursor = literal.cursor()
+    assert cursor.next()? is .Some(.BeginMarkedContent(.Some(5))) && cursor.next()? is .Some(.EndMarkedContent)
+    check_literal_text("/Span <</ActualText<FEFF220E>>> BDC EMC /Artifact BMC EMC")?
+    for body in ["/MCID -1", "/MCID +1", "/MCID 2147483648", "/MCID 1.5", "/MCID 1 /MCID 2",
+        "/ActualText (unterminated", "/ActualText <FEFFG>", "/ActualText 12", "/Alt /Name", "/Type (Pagination)",
+        "/Actual#54ext (a) /ActualText (b)", "/MCID", "/Other 12 0 R", "/Other [1 2", "/Other 1.2.3",
+        "/Other [[[[[[[[[0]]]]]]]]]"] {
+        assert (try check_literal_text("/Span << $body >> BDC")).is_err()
+    }
+}

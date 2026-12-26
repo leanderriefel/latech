@@ -1,0 +1,89 @@
+namespace latech.core.tex
+
+@derive(Copy, Eq, Show)
+pub struct PdfTransform { priv linear: [f64; 4] }
+
+@derive(Eq, Show)
+pub enum PdfGraphicsOperation {
+    Save
+    SetMatrix(PdfTransform)
+    Restore
+    Color(PdfColor)
+    Literal(PdfLiteral)
+    InterwordSpace(bool)
+    FakeSpace
+}
+
+priv fn pdf_graphics_error(message: str) -> latech.core.pdf_input.Error {
+    latech.core.pdf_input.Error { message: message.clone() }
+}
+
+priv fn graphics_text(tokens: [TexToken], limit: u64, message: str) -> str fails { latech.core.pdf_input.Error } {
+    if tokens.len() > limit { fail pdf_graphics_error(message) }
+    let text = std.bytes.Bytes.new()
+    for token in tokens {
+        match token.kind {
+            .Character(ch, _) if ch < 128 => text.push_byte(ch.to_u8())
+            .Space => text.push_byte(' ')
+            _ => fail pdf_graphics_error(message)
+        }
+    }
+    text.into_str() ?? fail pdf_graphics_error(message)
+}
+
+priv fn graphics_word(bytes: [u8], mut at: u64) -> [u8] from { bytes } {
+    while at < bytes.len() && std.text.is_ascii_space(bytes[at]) { at += 1 }
+    let start = at
+    while at < bytes.len() && !std.text.is_ascii_space(bytes[at]) { at += 1 }
+    bytes[start..at]
+}
+
+priv fn pdf_resource_name(word: [u8]) -> Option<[u8]> {
+    if word.len() < 2 || word.len() > 128 || word[0] != '/' { return .None }
+    for ch in word[1..] {
+        if !(std.text.is_ascii_digit(ch) || std.text.is_ascii_alpha(ch) || ch is '@' | '.' | '_' | '+' | '-') { return .None }
+    }
+    .Some(word[1..])
+}
+
+priv fn pdf_decimal(bytes: [u8]) -> bool {
+    let point = false
+    let digits = false
+    for i in 0..bytes.len() {
+        let ch = bytes[i]
+        if std.text.is_ascii_digit(ch) { digits = true }
+        else if ch == '.' && !point { point = true }
+        else if i > 0 || !(ch is '+' | '-') { return false }
+    }
+    digits
+}
+
+pub fn PdfTransform.new(coefficients: [f64; 4]) -> PdfTransform fails { latech.core.pdf_input.Error } {
+    for value in coefficients {
+        if !(value.abs() <= 3.4028234663852886e38) {
+            fail pdf_graphics_error("\\pdfsetmatrix coefficient exceeds the supported PDF real range")
+        }
+    }
+    PdfTransform { linear: coefficients }
+}
+
+priv const MATRIX_SYNTAX: str = "\\pdfsetmatrix requires four whitespace-separated PDF decimal numbers"
+
+pub fn PdfTransform.parse(text: [u8]) -> PdfTransform fails { latech.core.pdf_input.Error } {
+    if text.len() > 256 { fail pdf_graphics_error(MATRIX_SYNTAX) }
+    let at: u64 = 0
+    let linear = [0.0f64; 4]
+    for i in 0..4 {
+        let word = graphics_word(text, mut at)
+        if !pdf_decimal(word) { fail pdf_graphics_error(MATRIX_SYNTAX) }
+        linear[i] = std.num.parse_f64_bytes(word) ?? fail pdf_graphics_error(MATRIX_SYNTAX)
+    }
+    if !graphics_word(text, mut at).is_empty() { fail pdf_graphics_error(MATRIX_SYNTAX) }
+    PdfTransform.new(linear)?
+}
+
+pub fn PdfTransform.from_tokens(tokens: [TexToken]) -> PdfTransform fails { latech.core.pdf_input.Error } {
+    PdfTransform.parse(graphics_text(tokens, 256, MATRIX_SYNTAX)?)?
+}
+
+pub fn PdfTransform.coefficients(transform: PdfTransform) -> [f64; 4] { transform.linear }
