@@ -22,10 +22,14 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
     let messages: Vec<Vec<u8>> = []
     if options.format is .Some(snapshot) { inputs.protect(snapshot)? }
     let format: Option<latech.core.tex.TexFormat> = .None
+    let fallback: Option<Vec<u8>> = .None
     let reusable = multiple || options.build || cache.is_some()
     let captured: Option<PassInitialization> = match move saved {
         .Some(init) => {
             if init.cache is .Some(path) { inputs.protect(path)?; reusable = true }
+            if init.fallback.is_some() && options.execution.interaction.is_none() && preamble_offset(source.text.as_bytes()).is_some() {
+                fallback = move init.fallback
+            }
             format = .Some(init.format)
             .Some(PassInitialization { map: init.map, diagnostics: init.diagnostics })
         }
@@ -42,7 +46,14 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
         number += 1
         let started = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
         let record = number == 1 && options.build && captured.is_some() && options.execution.interaction.is_none()
-        let .Some(pass) = run_pass(options, source, mut format, reusable, mut files, record, mut preamble)? else { return 1 }
+        // Move the decoded format into the first pass. Only a restart
+        // needs it again, and the original validated bytes outlive the cache file.
+        if preamble.is_none() && format.is_none() && fallback is .Some(bytes) {
+            format = .Some(latech.core.tex.TexFormat.from_bytes(bytes) catch { e => fail error(e.message) })
+            fallback = .None
+        }
+        let .Some(pass) = run_pass(options, source, mut format, reusable && fallback.is_none(),
+            mut files, record, mut preamble)? else { return 1 }
         let job = pass.job
         if options.started.is_some() { std.sys.Stdio.eprintln("Pass $number execution in ${phase_time(started)} ms") }
         if captured is .Some(init) {

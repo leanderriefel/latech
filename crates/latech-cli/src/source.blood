@@ -235,13 +235,14 @@ priv fn source_job(command: str, values: [str]) -> u8
     let path = std.path.resolve(options.input)?
     let saved: Option<Captured> = if options.format is .Some(snapshot) {
         let path = std.path.resolve(snapshot)?
-        let (format, _) = load_format(path, options.execution)?
+        let (format, bytes) = load_format(path, options.execution)?
         if options.mode is .Some(mode) {
             if mode != format.input_mode() { fail error("--input-mode conflicts with the native format's saved input mode") }
         }
         options.mode = .Some(format.input_mode())
         options.format = .Some(path)
-        .Some(Captured { format, diagnostics: 0, map: latech.core.source.SourceMap.new() })
+        let fallback: Option<Vec<u8>> = if options.build { .Some(move bytes) } else { .None }
+        .Some(Captured { format, diagnostics: 0, map: latech.core.source.SourceMap.new(), fallback })
     } else { .None }
     let source = source_snapshot(path, resolve_mode(options)?)?
     let files = prepare_files(path, options)?

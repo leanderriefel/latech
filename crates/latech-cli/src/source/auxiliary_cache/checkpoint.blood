@@ -87,7 +87,11 @@ priv fn restore_stock(path: str, trees: TreePaths, driver: str) -> Option<Captur
     let bound = latech.core.tex.MAX_NATIVE_FORMAT_BYTES + 32
     let bytes = StockCache.read(path, bound)?
     let format = stock_bytes(bytes, trees, driver)?
-    .Some(Captured { format, diagnostics: 0, map: latech.core.source.SourceMap.new(), cache: .Some(path.clone()) })
+    bytes.truncate(bytes.len() - 32)
+    .Some(Captured {
+        format, diagnostics: 0, map: latech.core.source.SourceMap.new(), cache: .Some(path.clone()),
+        fallback: .Some(bytes.into_vec())
+    })
 }
 
 priv fn save_stock(path: str, trees: TreePaths, driver: str, format: latech.core.tex.TexFormat,

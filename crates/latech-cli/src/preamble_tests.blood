@@ -58,3 +58,51 @@ test "unchanged preambles resume with the same PDF and diagnostics while body in
         assert Recording.take().stderr.is_empty()
     }
 }
+
+@target(os: "linux")
+test "a changed preamble can restart from the verified stock bytes after cache eviction" {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-restart")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.resolve(tmp.path())?
+        let driver = tmp.join("pdflatex.ini")?
+        let cache = tmp.join("private/stock.cache")?
+        std.sys.Fs.create_dir_mode(tmp.join("private")?, 448)?
+        std.sys.write_text(tmp.join("ls-R")?, "% ls-R -- filename database for kpathsea; do not change this line.\n.:\npdflatex.ini\n")?
+        std.sys.write_text(driver, r"\catcode123=1 \catcode125=2 \catcode35=6 \pdfoutput=1 \def\begin#1{}\dump")?
+        let trees = TreePaths { paths: [root.clone()], installed: [false] }
+        let init = SourceOptions { input: driver.clone(), trees: trees.clone(), pdftex: true }
+        let captured = capture_file(driver, init, .None)?
+        let later = std.time.Timestamp { ns: std.sys.Clock.wall().ns + 1000000000 }
+        assert save_stock(cache, trees, driver, captured.format, later)
+        let hit = restore_stock(cache, trees, driver) ?? fail NotFound {}
+        assert hit.fallback.is_some()
+        std.sys.Fs.remove(cache)?
+        let path = tmp.join("main.tex")?
+        let output = tmp.join("main.pdf")?
+        let aux = tmp.join("main.aux")?
+        std.sys.write_text(path, """
+\\openin1=main.aux
+\\ifeof1 \\def\\seen{FIRST}\\else\\def\\seen{SECOND}\\fi\\closein1
+\\begin{document}
+\\immediate\\openout1=main.aux
+\\immediate\\write1{generated}
+\\immediate\\closeout1
+\\message{LaTeX Warning: \\seen}
+\\shipout\\hbox{\\vrule width1pt height4pt}\\end
+""")?
+        let files = latech.host.LocalFiles.new(root)
+        files.keep_intermediates_in_memory()
+        files.manage_output(aux)?
+        let source = source_snapshot(path, .ClassicBytes)?
+        let options = SourceOptions { input: path, build: true, rerun: true, started: .Some(std.sys.Clock.now()) }
+        let _ = Recording.take()
+        assert run_passes(options, source, output, .Some(move hit), mut files, .None)? == 0
+        let log = Recording.take()
+        assert log.stderr.contains("Pass 2 preamble changed, restarting")
+        assert log.stderr.contains("SECOND") && !log.stderr.contains("FIRST")
+        assert log.stdout.ends_with("main.pdf (1 page, 2 passes).\n")
+        assert !std.sys.Fs.exists(aux)? && !std.sys.Fs.exists(cache)?
+        assert std.sys.Fs.exists(output)?
+    }
+}

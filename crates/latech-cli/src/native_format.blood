@@ -7,6 +7,8 @@ priv struct Captured {
     map: latech.core.source.SourceMap
     diagnostics: u64
     cache: Option<str> = .None
+    // The verified snapshot, without any stock installation fingerprint.
+    fallback: Option<Vec<u8>> = .None
 }
 
 priv fn capture<P: latech.core.project.InputProvider>(mut engine: latech.core.tex.TexEngine<P>, options: Execution)
@@ -247,7 +249,7 @@ priv fn make_format(values: [str]) -> u8
     if saved.diagnostics == 0 { 0 } else { 1 }
 }
 
-priv fn load_format(path: str, options: Execution) -> (latech.core.tex.TexFormat, u64)
+priv fn load_format(path: str, options: Execution) -> (latech.core.tex.TexFormat, Vec<u8>)
     needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     let meta = std.sys.Fs.stat(path)?
     if meta.kind != .File { fail error("native format input is not a regular file") }
@@ -260,7 +262,7 @@ priv fn load_format(path: str, options: Execution) -> (latech.core.tex.TexFormat
     if options.codes is .Some(limits) && limits != format.code_limits() {
         fail error("--code-limits conflicts with the native format's saved code limits")
     }
-    (format, bytes.len())
+    (format, bytes.into_vec())
 }
 
 priv fn reject_legacy_format(command: str, values: [str]) -> u8 fails { Error } {

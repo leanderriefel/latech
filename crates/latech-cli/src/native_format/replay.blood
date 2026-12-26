@@ -15,7 +15,9 @@ priv fn replay_format(values: [str]) -> u8
     let parent = std.path.parent(path) ?? fail error("format job input has no parent")
     for managed in options.execution.managed { files.manage_output(std.path.join(parent, managed))? }
     let snapshot = std.path.resolve(values[0])?
-    let (format, byte_len) = load_format(snapshot, options.execution)?
+    let (format, byte_len) = match move load_format(snapshot, options.execution)? {
+        (saved, bytes) => (saved, bytes.len())
+    }
     let source = source_snapshot(path, format.input_mode())?
     validate_layout(mut options.execution)?
     let result: Result<Option<Replay>, Error> = files.with_provider { mut provider =>
