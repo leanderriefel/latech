@@ -94,7 +94,7 @@ priv fn argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, delimite
 
 priv fn scan_macro_argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, delimiter: [TexTokenKind],
                               long: bool, caller: Option<TexToken>) -> Option<Vec<TexToken>> fails { latech.core.source.CompileError } {
-    let result: Vec<TexToken> = []
+    let result: Vec<TexToken> = if caller.is_some() { take_macro_list(mut e.expansion) } else { [] }
     let depth: u64 = 0
     let close: u64 = 0
     let allow_paragraph = long
@@ -153,15 +153,17 @@ priv fn scan_macro_argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origi
         if depth == 0 && delimiter.is_empty() { break }
     }
     if close == result.len() && close > 1 && result[0].kind is .Character(_, .BeginGroup) {
-        return .Some(result.slice(1, close - 1))
+        // Strip a single enclosing pair after the full delimiter has matched.
+        result.truncate(close - 1)
+        let _ = result.remove_copy(0) catch { NotFound {} => fail e.source_map.error(at, "missing macro argument opening brace") }
     }
     .Some(move result)
 }
 
 priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { latech.core.source.CompileError } {
     let at = token.origin
-    e.unproductive += 1
-    if e.unproductive > MAX_UNPRODUCTIVE_EXPANSIONS { fail e.source_map.error(at, "macro expansion did not produce output") }
+    e.expansion.unproductive += 1
+    if e.expansion.unproductive > MAX_UNPRODUCTIVE_EXPANSIONS { fail e.source_map.error(at, "macro expansion did not produce output") }
     if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
     let previous = e.scanner
     e.scanner = .Some(.Matching(at))
@@ -178,7 +180,7 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
         }
         if !e.alignment.frames.is_empty() && t.kind is .Character(_, .BeginGroup) { alignment_back(mut e, t.kind) }
     }
-    let args: Vec<Vec<TexToken>> = []
+    let args = std.mem.replace(mut e.expansion.arguments, [])
     let delimiters = e.state.definitions[id].delimiters.clone()
     let long = e.state.definitions[id].long
     for delimiter in delimiters {
@@ -192,8 +194,8 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
     }
     let definition = e.state.definitions[id].definition
     let trace = trace_call(mut e, token, definition)?
+    let output = take_macro_list(mut e.expansion)
     let body: [TexToken] = e.state.definitions[id].body.view_of()
-    let output: Vec<TexToken> = []
     let i: u64 = 0
     while i < body.len() {
         let t = body[i]
@@ -206,7 +208,7 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
                 if output.len() + args[index].len() > MAX_WHATSIT_TOKENS {
                     fail e.source_map.error(at, "macro replacement token budget exceeded")
                 }
-                for arg in args[index] { output.push(arg) }
+                output.append_copy(args[index])
                 continue
             }
         }
@@ -218,7 +220,9 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
         e.replay[frame].body_trace = .Some(trace)
         if args.is_empty() && prefix.is_empty() { e.replay[frame].simple_call = .Some(token.kind) }
         for k in 0..args.len() { e.replay[frame].argument_lengths[k] = args[k].len().to_u32() }
-    }
+    } else { recycle_macro_list(mut e.expansion, move output) }
+    while args.try_pop() is .Some(tokens) { recycle_macro_list(mut e.expansion, move tokens) }
+    e.expansion.arguments = move args
 }
 
 priv fn the_tokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Vec<TexToken> fails { latech.core.source.CompileError } {
@@ -419,7 +423,7 @@ priv fn expanded<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) -> O
     defer { e.expansion_depth -= 1 }
     while read_raw(mut e, .Scan)? is .Some(t) {
         if e.frozen || e.raw_noexpand || !expand_once(mut e, t)? {
-            e.unproductive = 0
+            e.expansion.unproductive = 0
             // A let-alias acts like its character in scanners. Saved lists and
             // backed-up tokens must retain the original control sequence.
             if !e.frozen && !e.raw_noexpand && !collecting_tokens(e) && key_of(t.kind).is_some() && meaning(e, t.kind) is .Token(kind) &&

@@ -171,3 +171,24 @@ test "case conversion preserves category ten on non-space character codes" {
     assert t.kind == .Character('a', .Space)
     assert job.next()?.is_none()
 }
+
+test "replacement replay survives redefinition, nested arguments and immediately repeated empty groups" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \def\id#1{#1}\def\pair#1|#2;{\id{#2}:\id{#1}}\def\swap#1{\def\swap{Z}\pair#1|\swap;#1}\swap{A}\pair{}|{};\id{\pair B|C;}\swap\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "Z:AA:C:BZ"
+}
+
+test "large replacements do not retain unbounded scratch or contaminate a captured format" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \def\id#1{#1}\def\drop#1{}\drop{"
+    source.push(std.text.repeat("A", 5000))
+    source.push(r"}\drop{\id{kept}}\edef\saved{\id{ok}}\dump")
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    assert init.expansion.arguments.is_empty() && init.expansion.lists.len() <= MAX_SPARE_LISTS
+    for list in init.expansion.lists { assert list.is_empty() && list.cap() <= MAX_SPARE_TOKENS }
+    let saved = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = saved.start_job(r"\id{\saved}\end", "job.tex")?
+    assert job.expansion.lists.is_empty()
+    assert drain(mut job)? == "ok"
+}

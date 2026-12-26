@@ -2,6 +2,27 @@ namespace latech.core.tex
 
 priv const MAX_WHATSIT_TOKENS: u64 = 262_144
 
+// Spare capacity belongs to one job, never to the saved format or to active
+// replays. Discard outliers instead of pinning a large replacement list.
+priv const MAX_SPARE_LISTS: u64 = 16
+priv const MAX_SPARE_TOKENS: u64 = 512
+
+priv struct ExpansionState {
+    unproductive: u64 = 0
+    lists: Vec<Vec<TexToken>> = []
+    arguments: Vec<Vec<TexToken>> = []
+}
+
+priv fn take_macro_list(mut buffers: ExpansionState) -> Vec<TexToken> {
+    buffers.lists.try_pop() ?? []
+}
+
+priv fn recycle_macro_list(mut buffers: ExpansionState, move tokens: Vec<TexToken>) {
+    if tokens.cap() == 0 || tokens.cap() > MAX_SPARE_TOKENS || buffers.lists.len() >= MAX_SPARE_LISTS { return }
+    tokens.clear()
+    buffers.lists.push(move tokens)
+}
+
 priv struct Replay {
     tokens: Vec<TexToken>
     pos: u64 = 0
@@ -23,6 +44,14 @@ priv fn replay_floor<P>(e: TexEngine<P>) -> u64 {
     e.input[e.input.len() - 1].replay_depth
 }
 
+priv fn pop_replay<P>(mut e: TexEngine<P>, last: u64) {
+    if e.replay[last].body_trace.is_some() {
+        let tokens = std.mem.replace(mut e.replay[last].tokens, [])
+        recycle_macro_list(mut e.expansion, move tokens)
+    }
+    e.replay.truncate(last)
+}
+
 priv fn trim_replay<P>(mut e: TexEngine<P>) {
     let floor = replay_floor(e)
     while e.replay.len() > floor {
@@ -35,7 +64,7 @@ priv fn trim_replay<P>(mut e: TexEngine<P>) {
             let .Prefix(index) = template else { break }
             if !start_cell_scan(mut e, index) { break }
         }
-        e.replay.truncate(n)
+        pop_replay(mut e, n)
     }
 }
 

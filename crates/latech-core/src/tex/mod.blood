@@ -82,7 +82,7 @@ pub struct TexEngine<P> {
     priv expanding_output: bool = false
     priv number_depth: u64 = 0
     priv dimension_depth: u64 = 0
-    priv unproductive: u64 = 0
+    priv expansion: ExpansionState = ExpansionState {}
     priv trace_ids: Map<TraceIdentity, u32> = []
     priv deferred_traces: Set<u32> = []
     priv definition_index: latech.core.source.DefinitionIndex
