@@ -19,7 +19,7 @@ for `blood test scripts/src/conformance/<file> --engine native`.
 
 ## Commands moved to Blood
 
-| Former script | Blood command | Purpose |
+| Former script | Blood command or test | Purpose |
 | --- | --- | --- |
 | `inspect_dvi.py` | `inspect_dvi`, `dvi_exact_pdf` | DVI positions and a separate comparison PDF |
 | `inspect_source_pdf.py` | `inspect_source_pdf` | Native source PDF structure and paint checks |
@@ -27,6 +27,12 @@ for `blood test scripts/src/conformance/<file> --engine native`.
 | `check-frontends.py` | `check_frontends` | Framed LSP sessions and Node checks of a supplied WASM build |
 | `check-kernel.py` | `check_kernel` | Kernel contracts using a supplied TeX tree |
 | `conformance-corpus.py` | `conformance_corpus` | Explicit fetch, offline verification and catalog generation from pinned checkouts |
+| `check-allocations.py` | `check_allocations` | Measure restored-build allocation requests and bytes |
+| `test_check_allocations.py` | `budgets_tests.blood -k allocation` | Allocation report and budget contracts |
+| `test_check_memory.py` | `budgets_tests.blood -k memory` | Peak memory accounting and limit checks |
+| `check-cross-platform.py` | `check_cross_platform` | Run the [15 local host checks](CONFORMANCE.md#cross-platform-regression-checks) |
+| `test_check_cross_platform.py` | `cross_platform_tests.blood` | Host plans, report accounting and executable validation |
+| `check-trip.py` | `check_trip`, `trip_filters.blood` | TRIP and e-TRIP protocol evidence, filters and transcript comparison |
 
 ## Checks still in transition
 
@@ -37,7 +43,6 @@ A skipped or unsupported case cannot establish compatibility.
 | --- | --- | --- |
 | `conformance.py` | `conformance` | The LaTeX2e and LaTeX3 format suites still need their complete multi-stage adapters. Local contracts, reference comparisons, PNG signatures and both plain l3build cases run in Blood. |
 | `verify_conformance.py` | `verify_conformance_tests.blood`, `l3build_tests.blood`, `raster_tests.blood` | Full adapter, protocol and process-bound regression coverage |
-| `check-trip.py` | `check_trip` | Complete TRIP and e-TRIP protocol stages and normalization |
 | `check-document-matrix.py` | `check_document_matrix` | Original PyMuPDF extraction and pixel baseline. Blood runs [reference jobs and full-page comparisons](DOCUMENT-MATRIX.md) with explicit local tools. |
 | `verify_document_matrix.py` | `verify_document_matrix_tests.blood` | PyMuPDF-specific and process lifecycle regression coverage |
 | `compare-engines.py` | `compare` | New paired timing runs. Use `--from-run` for offline replay. |
@@ -45,12 +50,7 @@ A skipped or unsupported case cannot establish compatibility.
 | `showcase.py` | `showcase` | New four-engine timing runs. Use `--verify-run` for a stored run. |
 | `showcase_pdf.py` | `showcase` | Live full-page measurement with PyMuPDF. Blood generates previews with an explicit Poppler renderer. |
 | `publish-showcase.py` | `showcase` | Independent PyMuPDF reinspection and publication of runs with changing PDF bytes. Blood checks stable bytes and can stage new previews with `--from-run` and `--renderer`. |
-| `check-cross-platform.py` | `check_cross_platform` | Legacy Python probes and Windows process handling |
-| `test_check_cross_platform.py` | `cross_platform_tests.blood` | Remaining Windows-specific regression probes |
-| `check-memory.py` | `check_memory` | Windows peak working set and private commit counters |
-| `test_check_memory.py` | `budgets_tests.blood` | System-specific counters and process lifecycle tests |
-| `check-allocations.py` | `check_allocations` | Full observer and platform-specific build verification |
-| `test_check_allocations.py` | `budgets_tests.blood` | Remaining observer and platform-specific test cases |
+| `check-memory.py` | `check_memory` | Windows-only fallback for peak working set and private commit counters. Use Blood for Linux and macOS memory measurements. |
 
 See [conformance](CONFORMANCE.md), [pinned corpus inputs](../conformance/UPSTREAMS.md),
 [gallery refresh](showcase/README.md#refresh-locally) and [package checks](PACKAGES.md)

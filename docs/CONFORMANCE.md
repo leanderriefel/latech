@@ -46,32 +46,28 @@ fails its case. Later checks still run if the server is responsive.
 
 ## Cross-platform regression checks
 
-`scripts/check-cross-platform.py` is a bounded, standard-library local
-regression layer for platform-neutral CLI, Node and Python checks. It requires an
-explicit prebuilt host binary, never builds or downloads anything, and reports
-the host platform, path style, tool paths, tool versions and binary SHA-256.
-Its own self-tests use mocked Windows and macOS path and process plans without
-executing either native host.
-
-Build the CLI for the current host, run the runner self-tests, then run the
-regression layer with an explicit binary and output directory:
+The host runner executes 15 local checks against a supplied CLI binary, the
+Blood toolchain and Node. Build the CLI for the current host and run the
+platform tests from the workspace root.
 
 ```sh
-cargo build -p latech-cli --locked
-python3 scripts/test_check_cross_platform.py -v
-python3 scripts/check-cross-platform.py \
-  --binary target/debug/latech \
-  --output target/cross-platform
+blood build --dev latech.cli.main -o target/debug/latech
+blood test scripts/src/conformance/cross_platform_tests.blood --engine native
+blood run latech.scripts.check_cross_platform.main -- \
+  --binary target/debug/latech --output target/cross-platform
 ```
 
-Use `target/release/latech` after a release build, or `latech.exe` on a native
-Windows checkout. `--node <executable>` and `--python <executable>` select
-explicit tools. `--timeout <seconds>` bounds each process at 300 seconds or less
-and `--max-log-bytes <bytes>` bounds each output stream at 16 MiB or less. Logs,
-the report and the two compile artifacts stay under `--output`; missing
-binaries, tools, inputs and malformed bounds fail before any check runs.
+Use `--blood <executable>` and `--node <executable>` to select tools explicitly.
+By default the TRIP self-test and four help probes use `blood run --dev`.
+To reuse prebuilt checkers, pass `--tools-dir <directory>` containing
+`check-trip`, `check-allocations`, `check-memory`, `check-document-matrix` and
+`package-release` with the host executable suffix. The other four Blood
+self-tests still run via `blood test`.
 
-The host checks validate actual output, not just exit codes:
+The runner validates the input paths, host binary format and limits before
+launch. Use `--timeout <seconds>` for up to 300 seconds per process and
+`--max-log-bytes <bytes>` for up to 16 MiB per stream. Each run gets a new
+directory under `--output` containing its logs, report and two compile artifacts.
 
 | Check | Kind | Validated observation |
 | --- | --- | --- |
@@ -81,15 +77,15 @@ The host checks validate actual output, not just exit codes:
 | `cli.check-reject` | CLI | Nonzero exit plus `broken.tex:3:14: Error L0002:` on `examples/broken.tex` |
 | `node.web-help` | Node | `scripts/web.mjs --help` prints both build and serve usage lines |
 | `node.web-invalid` | Node | `scripts/web.mjs invalid` exits nonzero with both usage lines on stderr |
-| `python.memory-selftest` | Python | `scripts/test_check_memory.py -v` reports a positive test count and `OK` |
-| `python.allocations-selftest` | Python | `scripts/test_check_allocations.py -v` reports a positive test count and `OK` |
-| `python.check-allocations-help` | Python | `scripts/check-allocations.py --help` exposes observer, budget and restored-build options |
-| `python.trip-selftest` | Python | `scripts/check-trip.py --self-test` prints `check-trip self-test: PASS` |
-| `python.check-memory-help` | Python | `scripts/check-memory.py --help` exposes binary, format, RSS and commit options |
-| `blood.release-selftest` | Blood | `blood test scripts/src/release_tests.blood --engine native` verifies release archives and refuses malformed inputs |
-| `blood.release-help` | Blood | `blood run latech.scripts.release.main -- --help` exposes binary, version, target and output options |
-| `python.document-matrix-selftest` | Python | `scripts/verify_document_matrix.py -v` reports a positive test count and `OK` |
-| `python.document-matrix-help` | Python | `scripts/check-document-matrix.py --help` exposes binary, reference and strict options |
+| `blood.memory-selftest` | Blood | Memory accounting and budget tests pass |
+| `blood.allocations-selftest` | Blood | Allocation report and budget tests pass |
+| `blood.package-release-selftest` | Blood | Release archive and malformed input tests pass |
+| `blood.document-matrix-selftest` | Blood | Document matrix regression tests pass |
+| `blood.trip-selftest` | Blood | The filter and transcript checks print `check-trip self-test: PASS` |
+| `blood.check-allocations-help` | Blood | Observer, budget and restored-build options appear |
+| `blood.check-memory-help` | Blood | Binary, format, RSS and commit options appear |
+| `blood.package-release-help` | Blood | Binary, version, target and output options appear |
+| `blood.document-matrix-help` | Blood | Binary, reference and strict options appear |
 
 Statuses are explicit and counted separately:
 
@@ -107,44 +103,30 @@ Statuses are explicit and counted separately:
   selected host check ran and passed on this host, not that Windows or macOS
   ran.
 
-`report.json` and `summary.txt` record the host platform, architecture, target,
-path separator and executable suffix, Python and Node versions, binary format
-and hash, per-check logs and hashes, compile output hashes, and every platform
-row with its planned binary and process plan. Process plans describe Windows
-`CREATE_NO_WINDOW` launches and `taskkill.exe /PID <pid> /T /F` tree cleanup
-versus POSIX `start_new_session` launches and `killpg SIGKILL` cleanup.
+`report.json` records the host architecture, target, path separator and
+executable suffix. It lists `tools.blood` and `tools.node` paths and versions,
+the CLI binary format and hash, the check logs and the compile output hashes.
+`summary.txt` gives the outcome and the platform rows. The process plan uses
+a separate process group with grouped `SIGKILL` cleanup on POSIX. On Windows
+the plan uses `CREATE_NO_WINDOW`, a separate group and Job Object cleanup.
 
 ### Native-host blockers
 
-This Linux host can verify only the Linux row: an ELF host binary, `/` path
-separator, Linux Python and Node execution and POSIX process cleanup. The
-runner's Python self-tests mock Windows and macOS paths, binary headers,
-`sys.platform`/architecture detection, process launches and tree stops. Those
-tests are plan and accounting checks, not native execution.
+A Linux run can verify the Linux row only. The Windows and macOS rows stay
+**BLOCKED** with `verified=false` until the checks run on the corresponding
+host. Testing platform plans on Linux cannot verify native executables or
+process cleanup.
 
-- **Windows native host still required.** Build `target\release\latech.exe` on
-  a Windows host with the pinned Rust toolchain, then run the same runner with
-  `--binary target\release\latech.exe` and native Python and Node. The planned
-  target is `x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc`, the binary
-  format is PE, archives are `.zip`, and process cleanup uses
-  `taskkill.exe /PID <pid> /T /F`. No Windows CLI, Node, Python, memory-counter
-  or package-release result is claimed on this Linux host.
-- **macOS native host still required.** Build `target/release/latech` on a
-  macOS host with the pinned Rust toolchain, then run the same runner with
-  native Python and Node. The planned target is `x86_64-apple-darwin` or
-  `aarch64-apple-darwin`, the binary format is Mach-O, archives are `.tar.gz`,
-  and process cleanup uses POSIX process groups. No macOS CLI, Node, Python,
-  BSD `time -l` or package-release result is claimed on this Linux host.
-- **Remaining native checks.** A native Windows or macOS run still needs
-  the platform-specific checks in `scripts/check-memory.py` (Windows working set
-  and private commit, Linux GNU time RSS, macOS BSD time with explicit
-  `--rss-mib`), explicit `--requests` and `--bytes` budgets for
-  `scripts/check-allocations.py` (Linux defaults are calibrated; the observer
-  itself is platform-neutral), `latech.scripts.release.main` (the Blood release
-  packager, whose extracted-binary verification rejects cross-OS targets), and the document matrix or upstream
-  adapters with their explicit host tool paths. Record that evidence on the
-  native host under its own output directory rather than copying it from a
-  mocked plan.
+- **Windows** requires a native PE build such as `target\release\latech.exe`,
+  Blood and Node. The legacy `scripts/check-memory.py` remains a Windows-only
+  fallback for peak working set and private commit counters.
+- **macOS** requires a native Mach-O build, Blood and Node. Run
+  `latech.scripts.check_memory.main` with BSD time and an explicit `--rss-mib`.
+- On each host, run `latech.scripts.check_allocations.main` with explicit
+  `--requests` and `--bytes` budgets outside Linux. Run
+  `latech.scripts.release.main` on the target OS to verify the extracted
+  binary. Record those results and the document matrix or upstream
+  comparisons in separate host-specific output directories.
 
 ## Base classes and required packages
 
@@ -313,7 +295,7 @@ both protocols. Neither run counts as a full conformance pass.
 
 ### TRIP and e-TRIP protocol automation
 
-`scripts/check-trip.py` automates the local TRIP and e-TRIP comparison
+`latech.scripts.check_trip.main` automates the local TRIP and e-TRIP comparison
 protocols. It stages the unmodified pinned inputs, verifies their hashes against
 the catalog, renders the PL/TFM round trip with `pltotf` and `tftopl`, runs
 format initialization, restored-format and source-DVI jobs, reconstructs log
@@ -325,8 +307,9 @@ raw and normalized line counts; a failed or partial transcript is never a pass.
 filter interpreter, event transcript parsing and diff accounting:
 
 ```powershell
-python scripts/check-trip.py --self-test
-python scripts/check-trip.py --protocol all --binary target/release/latech --work-dir target/conformance/trip --report target/conformance/trip-report.json
+blood test scripts/src/conformance/trip_filters.blood --engine native
+blood run latech.scripts.check_trip.main -- --self-test
+blood run latech.scripts.check_trip.main -- --protocol all --binary target/release/latech --reference-bin /usr/bin --work-dir target/conformance/trip --report target/conformance/trip-report.json
 ```
 
 The current report records the remaining TRIP and e-TRIP transcript and DVI
