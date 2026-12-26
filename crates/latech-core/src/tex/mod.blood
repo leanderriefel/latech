@@ -347,6 +347,11 @@ priv fn finish<P>(mut e: TexEngine<P>) fails { latech.core.source.CompileError }
         fail e.source_map.error(at, "unclosed TeX conditional")
     }
     if !e.page.pending.nodes.is_empty() {
+        for node in e.page.pending.nodes {
+            if node.kind is .Special(_) {
+                fail e.source_map.error(node.origin, "source job ended with a pending TeX special requiring backend interpretation")
+            }
+        }
         fail e.source_map.error(e.source_map.main_origin(), "source job ended with pending page material")
     }
     e.finished = true

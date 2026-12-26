@@ -72,3 +72,22 @@ test "vertical packing captures boxmaxdepth inside its group and restores it aft
     assert engine.shipped_pages()[1].height_sp == 4 * UNITY
     assert engine.shipped_pages()[1].depth_sp == 0
 }
+
+test "the editor catalog identifies an executed pending special at the source command" {
+    let source = provide { std.sys.Host } { std.sys.Fs.read_text("conformance/fixtures/editor/catalog.tex")? }
+    let raw = TexEngine.new(source)
+    raw.enable_latex()?
+    let _ = drain(mut raw)?
+    let changed = source.replace(r"\begin{document}", "\\special{unsupported-backend}\n\\begin{document}")
+    let job = TexEngine.new(changed)
+    job.enable_latex()?
+    let .Err(err) = try drain(mut job) else { fail NotFound {} }
+    assert err.message.contains("special")
+    assert err.span.start == source.find(r"\begin{document}")?
+    assert job.source_map.source_slice(err.span) == .Some(r"\special")
+}
+
+test "unfinished pages retain their generic diagnostic when no special was executed" {
+    let job = TexEngine.new_initialization(r"\hrule width1pt height2pt")
+    assert (try job.next()) is .Err(err) && err.message == "source job ended with pending page material"
+}
