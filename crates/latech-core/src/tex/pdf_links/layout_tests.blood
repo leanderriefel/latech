@@ -1,0 +1,37 @@
+namespace latech.core.tex
+
+test "PDF link matrices act around the anchor with downward y and round only after composition" {
+    let turn = PdfAffine.from_pdf_matrix([0.0, 1.0, -1.0, 0.0], [100, 200])
+    assert turn.apply([103, 205], .Link)? == [105, 197]
+    let stretch = PdfAffine.from_pdf_matrix([2.0, 0.0, 0.0, 3.0], [104, 201])
+    assert turn.then_local(stretch).apply([103, 205], .Link)? == [113, 198]
+    assert PdfRectangleKind.Link.transform([100, 200, 104, 205], .Some(turn), 2)? == [98, 194, 107, 202]
+    let half = PdfAffine.from_pdf_matrix([0.5, 0.0, 0.0, 0.5], [0, 0])
+    assert half.apply([1, -1], .Annotation)? == [1, -1]
+    assert half.then_local(half).apply([1, -1], .Annotation)? == [0, 0]
+}
+
+test "PDF FitR transforms all corners and applies the margin in page coordinates" {
+    let spec = PdfDestinationSpec.FitR { width: .None, height: .Some(4), depth: .None }
+    let dest = spec.resolve([12, 6, 8])
+    assert dest.transform([40, 50], .None, 0)? == ([40, 50], dest)
+    let matrix = PdfAffine.from_pdf_matrix([0.0, 1.0, -1.0, 0.0], [40, 50])
+    let (point, target) = dest.transform([40, 50], .Some(matrix), 1)?
+    assert point == [35, 37] && target == .FitR { width: 14, height: 0, depth: 14 }
+    assert PdfDestinationView.FitH.transform([40, 50], .None, 3)?.0 == [40, 50]
+    assert PdfDestinationView.FitBH.transform([40, 50], .Some(matrix), 3)?.0 == [37, 47]
+    assert PdfDestinationView.FitB.transform([44, 58], .Some(matrix), 3)?.0 == [44, 58]
+}
+
+test "thread anchors inherit running dimensions and every PDF rectangle detects overflow" {
+    let a = PdfThreadAnchor { left: 30, current_v: 50, box_top: 20, box_right: 100, box_bottom: 120 }
+    assert a.rect([.None; 3])? == [30, 20, 100, 120]
+    assert a.rect([.Some(10), .Some(6), .Some(0)])? == [30, 44, 40, 50]
+    let max: i64 = 9223372036854775807
+    assert (try a.rect([.None, .None, .Some(max)])) is .Err(e) && e.message.contains("thread")
+    let target = PdfDestinationView.FitR { width: max, height: 0, depth: 0 }
+    assert (try target.transform([1, 0], .None, 1)) is .Err(e) && e.message.contains("destination")
+    let huge = PdfAffine.from_pdf_matrix([1e30, 0.0, 0.0, 1.0], [0, 0])
+    assert (try PdfRectangleKind.Link.transform([0, 0, 1, 1], .Some(huge), 0)) is .Err(e) && e.message.contains("link")
+    assert (try PdfRectangleKind.Annotation.transform([0, 0, 1, max], .None, 1)) is .Err(e) && e.message.contains("annotation")
+}

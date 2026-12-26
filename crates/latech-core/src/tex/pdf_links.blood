@@ -1,0 +1,62 @@
+namespace latech.core.tex
+
+@derive(Copy, Eq, Show)
+pub enum PdfDestinationView {
+    Xyz { zoom: Option<i64> }
+    Fit
+    FitB
+    FitH
+    FitV
+    FitBH
+    FitBV
+    FitR { width: i64, height: i64, depth: i64 }
+}
+
+@derive(Copy)
+pub enum PdfDestinationSpec {
+    View(PdfDestinationView)
+    FitR { width: Option<i64>, height: Option<i64>, depth: Option<i64> }
+}
+
+pub fn PdfDestinationSpec.resolve(spec: PdfDestinationSpec, defaults: [i64; 3]) -> PdfDestinationView {
+    match spec {
+        .View(target) => target
+        .FitR { width, height, depth } => .FitR {
+            width: width ?? defaults[0], height: height ?? defaults[1], depth: depth ?? defaults[2]
+        }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum PdfStructureDestinationTarget { Object(u32), FirstPage }
+
+/// Coordinates are scaled points in TeX's display space before page offsets.
+/// Rectangles are left, top, right, bottom, including the margin at shipout.
+pub enum ShippedPdfMark {
+    Link {
+        rect_sp: [i64; 4], link: latech.core.pdf_input.links.PdfLink, origin: latech.core.source.Origin
+    }
+    Annotation {
+        rect_sp: [i64; 4], annotation: latech.core.pdf_input.annotations.PdfAnnotation, origin: latech.core.source.Origin
+    }
+    Destination {
+        name: Vec<u8>, point_sp: [i64; 2], view: PdfDestinationView, origin: latech.core.source.Origin
+    }
+    NumericDestination {
+        number: u32, point_sp: [i64; 2], view: PdfDestinationView, origin: latech.core.source.Origin
+    }
+    StructureDestination {
+        key: latech.core.pdf_input.links.PdfDestinationKey, target: PdfStructureDestinationTarget,
+        point_sp: [i64; 2], view: PdfDestinationView, origin: latech.core.source.Origin
+    }
+    Thread {
+        rect_sp: [i64; 4], bead: latech.core.pdf_input.threads.PdfThreadBead, origin: latech.core.source.Origin
+    }
+}
+
+pub fn ShippedPdfMark.origin(mark: ShippedPdfMark) -> latech.core.source.Origin {
+    match mark {
+        .Link { origin, .. } | .Annotation { origin, .. } | .Destination { origin, .. } |
+        .NumericDestination { origin, .. } | .StructureDestination { origin, .. } | .Thread { origin, .. } => origin
+    }
+}

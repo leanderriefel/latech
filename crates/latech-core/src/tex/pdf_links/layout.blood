@@ -1,0 +1,112 @@
+namespace latech.core.tex
+
+/// pdfTeX measures vertical displacements downwards. Convert the matrix
+/// at the given pivot before composing it with the outer transformation.
+@derive(Copy)
+pub struct PdfAffine {
+    priv linear: [f64; 4]
+    priv translation: [f64; 2]
+}
+
+pub fn PdfAffine.from_pdf_matrix(m: [f64; 4], pivot: [i64; 2]) -> PdfAffine {
+    let x = pivot[0].to_f64()
+    let y = pivot[1].to_f64()
+    PdfAffine { linear: [m[0], -m[2], -m[1], m[3]],
+        translation: [x * (1.0 - m[0]) + m[2] * y, y * (1.0 - m[3]) + m[1] * x] }
+}
+
+pub fn PdfAffine.then_local(outer: PdfAffine, local: PdfAffine) -> PdfAffine {
+    let o = outer.linear
+    let l = local.linear
+    let p = local.translation
+    PdfAffine {
+        linear: [o[0] * l[0] + o[1] * l[2], o[0] * l[1] + o[1] * l[3],
+            o[2] * l[0] + o[3] * l[2], o[2] * l[1] + o[3] * l[3]]
+        translation: [o[0] * p[0] + o[1] * p[1] + outer.translation[0],
+            o[2] * p[0] + o[3] * p[1] + outer.translation[1]]
+    }
+}
+
+@derive(Copy)
+pub enum PdfRectangleKind { Link, Destination, Annotation, Thread }
+
+priv fn overflow(kind: PdfRectangleKind) -> latech.core.pdf_input.Error {
+    let name = match kind {
+        .Link => "link"
+        .Destination => "destination"
+        .Annotation => "annotation"
+        .Thread => "thread"
+    }
+    latech.core.pdf_input.Error { message: "PDF $name rectangle overflow" }
+}
+
+priv fn rounded_sp(value: f64, kind: PdfRectangleKind) -> i64 fails { latech.core.pdf_input.Error } {
+    let rounded = value.round()
+    if !(rounded >= -9223372036854775808.0 && rounded <= 9223372036854775808.0) { fail overflow(kind) }
+    if rounded == 9223372036854775808.0 { return 9223372036854775807 }
+    rounded.to_i64()
+}
+
+pub fn PdfAffine.apply(m: PdfAffine, p: [i64; 2], kind: PdfRectangleKind) -> [i64; 2] fails { latech.core.pdf_input.Error } {
+    let x = p[0].to_f64()
+    let y = p[1].to_f64()
+    [rounded_sp(m.linear[0] * x + m.linear[1] * y + m.translation[0], kind)?,
+        rounded_sp(m.linear[2] * x + m.linear[3] * y + m.translation[1], kind)?]
+}
+
+pub fn PdfRectangleKind.transform(kind: PdfRectangleKind, raw: [i64; 4], matrix: Option<PdfAffine>,
+    margin: i64) -> [i64; 4] fails { latech.core.pdf_input.Error } {
+    let rect = raw
+    if matrix is .Some(m) {
+        let p = m.apply([raw[0], raw[1]], kind)?
+        rect = [p[0], p[1], p[0], p[1]]
+        for corner in [[raw[0], raw[3]], [raw[2], raw[1]], [raw[2], raw[3]]] {
+            let at = m.apply(corner, kind)?
+            rect[0] = std.num.min(rect[0], at[0])
+            rect[1] = std.num.min(rect[1], at[1])
+            rect[2] = std.num.max(rect[2], at[0])
+            rect[3] = std.num.max(rect[3], at[1])
+        }
+    }
+    [rect[0].checked_sub(margin) ?? fail overflow(kind), rect[1].checked_sub(margin) ?? fail overflow(kind),
+        rect[2].checked_add(margin) ?? fail overflow(kind), rect[3].checked_add(margin) ?? fail overflow(kind)]
+}
+
+pub fn PdfDestinationView.transform(target: PdfDestinationView, point: [i64; 2], matrix: Option<PdfAffine>,
+    margin: i64) -> ([i64; 2], PdfDestinationView) fails { latech.core.pdf_input.Error } {
+    let kind = PdfRectangleKind.Destination
+    let x = point[0]
+    let y = point[1]
+    match target {
+        .FitR { width, height, depth } => {
+            if matrix.is_none() && margin == 0 { return (point, target) }
+            let raw = [x, y.checked_sub(height) ?? fail overflow(kind),
+                x.checked_add(width) ?? fail overflow(kind), y.checked_add(depth) ?? fail overflow(kind)]
+            let r = kind.transform(raw, matrix, margin)?
+            ([r[0], r[1]], .FitR { width: r[2].checked_sub(r[0]) ?? fail overflow(kind), height: 0,
+                depth: r[3].checked_sub(r[1]) ?? fail overflow(kind) })
+        }
+        .Xyz { .. } | .FitH | .FitV | .FitBH | .FitBV => {
+            if matrix.is_none() { return (point, target) }
+            let r = kind.transform([x, y, x, y], matrix, margin)?
+            ([r[0], r[1]], target)
+        }
+        .Fit | .FitB => (point, target)
+    }
+}
+
+@derive(Copy)
+pub struct PdfThreadAnchor {
+    pub left: i64
+    pub current_v: i64
+    pub box_top: i64
+    pub box_right: i64
+    pub box_bottom: i64
+}
+
+pub fn PdfThreadAnchor.rect(anchor: PdfThreadAnchor, dimensions: [Option<i64>; 3]) -> [i64; 4] fails { latech.core.pdf_input.Error } {
+    let right = if dimensions[0] is .Some(w) { anchor.left.checked_add(w) ?? fail overflow(.Thread) } else { anchor.box_right }
+    let top = if dimensions[1] is .Some(h) { anchor.current_v.checked_sub(h) ?? fail overflow(.Thread) } else { anchor.box_top }
+    let bottom = if dimensions[2] is .Some(d) { anchor.current_v.checked_add(d) ?? fail overflow(.Thread) } else { anchor.box_bottom }
+    [anchor.left, top, right, bottom]
+}
