@@ -35,7 +35,8 @@ priv fn entry_value(d: Fields, key: str, value: Operand, r: References) -> str f
         if a.len() == 2 && a[0] is .Name(_) && a[1] is .Ref(_) { return compact(a, r, false)? }
     }
     if value is .Dict(v) {
-        if key is "DR" | "Resources" { return latech.pdf.pdfmark.forms.resources(v, r)? }
+        if key == "DR" { return latech.pdf.pdfmark.forms.resource_dictionary(v, r, "pdfmark /AcroForm /DR")? }
+        if key == "Resources" { return latech.pdf.pdfmark.forms.resource_dictionary(v, r, "pdfmark form XObject /Resources")? }
         if key == "AcroForm" { return "<<${latech.pdf.pdfmark.forms.entries(v, r)?} >>" }
         if key == "Win" { return dictionary(v, r, ["F", "P", "O"])? }
         if key == "EF" { return dictionary(v, r, ["F", "UF"])? }

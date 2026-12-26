@@ -3,7 +3,7 @@ namespace latech.pdf.pdfmark.structure.postscript_forms
 pub fn validate_resources(t: latech.pdf.pdfmark.structure.StructureTree, d: latech.pdf.pdfmark.Fields, context: str) fails { latech.pdf.Error } {
     if d.get("Font") is .Some(.Dict(fonts)) {
         for p in fonts.pairs {
-            let n = p.1.reference()?
+            let n = p.1.reference() ?? fail latech.pdf.pdfmark.error("$context /Font /${p.0} requires a {name} font reference")
             let font = t.dictionary(n) catch { e => fail latech.pdf.pdfmark.error("$context /Font reference $n: ${e.message}") }
             if !font.is_name("Type", "Font") { fail latech.pdf.pdfmark.error("$context /Font reference $n must be a /Type /Font dictionary") }
         }
@@ -27,10 +27,19 @@ priv fn stream(t: latech.pdf.pdfmark.structure.StructureTree, n: str) fails { la
 pub fn validate(t: latech.pdf.pdfmark.structure.StructureTree, value: latech.pdf.pdfmark.Operand) fails { latech.pdf.Error } {
     let context = if value is .Ref(n) { "pdfmark /AcroForm reference $n" } else { "pdfmark /AcroForm" }
     let d = t.resolve(value) catch { e => fail latech.pdf.pdfmark.error("$context: ${e.message}") }
-    if !d.has("Fields") { fail latech.pdf.pdfmark.error("$context must be an AcroForm dictionary") }
+    if !d.has("Fields") || d.has("S") {
+        if value is .Ref(_) { fail latech.pdf.pdfmark.error("$context must be an AcroForm dictionary") }
+        fail latech.pdf.pdfmark.error("$context requires /Fields")
+    }
+    if d.get("DR") is .Some(v) && !(v is .Dict(_)) { fail latech.pdf.pdfmark.error("$context /DR requires a dictionary") }
+    if d.get("DA") is .Some(v) && !(v is .String(_)) { fail latech.pdf.pdfmark.error("$context /DA requires a string") }
+    if d.get("NeedAppearances") is .Some(v) && !(v is .Bool(_)) { fail latech.pdf.pdfmark.error("$context /NeedAppearances requires a boolean") }
+    if d.get("SigFlags") is .Some(v) && !(v is .Int(i) && i >= 0 && i <= 3) { fail latech.pdf.pdfmark.error("$context /SigFlags requires an integer 0..=3") }
+    if d.get("Q") is .Some(v) && !(v is .Int(i) && i >= 0 && i <= 2) { fail latech.pdf.pdfmark.error("$context /Q requires 0, 1 or 2") }
     let fields: Set<str> = []
     for key in ["Fields", "CO"] {
         let .Some(v) = d.get(key) else { continue }
+        if !(v is .Array(_) | .Ref(_)) { fail latech.pdf.pdfmark.error("$context /$key requires an array or {name} array reference") }
         let items = t.list(v, "$context /$key")?
         let label = if v is .Ref(n) { "$context /$key array $n" } else { "$context /$key" }
         if items.is_empty() || items.len() > latech.pdf.pdfmark.forms.MAX_ACRO_FORM_FIELDS { fail latech.pdf.pdfmark.error("$label requires 1..=4096 field references") }

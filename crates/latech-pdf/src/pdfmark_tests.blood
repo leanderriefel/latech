@@ -442,3 +442,81 @@ test "long shared role tails resolve once without recursive descent" {
         assert resolved.0 == "P" && !resolved.1
     }
 }
+
+priv fn widget_form() -> MarkWriter fails { latech.pdf.Error } {
+    let w = MarkWriter.new()
+    let widget = Fields { pairs: [
+        ("AP", .Dict(.{pairs:[("N", .Ref("textAppearance"))]})), ("F", .Int(4)), ("FT", .Name("Tx")),
+        ("P", .Page(0)), ("Rect", .Array([.Int(0), .Int(0), .Int(80), .Int(20)])),
+        ("Subtype", .Name("Widget")), ("T", .String(b"Name")), ("V", .String(b"Ada"))
+    ] }
+    w.annotate(.{ page: 0, name: .Some("nameWidget"), fields: widget })?
+    add_dict(mut w, "formFont", [("BaseFont", .Name("Helvetica")), ("Encoding", .Name("WinAnsiEncoding")),
+        ("Name", .Name("Helv")), ("Subtype", .Name("Type1")), ("Type", .Name("Font"))])?
+    let fonts = Fields {pairs:[("Helv", .Ref("formFont"))]}
+    let fade = Fields {pairs:[("Type", .Name("ExtGState")), ("ca", .Real(0.5))]}
+    let resources = Fields {pairs:[("ExtGState", .Dict(.{pairs:[("Fade", .Dict(fade))]})), ("Font", .Dict(fonts.clone()))]}
+    w.structure.define("textAppearance", .Stream)?
+    w.structure.data("textAppearance", "0 0 1 rg 2 2 16 16 re f")?
+    w.structure.put("textAppearance", .{pairs:[
+        ("BBox", .Array([.Int(0), .Int(0), .Int(80), .Int(20)])), ("FormType", .Int(1)),
+        ("Matrix", .Array([.Int(1), .Int(0), .Int(0), .Int(1), .Int(10), .Int(60)])),
+        ("Resources", .Dict(resources)), ("Subtype", .Name("Form")), ("Type", .Name("XObject"))
+    ]})?
+    w.structure.define("fields", .Array)?
+    w.structure.append("fields", "nameWidget")?
+    let defaults = Fields {pairs:[("Font", .Dict(fonts)), ("ProcSet", .Array([.Name("PDF"), .Name("Text")]))]}
+    add_dict(mut w, "form", [("CO", .Array([.Ref("nameWidget")])), ("DA", .String(b"/Helv 10 Tf 0 g")),
+        ("DR", .Dict(defaults)), ("Fields", .Ref("fields")), ("NeedAppearances", .Bool(false)), ("Q", .Int(1)), ("SigFlags", .Int(3))])?
+    w.catalog.set("AcroForm", .Ref("form"))
+    w
+}
+
+test "AcroForm widgets share font resources with form XObject appearances" {
+    let bytes = finish_marks(widget_form()?)?
+    let doc = pdf.parse_doc(bytes)?
+    assert pdf.check_doc(bytes, mut doc)?.pages == 2
+    let s = std.text.from_utf8_lossy(bytes)
+    assert s.contains("/AcroForm 11 0 R")
+    assert s.contains("/Annots [ 7 0 R ]")
+    assert s.contains("/Type /Annot /Subtype /Widget /Rect [ 0.0000000000 0.0000000000 80.0000000000 20.0000000000 ]")
+    assert s.contains("/P 3 0 R /AP << /N 9 0 R >>")
+    assert s.contains("/Type /Font /Subtype /Type1 /Name /Helv /BaseFont /Helvetica /Encoding /WinAnsiEncoding")
+    assert s.contains("/Type /XObject /Subtype /Form /BBox [ 0.0000000000 0.0000000000 80.0000000000 20.0000000000 ]")
+    assert s.contains("/Resources << /Font << /Helv 8 0 R >> /ExtGState << /Fade << /Type /ExtGState /ca 0.5 >> >> >>")
+    assert s.contains("/Fields 10 0 R /CO [ 7 0 R ] /DR << /Font << /Helv 8 0 R >> /ProcSet [ /PDF /Text ] >>")
+    assert s.contains("/NeedAppearances false /SigFlags 3 /Q 1")
+}
+
+test "widget and AcroForm errors identify linked fields and resource dictionaries" {
+    let w = widget_form()?
+    w.annotations[0].fields.set("StructParent", .Int(0))
+    let .Err(e) = try finish_marks(move w) else { fail std.NotFound {} }
+    assert e.message == "linked pdfmark annotation nameWidget requires a catalog /StructTreeRoot"
+    let x = widget_form()?
+    x.structure.objects[4].fields.set("CO", .Array([.Ref("other")]))
+    let .Err(e2) = try finish_marks(move x) else { fail std.NotFound {} }
+    assert e2.message == "pdfmark /AcroForm reference form /CO field reference other is not in the /Fields tree"
+    let y = widget_form()?
+    y.structure.objects[2].fields.set("Resources", .Dict(.{pairs:[("Bogus", .Dict(.{}))]}))
+    let .Err(e3) = try finish_marks(move y) else { fail std.NotFound {} }
+    assert e3.message == "unsupported or invalid pdfmark form XObject /Resources entry /Bogus"
+    let z = widget_form()?
+    z.structure.objects[2].fields.set("Resources", .Dict(.{pairs:[("ExtGState", .Dict(.{pairs:[("Other", .Ref("formFont"))]}))]}))
+    let .Err(e4) = try finish_marks(move z) else { fail std.NotFound {} }
+    assert e4.message == "pdfmark form XObject /Resources /ExtGState direct values cannot contain {name} object references"
+}
+
+test "resource literals enforce bounded depth, size and numeric geometry" {
+    let ids = References.new([], latech.pdf.source_objects.ObjectIds.new())
+    let v = Operand.Null
+    for _ in 0..7 { v = .Array([v]) }
+    let entries = Fields { pairs: [("C", v)] }
+    let input = Fields {}
+    input.set("ColorSpace", .Dict(entries))
+    assert (try latech.pdf.pdfmark.forms.resources(input, ids)) is .Err(e) && e.message.contains("exceeds 8 levels")
+    input.set("ColorSpace", .Dict(.{pairs:[("C", .Array([.Real(30000.0)]))]}))
+    assert (try latech.pdf.pdfmark.forms.resources(input, ids)) is .Err(e) && e.message.contains("number exceeds PDF bounds")
+    input.set("ColorSpace", .Dict(.{pairs:[("C", .String(Vec.filled(32768, 0)))]}))
+    assert (try latech.pdf.pdfmark.forms.resources(input, ids)) is .Err(e) && e.message.contains("entries exceed 64 KiB")
+}

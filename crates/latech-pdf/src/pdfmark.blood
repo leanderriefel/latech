@@ -275,7 +275,12 @@ priv fn MarkWriter.allocate_annotations(w: MarkWriter, mut refs: References, mut
     let groups: Vec<(Vec<u32>, Vec<u32>)> = Vec.filled(w.pages.len(), ([], []))
     for a in w.annotations {
         let id = latech.pdf.allocate_id(mut next)?
-        if a.name is .Some(n) { refs.names.insert(n.clone(), id) }
+        if a.name is .Some(n) {
+            if a.fields.has("StructParent") && !w.catalog.has("StructTreeRoot") {
+                fail error("linked pdfmark annotation $n requires a catalog /StructTreeRoot")
+            }
+            refs.names.insert(n.clone(), id)
+        }
         if a.fields.is_name("Subtype", "Link") { groups[a.page].1.push(id) }
         else { groups[a.page].0.push(id) }
         if a.fields.get("AP") is .Some(.Dict(d)) {

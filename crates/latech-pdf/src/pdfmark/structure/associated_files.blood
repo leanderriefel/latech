@@ -2,9 +2,17 @@ namespace latech.pdf.pdfmark.structure.associated_files
 
 pub fn check_stream(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
     if d.is_name("Type", "XObject") && d.is_name("Subtype", "Form") {
-        d.check(["Type", "Subtype", "BBox", "Matrix", "FormType", "Resources"], "/PUT pdfmark dictionary")?
-        let _ = d.require("BBox")?.numbers(4)?
-        if d.get("Matrix") is .Some(m) { let _ = m.numbers(6)? }
+        d.check(["Type", "Subtype", "BBox", "Matrix", "FormType", "Resources"], "pdfmark form XObject")?
+        let box = d.get("BBox") ?? fail latech.pdf.pdfmark.error("pdfmark form XObject requires /BBox")
+        let bbox = box.numbers(4) catch { e => fail latech.pdf.pdfmark.error("pdfmark form XObject /BBox: ${e.message}") }
+        if bbox[2] <= bbox[0] || bbox[3] <= bbox[1] {
+            fail latech.pdf.pdfmark.error("pdfmark form XObject /BBox requires four numbers with positive extents")
+        }
+        if d.get("Matrix") is .Some(m) {
+            let _ = m.numbers(6) catch { e => fail latech.pdf.pdfmark.error("pdfmark form XObject /Matrix: ${e.message}") }
+        }
+        if d.get("FormType") is .Some(v) && !(v is .Int(1)) { fail latech.pdf.pdfmark.error("pdfmark form XObject /FormType requires 1") }
+        if d.get("Resources") is .Some(v) && !(v is .Dict(_)) { fail latech.pdf.pdfmark.error("pdfmark form XObject /Resources requires a dictionary") }
         return
     }
     if d.is_name("Type", "EmbeddedFile") {

@@ -11,16 +11,6 @@ pub fn ordered(d: latech.pdf.pdfmark.Fields, keys: [str]) -> latech.pdf.pdfmark.
     result
 }
 
-pub fn resources(d: latech.pdf.pdfmark.Fields, r: latech.pdf.pdfmark.References) -> str fails { latech.pdf.Error } {
-    let sorted = d.clone()
-    sorted.sort()
-    let result = latech.pdf.pdfmark.Fields {}
-    if sorted.get("Font") is .Some(v) { result.set("Font", v.to_owned()) }
-    for p in sorted.pairs { if !(p.0 is "Font" | "ProcSet") { result.set(p.0, p.1.clone()) } }
-    if sorted.get("ProcSet") is .Some(v) { result.set("ProcSet", v.to_owned()) }
-    "<<${result.entries(r)?} >>"
-}
-
 pub fn entries(d: latech.pdf.pdfmark.Fields, r: latech.pdf.pdfmark.References) -> str fails { latech.pdf.Error } {
     if d.is_name("Type", "Font") {
         d.check(["Type", "Subtype", "Name", "BaseFont", "Encoding"], "pdfmark font")?
@@ -32,4 +22,110 @@ pub fn entries(d: latech.pdf.pdfmark.Fields, r: latech.pdf.pdfmark.References) -
     d.check(["Type", "Fields", "CO", "DR", "DA", "NeedAppearances", "SigFlags", "Q"], "pdfmark /AcroForm")?
     if d.has("Type") && !d.is_name("Type", "AcroForm") { fail latech.pdf.pdfmark.error("pdfmark /AcroForm /Type requires /AcroForm") }
     ordered(d, ["Fields", "CO", "DR", "DA", "NeedAppearances", "SigFlags", "Q"]).entries(r)?
+}
+
+priv fn checked_name(name: str, field: str) fails { latech.pdf.Error } {
+    if name.is_empty() || name.len() > 127 || name.contains("\0") {
+        fail latech.pdf.pdfmark.error("$field requires a nonempty name of at most 127 bytes without NUL")
+    }
+}
+
+// Direct resource values are PDF literals. In particular, dictionary keys
+// such as /C and /D here do not introduce pdfmark geometry or destinations.
+priv fn literal_dictionary(mut out: str, d: latech.pdf.pdfmark.Fields, field: str, depth: u64, limit: u64) fails { latech.pdf.Error } {
+    out.push("<<")
+    for p in d.pairs {
+        if p.0.is_empty() || p.0.len() > 127 || p.0.contains("\0") {
+            fail latech.pdf.pdfmark.error("$field dictionary key requires 1..=127 bytes without NUL")
+        }
+        out.push(" /${latech.pdf.pdf_name(p.0)} ")
+        literal(mut out, p.1, field, depth+1, limit)?
+    }
+    out.push(" >>")
+    if out.len() > limit { fail latech.pdf.pdfmark.error("$field entries exceed 64 KiB") }
+}
+
+priv fn literal(mut out: str, v: latech.pdf.pdfmark.Operand, field: str, depth: u64, limit: u64) fails { latech.pdf.Error } {
+    if depth >= 8 { fail latech.pdf.pdfmark.error("$field value nesting exceeds 8 levels") }
+    match v {
+        .Null => out.push("null")
+        .Bool(b) => out.push("$b")
+        .Int(i) => out.push("$i")
+        .Real(n) => {
+            if !n.is_finite() || n.abs() > 28800.0 { fail latech.pdf.pdfmark.error("$field number exceeds PDF bounds") }
+            out.push(latech.pdf.source_graphics.decimal(n))
+        }
+        .Name(n) => {
+            checked_name(n, field)?
+            out.push("/${latech.pdf.pdf_name(n)}")
+        }
+        .String(b) => {
+            if b.len() > 32767 { fail latech.pdf.pdfmark.error("$field entries exceed 64 KiB") }
+            out.push(latech.pdf.pdfmark.hex(b))
+        }
+        .Dict(d) => literal_dictionary(mut out, d, field, depth, limit)?
+        .Array(items) => {
+            out.push("[")
+            for item in items {
+                out.push(" ")
+                literal(mut out, item, field, depth+1, limit)?
+            }
+            out.push(" ]")
+        }
+        .Ref(_) | .Page(_) | .Source(_) => fail latech.pdf.pdfmark.error("$field direct values cannot contain {name} object references")
+    }
+    if out.len() > limit { fail latech.pdf.pdfmark.error("$field entries exceed 64 KiB") }
+}
+
+pub fn resources(d: latech.pdf.pdfmark.Fields, r: latech.pdf.pdfmark.References) -> str fails { latech.pdf.Error } {
+    resource_dictionary(d, r, "pdfmark form XObject /Resources")?
+}
+
+pub fn resource_dictionary(d: latech.pdf.pdfmark.Fields, r: latech.pdf.pdfmark.References, context: str) -> str fails { latech.pdf.Error } {
+    let output = "<<"
+    let bytes: u64 = 0
+    if d.get("Font") is .Some(value) {
+        let .Dict(fonts) = value else { fail latech.pdf.pdfmark.error("$context /Font requires a dictionary") }
+        if !fonts.pairs.is_empty() {
+            output.push(" /Font <<")
+            for pair in fonts.pairs {
+                checked_name(pair.0, "$context /Font resource name")?
+                let font = pair.1.reference() ?? fail latech.pdf.pdfmark.error("$context /Font /${pair.0} requires a {name} font reference")
+                output.push(" /${latech.pdf.pdf_name(pair.0)} ${r.named(font)?} 0 R")
+                bytes += pair.0.len() + font.len() + 16
+            }
+            output.push(" >>")
+        }
+    }
+    let order: Vec<u64> = []
+    for i in 0..d.pairs.len() {
+        if !(d.pairs[i].0 is "Font" | "ProcSet") { order.push(i) }
+    }
+    order.sort_by { a, b => d.pairs[a].0.cmp(d.pairs[b].0) }
+    for i in order {
+        let p = d.pairs[i]
+        let key = p.0
+        if !(key is "ExtGState" | "ColorSpace" | "Pattern" | "Shading" | "XObject" | "Properties") {
+            fail latech.pdf.pdfmark.error("unsupported or invalid $context entry /$key")
+        }
+        let .Dict(entries) = p.1 else { fail latech.pdf.pdfmark.error("$context /$key requires a dictionary") }
+        let encoded = ""
+        if bytes > 65536 { fail latech.pdf.pdfmark.error("$context /$key entries exceed 64 KiB") }
+        literal_dictionary(mut encoded, entries, "$context /$key", 0, 65536-bytes)?
+        bytes += encoded.len()
+        output.push(" /$key $encoded")
+    }
+    if d.get("ProcSet") is .Some(value) {
+        let .Array(items) = value else { fail latech.pdf.pdfmark.error("$context /ProcSet requires an array of names") }
+        if items.is_empty() || items.len() > 64 { fail latech.pdf.pdfmark.error("$context /ProcSet requires 1..=64 names") }
+        output.push(" /ProcSet [")
+        for item in items {
+            let .Name(n) = item else { fail latech.pdf.pdfmark.error("$context /ProcSet requires 1..=64 non-empty names") }
+            checked_name(n, "$context /ProcSet")?
+            output.push(" /${latech.pdf.pdf_name(n)}")
+        }
+        output.push(" ]")
+    }
+    output.push(" >>")
+    output
 }
