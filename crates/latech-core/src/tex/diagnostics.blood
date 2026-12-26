@@ -311,8 +311,8 @@ priv fn macro_context<P>(e: TexEngine<P>, frame: Replay, trace: u32, mut context
                 if end > frame.tokens.len() { return false }
                 if frame.pos <= end {
                     contexts.push(ShowContext { label: "<argument> ",
-                        before: token_text(e, frame.tokens[consumed..frame.pos], true),
-                        after: token_text(e, frame.tokens[frame.pos..end], true) })
+                        before: diagnostic_tokens(e, frame.tokens[consumed..frame.pos], info.call)?,
+                        after: diagnostic_tokens(e, frame.tokens[frame.pos..end], info.call)? })
                 }
                 consumed = end
                 continue
@@ -420,4 +420,24 @@ priv fn queue_box_report<P>(mut e: TexEngine<P>, body: str, at: latech.core.sour
     if p.text.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(at, "TeX list diagnostic exceeds 1 MiB") }
     queue_diagnostic(mut e, at, move p.text, batch)?
     e.diagnostic_reports += 1
+}
+
+priv fn runaway_argument<P>(mut e: TexEngine<P>, call: TexToken, tokens: [TexToken], at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let p = ShowPrinter { newline: number(e.state, .NewLineChar, -1), bytes: !e.native_bootstrap || e.mode == .ClassicBytes, width: e.max_print_line }
+    p.write("Runaway argument?")
+    if !tokens.is_empty() {
+        p.line()
+        let width: u64 = 0
+        for t in tokens {
+            if width >= 69 { p.write(diagnostic_escape(e)); p.write("ETC."); break }
+            let piece = diagnostic_tokens(e, [t], at)?
+            width += piece.char_count()
+            p.write(piece)
+        }
+    }
+    let batch = e.interaction == .Batch
+    queue_diagnostic(mut e, at, move p.text, batch)?
+    let name = token_text(e, [call], false)
+    report_diagnostic(mut e, at, "Paragraph ended before $name was complete", .None, false,
+        "I suspect you've forgotten a `}', causing me to apply this\ncontrol sequence to too much text. How can we recover?\nMy plan is to forget the whole thing and hope for the best.")?
 }

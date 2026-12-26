@@ -1,0 +1,72 @@
+namespace latech.core.tex
+
+/// Bytes behind one filesystem checksum. The host can reuse the digest only
+/// if its immutable copy still contains these exact bytes.
+pub struct FileDigest {
+    pub input: Vec<u8>
+    pub sum: [u8; 16]
+}
+
+pub fn TexEngine.checksummed_file_inputs<P>(e: TexEngine<P>) -> view Map<str, FileDigest> {
+    e.streams.checksums
+}
+
+priv fn md5_dependency<P>(mut e: TexEngine<P>, move file: latech.core.project.BinaryInputSource, at: latech.core.source.Origin) -> [u8; 16] fails { latech.core.source.CompileError } {
+    if e.streams.checksums.lookup(file.path) is .Some(known) && known.input.view_of().eq(file.data) { return known.sum }
+    let byte_len = file.data.len()
+    if byte_len > MAX_INPUT_BYTES - e.input_bytes { fail e.source_map.error(at, "MD5 binary input byte budget exceeded") }
+    // Upgrade a filesize-only query in this job. Never repurpose an entry
+    // inherited from a format or a dependency already loaded as a resource.
+    let index = e.source_map.binary_sources.len()
+    for i in e.source_map.metadata_sources {
+        if i >= e.source_map.binary_main && e.source_map.binary_sources[i].path == file.path { index = i; break }
+    }
+    let dependency = latech.core.source.BinarySource { path: file.path.clone(), byte_len, loaded_from: at }
+    if index < e.source_map.binary_sources.len() { e.source_map.binary_sources[index] = move dependency }
+    else {
+        if index >= MAX_BINARY_INPUT_FILES { fail e.source_map.error(at, "binary input file count exceeded") }
+        e.source_map.binary_sources.push(move dependency)
+    }
+    e.source_map.mark_checksum_source(index)
+    e.input_bytes += byte_len
+    let sum = std.crypto.md5(file.data)
+    e.streams.checksums.insert(file.path, FileDigest { input: file.data, sum })
+    sum
+}
+
+priv fn md5_file<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, text: str, at: latech.core.source.Origin) -> Option<[u8; 16]> fails { latech.core.source.CompileError } {
+    let name = if e.mode == .ClassicBytes { metadata_name(e, text, at)? } else { text.clone() }
+    if name.len() > 4096 { fail e.source_map.error(at, "MD5 filename exceeds 4096 bytes") }
+    let root = e.source_map.sources[e.source_map.main_source].path.clone()
+    for candidate in latech.core.project.tex_input_candidates(name) {
+        if staged_candidate(mut e, candidate) is .Some(i) {
+            if (e.streams.open.values_view().any { handle => handle == i }) {
+                fail e.source_map.error(at, "input of a still-open output file is unsupported; close its output stream first")
+            }
+            return .Some(std.crypto.md5(e.source_map.generated_files[i].text))
+        }
+        let source = e.provider.try_load_file_bytes(root, candidate) catch {
+            latech.core.project.InputError { message } => fail e.source_map.error(at, message)
+        }
+        if source is .Some(file) { return .Some(md5_dependency(mut e, move file, at)?) }
+    }
+    .None
+}
+
+priv fn expand_md5<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let file = keyword(mut e, "file")?
+    let text = utility_string(mut e, at)?
+    let sum: [u8; 16] = if !file && e.mode == .ClassicBytes {
+        let bytes: Vec<u8> = []
+        for c in text.chars() {
+            if c > 255 { fail e.source_map.error(at, "classic MD5 string contains a non-byte character") }
+            bytes.push(c.to_u8())
+        }
+        std.crypto.md5(bytes)
+    } else {
+        let end: u64 = 0
+        while end < text.len() && text.byte(end) != 0 { end += 1 }
+        if file { md5_file(mut e, text[..end].clone(), at)? ?? return "" } else { std.crypto.md5(text[..end]) }
+    }
+    std.enc.hex_str_in(sum, .Upper)
+}

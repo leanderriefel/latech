@@ -1,6 +1,7 @@
 namespace latech.core.tex
 
 priv struct Streams {
+    checksums: Map<str, FileDigest> = []
     open: Map<i64, u64> = []
     inputs: Map<i64, ReadStream> = []
     bytes: u64 = 0

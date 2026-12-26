@@ -89,9 +89,15 @@ priv fn delimiter_prefixes(delimiter: [TexTokenKind]) -> Vec<u64> {
 }
 
 priv fn argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, delimiter: [TexTokenKind], long: bool) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+    scan_macro_argument(mut e, at, delimiter, long, .None)? ?? fail e.source_map.error(at, "missing macro argument")
+}
+
+priv fn scan_macro_argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, delimiter: [TexTokenKind],
+                              long: bool, caller: Option<TexToken>) -> Option<Vec<TexToken>> fails { latech.core.source.CompileError } {
     let result: Vec<TexToken> = []
     let depth: u64 = 0
     let close: u64 = 0
+    let allow_paragraph = long
     let prefixes = delimiter_prefixes(delimiter)
     let matched: u64 = 0
     loop {
@@ -114,23 +120,42 @@ priv fn argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, delimite
                 continue
             }
         }
-        if !long && t.kind is .Control(id) && e.name(id) == "par" {
+        if !allow_paragraph && t.kind is .Control(id) && e.name(id) == "par" {
+            if recovery_active(e) && caller is .Some(call) {
+                unread(mut e, t)
+                runaway_argument(mut e, call, result, t.origin)?
+                return .None
+            }
             fail e.source_map.error(t.origin, "paragraph ended before macro argument was complete")
+        }
+        if depth == 0 && t.kind is .Character(_, .EndGroup) {
+            if recovery_active(e) && caller is .Some(call) {
+                // macro_call backs up the brace, then inserts \par. Even a long
+                // macro must stop here unless \par completes its delimiter.
+                allow_paragraph = false
+                unread(mut e, t)
+                let par = intern(mut e, "par")
+                replay_tokens(mut e, [TexToken { kind: .Control(par), origin: t.origin }], t.origin, false, false)?
+                let name = token_text(e, [call], false)
+                report_diagnostic(mut e, t.origin, "Argument of $name has an extra }", .None, false,
+                    "I've run across a `}' that doesn't seem to match anything.\nFor example, `\\def\\a#1{...}' and `\\a}' would produce\nthis error. If you simply proceed now, the `\\par' that\nI've just inserted will cause me to report a runaway\nargument that might be the root of the problem. But if\nyour `}' was spurious, just type `2' and it will go away.")?
+                continue
+            }
+            fail e.source_map.error(t.origin, "extra closing brace in macro argument")
         }
         if result.len() >= MAX_WHATSIT_TOKENS { fail e.source_map.error(at, "macro argument token budget exceeded") }
         result.push(t)
         if t.kind is .Character(_, .BeginGroup) { depth += 1 }
         if t.kind is .Character(_, .EndGroup) {
-            if depth == 0 { fail e.source_map.error(t.origin, "extra closing brace in macro argument") }
             depth -= 1
             if depth == 0 && close == 0 { close = result.len() }
         }
         if depth == 0 && delimiter.is_empty() { break }
     }
     if close == result.len() && close > 1 && result[0].kind is .Character(_, .BeginGroup) {
-        return result.slice(1, close - 1)
+        return .Some(result.slice(1, close - 1))
     }
-    result
+    .Some(move result)
 }
 
 priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { latech.core.source.CompileError } {
@@ -160,7 +185,10 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
         if args.is_empty() && e.state.definitions[id].default_argument.is_some() {
             let default = e.state.definitions[id].default_argument.clone() ?? []
             args.push(optional_tokens(mut e, at)? ?? default)
-        } else { args.push(argument(mut e, at, delimiter, long)?) }
+        } else {
+            let arg = scan_macro_argument(mut e, at, delimiter, long, .Some(token))? ?? return
+            args.push(move arg)
+        }
     }
     let definition = e.state.definitions[id].definition
     let trace = trace_call(mut e, token, definition)?

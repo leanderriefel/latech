@@ -392,6 +392,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "pdflastmatch" => .Utility(.LastMatch)
         "pdfcolorstackinit" => .Utility(.ColorStackInit)
         "pdffilesize" | "filesize" => .Utility(.Filesize)
+        "pdfmdfivesum" | "mdfivesum" => .Utility(.Md5)
         "pdfstrcmp" | "strcmp" => .Utility(.Strcmp)
         "numexpr" => .Extra(.Numexpr)
         "romannumeral" => .Extra(.Romannumeral)

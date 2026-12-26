@@ -47,6 +47,7 @@ pub fn TexEngine.capture_format<P>(e: TexEngine<P>) -> TexFormat fails { latech.
     if !e.page.shipped.is_empty() { fail e.source_map.error(dump, "consume shipped initialization pages before capturing a format") }
     let map = e.source_map.clone()
     map.generated_files = []
+    map.checksum_sources = []
     map.warnings = []
     map.log_messages = []
     map.recovered_errors = []

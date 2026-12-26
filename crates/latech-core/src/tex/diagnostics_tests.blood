@@ -179,3 +179,33 @@ test "new didot point and cicero units require pdfTeX compatibility" {
     let expected = 1370 * UNITY / 107
     assert job.source_map.warnings[0].message == "TeX message: $expected:$expected"
 }
+
+test "extra macro argument braces insert a paragraph even for long macros and preserve the group close" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \catcode35=6 \long\def\pick#1#2{#1}\message{\pick X}\message{after}\end")
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 2
+    let first = job.source_map.recovered_errors[0].diagnostic.message
+    assert first.contains(r"Argument of \pick has an extra }") && first.contains("<inserted text>")
+    let second = job.source_map.recovered_errors[1].diagnostic.message
+    assert second.contains(r"Paragraph ended before \pick was complete") && second.contains("<to be read again>")
+    assert job.source_map.warnings.any { w => w.message.contains("Runaway argument?") }
+    assert job.source_map.warnings.any { w => w.message == "TeX message: after" }
+}
+
+test "a paragraph inserted before an extra brace can match the parameter delimiter" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \catcode35=6 \def\pick#1\par{[#1]}\message{\pick xyz}\end")
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 1
+    assert job.source_map.warnings.any { w => w.message == "TeX message: [xyz]" }
+}
+
+test "diagnostic macro argument contexts double literal parameter markers" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \catcode35=6 \def\pass#1{#1}\def\bad A{}\message{\pass{\bad B#1}}\end")
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 1
+    let message = job.source_map.recovered_errors[0].diagnostic.message
+    assert message.contains("<argument>") && message.contains("##1")
+}

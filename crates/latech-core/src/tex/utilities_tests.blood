@@ -104,3 +104,56 @@ test "color stack operands fail at their originating primitive and stop after 25
     let huge = TexEngine.new_initialization(source)
     assert (try huge.run_format_initialization()) is .Err(err) && err.message == "token list budget exceeded"
 }
+
+test "mdfivesum expands arguments, returns uppercase other tokens and distinguishes classic NUL bytes" {
+    let job = TexEngine.new(r"\def\word{abc}\mdfivesum{\word}:\pdfmdfivesum{foo}")
+    assert drain(mut job)? == "900150983CD24FB0D6963F7D28E17F72:ACBD18DB4CC2F85CEDEF654FCCC4A4D8"
+    for classic in [false, true] {
+        let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \catcode94=7 \catcode0=12 \mdfivesum{a^^00b}\end")
+        if classic { init.set_input_mode(.ClassicBytes)? }
+        let text = ""
+        while init.next()? is .Some(t) {
+            let .Character(c, .Other) = t.kind else { fail NotFound {} }
+            text.push_scalar(c)
+        }
+        let expected = if classic { "70350F6027BCE3713F6B76473084309B" } else { "0CC175B9C0F1B6A831C399E269772661" }
+        assert text == expected
+    }
+}
+
+test "file checksum upgrades a size query and deduplicates immutable binary bytes" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("doc/raw data.bin", [0, 0xff, 1, 0xfe])?
+    let source = r"\catcode123=1 \catcode125=2 \filesize{raw data.bin}:\mdfivesum file{missing}:\pdfmdfivesum file{raw data.bin}:\mdfivesum file{raw data.bin}\end"
+    let job = TexEngine.initialization_with_provider(source, "doc/job.tex", move files)
+    let before = job.input_bytes
+    assert drain(mut job)? == "4::E60BC83B2D77AFCD721B626437A3B805:E60BC83B2D77AFCD721B626437A3B805"
+    assert job.input_bytes == before + 4
+    assert job.source_map.metadata_sources.is_empty()
+    assert job.source_map.binary_sources.len() == 1 && job.source_map.checksum_sources[0].index == 0
+    let digest = job.checksummed_file_inputs().lookup("doc/raw data.bin") ?? fail NotFound {}
+    assert digest.input.view_of().eq(b"\0\xff\x01\xfe")
+    assert std.enc.hex_str_in(digest.sum, .Upper) == "E60BC83B2D77AFCD721B626437A3B805"
+}
+
+test "file checksum reads closed staged writes and rejects still-open output" {
+    let job = TexEngine.new(r"\immediate\openout0=test.aux \immediate\write0{abc}\immediate\closeout0\relax\mdfivesum file{test.aux}")
+    assert drain(mut job)? == "0BEE89B07A248E27C83FC3D5951213C1"
+    assert job.checksummed_file_inputs().is_empty()
+    let open = TexEngine.new(r"\immediate\openout0=test.aux \pdfmdfivesum file{test.aux}")
+    assert (try drain(mut open)) is .Err(err) && err.message.contains("still-open")
+}
+
+test "classic checksum filename quotes and format capture preserve the frozen result and input" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("abc.tex", "abc")?
+    let init = TexEngine.initialization_with_provider("\\catcode123=1 \\catcode125=2 \\edef\\value{\\pdfmdfivesum file{\"abc\"}}\\dump", "init.tex", move files)
+    init.set_input_mode(.ClassicBytes)?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    assert fmt.source_map().binary_sources[0].path == "abc.tex" && !fmt.source_map().is_binary_query(0)
+    let job = fmt.start_job(r"\value\end", "job.tex")?
+    assert drain(mut job)? == "900150983CD24FB0D6963F7D28E17F72"
+    assert job.checksummed_file_inputs().is_empty()
+}
