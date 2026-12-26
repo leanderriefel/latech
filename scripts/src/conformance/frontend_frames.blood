@@ -1,5 +1,7 @@
 namespace latech.scripts.conformance
 
+priv const LSP_DEADLINE: str = "LSP request or notification deadline expired"
+
 priv const FRONTEND_LIMIT: u64 = 16777216
 
 priv fn file_uri(path: str) -> str {
@@ -64,7 +66,7 @@ priv fn receive_frame(mut child: std.sys.IoChild, mut stream: LspStream, started
     loop {
         if std.sys.Fs.stat(stream.stderr)?.len > FRONTEND_LIMIT { fail Problem { message: "LSP stderr output limit exceeded" } }
         let elapsed = std.sys.Clock.now() - started
-        if elapsed >= stream.timeout { fail Problem { message: "LSP request or notification deadline expired" } }
+        if elapsed >= stream.timeout { fail Problem { message: LSP_DEADLINE } }
         if take_frame(mut stream)? is .Some(message) { return message }
         let wait = std.num.min(stream.timeout - elapsed, 250000000)
         let n = child.read_stdout_within(mut stream.buffer, wait) catch {
@@ -139,11 +141,32 @@ priv fn find_diagnostic(msg: std.json.Value, filter: DiagnosticFilter) -> Option
     found
 }
 
+// A response for the right document and version can be a different compiler
+// error. Keep waiting for the requested diagnostic, then explain the mismatch.
+priv fn unexpected_error(msg: std.json.Value, filter: DiagnosticFilter) -> Option<str> fails { Problem } {
+    let other = DiagnosticFilter { uri: filter.uri.clone(), version: filter.version, message: "", code: "C0001" }
+    let .Some(item) = find_diagnostic(msg, other)? else { return .None }
+    if (item.get("severity") ?? .Null).as_u64() != .Some(1) { return .None }
+    let text = str_field(item, "message")
+    if text.is_empty() || text.contains(filter.message) { return .None }
+    .Some("expected '${filter.message}', received C0001 '${text}'")
+}
+
 priv fn await_diagnostic(mut child: std.sys.IoChild, mut stream: LspStream, filter: DiagnosticFilter) -> std.json.Value
     needs { std.sys.Clock, std.sys.Fs } fails { Problem, std.sys.IoError } {
     let started = std.sys.Clock.now()
+    let mismatch: Option<str> = .None
     loop {
-        let msg = receive_frame(mut child, mut stream, started)?
+        let msg = receive_frame(mut child, mut stream, started) catch {
+            Problem { message } => {
+                if message == LSP_DEADLINE && mismatch is .Some(detail) {
+                    fail Problem { message: "$message ($detail)" }
+                }
+                fail Problem { message: message.clone() }
+            },
+            _ => ?
+        }
         if find_diagnostic(msg, filter)? is .Some(found) { return found }
+        if unexpected_error(msg, filter)? is .Some(detail) { mismatch = .Some(detail.clone()) }
     }
 }

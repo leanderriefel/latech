@@ -113,9 +113,10 @@ priv fn lsp_session(ctx: FrontendContext, executable: str, native: str, mut repo
                     item.reason = .Some(message.clone())
                     // A missing diagnostic can time out while the server is still
                     // healthy. Exercise later requests and clean shutdown too.
-                    timed_out = timed_out || message.contains("deadline")
-                    limit = message.contains("limit exceeded")
-                    stopped = limit || message.contains("LSP EOF") || message.contains("LSP header")
+                    let expired = message.starts_with(LSP_DEADLINE)
+                    timed_out = timed_out || expired
+                    limit = !expired && message.contains("limit exceeded")
+                    stopped = !expired && (limit || message.contains("LSP EOF") || message.contains("LSP header"))
                 },
                 std.sys.IoError { path, kind } => {
                     timed_out = timed_out || kind is .TimedOut

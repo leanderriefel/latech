@@ -62,3 +62,16 @@ test "frontend accepts each of the five WASM checks once, and preserves setup er
     assert failed.wasm_report_passed == .Some(false)
     assert frontend_json(std.json.encode(failed.cases))? == required_field(setup, "cases")?
 }
+
+test "unexpected C0001 explains a missed diagnostic only on the requested document version" {
+    let source = r#"{"method":"textDocument/publishDiagnostics","params":{"uri":"file:///catalog.tex","version":2,"diagnostics":[{"message":"source job ended with pending page material","severity":1,"code":"C0001"}]}}"#
+    let msg = frontend_json(source)?
+    let filter = DiagnosticFilter { uri: "file:///catalog.tex", version: .Some(2), code: "C0001", message: "special" }
+    assert find_diagnostic(msg, filter)?.is_none()
+    assert unexpected_error(msg, filter)? == .Some("expected 'special', received C0001 'source job ended with pending page material'")
+    let correct = frontend_json(source.replace("page material", "special"))?
+    assert find_diagnostic(correct, filter)?.is_some()
+    assert unexpected_error(correct, filter)?.is_none()
+    filter.version = .Some(3)
+    assert unexpected_error(msg, filter)?.is_none()
+}
