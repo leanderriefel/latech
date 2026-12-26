@@ -39,6 +39,7 @@ pub enum NodeKind {
 pub struct Node {
     pub kind: NodeKind
     pub mark_class: u32 = 0
+    pub leaders: Option<Box<latech.core.tex.leaders.Leaders>> = .None
     pub natural_width_sp: Option<i64> = .None
     // Preserve the parameter that introduced implicit spacing in list diagnostics.
     glue_parameter: Option<u32> = .None
@@ -217,6 +218,22 @@ priv fn pack<P>(mut e: TexEngine<P>, move list: Builder, target: Option<i64>, ma
                 }
             }
             .Glue(_, _) | .Kern | .FontKern | .MarginKern(_) | .MathBoundary(_) => {
+                if node.leaders is .Some(leader) {
+                    let dims = match leader.view().body {
+                        .Box(id) => {
+                            let child: view PackedBox = e.state.packed[id]
+                            nesting = std.num.max(nesting, child.nesting + 1)
+                            if nesting > MAX_PACKED_BOX_DEPTH { fail e.source_map.error(at, "packed leader tree nesting depth exceeded") }
+                            (child.width, child.height, child.depth)
+                        }
+                        .Rule { width: w, height: h, depth: d, .. } => (w, h, d)
+                    }
+                    if vertical { width = std.num.max(width, dims.0) }
+                    else {
+                        height = std.num.max(height, dims.1)
+                        depth = std.num.max(depth, dims.2)
+                    }
+                }
                 if vertical {
                     height += depth + node.width
                     depth = 0
@@ -302,6 +319,10 @@ priv fn build_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, ent
 
 priv fn read_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, callback: Option<TexToken>, adjusted: bool) -> Option<u64> fails { latech.core.source.CompileError } {
     let t = required(mut e, at)?
+    box_from_token(mut e, t, callback, adjusted)?
+}
+
+priv fn box_from_token<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken, callback: Option<TexToken>, adjusted: bool) -> Option<u64> fails { latech.core.source.CompileError } {
     match meaning(e, t.kind) {
         .Primitive(.Box(.Hbox)) => .Some(build_box(mut e, if adjusted { .AdjustedHbox } else { .Hbox }, t.origin, callback)?)
         .Primitive(.Box(.Vbox)) => .Some(build_box(mut e, .Vbox, t.origin, callback)?)
@@ -347,14 +368,12 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
             if vertical { set_prev_depth(mut e, IGNORE_DEPTH) }
             append_node(mut e, move node)?
         }
+        .Leaders | .Cleaders | .Xleaders => execute_leaders(mut e, op, origin)?
         .Hfil | .Hfill | .Hss | .Hfilneg | .Vfil | .Vfill | .Vss | .Vfilneg => {
             let horizontal = op is .Hfil | .Hfill | .Hss | .Hfilneg
             if horizontal == vertical { fail e.source_map.error(origin, "glue used in the wrong list mode") }
-            let order: u64 = if op is .Hfill | .Vfill { 2 } else { 1 }
-            let amount = if op is .Hfilneg | .Vfilneg { -UNITY } else { UNITY }
-            let plus = Flex { order, value: amount }
-            let minus = if op is .Hss | .Vss { plus } else { Flex {} }
-            append_node(mut e, Node { kind: .Glue(plus, minus), origin })?
+            let glue = fixed_skip(op)
+            append_node(mut e, Node { kind: .Glue(glue.stretch, glue.shrink), origin })?
         }
         .Kern | .Hskip | .Vskip => {
             if (op == .Hskip && vertical) || (op == .Vskip && !vertical) {

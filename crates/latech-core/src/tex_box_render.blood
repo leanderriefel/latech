@@ -37,7 +37,7 @@ priv fn Painter.glyph<P>(mut p: Painter, engine: latech.core.tex.TexEngine<P>, c
     p.output.pieces.push(move piece)
 }
 
-priv fn Painter.paint<P>(mut p: Painter, engine: latech.core.tex.TexEngine<P>, id: u64, x: i64, y: i64, nesting: u64, mut total: u64) fails { latech.core.source.CompileError } {
+priv fn Painter.paint<P>(mut p: Painter, engine: latech.core.tex.TexEngine<P>, id: u64, x: i64, y: i64, nesting: u64, doing_leaders: bool, mut total: u64) fails { latech.core.source.CompileError } {
     let value = engine.packed_box(id) ?? fail engine.source_map.error(engine.source_map.main_origin(), "unknown packed TeX box")
     if nesting >= 64 { fail engine.source_map.error(value.origin, "native box painting nesting limit exceeded") }
     let vertical = value.vertical
@@ -70,9 +70,42 @@ priv fn Painter.paint<P>(mut p: Painter, engine: latech.core.tex.TexEngine<P>, i
                 p.invisible(OBJECT, origin)
                 let dx = if vertical { node.shift } else { 0 }
                 let dy = if vertical { 0 } else { node.shift }
-                p.paint(engine, child, left + dx, baseline - dy, nesting + 1, mut total)?
+                p.paint(engine, child, left + dx, baseline - dy, nesting + 1, doing_leaders, mut total)?
             }
             .Glue(_, _) | .Kern | .FontKern | .MarginKern(_) | .MathBoundary(_) => {
+                if node.leaders is .Some(boxed) {
+                    let leader = boxed.view()
+                    match leader.body {
+                        .Box(leader_id) => {
+                            let child = engine.packed_box(leader_id) ?? fail engine.source_map.error(origin, "unknown packed leader box")
+                            let extent = if vertical { child.height + child.depth } else { child.width }
+                            let at = if vertical { y + value.height - pen } else { pen - x }
+                            let copies = latech.core.tex.leaders.positions(leader.kind, at, 0, width, extent, engine.source_map, origin)?
+                            while copies.next() is .Some(offset) {
+                                if p.nodes >= 262_144 || total >= 2_000_000 {
+                                    fail engine.source_map.error(origin, "native leader repetition limit exceeded")
+                                }
+                                p.nodes += 1
+                                total += 1
+                                let cx = if vertical { x } else { x + offset }
+                                let cy = if vertical { y + value.height - offset - child.height } else { y }
+                                p.paint(engine, leader_id, cx, cy, nesting + 1, true, mut total)?
+                            }
+                        }
+                        .Rule { width: rw, height: rh, depth: rd, origin: rule_origin } => {
+                            let span = if !vertical { width } else if rw == RUNNING { value.width } else { rw }
+                            let above = if rh == RUNNING { value.height } else { rh }
+                            let below = if rd == RUNNING { value.depth } else { rd }
+                            let extent = if vertical { width } else { above + below }
+                            let bottom = if vertical { pen - width } else { y - below }
+                            if span > 0 && extent > 0 {
+                                p.output.rules.push(latech.core.math.MathRule { x: p.units(left), y: p.units(bottom),
+                                    width: p.units(span), height: p.units(extent) })
+                            }
+                            p.invisible(OBJECT, rule_origin)
+                        }
+                    }
+                }
                 let c = if !vertical && node.kind is .Glue(_, _) { ' ' } else { OBJECT }
                 p.invisible(c, origin)
                 pen += if vertical { -width } else { width }
@@ -82,6 +115,7 @@ priv fn Painter.paint<P>(mut p: Painter, engine: latech.core.tex.TexEngine<P>, i
             .PdfLink(_) => fail engine.source_map.error(origin, "PDF links require the source PDF backend")
             .Graphics(_) => fail engine.source_map.error(origin, "PDF graphics require the source PDF backend")
             .ColorStack(_, _) => fail engine.source_map.error(origin, "PDF color commands require the source PDF backend")
+            .Deferred(_) if doing_leaders => continue
             .Deferred(_) => fail engine.source_map.error(origin,
                 "deferred TeX output requires source-profile shipout; native box painting cannot execute it")
             .Form(_) | .Object(_) => fail engine.source_map.error(origin, "pdfTeX object references require the native source PDF backend")
@@ -103,7 +137,7 @@ pub fn render<P>(id: u64, engine: latech.core.tex.TexEngine<P>, font: latech.cor
     output.height = (value.height.to_f64() * unit).to_f32()
     output.depth = (value.depth.to_f64() * unit).to_f32()
     let painter = Painter { font, output, unit }
-    painter.paint(engine, id, 0, 0, 0, mut node_work)?
+    painter.paint(engine, id, 0, 0, 0, false, mut node_work)?
     if painter.output.text.is_empty() { painter.invisible(OBJECT, value.origin) }
     painter.output
 }

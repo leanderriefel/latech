@@ -33,7 +33,7 @@ priv fn predisplay_size<P>(e: TexEngine<P>, line: PackedBox, shift: i64) -> i64 
             if flex.order == order && flex.value != 0 { flexible = true }
         }
         advance += node.natural_width_sp ?? node.width
-        if node.kind is .Character { .. } | .Box(_) | .Rule {
+        if node.leaders.is_some() || (node.kind is .Character { .. } | .Box(_) | .Rule) {
             if flexible { return MAX_DIMENSION }
             visible = advance
         }

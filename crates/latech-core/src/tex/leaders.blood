@@ -1,0 +1,108 @@
+namespace latech.core.tex.leaders
+
+@derive(Copy, Eq)
+pub enum LeaderKind { Aligned, Centered, Expanded }
+
+@derive(Copy)
+pub enum LeaderBody {
+    Box(u64)
+    Rule { width: i64, height: i64, depth: i64, origin: latech.core.source.Origin }
+}
+
+@derive(Copy)
+pub struct Leaders {
+    pub kind: LeaderKind
+    pub body: LeaderBody
+}
+
+@derive(Copy)
+pub struct LeaderPositions {
+    cursor: i64 = 0
+    step: i64 = 0
+    remaining: u64 = 0
+}
+
+/// Both painters use the list's leading edge as the aligned grid origin.
+/// WEB adds 10sp to the span when testing fit, never to the glue advance.
+pub fn positions(kind: LeaderKind, position: i64, anchor: i64, width: i64, extent: i64,
+                 sources: latech.core.source.SourceMap, at: latech.core.source.Origin) -> LeaderPositions fails { latech.core.source.CompileError } {
+    if width <= 0 || extent <= 0 { return LeaderPositions {} }
+    let error = "leader placement coordinate overflow"
+    let span = width.checked_add(10) ?? fail sources.error(at, error)
+    let _ = position.checked_add(span) ?? fail sources.error(at, error)
+    let count = span / extent
+    if count == 0 { return LeaderPositions {} }
+    let rem = span % extent
+    let gap: i64 = if kind == .Expanded && rem != 0 { rem / (count + 1) } else { 0 }
+    let offset = match kind {
+        .Aligned => {
+            let from_anchor = position.checked_sub(anchor) ?? fail sources.error(at, error)
+            let phase = from_anchor % extent
+            if phase > 0 { extent - phase } else { -phase }
+        }
+        .Centered => rem / 2
+        .Expanded => (rem - (count - 1) * gap) / 2
+    }
+    if offset > span - extent { return LeaderPositions {} }
+    let step = extent + gap
+    let remaining = 1 + (span - extent - offset) / step
+    LeaderPositions { cursor: position + offset, step, remaining: remaining.to_u64() }
+}
+
+pub fn LeaderPositions.next(mut p: LeaderPositions) -> Option<i64> {
+    if p.remaining == 0 { return .None }
+    let here = p.cursor
+    p.remaining -= 1
+    if p.remaining != 0 { p.cursor += p.step }
+    .Some(here)
+}
+
+namespace latech.core.tex
+
+priv fn fixed_skip(op: latech.core.tex.boxes.Command) -> Glue {
+    let order: u64 = if op is .Hfill | .Vfill { 2 } else { 1 }
+    let amount = if op is .Hfilneg | .Vfilneg { -UNITY } else { UNITY }
+    let plus = Flex { order, value: amount }
+    let minus = if op is .Hss | .Vss { plus } else { Flex {} }
+    Glue { stretch: plus, shrink: minus }
+}
+
+priv fn execute_leaders<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: latech.core.tex.boxes.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let kind: latech.core.tex.leaders.LeaderKind = if op == .Cleaders { .Centered } else if op == .Xleaders { .Expanded } else { .Aligned }
+    let missing = "missing leader box or following glue"
+    let t = next_nonspace_nonrelax(mut e)? ?? fail e.source_map.error(at, missing)
+    let body: latech.core.tex.leaders.LeaderBody = if meaning(e, t.kind) is .Primitive(.Box(.Hrule | .Vrule)) {
+        let horizontal_rule = meaning(e, t.kind) is .Primitive(.Box(.Hrule))
+        let rule = scan_rule(mut e, horizontal_rule, t.origin)?
+        .Rule { width: rule.width, height: rule.height, depth: rule.depth, origin: rule.origin }
+    } else {
+        if !(meaning(e, t.kind) is .Primitive(.Box(.Hbox | .Vbox | .Vtop | .Vsplit | .Box | .Copy | .Lastbox))) {
+            let message = "A <box> was supposed to be here"
+            if !recovery_active(e) { fail e.source_map.error(t.origin, message) }
+            unread(mut e, t)
+            report_diagnostic(mut e, t.origin, message, .None, false,
+                "I was expecting to see \\hbox or \\vbox or \\copy or \\box or\nsomething like that. So you might find something missing in\nyour output. But keep trying; you can fix this later.")?
+            return
+        }
+        let id = box_from_token(mut e, t, .None, false)? ?? return
+        .Box(id)
+    }
+    let token = next_nonspace_nonrelax(mut e)? ?? fail e.source_map.error(at, missing)
+    let horizontal = in_source_math(e) || (!e.builders.is_empty() && !e.builders[e.builders.len() - 1].vertical)
+    let command = meaning(e, token.kind)
+    let skip = match command {
+        .Primitive(.Box(s)) if horizontal && (s is .Hskip | .Hfil | .Hfill | .Hss | .Hfilneg) => s
+        .Primitive(.Box(s)) if !horizontal && (s is .Vskip | .Vfil | .Vfill | .Vss | .Vfilneg) => s
+        _ => {
+            let message = "Leaders not followed by proper glue"
+            if !recovery_active(e) { fail e.source_map.error(token.origin, message) }
+            unread(mut e, token)
+            report_diagnostic(mut e, token.origin, message, .None, false,
+                "You should say `\\leaders <box or rule><hskip or vskip>'.\nI found the <box or rule>, but there's no suitable\n<hskip or vskip>, so I'm ignoring these leaders.")?
+            return
+        }
+    }
+    let glue = if skip is .Hskip | .Vskip { scan_glue(mut e, token.origin, false)? } else { fixed_skip(skip) }
+    let leaders = Box.new(latech.core.tex.leaders.Leaders { kind, body })
+    append_node(mut e, Node { kind: .Glue(glue.stretch, glue.shrink), width: glue.width, leaders: .Some(move leaders), origin: at })?
+}

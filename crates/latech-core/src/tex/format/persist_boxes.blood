@@ -69,7 +69,22 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                 .Object(_) => fail bad_format("cannot store PDF objects in a Blood snapshot")
                 .Form(_) => fail bad_format("cannot store PDF forms in a Blood snapshot")
                 .Glue(plus, minus) => {
-                    if node.glue_parameter is .Some(parameter) {
+                    if node.leaders is .Some(leader) {
+                        put_byte(mut w, 25)?
+                        put_byte(mut w, match leader.view().kind { .Aligned => 0, .Centered => 1, .Expanded => 2 })?
+                        match leader.view().body {
+                            .Box(id) => { put_flag(mut w, true)?; put_word(mut w, id)? }
+                            .Rule { width, height, depth, origin } => {
+                                put_flag(mut w, false)?
+                                put_signed(mut w, width)?
+                                put_signed(mut w, height)?
+                                put_signed(mut w, depth)?
+                                put_origin(mut w, origin)?
+                            }
+                        }
+                        put_flag(mut w, node.natural_width_sp.is_some())?
+                        if node.natural_width_sp is .Some(width) { put_signed(mut w, width)? }
+                    } else if node.glue_parameter is .Some(parameter) {
                         put_byte(mut w, 16)?
                         put_word(mut w, parameter.to_u64())?
                         put_flag(mut w, node.natural_width_sp.is_some())?
@@ -171,6 +186,7 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
             let shift = read_measure(mut r)?
             let mark_class: u32 = 0
             let natural_width_sp: Option<i64> = .None
+            let leaders: Option<Box<latech.core.tex.leaders.Leaders>> = .None
             let glue_parameter: Option<u32> = .None
             let components: Option<Vec<ShippedGlyphComponent>> = .None
             let left_boundary_hit = false
@@ -215,7 +231,30 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
                         .Adjustment(id, read_flag(mut r)?)
                     } else { .Box(id) }
                 }
-                3 | 12 | 16 => {
+                3 | 12 | 16 | 25 => {
+                    if tag == 25 {
+                        let kind: latech.core.tex.leaders.LeaderKind = match read_byte(mut r)? {
+                            0 => .Aligned
+                            1 => .Centered
+                            2 => .Expanded
+                            _ => fail bad_format("invalid stored leader kind")
+                        }
+                        let body: latech.core.tex.leaders.LeaderBody = if read_flag(mut r)? {
+                            let id = read_word(mut r)?
+                            if id >= i { fail bad_format("invalid stored leader box reference") }
+                            nesting = std.num.max(nesting, state.packed[id].nesting + 1)
+                            if nesting > MAX_PACKED_BOX_DEPTH { fail bad_format("packed leader tree nesting depth exceeded") }
+                            .Box(id)
+                        } else {
+                            let width = read_measure(mut r)?
+                            let height = read_measure(mut r)?
+                            let depth = read_measure(mut r)?
+                            let origin = read_origin(mut r)?
+                            .Rule { width, height, depth, origin }
+                        }
+                        leaders = .Some(Box.new(latech.core.tex.leaders.Leaders { kind, body }))
+                        if read_flag(mut r)? { natural_width_sp = .Some(read_measure(mut r)?) }
+                    }
                     if tag == 16 {
                         let key = read_word(mut r)?
                         if key > 65_535 || skip_name(key.to_u32()).is_none() { fail bad_format("invalid stored glue parameter") }
@@ -278,7 +317,7 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
                 let limit = (n.to_i64() + 2) * MAX_DIMENSION
                 if !(kind is .Glue(_, _)) || w < -limit || w > limit { fail bad_format("invalid stored node width") }
             }
-            nodes.push(Node { kind, mark_class, natural_width_sp, glue_parameter, expansion, components, left_boundary_hit, right_boundary_hit,
+            nodes.push(Node { kind, mark_class, leaders, natural_width_sp, glue_parameter, expansion, components, left_boundary_hit, right_boundary_hit,
                               origin: at, width: w, height: h, depth: d, shift })
         }
         state.packed.push(PackedBox { origin, vertical, nodes, width, height, depth, nesting })

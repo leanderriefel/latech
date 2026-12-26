@@ -47,7 +47,7 @@ priv fn special_bytes<P>(e: TexEngine<P>, tokens: [TexToken], at: latech.core.so
     bytes
 }
 
-priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u64, x: i64, y: i64, level: u64, form: bool, mut graphics: GraphicsState, mut page: ShippedPage) fails { latech.core.source.CompileError } {
+priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u64, x: i64, y: i64, level: u64, form: bool, doing_leaders: bool, mut graphics: GraphicsState, mut page: ShippedPage) fails { latech.core.source.CompileError } {
     let vertical = e.state.packed[id].vertical
     let height = e.state.packed[id].height
     let depth = e.state.packed[id].depth
@@ -59,7 +59,7 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
     }
     for i in 0..e.state.packed[id].nodes.len() {
         e.page.shipout_work += 1
-        if e.page.shipout_work > 2_000_000 { fail e.source_map.error(page.origin, "shipout node work exceeded") }
+        if e.page.shipout_work > MAX_NODE_WORK { fail e.source_map.error(page.origin, "shipout node work exceeded") }
         let node: view Node = e.state.packed[id].nodes[i]
         let origin = node.origin
         let w = if node.width == RUNNING { width } else { node.width }
@@ -80,7 +80,7 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
                     // An empty child advances the pen without entering a
                     // new list. A glue-only list still opens running links.
                     if !e.state.packed[child].nodes.is_empty() {
-                        walk_box(mut e, child, x_sp, y_sp, level + 1, form, mut graphics, mut page)?
+                        walk_box(mut e, child, x_sp, y_sp, level + 1, form, doing_leaders, mut graphics, mut page)?
                     }
                 } else if node.kind is .Form(slot) {
                     page.items.push(.Form { slot, x_sp, y_sp, width_sp: w, height_sp: h + d, origin })
@@ -90,11 +90,41 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
                 if vertical { top += h + d } else { left += w }
             }
             .Glue(_, _) | .Kern | .FontKern | .MarginKern(_) | .MathBoundary(_) => {
+                if node.leaders is .Some(boxed) {
+                    let leader = boxed.view()
+                    match leader.body {
+                        .Box(child) => {
+                            let child_height = e.state.packed[child].height
+                            let extent = if vertical { child_height + e.state.packed[child].depth } else { e.state.packed[child].width }
+                            let position = if vertical { top } else { left }
+                            let anchor = if vertical { y } else { x }
+                            let copies = latech.core.tex.leaders.positions(leader.kind, position, anchor, w, extent, e.source_map, origin)?
+                            while copies.next() is .Some(at) {
+                                e.page.shipout_work += 1
+                                if e.page.shipout_work > MAX_NODE_WORK { fail e.source_map.error(origin, "shipout leader repetition limit exceeded") }
+                                let x_sp = if vertical { left } else { at }
+                                let y_sp = if vertical { at } else { top - child_height }
+                                walk_box(mut e, child, x_sp, y_sp, level + 1, form, true, mut graphics, mut page)?
+                            }
+                        }
+                        .Rule { width: rw, height: rh, depth: rd, origin: rule_origin } => {
+                            let width_sp = if !vertical { w } else if rw == RUNNING { width } else { rw }
+                            let above = if rh == RUNNING { height } else { rh }
+                            let below = if rd == RUNNING { depth } else { rd }
+                            let height_sp = if vertical { w } else { above + below }
+                            let y_sp = if vertical { top } else { top - above }
+                            if width_sp > 0 && height_sp > 0 {
+                                page.items.push(.Rule { x_sp: left, y_sp, width_sp, height_sp, origin: rule_origin })
+                            }
+                        }
+                    }
+                }
                 if vertical { top += w } else { left += w }
             }
             .Object(object) => ship_pdf_object(mut e, object, origin)?
             .PdfLink(slot) => {
                 if form { fail e.source_map.error(origin, "PDF links, annotations and destinations are not allowed in a PDF form") }
+                if doing_leaders && (link_command(e.pdf.links.operations[slot]) is .Destination | .Annot) { continue }
                 let defaults = if vertical { [width, top - y, height + depth - (top - y)] }
                                else { [width - (left - x), height, depth] }
                 if vertical && (link_command(e.pdf.links.operations[slot]) is .Start | .End) {
@@ -121,6 +151,7 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
                 page.items.push(.Special { payload, x_sp: left, y_sp: top, origin })
             }
             .Deferred(action) => {
+                if doing_leaders { continue }
                 let task = action.clone()
                 emit_output(mut e, task, origin)?
             }
@@ -169,7 +200,7 @@ priv fn render_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id
         page.graphics.push(ShippedGraphics { origin, before: 0, point_sp: [0, 0], operation: .InterwordSpace(true) })
     }
     if !form { begin_link_page(mut e.pdf.links) }
-    walk_box(mut e, id, 0, 0, 0, form, mut graphics, mut page)?
+    walk_box(mut e, id, 0, 0, 0, form, false, mut graphics, mut page)?
     finish_graphics(graphics, e.source_map, form)?
     page
 }

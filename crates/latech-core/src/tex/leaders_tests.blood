@@ -1,0 +1,133 @@
+namespace latech.core.tex
+
+test "leaders align to the enclosing edge, center, and distribute the remainder with TeX's fit tolerance" {
+    let source = r"\catcode123=1 \catcode125=2 \setbox1=\hbox{\special{a}\kern60sp\write16{ignored}}"
+    source.push(r"\shipout\hbox{\kern15sp\leaders\relax\copy1\relax\hskip220sp\special{end}}")
+    source.push(r"\shipout\hbox to235sp{\kern15sp\cleaders\copy1\hfil\special{end}}")
+    source.push(r"\shipout\hbox to235sp{\kern15sp\xleaders\box1\hfill\special{end}}\end")
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    let pages = job.shipped_pages()
+    assert pages.len() == 3 && job.source_map.warnings.is_empty()
+    let positions: [[i64; 4]; 3] = [[60, 120, 180, 235], [40, 100, 160, 235], [28, 100, 172, 235]]
+    for i in 0..3 {
+        assert pages[i].items.len() == 4 && pages[i].width_sp == 235
+        for j in 0..4 {
+            assert pages[i].items[j] is .Special { x_sp, y_sp, .. } && x_sp == positions[i][j] && y_sp == 0
+        }
+    }
+}
+
+test "vertical leader copies use the child extent and retain their enclosing box dimensions" {
+    let source = r"\catcode123=1 \catcode125=2 \shipout\hbox{\kern13sp\vbox to235sp{\kern15sp\leaders\hbox{\vrule width50sp height40sp depth20sp}\vfil\special{end}}}\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.width_sp == 63 && page.height_sp == 235 && page.items.len() == 4
+    for i in 0..3 {
+        assert page.items[i] is .Rule { x_sp, y_sp, width_sp, height_sp, .. } &&
+            x_sp == 13 && y_sp == 60 * (i.to_i64() + 1) && width_sp == 50 && height_sp == 60
+    }
+    assert page.items[3] is .Special { y_sp, .. } && y_sp == 235
+}
+
+test "rule leaders fill the skip once and resolve running dimensions at shipout" {
+    let source = r"\catcode123=1 \catcode125=2 \shipout\hbox{\vrule width1pt height5pt depth2pt\cleaders\vrule\hskip4pt}"
+    source.push(r"\shipout\vbox{\hrule width3pt height1pt\leaders\hrule\vskip2pt}")
+    source.push(r"\shipout\hbox{\xleaders\hrule height2pt depth1pt\hskip6pt\leaders\hbox{}\hskip1pt\special{end}}\end")
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    let pages = job.shipped_pages()
+    assert pages[0].items.len() == 2 && pages[0].items[1] is .Rule { x_sp, y_sp, width_sp, height_sp, .. } &&
+        x_sp == UNITY && y_sp == 0 && width_sp == 4 * UNITY && height_sp == 7 * UNITY
+    assert pages[1].items.len() == 2 && pages[1].items[1] is .Rule { x_sp, y_sp, width_sp, height_sp, .. } &&
+        x_sp == 0 && y_sp == UNITY && width_sp == 3 * UNITY && height_sp == 2 * UNITY
+    assert pages[2].items.len() == 2 && pages[2].items[0] is .Rule { width_sp, height_sp, origin, .. } &&
+        width_sp == 6 * UNITY && height_sp == 3 * UNITY && job.source_map.source_slice(origin.span) == .Some(r"\hrule")
+    assert pages[2].items[1] is .Special { x_sp, .. } && x_sp == 7 * UNITY
+}
+
+test "packed format leaders round-trip box references, rule origins, natural skips and nested diagnostics" {
+    let source = r"\catcode123=1 \catcode125=2 \showboxdepth=4 \showboxbreadth=10 \setbox0=\hbox to5pt{\leaders\hbox{\kern2pt\special{box}}\hfil\cleaders\hrule height1pt\hskip1pt}\dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    assert fmt.to_bytes()? == bytes
+    let job = fmt.start_job(r"\showbox0\shipout\copy0\shipout\hbox{\unhbox0}\end", "leaders.tex")?
+    job.run_format_initialization()?
+    let report = job.source_map.log_messages[0].diagnostic.message.clone()
+    assert report.contains("\\leaders 0.0 plus 1.0fil\n..\\hbox(0.0+0.0)x2.0")
+    assert report.contains("\\cleaders 1.0\n..\\rule(1.0+0.0)x*")
+    let pages = job.shipped_pages()
+    assert pages[0].items.len() == 3 && pages[0].items[1] is .Special { x_sp, .. } && x_sp == 4 * UNITY
+    assert pages[1].width_sp == UNITY && pages[1].items.len() == 1 && pages[1].items[0] is .Rule { width_sp, .. } && width_sp == UNITY
+}
+
+test "leader scans preserve the following token for a void box or a misplaced skip" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \shipout\hbox{\leaders\box4\kern2pt\leaders\hbox{}\special{next}}\end")
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 1
+    assert job.source_map.recovered_errors[0].diagnostic.message.contains("Leaders not followed by proper glue")
+    assert job.shipped_pages()[0].items[0] is .Special { x_sp, .. } && x_sp == 2 * UNITY
+    let invalid = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \shipout\hbox{\leaders\hbox{}\vfil}\end")
+    assert (try invalid.run_format_initialization()) is .Err(err) && err.message.contains("Leaders not followed by proper glue")
+}
+
+test "misplaced leader body is replayed without consuming the next command" {
+    let source = r"\catcode123=1 \catcode125=2 \shipout\hbox{\leaders\special{retained}\kern1pt}\end"
+    let job = TexEngine.new_initialization(source)
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 1
+    assert job.source_map.recovered_errors[0].diagnostic.message.contains("A <box> was supposed to be here")
+    assert job.shipped_pages()[0].items.len() == 1 && job.shipped_pages()[0].width_sp == UNITY
+}
+
+test "leader placements include signed positions, reject overflow and bound even empty box repetitions" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \shipout\hbox{\leaders\hbox to1sp{}\hskip20sp}\end")
+    let at = job.source_map.main_origin()
+    let positions = latech.core.tex.leaders.positions(.Aligned, -157, -12, 180, 60, job.source_map, at)?
+    assert positions.next() == .Some(-132) && positions.next() == .Some(-72) && positions.next().is_none()
+    assert (try latech.core.tex.leaders.positions(.Centered, std.i64.MAX, 0, 1, 1, job.source_map, at)) is .Err(err) &&
+        err.message == "leader placement coordinate overflow"
+    job.page.shipout_work = MAX_NODE_WORK - 1
+    assert (try job.run_format_initialization()) is .Err(err) && err.message == "shipout leader repetition limit exceeded"
+}
+
+test "native box painting retains leader geometry on both axes and excludes deferred writes" {
+    let font = latech.core.font.Font.bundled()?
+    let source = r"\hbox{\leaders\hbox{\vrule width2pt height3pt depth1pt\write16{ignored}}\hskip4pt\leaders\hrule height1pt\hskip1pt}"
+    source.push(r"\vbox{\leaders\hbox{\vrule width2pt height3pt depth1pt}\vskip8pt\leaders\hrule\vskip2pt}")
+    let engine = TexEngine.new(source)
+    engine.configure_resident_font(font, 10 * UNITY)?
+    let ids: Vec<u64> = []
+    while engine.next()? is .Some(t) {
+        if t.kind is .Control(name) && engine.name(name) == "latech@boxoutput" {
+            ids.push(engine.take_box_output() ?? fail NotFound {})
+        }
+    }
+    assert ids.len() == 2
+    let score: u64 = 0
+    let h = latech.core.tex_box_render.render(ids[0], engine, font, 10.0, mut score)?
+    assert h.width == 0.5 && h.height == 0.3 && h.depth == 0.1 && h.rules.len() == 3
+    assert h.rules[1].x == 0.2 && h.rules[1].y == -0.1 && h.rules[2].x == 0.4 && h.rules[2].width == 0.1
+    let v = latech.core.tex_box_render.render(ids[1], engine, font, 10.0, mut score)?
+    assert v.width == 0.2 && v.rules.len() == 3 && v.rules[0].y == 0.6 && v.rules[1].y == 0.2
+    assert v.rules[2].width == 0.2 && v.rules[2].height == 0.2 && v.rules[2].y == 0.0
+    score = 1_999_999
+    assert (try latech.core.tex_box_render.render(ids[0], engine, font, 10.0, mut score)) is .Err(err) &&
+        err.message == "native leader repetition limit exceeded"
+}
+
+test "leader skip material survives inline math and counts as visible pre-display content" {
+    let source = r"\f\hsize=50pt \parfillskip=0pt plus1fil \shipout\hbox{$\leaders\hbox{A}\hskip10pt$}"
+    source.push(r"\shipout\vbox{\noindent\leaders\hrule height1pt\hfil\kern0pt$$\message{\the\predisplaysize}A$$\par}\end")
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    assert job.shipped_pages()[0].items.len() == 2 && job.shipped_pages()[0].width_sp == 10 * UNITY
+    assert job.shipped_pages()[1].items[0] is .Rule { width_sp, .. } && width_sp == 25 * UNITY
+    assert job.source_map.warnings[0].message == "TeX message: 16383.99998pt"
+}

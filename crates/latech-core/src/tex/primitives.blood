@@ -195,6 +195,9 @@ pub enum Command {
     Penalty
     Hskip
     Vskip
+    Leaders
+    Cleaders
+    Xleaders
     Hfil
     Hfill
     Hss
@@ -603,6 +606,9 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "penalty" => .Box(.Penalty)
         "hskip" => .Box(.Hskip)
         "vskip" => .Box(.Vskip)
+        "leaders" => .Box(.Leaders)
+        "cleaders" => .Box(.Cleaders)
+        "xleaders" => .Box(.Xleaders)
         "hfil" => .Box(.Hfil)
         "hfill" => .Box(.Hfill)
         "hss" => .Box(.Hss)
