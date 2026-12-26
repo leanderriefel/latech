@@ -512,6 +512,20 @@ The strict run exited 1 with three failures and no unsupported cases.
 | `m3str002` | Normalized line 35 contained an unexpanded `\tex_mdfivesum:D`. |
 | `m3token002` | The native job stopped at line 188 with an extra closing brace in a macro argument. |
 
+The Linux release CLI and runner at `c4629545` passed **all 140 reviewed
+LaTeX3 format cases**. The strict run exited 0 with no skips or unsupported
+cases. Both engines built fresh formats. Native capture retained
+`--input-mode classic-bytes` and processed 465,775,292 initialization tokens
+across 44 source snapshots.
+
+All 280 native and live pdfTeX logs contained complete test frames. Each
+engine returned 0 for 48 jobs and the expected diagnostic exit 1 for 92.
+All 140 pairs of normalized transcripts matched byte for byte and agreed
+with the original baselines after line-ending normalization. All 137
+previously passing native transcripts remained unchanged. The final three
+matches were `m3regex009` (21,802 bytes), `m3str002` (1,722 bytes) and
+`m3token002` (10,132 bytes).
+
 The original seven checks cover:
 
 - `m3clist006` checks comma-list reversal, including empty and grouped items.
