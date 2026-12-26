@@ -101,6 +101,11 @@ priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: 
         .Character { font, character } => {
             if font == 0 { d.text.push("nullfont") }
             else { d.text.push(e.state.fonts.instances[font.to_u64() - 1].identifier) }
+            if node.expansion != 0 {
+                d.text.push(if node.expansion > 0 { " (+" } else { " (" })
+                d.text.push_i64(node.expansion.to_i64())
+                d.text.push(")")
+            }
             d.text.push(" ")
             d.text.push_scalar(character)
             if node.components is .Some(parts) {
@@ -118,6 +123,11 @@ priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: 
         .MathBoundary(after) => {
             d.text.push(if after { "mathoff" } else { "mathon" })
             if node.width != 0 { d.text.push(", surrounded "); d.text.push(print_scaled(node.width)) }
+        }
+        .MarginKern(left) => {
+            d.text.push("kern")
+            d.text.push(print_scaled(node.width))
+            d.text.push(if left { " (left margin)" } else { " (right margin)" })
         }
         .Kern | .FontKern => {
             d.text.push(if node.kind is .Kern { "kern " } else { "kern" })
@@ -276,7 +286,7 @@ priv fn short_box_list<P>(e: TexEngine<P>, mut text: str, nodes: [Node], at: lat
                     text.push(" ")
                 }
             }
-            .Kern | .FontKern | .Penalty(_) | .MathBoundary(_) => ()
+            .Kern | .FontKern | .MarginKern(_) | .Penalty(_) | .MathBoundary(_) => ()
             _ => text.push("[]")
         }
         if text.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(at, "TeX list diagnostic exceeds 1 MiB") }

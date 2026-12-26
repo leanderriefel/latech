@@ -1,0 +1,156 @@
+namespace latech.core.tex
+
+@derive(Copy)
+priv struct ExpansionCapacity {
+    stretch: i64 = 0
+    shrink: i64 = 0
+}
+
+@derive(Copy)
+priv struct BreakCapacity {
+    end: ExpansionCapacity
+    next: ExpansionCapacity
+}
+
+priv struct ExpansionPlan {
+    limits: Option<FontExpansion> = .None
+    breaks: Vec<BreakCapacity> = []
+}
+
+priv fn round_expansion(value: i64, divisor: i64) -> i64 {
+    if value < 0 { (value - divisor / 2) / divisor } else { (value + divisor / 2) / divisor }
+}
+
+priv fn expanded_width(width: i64, amount: i64) -> i64 {
+    round_expansion(width * (1000 + amount), 1000)
+}
+
+priv fn allow_expansion(mut limits: Option<FontExpansion>, font: FontExpansion, sources: latech.core.source.SourceMap, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let .Some(prior) = limits else { limits = .Some(font); return }
+    if prior.step != font.step {
+        fail sources.error(at, "using fonts with different step of expansion in one paragraph is not allowed")
+    }
+    if (prior.stretch != 0 && font.stretch != 0 && prior.stretch != font.stretch) ||
+       (prior.shrink != 0 && font.shrink != 0 && prior.shrink != font.shrink) {
+        fail sources.error(at, "using fonts with different limit of expansion in one paragraph is not allowed")
+    }
+    limits = .Some(FontExpansion { step: prior.step, stretch: std.num.max(prior.stretch, font.stretch),
+                                  shrink: std.num.max(prior.shrink, font.shrink) })
+}
+
+priv fn expansion_glyph(fonts: Fonts, glyph: Node) -> Option<(FontExpansion, i64)> {
+    if glyph.expansion != 0 { return .None }
+    let .Character { font, character } = glyph.kind else { return .None }
+    let settings = fonts.parameters[font.to_u64()].microtype.expansion?
+    .Some((settings, font_code(fonts, font, .Expansion, character)))
+}
+
+// A normal kern participates only when it joins two unexpanded glyphs of
+// the same font. Its width stays unchanged during the final substitution.
+priv fn add_capacity<P>(e: TexEngine<P>, nodes: [Node], i: u64, mut total: ExpansionCapacity,
+                        check: bool, mut limits: Option<FontExpansion>) fails { latech.core.source.CompileError } {
+    let kern = nodes[i].kind is .FontKern
+    let j = i
+    if kern {
+        if i == 0 || i + 1 == nodes.len() || nodes[i + 1].expansion != 0 { return }
+        let .Character { font: left, .. } = nodes[i - 1].kind else { return }
+        let .Character { font: right, .. } = nodes[i + 1].kind else { return }
+        if left != right { return }
+        j -= 1
+    }
+    let .Some((settings, factor)) = expansion_glyph(e.state.fonts, nodes[j]) else { return }
+    if check { allow_expansion(mut limits, settings, e.source_map, nodes[i].origin)? }
+    let width = nodes[i].width
+    if width <= 0 && !kern { return }
+    total.stretch += round_expansion((expanded_width(width, settings.stretch) - width) * factor, 1000)
+    total.shrink += round_expansion((width - expanded_width(width, -settings.shrink)) * factor, 1000)
+}
+
+priv fn expansion_plan<P>(e: TexEngine<P>, nodes: [Node], breaks: [latech.core.tex.line_break.Breakpoint],
+                          choices: Map<u64, BreakAlternative>) -> ExpansionPlan fails { latech.core.source.CompileError } {
+    let plan = ExpansionPlan {}
+    if slot_value(e, .Count(PDF_ADJUST_SPACING)) <= 1 { return plan }
+    // A replacement can span multiple nodes in the physical list. Prefix
+    // sums cover both endpoints even when adjacent break windows overlap.
+    let prefix: Vec<ExpansionCapacity> = Vec.with_capacity(nodes.len() + 1)
+    let total = ExpansionCapacity {}
+    prefix.push(total)
+    for i in 0..nodes.len() {
+        add_capacity(e, nodes, i, mut total, true, mut plan.limits)?
+        prefix.push(total)
+    }
+    for i in 0..breaks.len() {
+        let b = breaks[i]
+        let end = prefix[b.at]
+        let next = prefix[b.next]
+        if choices.get_view(i) is .Some(choice) {
+            for j in 0..choice.pre.len() { add_capacity(e, choice.pre, j, mut end, true, mut plan.limits)? }
+            let post = ExpansionCapacity {}
+            for j in 0..choice.post.len() { add_capacity(e, choice.post, j, mut post, true, mut plan.limits)? }
+            next.stretch -= post.stretch
+            next.shrink -= post.shrink
+        }
+        plan.breaks.push(BreakCapacity { end, next })
+    }
+    plan
+}
+
+priv fn expansion_shortfall(plan: ExpansionPlan, previous: Option<u64>, index: u64, delta: i64) -> i64 {
+    let .Some(limits) = plan.limits else { return delta }
+    let start = if previous is .Some(p) { plan.breaks[p].next } else { ExpansionCapacity {} }
+    let end = plan.breaks[index].end
+    let available = if delta > 0 { end.stretch - start.stretch } else { end.shrink - start.shrink }
+    if delta == 0 || available <= 0 { return delta }
+    let limit = if delta > 0 { limits.stretch } else { limits.shrink }
+    if limit <= 0 { return delta }
+    let residual = if available > delta.abs() { available / (limit / limits.step) / 2 }
+                   else { delta.abs() - available }
+    if delta < 0 { -residual } else { residual }
+}
+
+priv fn expand_paragraph_line<P>(e: TexEngine<P>, mut nodes: Vec<Node>, delta: i64, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
+    let infinite: [i64; 4] = [0; 4]
+    for node in nodes {
+        if node.kind is .Glue(plus, minus) {
+            let f = if delta > 0 { plus } else { minus }
+            infinite[f.order] += f.value
+        }
+    }
+    if infinite[1] != 0 || infinite[2] != 0 || infinite[3] != 0 { return 0 }
+    let total = ExpansionCapacity {}
+    let limits: Option<FontExpansion> = .None
+    for i in 0..nodes.len() { add_capacity(e, nodes, i, mut total, false, mut limits)? }
+    let available = if delta > 0 { total.stretch } else { total.shrink }
+    if available <= 0 { return 0 }
+    if available >= 214_748_364 { fail e.source_map.error(at, "font expansion divisor too large") }
+    let ratio = std.num.clamp(round_expansion(delta * 1000, available), -1000, 1000)
+    if ratio == 0 { return 0 }
+    let change: i64 = 0
+    for node in mut nodes {
+        let .Some((settings, factor)) = expansion_glyph(e.state.fonts, node) else { continue }
+        let limit = if ratio > 0 { settings.stretch } else { settings.shrink }
+        let amount = round_expansion(ratio * factor * limit, 1_000_000)
+        let expansion = round_expansion(amount, settings.step) * settings.step
+        if expansion == 0 { continue }
+        let width = expanded_width(node.width, expansion)
+        change += width - node.width
+        node.width = width
+        node.expansion = expansion.to_i16()
+    }
+    change
+}
+
+priv fn solve_typeset_pass(mut solver: latech.core.tex.line_break.SolverScratch, widths: [latech.core.tex.line_break.Widths],
+                           breaks: [latech.core.tex.line_break.Breakpoint], p: latech.core.tex.line_break.Parameters,
+                           check: Option<fn() -> bool>, expansion: ExpansionPlan, margins: Protrusion) -> latech.core.tex.line_break.ParagraphBreaks
+                           fails { latech.core.tex.line_break.Error } {
+    if expansion.limits.is_none() && margins.breaks.is_empty() {
+        return solver.solve(widths, breaks, p) { if check is .Some(f) { f() } else { false } }?
+    }
+    solver.solve_with_trace(widths, breaks, p, { => if check is .Some(f) { f() } else { false } },
+        { previous, index, shortfall =>
+            let adjusted = protrusion_shortfall(margins, previous, index, shortfall)
+            .Ok(expansion_shortfall(expansion, previous, index, adjusted))
+        },
+        { _ => .None })?
+}

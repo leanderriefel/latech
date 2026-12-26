@@ -397,6 +397,8 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "pdfvorigin" => .Parameter(.Dimen(PDF_V_ORIGIN))
         "pdfoutput" => .Pdfoutput
         "pdfcompresslevel" => .Pdfcompresslevel
+        "leftmarginkern" => .Utility(.LeftMarginKern)
+        "rightmarginkern" => .Utility(.RightMarginKern)
         "pdfmatch" => .Utility(.Match)
         "pdflastmatch" => .Utility(.LastMatch)
         "pdfcolorstack" => .PdfGraphics(.ColorStack)

@@ -37,7 +37,10 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                 .Rule => put_byte(mut w, 0)?
                 .Character { character, font } => {
                     if node.components is .Some(parts) {
-                        put_byte(mut w, 15)?
+                        if node.expansion != 0 {
+                            put_byte(mut w, 21)?
+                            put_signed(mut w, node.expansion.to_i64())?
+                        } else { put_byte(mut w, 15)? }
                         put_flag(mut w, node.left_boundary_hit)?
                         put_flag(mut w, node.right_boundary_hit)?
                         put_word(mut w, parts.len())?
@@ -45,6 +48,9 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                             put_word(mut w, part.character.to_u64())?
                             put_origin(mut w, part.origin)?
                         }
+                    } else if node.expansion != 0 {
+                        put_byte(mut w, 20)?
+                        put_signed(mut w, node.expansion.to_i64())?
                     } else { put_byte(mut w, 1)? }
                     put_word(mut w, character.to_u64())?
                     put_word(mut w, font.to_u64())?
@@ -79,6 +85,7 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                     put_flag(mut w, after)?
                 }
                 .FontKern => put_byte(mut w, 14)?
+                .MarginKern(left) => put_byte(mut w, if left { 22 } else { 23 })?
                 .Penalty(n) => {
                     put_byte(mut w, 5)?
                     put_signed(mut w, n)?
@@ -166,13 +173,20 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
             let components: Option<Vec<ShippedGlyphComponent>> = .None
             let left_boundary_hit = false
             let right_boundary_hit = false
+            let expansion: i16 = 0
             let tag = read_byte(mut r)?
             let kind: NodeKind = match tag {
                 0 => .Rule
                 17 => .MathBoundary(read_flag(mut r)?)
                 14 => .FontKern
-                1 | 15 => {
-                    if tag == 15 {
+                22 | 23 => .MarginKern(tag == 22)
+                1 | 15 | 20 | 21 => {
+                    if tag == 20 || tag == 21 {
+                        let amount = read_signed(mut r)?
+                        if amount < -500 || amount > 1000 || amount == 0 { fail bad_format("invalid glyph expansion") }
+                        expansion = amount.to_i16()
+                    }
+                    if tag == 15 || tag == 21 {
                         left_boundary_hit = read_flag(mut r)?
                         right_boundary_hit = read_flag(mut r)?
                         let count = read_count(mut r, MAX_LIST_NODES, 48)?
@@ -261,7 +275,7 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
                 let limit = (n.to_i64() + 2) * MAX_DIMENSION
                 if !(kind is .Glue(_, _)) || w < -limit || w > limit { fail bad_format("invalid stored node width") }
             }
-            nodes.push(Node { kind, mark_class, natural_width_sp, glue_parameter, components, left_boundary_hit, right_boundary_hit,
+            nodes.push(Node { kind, mark_class, natural_width_sp, glue_parameter, expansion, components, left_boundary_hit, right_boundary_hit,
                               origin: at, width: w, height: h, depth: d, shift })
         }
         state.packed.push(PackedBox { origin, vertical, nodes, width, height, depth, nesting })

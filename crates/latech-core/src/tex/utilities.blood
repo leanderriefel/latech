@@ -1,7 +1,7 @@
 namespace latech.core.tex.utilities
 
 @derive(Copy, Eq)
-pub enum Command { Filesize, Strcmp, Md5, ColorStackInit, Match, LastMatch }
+pub enum Command { Filesize, Strcmp, Md5, ColorStackInit, Match, LastMatch, LeftMarginKern, RightMarginKern }
 
 namespace latech.core.tex
 
@@ -85,6 +85,10 @@ priv fn file_size<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, nam
 
 priv fn expand_utility<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, cmd: latech.core.tex.utilities.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     let text = match cmd {
+        .LeftMarginKern | .RightMarginKern => {
+            let index = register_index(mut e, at)?
+            box_margin_kern(e, index, cmd == .LeftMarginKern, at)?
+        }
         .ColorStackInit => {
             let index = initialize_color_stack(mut e, at)?
             "$index"

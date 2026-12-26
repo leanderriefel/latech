@@ -29,6 +29,7 @@ pub enum NodeKind {
     Adjustment(u64, bool)
     Penalty(i64)
     FontKern
+    MarginKern(bool)
     Glue(Flex, Flex)
     Kern
 }
@@ -39,6 +40,7 @@ pub struct Node {
     pub natural_width_sp: Option<i64> = .None
     // Preserve the parameter that introduced implicit spacing in list diagnostics.
     glue_parameter: Option<u32> = .None
+    pub expansion: i16 = 0
     pub components: Option<Vec<ShippedGlyphComponent>> = .None
     pub left_boundary_hit: bool = false
     pub right_boundary_hit: bool = false
@@ -142,7 +144,7 @@ priv fn last_node_type<P>(e: TexEngine<P>) -> i64 {
         .Language(_) | .Special(_) | .Deferred(_) | .Form(_) | .Object(_) | .ColorStack(_, _) => 9
         .Glue(_, _) => 11
         .MathBoundary(_) => 10
-        .Kern | .FontKern => 12
+        .Kern | .FontKern | .MarginKern(_) => 12
         .Penalty(_) => 13
     }
 }
@@ -212,7 +214,7 @@ priv fn pack<P>(mut e: TexEngine<P>, move list: Builder, target: Option<i64>, ma
                     depth = std.num.max(depth, node.depth + node.shift)
                 }
             }
-            .Glue(_, _) | .Kern | .FontKern | .MathBoundary(_) => {
+            .Glue(_, _) | .Kern | .FontKern | .MarginKern(_) | .MathBoundary(_) => {
                 if vertical {
                     height += depth + node.width
                     depth = 0
@@ -229,6 +231,9 @@ priv fn pack<P>(mut e: TexEngine<P>, move list: Builder, target: Option<i64>, ma
     let natural = if vertical { height } else { width }
     let size = target ?? natural + list.spread
     let delta = size - natural
+    if !vertical && list.context is .Paragraph(_) && delta != 0 && slot_value(e, .Count(PDF_ADJUST_SPACING)) > 0 {
+        delta -= expand_paragraph_line(e, mut nodes, delta, at)?
+    }
     let (order, available) = set_glue(mut nodes, delta)
     if vertical { height = size } else { width = size }
     if width > MAX_DIMENSION || height > MAX_DIMENSION || width < -MAX_DIMENSION || height < -MAX_DIMENSION || depth > MAX_DIMENSION {
@@ -394,6 +399,7 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
             }
             let nodes = e.state.packed[id].nodes.clone()
             for node in move nodes {
+                if node.kind is .MarginKern(_) { continue }
                 unset_glue(mut node)
                 append_node(mut e, move node)?
             }

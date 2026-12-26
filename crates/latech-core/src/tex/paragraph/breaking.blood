@@ -62,7 +62,9 @@ priv fn solve_paragraph<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, initial: L
             p.final_pass = emergency <= 0
         }
         if pass == 2 { p.emergency_stretch = emergency; p.final_pass = true }
-        let result = solver.solve(widths, breaks, p) { if check is .Some(f) { f() } else { false } } catch {
+        let expansion = expansion_plan(e, nodes, breaks, choices)?
+        let margins = paragraph_protrusion(e, nodes, breaks, choices)?
+        let result = solve_typeset_pass(mut solver, widths, breaks, p, check, expansion, margins) catch {
             err => if err == .NoFeasibleSolution && !p.final_pass { continue }
                 else if err == .Cancelled { fail e.source_map.error(at, "TeX execution cancelled") }
                 else { fail e.source_map.error(at, "paragraph line breaking failed: $err") }
@@ -110,12 +112,15 @@ priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P
     let count = result.lines.len()
     let last: Option<(u64, i64)> = .None
     let post: Vec<Node> = []
+    let protrude = slot_value(e, .Count(PDF_PROTRUDE_CHARS)) > 0
+    let margin_work = MAX_NODE_WORK
     for i in 0..count {
         let line = result.lines[i]
         let b = breaks[line.breakpoint]
         let content = Builder { vertical: false, context }
         let migrated = Adjustments {}
         if left.width != 0 || left.stretch.value != 0 || left.shrink.value != 0 { content.nodes.push(glue_node(left, at, 43_005)) }
+        let left_edge = content.nodes.len()
         let prefix = std.mem.take(mut post)
         for node in move prefix { content.nodes.push(move node) }
         let stop = if !b.hyphenated && b.at < nodes.len() && nodes[b.at].kind is .Penalty(_) { b.at + 1 } else { b.at }
@@ -123,9 +128,16 @@ priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P
             let n = std.mem.replace(mut nodes[j], Node { kind: .Kern, origin: at })
             content.nodes.push(n)
         }
+        let right_edge = content.nodes.len() - (stop - b.at)
+        if b.final_break && b.at > start { right_edge -= 1 }
+        let has_pre = false
         if b.hyphenated && choices.remove(line.breakpoint) is .Some(choice) {
+            has_pre = !choice.pre.is_empty()
             for node in move choice.pre { content.nodes.push(move node) }
             post = move choice.post
+        }
+        if protrude {
+            insert_margin_kerns(mut e, mut content.nodes, left_edge, right_edge, has_pre, mut margin_work, at)?
         }
         content.nodes.push(glue_node(right, at, 43_006))
         extract_adjustments(mut content.nodes, mut migrated)

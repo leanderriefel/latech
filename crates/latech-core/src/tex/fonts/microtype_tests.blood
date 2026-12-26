@@ -47,3 +47,89 @@ test "format capture drops job font codes in both direct restore and serialized 
     restored.run_format_initialization()?
     assert restored.source_map.warnings[0].message == "TeX message: 0:1000"
 }
+
+test "autoexpansion applies stepped widths to paragraph glyphs and skips infinite glue and explicit hboxes" {
+    let source = r"\pdffontexpand\f 25 25 5 autoexpand \pdfadjustspacing=2 \f\hsize=10.25pt \parfillskip=0pt "
+    source.push(r"\shipout\vbox{\noindent AA\par\hsize=9.75pt \noindent AA\par\hsize=11pt \parfillskip=0pt plus1fil \noindent AA\par\hbox to11pt{AA}}\end")
+    let job = inline_job(source)?
+    job.set_input_mode(.ClassicBytes)?
+    job.enable_pdftex_compatibility()?
+    job.run_format_initialization()?
+    let items = job.shipped_pages()[0].items.view_of()
+    assert items.len() == 8
+    assert items[0] is .Glyph { expansion, advance_sp, .. } && expansion == 25 && advance_sp == 335872
+    assert items[1] is .Glyph { x_sp, .. } && x_sp == 335872
+    assert items[2] is .Glyph { expansion, advance_sp, .. } && expansion == -25 && advance_sp == 319488
+    assert items[3] is .Glyph { x_sp, .. } && x_sp == 319488
+    for i in 4..8 { assert items[i] is .Glyph { expansion, .. } && expansion == 0 }
+}
+
+test "expanded glyphs keep their individual factors in stored boxes after format state resets" {
+    let source = r"\pdffontexpand\f 25 25 5 autoexpand \pdfadjustspacing=1 \efcode\f65=500 \f\hsize=11pt \parfillskip=0pt \setbox1=\vbox{\noindent AA\par}\dump"
+    let init = inline_job(source)?
+    init.set_input_mode(.ClassicBytes)?
+    init.enable_pdftex_compatibility()?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\shipout\box1\end", "expanded.tex")?
+    job.run_format_initialization()?
+    let items = job.shipped_pages()[0].items.view_of()
+    assert items.len() == 2 && items[0] is .Glyph { expansion, .. } && expansion == 15
+}
+
+test "line breaking rejects mixed expansion limits or step sizes" {
+    for (limits, message) in [("20 20 2", "different step"), ("20 10 5", "different limit")] {
+        let source = "\\pdffontexpand\\f 20 20 5 autoexpand \\pdffontexpand\\s $limits autoexpand \\pdfadjustspacing=2 "
+        source.push(r"\hsize=9pt\shipout\vbox{\noindent\f A\s A\par}\end")
+        let job = inline_job(source)?
+        job.set_input_mode(.ClassicBytes)?
+        job.enable_pdftex_compatibility()?
+        assert (try job.run_format_initialization()) is .Err(err) && err.message.contains(message)
+    }
+}
+
+test "pdfTeX protrusion shifts glyphs by the font quad and exposes both margin kerns" {
+    let source = r"\fontdimen6\f=10pt \lpcode\f65=100 \rpcode\f65=200 \pdfprotrudechars=2 \f\hsize=7pt \parfillskip=0pt "
+    source.push(r"\shipout\vbox{\noindent AA\par\setbox1=\lastbox\message{\leftmarginkern1:\rightmarginkern1}\copy1\hbox{\unhbox1}}\end")
+    let job = inline_job(source)?
+    job.set_input_mode(.ClassicBytes)?
+    job.enable_pdftex_compatibility()?
+    job.run_format_initialization()?
+    let items = job.shipped_pages()[0].items.view_of()
+    assert items.len() == 4
+    assert items[0] is .Glyph { x_sp, .. } && x_sp == -UNITY
+    assert items[1] is .Glyph { x_sp, .. } && x_sp == 4 * UNITY
+    assert items[2] is .Glyph { x_sp, .. } && x_sp == 0
+    assert items[3] is .Glyph { x_sp, .. } && x_sp == 5 * UNITY
+    assert job.source_map.warnings[0].message == "TeX message: -1.0pt:-2.0pt"
+}
+
+test "protrusion crosses transparent specials and nested horizontal boxes while literal skips block it" {
+    let source = r"\fontdimen6\f=10pt \lpcode\f65=100 \pdfprotrudechars=1 \f\hsize=10pt \parfillskip=0pt plus1fil "
+    source.push(r"\shipout\vbox{\noindent\special{start}\hbox{A}\par\noindent\hskip0pt A\par}\end")
+    let job = inline_job(source)?
+    job.set_input_mode(.ClassicBytes)?
+    job.enable_pdftex_compatibility()?
+    job.run_format_initialization()?
+    let items = job.shipped_pages()[0].items.view_of()
+    assert items.len() == 3
+    assert items[1] is .Glyph { x_sp, .. } && x_sp == -UNITY
+    assert items[2] is .Glyph { x_sp, .. } && x_sp == 0
+}
+
+test "stored margin kerns survive format restore without retaining font codes" {
+    let source = r"\fontdimen6\f=10pt \lpcode\f65=100 \pdfprotrudechars=2 \f\hsize=4pt \parfillskip=0pt "
+    source.push(r"\setbox0=\vbox{\noindent A\par\global\setbox1=\lastbox}\dump")
+    let job = inline_job(source)?
+    job.set_input_mode(.ClassicBytes)?
+    job.enable_pdftex_compatibility()?
+    job.enable_format_capture()?
+    job.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(job.capture_format()?.to_bytes()?)?
+    let restored = fmt.start_job(r"\message{\leftmarginkern1:\rightmarginkern1:\the\lpcode\f65}\shipout\box1\end", "margin.tex")?
+    restored.run_format_initialization()?
+    assert restored.source_map.warnings[0].message == "TeX message: -1.0pt:0pt:0"
+    assert restored.shipped_pages()[0].items[0] is .Glyph { x_sp, .. } && x_sp == -UNITY
+    assert (try pdf_job(r"\catcode123=1 \catcode125=2 \message{\leftmarginkern7}\end")) is .Err(err) && err.message.contains("non-void horizontal box")
+}

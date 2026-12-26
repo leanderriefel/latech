@@ -1,0 +1,147 @@
+namespace latech.core.tex
+
+@derive(Copy)
+priv struct BreakMargins {
+    before: i64 = 0
+    after: i64 = 0
+    first_excluded: u64 = 0
+}
+
+priv struct Protrusion {
+    first: i64 = 0
+    breaks: Vec<BreakMargins> = []
+}
+
+priv fn transparent_margin<P>(e: TexEngine<P>, node: Node) -> bool {
+    match node.kind {
+        .Mark(_) | .Adjustment(_, _) | .Penalty(_) | .Deferred(_) | .Special(_) | .Object(_) |
+        .ColorStack(_, _) | .Language(_) | .FontKern => true
+        .Kern | .MathBoundary(_) | .MarginKern(_) => node.width == 0
+        .Glue(plus, minus) => node.glue_parameter.is_some() && node.width == 0 && plus.value == 0 && minus.value == 0 && plus.order == 0 && minus.order == 0
+        .Box(id) => !e.state.packed[id].vertical && node.width == 0 && node.height == 0 && node.depth == 0 &&
+                    e.state.packed[id].nodes.is_empty()
+        _ => false
+    }
+}
+
+priv fn protrusion_width<P>(e: TexEngine<P>, node: Node, left: bool) -> i64 {
+    let .Character { font, character } = node.kind else { return 0 }
+    let code = font_code(e.state.fonts, font, if left { .Left } else { .Right }, character)
+    let quad = e.source_font_parameter(font, 6) ?? 0
+    // WEB rounds a positive remainder only, and takes the sign from the quad.
+    let product = quad.abs() * code
+    let amount = (product + if product > 0 { 500 } else { 0 }) / 1000
+    if quad < 0 { -amount } else { amount }
+}
+
+// None means the entire range was transparent. Some(0) blocks further search.
+priv fn search_margin<P>(e: TexEngine<P>, nodes: [Node], left: bool, mut work: u64) -> Option<i64> fails { latech.core.source.CompileError } {
+    for k in 0..nodes.len() {
+        let i = if left { k } else { nodes.len() - 1 - k }
+        let node: view Node = nodes[i]
+        if work == 0 { fail e.source_map.error(node.origin, "margin search limit exceeded") }
+        work -= 1
+        if transparent_margin(e, node) { continue }
+        if node.kind is .Box(id) && !e.state.packed[id].vertical && !e.state.packed[id].nodes.is_empty() {
+            if search_margin(e, e.state.packed[id].nodes, left, mut work)? is .Some(width) { return .Some(width) }
+        } else { return .Some(protrusion_width(e, node, left)) }
+    }
+    .None
+}
+
+priv fn box_margin_kern<P>(e: TexEngine<P>, index: u32, left: bool, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    if box_id(e.state, index) is .Some(id) && !e.state.packed[id].vertical {
+        let nodes = e.state.packed[id].nodes.view_of()
+        let skip: u32 = if left { 43_005 } else { 43_006 }
+        for k in 0..nodes.len() {
+            let i = if left { k } else { nodes.len() - 1 - k }
+            let node: view Node = nodes[i]
+            if transparent_margin(e, node) || node.glue_parameter == .Some(skip) { continue }
+            if node.kind is .MarginKern(side) && side == left {
+                let width = print_scaled(node.width)
+                return "${width}pt"
+            }
+            break
+        }
+        return "0pt"
+    }
+    fail e.source_map.error(at, "marginkern requires a non-void horizontal box")
+}
+
+priv fn paragraph_protrusion<P>(e: TexEngine<P>, nodes: [Node], breaks: [latech.core.tex.line_break.Breakpoint],
+                               choices: Map<u64, BreakAlternative>) -> Protrusion fails { latech.core.source.CompileError } {
+    let plan = Protrusion {}
+    if slot_value(e, .Count(PDF_PROTRUDE_CHARS)) <= 1 { return plan }
+    // Scan disjoint ranges. A run of penalties may share the same glyph,
+    // but no right edge can borrow a glyph before the chosen line start.
+    let work = MAX_NODE_WORK
+    let cursor: u64 = 0
+    let right: i64 = 0
+    let limit: u64 = 0
+    for i in 0..breaks.len() {
+        let b = breaks[i]
+        if search_margin(e, nodes[cursor..b.at], false, mut work)? is .Some(width) {
+            right = width
+            limit = i
+        }
+        cursor = b.at
+        let edge = BreakMargins { before: right, first_excluded: limit }
+        if choices.get_view(i) is .Some(choice) && !choice.pre.is_empty() {
+            edge.before = protrusion_width(e, choice.pre[choice.pre.len() - 1], false)
+            edge.first_excluded = i
+        }
+        plan.breaks.push(edge)
+    }
+    let left: i64 = 0
+    let k = breaks.len()
+    while k > 0 {
+        k -= 1
+        let start = breaks[k].next
+        if start > cursor {
+            cursor = nodes.len()
+            left = 0
+        }
+        if search_margin(e, nodes[start..cursor], true, mut work)? is .Some(width) { left = width }
+        cursor = start
+        plan.breaks[k].after = if choices.get_view(k) is .Some(choice) && !choice.post.is_empty() {
+            protrusion_width(e, choice.post[0], true)
+        } else { left }
+    }
+    let first: u64 = 0
+    while first < nodes.len() && nodes[first].kind is .Glue(_, _) | .Penalty(_) | .MathBoundary(_) | .Kern | .FontKern {
+        first += 1
+    }
+    plan.first = search_margin(e, nodes[first..], true, mut work)? ?? 0
+    plan
+}
+
+priv fn protrusion_shortfall(plan: Protrusion, previous: Option<u64>, index: u64, shortfall: i64) -> i64 {
+    if plan.breaks.is_empty() { return shortfall }
+    let left = if previous is .Some(p) { plan.breaks[p].after } else { plan.first }
+    let edge: view BreakMargins = plan.breaks[index]
+    let right = if previous is .Some(p) && p >= edge.first_excluded { 0 } else { edge.before }
+    shortfall + left + right
+}
+
+priv fn insert_margin(mut nodes: Vec<Node>, index: u64, width: i64, left: bool, at: latech.core.source.Origin) {
+    if width == 0 { return }
+    let item = Node { kind: .MarginKern(left), width: -width, origin: at }
+    for i in index..nodes.len() { item = std.mem.replace(mut nodes[i], move item) }
+    nodes.push(move item)
+}
+
+priv fn insert_margin_kerns<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, start: u64, end: u64,
+                               has_pre: bool, mut work: u64, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let left = search_margin(e, nodes[start..], true, mut work)? ?? 0
+    let right = if has_pre { protrusion_width(e, nodes[nodes.len() - 1], false) }
+                else { search_margin(e, nodes[start..end], false, mut work)? ?? 0 }
+    let count: u64 = if left != 0 { 1 } else { 0 }
+    if right != 0 { count += 1 }
+    if count > MAX_NODE_WORK - e.page.node_work || nodes.len() + count > MAX_LIST_NODES {
+        fail e.source_map.error(at, "margin kern node limit exceeded")
+    }
+    e.page.node_work += count
+    let right_position = if has_pre { nodes.len() } else { end }
+    insert_margin(mut nodes, right_position, right, false, at)
+    insert_margin(mut nodes, start, left, true, at)
+}
