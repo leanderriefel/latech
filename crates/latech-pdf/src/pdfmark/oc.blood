@@ -96,20 +96,47 @@ priv fn catalog(t: latech.pdf.pdfmark.structure.StructureTree, value: latech.pdf
     }
 }
 
-priv fn group_or_inline(t: latech.pdf.pdfmark.structure.StructureTree, v: latech.pdf.pdfmark.Operand, context: str) fails { latech.pdf.Error } {
-    if v is .Dict(d) {
-        if !d.is_name("Type","OCG") { fail latech.pdf.pdfmark.error("$context OCG requires /Type /OCG") }
-        if !(d.get("Name") is .Some(.String(b)) && !b.is_empty()) { fail latech.pdf.pdfmark.error("$context OCG /Name requires a non-empty string") }
-    } else { group(t,v.reference()?,context)? }
+// A named group may only appear in the catalog or an action. Validate
+// its usage at definition time as well as groups embedded in properties.
+pub fn validate_group(d: latech.pdf.pdfmark.Fields, field: str) fails { latech.pdf.Error } {
+    if !d.is_name("Type", "OCG") { fail latech.pdf.pdfmark.error("$field requires /Type /OCG") }
+    for p in d.pairs {
+        if !(p.0 is "Type" | "Name" | "Usage") { fail latech.pdf.pdfmark.error("unsupported $field entry /${p.0}") }
+    }
+    let raw = d.get("Name") ?? fail latech.pdf.pdfmark.error("$field requires /Name")
+    let name = raw.string() ?? fail latech.pdf.pdfmark.error("$field /Name requires a byte string")
+    if name.is_empty() { fail latech.pdf.pdfmark.error("$field /Name requires a non-empty string") }
+    let .Some(v) = d.get("Usage") else { return }
+    let .Dict(categories) = v else { fail latech.pdf.pdfmark.error("$field /Usage requires a dictionary") }
+    for pair in categories.pairs {
+        let key = pair.0
+        if !(pair.1 is .Dict(_)) { fail latech.pdf.pdfmark.error("$field /Usage /$key requires a dictionary") }
+        let targets: Vec<str> = []
+        latech.pdf.pdfmark.structure.references(pair.1, mut targets)
+        if !targets.is_empty() { fail latech.pdf.pdfmark.error("$field /Usage /$key cannot contain indirect references") }
+    }
+    let refs = latech.pdf.pdfmark.References.new([], latech.pdf.source_objects.ObjectIds.new())
+    let parsed = object(d, refs)?
+    parsed.ocg() catch { e => fail latech.pdf.pdfmark.error(e.message.replace("PDF OCG object", field)) }
 }
 
-priv fn visibility(t: latech.pdf.pdfmark.structure.StructureTree, v: latech.pdf.pdfmark.Operand, context: str, depth: u64) fails { latech.pdf.Error } {
+priv fn visibility(t: latech.pdf.pdfmark.structure.StructureTree, v: latech.pdf.pdfmark.Operand, context: str, depth: u64, mut count: u64) fails { latech.pdf.Error } {
     if depth >= 16 { fail latech.pdf.pdfmark.error("$context nesting exceeds 16 levels") }
-    let expr = v.array()?
+    let expr = v.array() ?? fail latech.pdf.pdfmark.error("$context requires an array")
     if expr.is_empty() { fail latech.pdf.pdfmark.error("$context requires an operator and operands") }
+    let .Name(op) = expr[0] else { fail latech.pdf.pdfmark.error("$context expression requires /And, /Or or /Not") }
+    if !(op is "Not" | "And" | "Or") { fail latech.pdf.pdfmark.error("$context operator requires /And, /Or or /Not, not /$op") }
+    if op == "Not" && expr.len() != 2 { fail latech.pdf.pdfmark.error("$context /Not requires exactly one operand") }
+    if expr.len() == 1 { fail latech.pdf.pdfmark.error("$context /$op requires at least one operand") }
     for item in expr[1..] {
-        if item is .Array(_) { visibility(t,item,context,depth+1)? }
-        else { group_or_inline(t,item,context)? }
+        count += 1
+        if count > 4096 { fail latech.pdf.pdfmark.error("$context exceeds 4096 operands") }
+        match item {
+            .Array(_) => visibility(t, item, context, depth+1, mut count)?
+            .Dict(d) => validate_group(d, "$context OCG")?
+            .Ref(n) => group(t, n, context)?
+            _ => fail latech.pdf.pdfmark.error("$context operands require {name} OCG references or nested expressions or direct /Type /OCG dictionaries")
+        }
     }
 }
 
@@ -118,12 +145,23 @@ priv fn membership(t: latech.pdf.pdfmark.structure.StructureTree, value: latech.
         if value is .Ref(n) { fail latech.pdf.pdfmark.error("pdfmark /OC marked-content property reference $n: ${e.message}") }
         fail e
     } }
-    if d.is_name("Type","OCG") { return }
+    if d.is_name("Type","OCG") {
+        if value is .Dict(_) { validate_group(d, "pdfmark /BDC /OC OCG")? }
+        return
+    }
     if !d.is_name("Type","OCMD") {
         if value is .Ref(n) { fail latech.pdf.pdfmark.error("pdfmark /OC marked-content property reference $n must be a /Type /OCG or /Type /OCMD dictionary") }
         fail latech.pdf.pdfmark.error("pdfmark /BDC /OC dictionary requires /Type /OCG or /Type /OCMD")
     }
     let context = if value is .Ref(n) { "pdfmark /OCMD $n" } else { "pdfmark /BDC /OC OCMD" }
+    for p in d.pairs {
+        if !(p.0 is "Type" | "OCGs" | "P" | "VE") { fail latech.pdf.pdfmark.error("unsupported or invalid $context entry /${p.0}") }
+    }
+    if d.get("P") is .Some(policy) {
+        let required = "$context /P requires /AllOn, /AnyOn, /AnyOff or /AllOff"
+        let .Name(name) = policy else { fail latech.pdf.pdfmark.error(required) }
+        if !(name is "AllOn" | "AnyOn" | "AnyOff" | "AllOff") { fail latech.pdf.pdfmark.error("$required, not /$name") }
+    }
     if d.get("OCGs") is .Some(v) {
         let label = "$context /OCGs"
         if v is .Ref(n) {
@@ -133,10 +171,19 @@ priv fn membership(t: latech.pdf.pdfmark.structure.StructureTree, value: latech.
                 fail latech.pdf.pdfmark.error("$label reference $n must be an OCG dictionary or OCG array")
             }
         } else if v is .Array(items) {
-            for item in items { group_or_inline(t,item,label)? }
-        } else { group_or_inline(t,v,label)? }
+            if items.len() > 4096 { fail latech.pdf.pdfmark.error("$label exceeds 4096 references") }
+            for item in items {
+                if item is .Dict(inline) { validate_group(inline, label)? }
+                else if item is .Ref(n) { group(t, n, label)? }
+                else { fail latech.pdf.pdfmark.error("$label entries require {name} OCG references or direct /Type /OCG dictionaries") }
+            }
+        } else if v is .Dict(inline) { validate_group(inline, label)? }
+        else { fail latech.pdf.pdfmark.error("$label requires a {name} reference or array of {name} OCG references or direct /Type /OCG dictionaries") }
     }
-    if d.get("VE") is .Some(v) { visibility(t,v,"$context /VE",0)? }
+    if d.get("VE") is .Some(v) {
+        let count: u64 = 0
+        visibility(t, v, "$context /VE", 0, mut count)?
+    }
 }
 
 // Check symbolic names before allocation so errors identify the actual
@@ -146,9 +193,9 @@ pub fn check_links(w: latech.pdf.pdfmark.MarkWriter, mut doc: latech.pdf.Pdf) fa
         for p in page.properties.pairs { membership(w.structure,p.1)? }
     }
     for o in w.structure.objects {
-        if o.fields.is_name("Type","OCG") && o.fields.has("Usage") {
-            doc.require_version(.V1_5,"pdfmark /OCG /Usage")?
-            break
+        if o.fields.is_name("Type", "OCG") {
+            validate_group(o.fields, "pdfmark /OCG")?
+            if o.fields.has("Usage") { doc.require_version(.V1_5, "pdfmark /OCG /Usage")? }
         }
     }
     if w.catalog.get("OCProperties") is .Some(v) { catalog(w.structure,v)? }

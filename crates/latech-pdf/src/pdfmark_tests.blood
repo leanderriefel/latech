@@ -520,3 +520,37 @@ test "resource literals enforce bounded depth, size and numeric geometry" {
     input.set("ColorSpace", .Dict(.{pairs:[("C", .String(Vec.filled(32768, 0)))]}))
     assert (try latech.pdf.pdfmark.forms.resources(input, ids)) is .Err(e) && e.message.contains("entries exceed 64 KiB")
 }
+
+test "catalog-only groups validate all usage settings before writing names" {
+    let w = layers()?
+    w.pages[0].properties = .{}
+    let usage = Fields { pairs: [("View", .Dict(.{pairs:[("ViewState", .Name("Maybe"))]}))] }
+    w.structure.objects[1].fields.set("Usage", .Dict(usage))
+    let .Err(e) = try finish_marks(move w) else { fail std.NotFound {} }
+    assert e.message == "pdfmark /OCG /Usage /View /ViewState requires /ON or /OFF"
+    let x = layers()?
+    let info = Fields { pairs: [("Creator", .String(b"App")), ("Subtype", .Name("Artwork")), ("Vendor", .Ref("missing"))] }
+    x.structure.objects[0].fields.set("Usage", .Dict(.{pairs:[("CreatorInfo", .Dict(info))]}))
+    let .Err(e2) = try finish_marks(move x) else { fail std.NotFound {} }
+    assert e2.message == "pdfmark /OCG /Usage /CreatorInfo cannot contain indirect references"
+}
+
+priv fn visibility_error(move expr: Vec<Operand>) -> str fails { latech.pdf.Error } {
+    let w = MarkWriter.new()
+    w.page(0)?
+    let membership = Fields {pairs:[("Type", .Name("OCMD")), ("VE", .Array(expr))]}
+    w.pages[0].properties.set("oc1", .Dict(membership))
+    let .Err(e) = try finish_marks(move w) else { fail error("unexpected success for malformed visibility expression") }
+    e.message
+}
+
+test "inline visibility errors preserve the operator context and shared operand budget" {
+    let context = "pdfmark /BDC /OC OCMD /VE"
+    assert visibility_error([.Name("Not")])? == "$context /Not requires exactly one operand"
+    assert visibility_error([.Name("And"), .String(b"x")])? == "$context operands require {name} OCG references or nested expressions or direct /Type /OCG dictionaries"
+    assert visibility_error([.Name("And"), .Dict(.{pairs:[("Type", .Name("OCMD"))]})])? == "$context OCG requires /Type /OCG"
+    let group = Fields {pairs:[("Type", .Name("OCG")), ("Name", .String(b"Layer"))]}
+    let expr: Vec<Operand> = [.Name("Or")]
+    for _ in 0..2049 { expr.push(.Array([.Name("Not"), .Dict(group.clone())])) }
+    assert visibility_error(move expr)? == "$context exceeds 4096 operands"
+}
