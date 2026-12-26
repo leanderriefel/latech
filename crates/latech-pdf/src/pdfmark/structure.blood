@@ -138,12 +138,13 @@ pub fn StructureTree.allocate(t: StructureTree, mut pending: Vec<str>, mut r: la
 }
 
 pub fn StructureTree.write(t: StructureTree, mut doc: latech.pdf.Pdf, r: latech.pdf.pdfmark.References) fails { latech.pdf.Error } {
+    let empty_kids = doc.version() == .V1_7
     for o in t.objects {
         let .Some(id) = r.names.get_cloned(o.name) else { continue }
         match o.kind {
             .Annotation => ()
-            .Stream => doc.stream_with_entries(id, o.data, .None, object_entries(o.fields, r)?)?
-            .Dictionary => doc.object(id, "<<${object_entries(o.fields, r)?} >>")?
+            .Stream => doc.stream_with_entries(id, o.data, .None, object_entries(o.fields, r, empty_kids)?)?
+            .Dictionary => doc.object(id, "<<${object_entries(o.fields, r, empty_kids)?} >>")?
             .Array => {
                 let body = "["
                 for item in o.slots { body.push(" ${item.encode(r)?}") }
@@ -309,7 +310,19 @@ pub fn StructureTree.validate(t: StructureTree, name: str, coverage: [Coverage])
 
 pub fn StructureTree.new() -> StructureTree { StructureTree {} }
 
-priv fn object_entries(fields: latech.pdf.pdfmark.Fields, r: latech.pdf.pdfmark.References) -> str fails { latech.pdf.Error } {
+priv fn object_entries(fields: latech.pdf.pdfmark.Fields, r: latech.pdf.pdfmark.References, empty_kids: bool) -> str fails { latech.pdf.Error } {
+    if fields.is_name("Type", "StructElem") {
+        if !fields.has("K") && empty_kids {
+            let item = fields.clone()
+            item.set("K", .Array([]))
+            return item.entries(r)?
+        }
+        if !empty_kids && fields.get("K") is .Some(.Array(a)) && a.is_empty() {
+            let item = fields.clone()
+            let _ = item.take("K")
+            return item.entries(r)?
+        }
+    }
     if fields.is_name("Type", "XObject") || fields.is_name("Type", "Font") || (fields.has("Fields") && !fields.has("S")) {
         return latech.pdf.pdfmark.forms.entries(fields, r)?
     }

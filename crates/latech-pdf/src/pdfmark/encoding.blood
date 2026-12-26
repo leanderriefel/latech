@@ -1,0 +1,127 @@
+namespace latech.pdf.pdfmark
+
+// PostScript snapshots use sorted keys. A PDF dictionary has its own field
+// order, and a few typed arrays have a different wire format from literals.
+priv fn compact(items: [Operand], r: References, leading: bool) -> str fails { latech.pdf.Error } {
+    let s = "["
+    for i in 0..items.len() {
+        if i > 0 || leading { s.push(" ") }
+        s.push(items[i].encode(r)?)
+    }
+    s.push("]")
+    s
+}
+
+priv fn entry_value(d: Fields, key: str, value: Operand, r: References) -> str fails { latech.pdf.Error } {
+    if key == "D" && d.is_name("S", "Thread") { return latech.pdf.pdfmark.threads.destination(d, r)? }
+    if key == "VE" && d.is_name("Type", "OCMD") { return latech.pdf.pdfmark.oc.expression(value, r)? }
+    if key == "K" && (d.is_name("Type", "StructElem") || d.is_name("Type", "StructTreeRoot")) && !(value is .Array(_)) {
+        return "[ ${value.encode(r)?} ]"
+    }
+    if value is .Array(a) {
+        if key == "OpenAction" && !a.is_empty() && a[0] is .Page(i) {
+            return View.parse(a[1..])?.write_on(r.page(i)?)
+        }
+        if key is "Limits" | "Dest" | "SD" || (key == "D" && is_action(d)) { return compact(a, r, false)? }
+        if key == "Next" && is_action(d) {
+            if a.len() == 1 { return a[0].encode(r)? }
+            return compact(a, r, false)?
+        }
+        if key is "State" | "Fields" && is_action(d) { return compact(a, r, true)? }
+        if key is "Rect" | "Border" | "BBox" | "Matrix" || (key == "C" && !d.is_name("Type", "StructElem")) ||
+            (key == "R" && d.is_name("Type", "Bead")) {
+            return numbers(value.numbers(a.len())?)
+        }
+        if a.len() == 2 && a[0] is .Name(_) && a[1] is .Ref(_) { return compact(a, r, false)? }
+    }
+    if value is .Dict(v) {
+        if key is "DR" | "Resources" { return latech.pdf.pdfmark.forms.resources(v, r)? }
+        if key == "AcroForm" { return "<<${latech.pdf.pdfmark.forms.entries(v, r)?} >>" }
+        if key == "Win" { return dictionary(v, r, ["F", "P", "O"])? }
+        if key == "EF" { return dictionary(v, r, ["F", "UF"])? }
+        if key == "Params" && d.is_name("Type", "EmbeddedFile") { return dictionary(v, r, ["ModDate", "Size", "CheckSum"])? }
+        if key == "Usage" {
+            return dictionary(v, r, ["View", "Print", "Export", "Zoom", "Language", "User", "PageElement", "CreatorInfo"])?
+        }
+        if key == "Print" { return dictionary(v, r, ["PrintState", "Subtype"])? }
+        if key == "Zoom" { return dictionary(v, r, ["min", "max"])? }
+        if key == "Language" { return dictionary(v, r, ["Lang", "Preferred"])? }
+        if key == "User" { return dictionary(v, r, ["Type", "Name"])? }
+        if key == "CreatorInfo" { return dictionary(v, r, ["Creator", "Subtype"])? }
+    }
+    if key == "P" && value is .String(bytes) && page_label(d) {
+        return hex(latech.pdf.pdfmark.text.PdfTextString.new(bytes, "pdfmark page label /P")?.encoded())
+    }
+    value.encode(r)?
+}
+
+priv fn dictionary(d: Fields, r: References, keys: [str]) -> str fails { latech.pdf.Error } {
+    "<<${d.ordered_entries(r, keys)?} >>"
+}
+
+priv fn write_keys(mut s: str, d: Fields, r: References, keys: [str]) fails { latech.pdf.Error } {
+    for key in keys {
+        if d.get(key) is .Some(v) { s.push(" /$key ${entry_value(d, key, v, r)?}") }
+    }
+}
+
+priv fn write_entries(d: Fields, r: References, first: [str], last: [str]) -> str fails { latech.pdf.Error } {
+    let s = ""
+    write_keys(mut s, d, r, first)?
+    for p in d.pairs {
+        if contains(first, p.0) || contains(last, p.0) { continue }
+        s.push(" /${latech.pdf.pdf_name(p.0)} ${entry_value(d, p.0, p.1, r)?}")
+    }
+    write_keys(mut s, d, r, last)?
+    s
+}
+
+pub fn Fields.ordered_entries(d: Fields, r: References, keys: [str]) -> str fails { latech.pdf.Error } {
+    write_entries(d, r, keys, [])?
+}
+
+pub fn Fields.annotation_entries(d: Fields, r: References) -> str fails { latech.pdf.Error } {
+    write_entries(d, r, ["Subtype", "Rect", "Border", "C"], ["P", "AP", "StructParent", "Dest", "A", "AA"])?
+}
+
+priv fn page_label(d: Fields) -> bool {
+    d.is_name("Type", "PageLabel") || (!d.has("Type") && (d.has("St") || (d.get("S") is .Some(.Name(n)) && n is "D" | "R" | "r" | "A" | "a")))
+}
+
+pub fn Fields.entries(d: Fields, r: References) -> str fails { latech.pdf.Error } {
+    if d.get("Type") is .Some(.Name(kind)) {
+        match kind {
+            "StructTreeRoot" => return d.ordered_entries(r, ["Type", "ParentTree", "K", "IDTree", "RoleMap", "ClassMap", "Namespaces"])?
+            "StructElem" => return d.ordered_entries(r, ["Type", "S", "P", "NS", "K", "ID", "C"])?
+            "OBJR" => return d.ordered_entries(r, ["Type", "Obj", "Pg"])?
+            "MCR" => return d.ordered_entries(r, ["Type", "Pg", "MCID"])?
+            "Namespace" => return d.ordered_entries(r, ["Type", "NS", "RoleMapNS"])?
+            "OCG" => return d.ordered_entries(r, ["Type", "Name", "Usage"])?
+            "OCMD" => return d.ordered_entries(r, ["Type", "OCGs", "P", "VE"])?
+            "Filespec" => return d.ordered_entries(r, ["Type", "AFRelationship", "F", "UF", "EF"])?
+            "EmbeddedFile" => return d.ordered_entries(r, ["Type", "Subtype", "Params"])?
+            "Metadata" => return d.ordered_entries(r, ["Type", "Subtype"])?
+            "Bead" => return d.ordered_entries(r, ["Type", "T", "V", "N", "P", "R"])?
+            "ExtGState" => return d.ordered_entries(r, ["Type"])?
+            _ => ()
+        }
+    }
+    if is_action(d) {
+        if d.is_name("S", "GoToR") { return d.ordered_entries(r, ["Type", "F", "NewWindow", "S", "D", "SD", "Next"])? }
+        if d.is_name("S", "Thread") { return d.ordered_entries(r, ["Type", "F", "S", "D", "B", "Next"])? }
+        return d.ordered_entries(r, ["Type", "S", "D", "SD", "URI", "IsMap", "N", "F", "NewWindow", "Win",
+            "JS", "State", "PreserveRB", "Fields", "Flags", "Next"])?
+    }
+    if d.has("OCGs") && d.has("D") { return d.ordered_entries(r, ["OCGs", "D", "Configs"])? }
+    if d.has("Event") && d.has("OCGs") { return d.ordered_entries(r, ["Event", "OCGs", "Category"])? }
+    if d.has("BaseState") || d.has("Order") || d.has("ON") || d.has("OFF") || d.has("RBGroups") ||
+        d.has("Locked") || d.has("ListMode") || d.has("AS") || d.has("Intent") {
+        return d.ordered_entries(r, ["Name", "Intent", "BaseState", "ON", "OFF", "Order", "RBGroups", "Locked", "ListMode", "AS"])?
+    }
+    if d.is_name("FS", "URL") { return d.ordered_entries(r, ["FS", "F"])? }
+    if page_label(d) { return d.ordered_entries(r, ["Type", "S", "P", "St"])? }
+    if d.has("Limits") { return d.ordered_entries(r, ["Limits", "Names", "Nums", "Kids"])? }
+    if d.has("FT") { return d.ordered_entries(r, ["T", "FT", "Ff", "V", "DV", "DA", "Q", "MaxLen"])? }
+    if d.is_name("O", "Table") || d.is_name("O", "Layout") { return d.ordered_entries(r, ["O", "ColSpan", "Scope", "TextAlign"])? }
+    d.ordered_entries(r, [])?
+}

@@ -81,7 +81,7 @@ pub fn write_xmp(uuid: str, mut doc: latech.pdf.Pdf) -> u32 fails { latech.pdf.E
     let s = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n"
     s.push("<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n")
     s.push("<rdf:Description rdf:about=\"\" xmlns:xmpMM=\"http://ns.adobe.com/xap/1.0/mm/\" xmpMM:DocumentID=\"uuid:$uuid\"/>\n</rdf:RDF>\n</x:xmpmeta>\n")
-    doc.stream_with_entries(id, s, .None, " /Type /Metadata and /Subtype /XML")?
+    doc.stream_with_entries(id, s, .None, " /Type /Metadata /Subtype /XML")?
     id
 }
 

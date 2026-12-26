@@ -149,23 +149,12 @@ pub fn References.named(r: References, n: str) -> u32 fails { latech.pdf.Error }
     r.names.get_cloned(n) ?? fail error("undefined pdfmark structure object $n")
 }
 
-pub fn Fields.entries(d: Fields, r: References) -> str fails { latech.pdf.Error } {
-    let s = ""
-    for p in d.pairs {
-        s.push(" /${latech.pdf.pdf_name(p.0)} ")
-        if p.0 == "D" && d.is_name("S","Thread") { s.push(latech.pdf.pdfmark.threads.destination(d,r)?) }
-        else if p.0 == "VE" && d.is_name("Type","OCMD") { s.push(latech.pdf.pdfmark.oc.expression(p.1,r)?) }
-        else { s.push(p.1.encode(r)?) }
-    }
-    s
-}
-
 pub fn Operand.encode(v: Operand, r: References) -> str fails { latech.pdf.Error } {
     match v {
         .Null => "null"
         .Bool(b) => "$b"
         .Int(i) => "$i"
-        .Real(n) => fixed(n)
+        .Real(n) => latech.pdf.source_graphics.decimal(n)
         .String(b) => hex(b)
         .Name(n) => "/${latech.pdf.pdf_name(n)}"
         .Ref(n) => "${r.named(n)?} 0 R"
@@ -372,7 +361,7 @@ pub fn MarkWriter.write(mut w: MarkWriter, mut doc: latech.pdf.Pdf, pages: [u32]
         let body = std.bytes.Bytes.new()
         body.push_str("<< /Type /Annot")
         if a.entries is .Some(entries) { source.append(mut body, entries)? }
-        body.push_str(a.fields.entries(refs)?)
+        body.push_str(a.fields.annotation_entries(refs)?)
         body.push_str(" >>")
         let id = doc.next_id()?
         doc.object(id, body)?
@@ -389,7 +378,7 @@ pub fn MarkWriter.write(mut w: MarkWriter, mut doc: latech.pdf.Pdf, pages: [u32]
         let root = latech.pdf.pdfmark.outline.write(w.outlines, mut doc, refs)?
         catalog.push(" /Outlines $root 0 R")
     }
-    catalog.push(w.catalog.entries(refs)?)
+    catalog.push(w.catalog.ordered_entries(refs, ["StructTreeRoot", "MarkInfo", "Metadata", "AF", "PageLabels", "AcroForm", "OCProperties", "PageMode", "Lang", "OpenAction"])?)
     doc.extend_object(1, catalog)?
     if w.info.pairs.is_empty() { return .None }
     w.info.sort()
@@ -422,6 +411,9 @@ priv fn MarkWriter.check_actions(w: MarkWriter, hierarchy: Set<str>, mut doc: la
     }
     for a in w.annotations {
         if a.fields.get("A") is .Some(v) { graph.visit(w,hierarchy,v,0,false)? }
+        if a.fields.get("AA") is .Some(.Dict(events)) {
+            for event in events.pairs { graph.visit(w,hierarchy,event.1,0,false)? }
+        }
     }
     if graph.needs_structure { doc.require_version(.V2_0,"pdfmark structure")? }
     if graph.needs_ocg { doc.require_version(.V1_5,"pdfmark /SetOCGState")? }

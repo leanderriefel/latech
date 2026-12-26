@@ -22,18 +22,14 @@ pub fn resources(d: latech.pdf.pdfmark.Fields, r: latech.pdf.pdfmark.References)
 }
 
 pub fn entries(d: latech.pdf.pdfmark.Fields, r: latech.pdf.pdfmark.References) -> str fails { latech.pdf.Error } {
-    let fields = if d.is_name("Type", "Font") {
-        ordered(d, ["Type", "Subtype", "Name", "BaseFont", "Encoding"])
-    } else if d.is_name("Type", "XObject") {
-        ordered(d, ["Type", "Subtype", "BBox", "Matrix", "FormType", "Resources"])
-    } else {
-        ordered(d, ["Fields", "CO", "DR", "DA", "NeedAppearances", "SigFlags", "Q"])
+    if d.is_name("Type", "Font") {
+        d.check(["Type", "Subtype", "Name", "BaseFont", "Encoding"], "pdfmark font")?
+        return d.ordered_entries(r, ["Type", "Subtype", "Name", "BaseFont", "Encoding"])?
     }
-    let body = ""
-    for p in fields.pairs {
-        body.push(" /${p.0} ")
-        if p.0 is "DR" | "Resources" && p.1 is .Dict(res) { body.push(resources(res, r)?) }
-        else { body.push(p.1.encode(r)?) }
+    if d.is_name("Type", "XObject") {
+        return d.ordered_entries(r, ["Type", "Subtype", "BBox", "Matrix", "FormType", "Resources"])?
     }
-    body
+    d.check(["Type", "Fields", "CO", "DR", "DA", "NeedAppearances", "SigFlags", "Q"], "pdfmark /AcroForm")?
+    if d.has("Type") && !d.is_name("Type", "AcroForm") { fail latech.pdf.pdfmark.error("pdfmark /AcroForm /Type requires /AcroForm") }
+    ordered(d, ["Fields", "CO", "DR", "DA", "NeedAppearances", "SigFlags", "Q"]).entries(r)?
 }

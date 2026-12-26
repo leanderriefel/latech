@@ -193,8 +193,8 @@ test "named actions share a successor across open action, annotation and outline
     let s = std.text.from_utf8_lossy(bytes)
     assert s.contains("/OpenAction 8 0 R")
     assert s.contains("/A 9 0 R") && s.contains("/A 8 0 R")
-    assert s.contains("/Next [ 10 0 R << /S /Named /N /GoBack >> ]")
-    assert s.contains("/Fields [ 11 0 R ]")
+    assert s.contains("/Next [10 0 R << /S /Named /N /GoBack >>]")
+    assert s.contains("/Fields [ 11 0 R]")
 }
 
 test "malformed action references preserve diagnostics and reject cycles" {
@@ -308,4 +308,66 @@ test "optional content errors retain the nested configuration or visibility path
     y.structure.objects[3].fields.set("RBGroups",.Array([.Array([.Ref("layerA"),.Ref("layerA")])]))
     let .Err(e3) = try finish_marks(move y) else { fail std.NotFound {} }
     assert e3.message == "pdfmark /OCProperties /D reference cfg /RBGroups group repeats OCG reference layerA"
+}
+
+test "canonical output from sorted snapshots preserves local and remote view numbers and metadata" {
+    let w = MarkWriter.new()
+    w.document_uuid = .Some("12345678-9abc-4def-b012-3456789abcde")
+    w.catalog.set("OpenAction", .Array([.Page(1), .Name("XYZ"), .Int(10), .Real(0.5), .Null]))
+    let next = Fields { pairs: [("N", .Name("GoBack")), ("S", .Name("Named"))] }
+    let remote = Fields { pairs: [
+        ("D", .Array([.Int(2), .Name("XYZ"), .Int(10), .Int(20), .Null])),
+        ("F", .String(b"a.pdf")), ("NewWindow", .Bool(true)), ("Next", .Array([.Dict(next)])), ("S", .Name("GoToR"))
+    ] }
+    let event = Fields { pairs: [("IsMap", .Bool(true)), ("S", .Name("URI")), ("Type", .Name("Action")), ("URI", .String(b"x"))] }
+    let fields = Fields { pairs: [
+        ("A", .Dict(remote)), ("AA", .Dict(.{pairs: [("D", .Dict(event))]})),
+        ("C", .Array([.Int(1), .Int(0), .Int(0)])), ("Nested", .Dict(.{pairs: [("A", .Array([.Int(1), .Real(2.5)]))]})),
+        ("Rect", .Array([.Int(0), .Int(1), .Int(2), .Int(3)])), ("Subtype", .Name("Custom"))
+    ] }
+    w.annotate(.{ page: 0, fields })?
+    let bytes = finish_marks(move w)?
+    let parsed = pdf.parse_doc(bytes)?
+    assert pdf.check_doc(bytes, mut parsed)?.pages == 2
+    let s = std.text.from_utf8_lossy(bytes)
+    assert s.contains("/Type /Metadata /Subtype /XML")
+    assert s.contains("/OpenAction [5 0 R /XYZ 10.0000000000 0.5000000000 null]")
+    assert s.contains("/Type /Annot /Subtype /Custom /Rect [ 0.0000000000 1.0000000000 2.0000000000 3.0000000000 ] /C [ 1.0000000000 0.0000000000 0.0000000000 ]")
+    assert s.contains("/Nested << /A [ 1 2.5 ] >>")
+    assert s.contains("/A << /F <612E706466> /NewWindow true /S /GoToR /D [2 /XYZ 10 20 null] /Next << /S /Named /N /GoBack >> >>")
+    assert s.contains("/AA << /D << /Type /Action /S /URI /URI <78> /IsMap true >> >>")
+}
+
+test "sorted structure and optional content dictionaries use the PDF field order" {
+    let w = structured()?
+    for o in mut w.structure.objects { o.fields.sort() }
+    let one = Fields { pairs: [("MCID", .Int(0)), ("Pg", .Page(0)), ("Type", .Name("MCR"))] }
+    w.structure.objects[3].fields.set("K", .Dict(one))
+    let bytes = finish_marks(move w)?
+    let parsed = pdf.parse_doc(bytes)?
+    assert pdf.check_doc(bytes, mut parsed)?.pages == 2
+    let s = std.text.from_utf8_lossy(bytes)
+    assert s.contains("/Type /StructTreeRoot /ParentTree 8 0 R /K [ 10 0 R 12 0 R ] /IDTree 9 0 R")
+    assert s.contains("/Type /StructElem /S /P /P 7 0 R /K [ << /Type /MCR /Pg 3 0 R /MCID 0 >> ] /ID <78>")
+    assert s.contains("/Limits [<78> <78>] /Names [ <78> 10 0 R ]")
+    let x = layers()?
+    let usage = Fields { pairs: [
+        ("Print", .Dict(.{pairs:[("PrintState", .Name("OFF"))]})),
+        ("View", .Dict(.{pairs:[("ViewState", .Name("ON"))]}))
+    ] }
+    x.structure.objects[0].fields.set("Usage", .Dict(usage))
+    for o in mut x.structure.objects { o.fields.sort() }
+    let output = std.text.from_utf8_lossy(finish_marks(move x)?)
+    assert output.contains("/Type /OCG /Name <4C617965722041> /Usage << /View << /ViewState /ON >> /Print << /PrintState /OFF >> >>")
+    assert output.contains("/Name <44656661756C74> /BaseState /ON /OFF [ 9 0 R ] /Order [ 8 0 R [ 9 0 R ] ] /RBGroups [ 10 0 R ] /ListMode /VisiblePages")
+    assert output.contains("/Type /OCMD /OCGs 10 0 R /P /AllOff /VE [/And 8 0 R [/Not 9 0 R]]")
+}
+
+test "additional actions validate named references before allocating PDF objects" {
+    let w = MarkWriter.new()
+    let events = Fields { pairs: [("U", .Ref("loop"))] }
+    w.annotate(.{page: 0, fields: .{pairs:[("Subtype", .Name("Text")), ("AA", .Dict(events))]}})?
+    add_dict(mut w, "loop", [("Next", .Ref("loop")), ("S", .Name("Named")), ("N", .Name("Find"))])?
+    let .Err(e) = try finish_marks(move w) else { fail std.NotFound {} }
+    assert e.message == "pdfmark action object reference loop forms a chain cycle"
 }

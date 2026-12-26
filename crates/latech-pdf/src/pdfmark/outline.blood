@@ -53,7 +53,10 @@ pub fn write(entries: [Outline], mut doc: latech.pdf.Pdf, refs: latech.pdf.pdfma
     for i in 0..nodes.len() {
         let n = nodes[i]
         let s = if i == 0 { "<< /Type /Outlines" }
-        else { "<< /Parent ${ids[n.parent]} 0 R${entries[i-1].fields.entries(refs)?}" }
+        else {
+            let item = entries[i-1].fields.ordered_entries(refs, ["Title", "Dest", "A", "F", "SE", "C"])?
+            "<< /Parent ${ids[n.parent]} 0 R$item"
+        }
         if n.visible != 0 { s.push(" /Count ${n.visible}") }
         for (k, j) in [("First", n.first), ("Last", n.last), ("Prev", n.prev), ("Next", n.next)] {
             if j != 0 { s.push(" /$k ${ids[j]} 0 R") }
