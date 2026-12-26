@@ -217,7 +217,9 @@ priv fn read_raw_normal<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { late
                     continue
                 }
             }
-            if e.scanner is .Some(.Matching(at)) { fail argument_eof(e, frame.index, at) }
+            if e.scanner is .Some(context) && context is .Matching(_) | .Absorbing(_) {
+                fail scanner_eof(e, frame.index, context)
+            }
             if frame.resource is .Some(resource) {
                 if e.latex.optional_scan { e.input[i] = frame; return .None }
                 if finish_resource(mut e, resource)? { e.input[i] = frame; continue }

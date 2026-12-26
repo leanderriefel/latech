@@ -81,7 +81,10 @@ test "the conversion scanner skips relax and doubles literal parameter tokens in
     assert drain(mut job)? == "##PX"
     assert job.source_map.generated_files[0].text == "##\n"
     let missing = TexEngine.new(r"\scantokens")
-    assert (try missing.next()) is .Err(err) && err.message == "missing conversion argument"
+    let .Err(err) = try missing.next() else { fail NotFound {} }
+    assert err.message == "file ended while scanning a balanced token list"
+    assert err.span.start == 11 && err.span.end == 11
+    assert missing.source_map.source_slice(err.notes[0].span) == .Some(r"\scantokens")
 }
 
 test "rescanned assignment prefixes skip relax aliases before macro definitions" {
@@ -90,4 +93,15 @@ test "rescanned assignment prefixes skip relax aliases before macro definitions"
     assert drain(mut job)? == "K"
     let bad = TexEngine.new(r"\long\relax")
     assert (try bad.next()) is .Err(err) && err.message == "expected assignment after prefix"
+}
+
+test "a balanced scanner cannot close its argument in the parent input" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("part.tex", r"\detokenize{inside")?
+    let job = TexEngine.with_provider(r"\input part.tex }", "main.tex", move files)
+    let .Err(err) = try drain(mut job) else { fail NotFound {} }
+    assert err.message == "file ended while scanning a balanced token list"
+    assert err.span.start == job.source_map.sources[1].span.end && err.span.end == err.span.start
+    assert err.notes.len() == 1 && err.notes[0].message == "scanning a balanced token list started here"
+    assert job.source_map.source_slice(err.notes[0].span) == .Some(r"\detokenize")
 }

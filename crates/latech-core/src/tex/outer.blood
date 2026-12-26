@@ -13,16 +13,20 @@ priv fn is_outer<P>(e: TexEngine<P>, kind: TexTokenKind) -> bool {
 }
 
 priv fn forbidden_outer<P>(e: TexEngine<P>, token: TexToken, context: ScannerContext) -> latech.core.source.CompileError {
-    let (at, description) = match context {
+    let (at, description) = scanner_start(context)
+    let text = token_text(e, [token], false)
+    let err = e.source_map.error(token.origin, "forbidden outer control sequence $text while scanning $description")
+    err.notes.push(latech.core.source.TraceNote { span: at.span, message: "scanning $description started here" })
+    err
+}
+
+priv fn scanner_start(context: ScannerContext) -> (latech.core.source.Origin, str) {
+    match context {
         .Aligning(origin) => (origin, "an alignment preamble")
         .Defining(origin) => (origin, "a macro definition")
         .Matching(origin) => (origin, "macro arguments")
         .Absorbing(origin) => (origin, "a balanced token list")
     }
-    let text = token_text(e, [token], false)
-    let err = e.source_map.error(token.origin, "forbidden outer control sequence $text while scanning $description")
-    err.notes.push(latech.core.source.TraceNote { span: at.span, message: "scanning $description started here" })
-    err
 }
 
 // Restrictions apply before expansion, including to raw macro parameters.
@@ -51,10 +55,11 @@ priv fn incomplete_conditional<P>(mut e: TexEngine<P>, token: TexToken, start: i
 }
 
 /// A scanner cannot steal its missing argument from the file that requested this input.
-priv fn argument_eof<P>(e: TexEngine<P>, source: u64, call: latech.core.source.Origin) -> latech.core.source.CompileError {
+priv fn scanner_eof<P>(e: TexEngine<P>, source: u64, context: ScannerContext) -> latech.core.source.CompileError {
+    let (call, description) = scanner_start(context)
     let end = e.source_map.sources[source].span.end
     let at = latech.core.source.Origin { span: latech.core.source.Span { start: end, end } }
-    let error = e.source_map.error(at, "file ended while scanning macro arguments")
-    error.notes.push(latech.core.source.TraceNote { span: call.span, message: "scanning macro arguments started here" })
+    let error = e.source_map.error(at, "file ended while scanning $description")
+    error.notes.push(latech.core.source.TraceNote { span: call.span, message: "scanning $description started here" })
     error
 }
