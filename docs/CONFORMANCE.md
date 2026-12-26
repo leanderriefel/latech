@@ -439,6 +439,19 @@ zero. Native replay also checks for residual tokens and grants only the case's
 own auxiliary file where needed. A separate historical stock `pdflatex.ini`
 oracle run matched these baselines.
 
+The Blood runner supplies `max_print_line=9999`, `error_line=79` and
+`half_error_line=50` to both engines for format initialization, replay
+and plain jobs. These are l3build settings. Standalone Latech commands
+still honor the caller's `max_print_line`. When reproducing a saved-format
+job outside the runner, set the same values before comparing transcripts.
+
+With the `ea4d9b18` CLI and inherited widths of 67, 61 and 46, the
+previous runner wrapped the closing brace of the `m3plain002` restoration
+message onto its own line. Pinning the widths restored the 324-byte
+transcript. Both plain cases and `m3skip003` matched their reference
+transcripts. Format replay already used the pinned widths. The dimension
+errors in `m3intarray001` and `m3skip005` persisted on that CLI revision.
+
 The following Blood command selects three contracts for diagnostics, managed
 output and string processing. It uses the pinned catalog and a prebuilt CLI.
 

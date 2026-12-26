@@ -389,9 +389,7 @@ priv fn normalize_plain(s: PlainSession, path: str, role: str, exit: i64, mut re
     .Some(log_text(output)?)
 }
 
-priv fn plain_reference(s: PlainSession, expected: str, mut result: Outcome)
-    -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
-    let cwd = std.path.join(s.directory, "reference")
+priv fn plain_job_environment(s: PlainSession) -> Vec<str> needs { std.sys.Env } {
     let sep = if std.os.target() is .Windows { ";" } else { ":" }
     let defaults = if s.expl3 { "" } else { sep.clone() }
     let roots: Vec<str> = ["."]
@@ -399,7 +397,13 @@ priv fn plain_reference(s: PlainSession, expected: str, mut result: Outcome)
     roots.append_cloned(s.plain_roots.slice(0, 2))
     let inputs = "${std.text.join(roots, sep)}$defaults"
     let metrics = "${std.text.join(s.plain_roots.slice(2, 4), sep)}$defaults"
-    let env = plain_environment(inputs, metrics)
+    plain_environment(inputs, metrics)
+}
+
+priv fn plain_reference(s: PlainSession, expected: str, mut result: Outcome)
+    -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let cwd = std.path.join(s.directory, "reference")
+    let env = plain_job_environment(s)
     let argv: Vec<str> = [s.pdftex.clone(), "-ini", "-etex", "-interaction=nonstopmode", "-halt-on-error",
         "-no-shell-escape", "-jobname=plain-reference", "plain-init.tex"]
     let init = recorded_process(argv, cwd, s.directory, "reference-init", s.timeout, env)?
@@ -464,7 +468,7 @@ priv fn native_plain(s: PlainSession, c: Contract, args: Conformance, binary: st
     for path in s.plain_roots { argv.append_cloned(["-I", path.clone()]) }
     for path in args.include_dir { argv.append_cloned(["-I", std.path.resolve(path)?]) }
     if c.max_tokens is .Some(limit) { argv.append_cloned(["--max-tokens", "$limit"]) }
-    let job = check_process(argv, dir, s.directory, "native", s.timeout)?
+    let job = recorded_process(argv, dir, s.directory, "native", s.timeout, plain_job_environment(s))?
     result.process = .Some(job.clone())
     if resource_bound(job, "native upstream test exceeded its process bound", mut result) { return }
     let stderr = log_text(job.stderr_path)?

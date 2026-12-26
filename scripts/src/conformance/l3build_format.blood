@@ -269,7 +269,7 @@ priv fn prepare_kernel(s: KernelSession, config: L3Config, mut evidence: SetupEv
     let argv: Vec<str> = [s.binary.clone(), "make-format", init, "-o", s.native.clone()]
     argv.append_cloned(kernel_mode(s.latex3, s.pdf_output))
     argv.append_cloned(s.options)
-    let native_init = check_process(argv, native, s.directory, "native-init", s.timeout)?
+    let native_init = recorded_process(argv, native, s.directory, "native-init", s.timeout, s.env)?
     if !check_setup_step(native_init, "pinned native kernel initialization", true, mut evidence)? { return }
     if !std.sys.Fs.exists(s.native)? { setup_failed(mut evidence, "FAIL", "missing native format"); return }
     evidence.reference_format = .Some(InstalledInput { path: s.reference.clone(), sha256: sha(s.reference)? })

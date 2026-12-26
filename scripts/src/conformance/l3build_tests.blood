@@ -156,6 +156,31 @@ test "native formats advertise pdfTeX only for reviewed PDF output and use class
     assert kernel_mode(false, false).is_empty()
 }
 
+test "l3build overrides inherited line widths without changing ordinary CLI jobs" {
+    let host = std.sys.EnvMap.from([
+        ("max_print_line", "67"), ("error_line", "61"), ("half_error_line", "46"),
+        ("TEXMFOUTPUT", "outside"), ("TEXFORMATS", "formats"), ("LUAINPUTS", "lua"),
+        ("TEXINPUTS", "other"), ("TFMFONTS", "fonts"), ("PATH", "tools")
+    ])?
+    provide { std.sys.Env.Fixed(move host) } {
+        let session = PlainSession {
+            directory: "case", timeout: 1.0, pdftex: "pdftex", tex: "tex", texlua: "texlua",
+            plain_roots: ["base", "plain", "cm", "extra"], kernel: "kernel", runtime: "runtime",
+            normalizer: "normalizer", loader: "loader", expl3: true, docstrip: "", source: "m3plain002.lvt"
+        }
+        for env in [plain_environment("pinned", "metrics"), plain_job_environment(session)] {
+            assert env.contains("max_print_line=9999") && env.contains("error_line=79") && env.contains("half_error_line=50")
+            assert env.contains("PATH=tools") && env.contains("MKTEXPK=0")
+            for old in ["max_print_line=67", "error_line=61", "half_error_line=46", "TEXINPUTS=other",
+                        "TFMFONTS=fonts", "TEXMFOUTPUT=outside", "TEXFORMATS=formats", "LUAINPUTS=lua"] {
+                assert !env.contains(old)
+            }
+        }
+        let ordinary = native_env("job")
+        assert ordinary.contains("max_print_line=67") && ordinary.contains("TEXMFOUTPUT=job")
+    }
+}
+
 test "the checked catalog binds every format case to its reviewed directory, grants, drivers and number of passes" {
     provide { std.sys.Host } {
         let lock = read_text("conformance/upstreams.lock.json", 1048576)?

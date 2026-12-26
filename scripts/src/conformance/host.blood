@@ -51,11 +51,17 @@ priv fn copy_tree(source: str, target: str, ignore: [str], depth: u64)
     }
 }
 
+priv fn environment_key(name: str) -> str {
+    if std.os.target() is .Windows { name.ascii_upper_str() } else { name.clone() }
+}
+
 priv fn environment(overrides: Map<str, str>, remove: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let excluded: Set<str> = []
+    for name in remove { let _ = excluded.insert(environment_key(name)) }
+    overrides.for_each { key, _ => let _ = excluded.insert(environment_key(key)) }
     let env: Vec<str> = []
     for (name, value) in std.sys.Env.vars() {
-        let key = if std.os.target() is .Windows { name.ascii_upper_str() } else { name.clone() }
-        if !overrides.contains(key) && !remove.contains(key) { env.push("$name=$value") }
+        if !excluded.contains(environment_key(name)) { env.push("$name=$value") }
     }
     overrides.for_each { key, value => env.push("$key=$value") }
     env
