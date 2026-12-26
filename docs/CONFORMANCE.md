@@ -404,7 +404,12 @@ On Blood revision `4b179679`, both `plain-pdftex.lvt` and `m3plain002.lvt`
 matched their complete pinned transcripts in native and live reference runs.
 The strict two-case run passed with no residual tokens. In `m3plain002.lvt`
 the native run emitted only the expected loader error and reproduced all
-five restoration records after `TIMO`.
+five restoration records after `TIMO`. Both cases still passed at `bd37fda4`.
+At `963e797a` and `7882b78f` the live references matched, but both native
+jobs failed after `END-TEST-LOG`. The output routine read
+`\insertpenalties` in `plain.tex` line 1205 and reported an invalid
+internal number or dimension. A complete log frame alone cannot pass
+either contract.
 
 The LaTeX3 `m3plain002.lvt` contract uses the same opt-in plain format and
 normalizer. It extracts `expl3-generic.tex` with the pinned LaTeX3 DocStrip
@@ -454,14 +459,16 @@ setup. Cases share that setup within one run and have separate job directories.
 Missing required programs or metric directories cause a strict run to fail
 with explicit skips.
 
-On Linux with the release CLI at `963e797a`, the runner initialized one
+On Linux with the release CLI at `7882b78f`, the runner initialized one
 shared format per engine and checked all 140 cases. All 140 live pdfTeX
 1.40.28 reference transcripts matched the pinned files. Native replay
-passed 113 cases, failed 21 and reported six unsupported. All 111 cases
-that passed at `bd37fda4` passed again, joined by `m3coffins002` and
-`m3tl014`. Among the 27 remaining cases, 14 had complete but different
-normalized transcripts and 13 failed to complete the expected frame and
-exit. The strict run exited 1.
+passed 125 cases, failed nine and reported six unsupported. All 113 cases
+that passed at `963e797a` passed again. The twelve additional passes include
+the three box diagnostics cases `m3box002` through `m3box004`. Two complete
+transcripts differed. The `m3regex009` error context printed a single
+parameter marker where the reference printed two. In `m3str002`,
+`\tex_mdfivesum:D` remained unexpanded. Another 13 cases failed to complete
+the expected frame and exit. The strict run exited 1.
 
 The original seven checks cover:
 
@@ -555,22 +562,16 @@ of each declared native output. A reviewed `compare_final_pass` case can
 have a different transcript during earlier passes. The final normalized
 transcript must still match the whole upstream file.
 
-On Linux at `c11a7f72` and `bd37fda4`, four of five selected two-pass LaTeX2e base
-contracts passed. Both engines matched the final `github-0022b` transcript
-after a different first pass. Native replay recorded the two generated
-styles and the auxiliary file after each pass. Both passes of `github-0043`,
-`github-0085-1` and `github-0085-2` matched. The remaining `github-0049`
-case stopped at unsupported `\tracingoutput` on line 7. The live reference
-met the required comparison on all ten passes.
+On Linux at `7882b78f`, 12 of 17 selected LaTeX2e cases passed, up from
+nine at `bd37fda4`. All 51 live reference passes met their requirements.
+Every final reference transcript matched its pinned file.
 
-In a classic-byte DVI probe at `bd37fda4`, four of seven selected three-pass tools cases
-passed. The other three stopped at `\halign`, `\tracingoutput` and a
-control space. All 21 live reference transcripts matched. Of five
-four-pass LaTeX Lab cases, `documentmetadata-support-002-language` passed.
-Two stopped during `amsmath` initialization at `\over`. Two PDF-mode
-bibliography cases stopped while evaluating `\tex_pdfcolorstackinit:D`
-in the pdfTeX backend.
-All five live reference jobs matched their final pinned transcripts.
+| Suite | Native passes | Observations |
+| --- | ---: | --- |
+| Two-pass base | 4/5 | Both engines matched the final `github-0022b` transcript after a different first pass. The native `github-0049` job reached `\big(` on line 60 and stopped at unsupported box material. |
+| Three-pass tools | 5/7 | `github-0822` now passed. The other two cases stopped at `\halign` in `array.sty` and `\pagegoal` in `multicol.sty`. |
+| Four-pass LaTeX Lab, DVI | 3/3 | `gh-tagging998` and `tlb-context-002` joined `documentmetadata-support-002-language`. Both new passes previously stopped at `\over` in `amsmath`. |
+| Four-pass LaTeX Lab, PDF | 0/2 | `bib-001` and `bib-003` passed color stack initialization, then stopped at `\tex_pdfobj:D` in the pdfTeX backend. |
 
 ### Historical baseline and reviewed cases
 
