@@ -1,0 +1,45 @@
+namespace latech.scripts.conformance
+
+test "physical I/O counters exclude logical bytes and reject missing values" {
+    let io = "rchar: 5000\nwchar: 8000\nread_bytes: 0\nwrite_bytes: 4096\ncancelled_write_bytes: 1024\n"
+    assert storage_bytes(io, "read_bytes")? == 0
+    assert storage_bytes(io, "write_bytes")? == 4096
+    assert (try storage_bytes("rchar: 42", "read_bytes")).is_err()
+    assert (try storage_bytes("read_bytes: ?", "read_bytes")).is_err()
+}
+
+@target(os: "linux")
+test "wait4 preserves nonzero status, process counters and JSON fields after reaping" {
+    provide { std.sys.Host } {
+        let command = std.sys.command("/bin/sh")
+        command.args = ["-c", "printf done; exit 7"]
+        let start = std.sys.Clock.now()
+        let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+            stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true
+        })?
+        let pid = child.pid()
+        child.close_stdin()
+        let (status, usage) = finish_measured(move child, start, 2000000000)?
+        assert status is .Code(7)
+        assert !std.sys.Fs.exists("/proc/$pid")?
+        let copy = std.json.decode<ProcessUsage>(std.json.encode(usage))?
+        assert copy.wall_ms > 0.0 && copy.user_ms + copy.sys_ms > 0.0
+        assert copy.max_rss_kib > 0 && copy.minor_faults > 0
+    }
+}
+
+@target(os: "linux")
+test "measurement timeout kills and reaps a sleeping child" {
+    provide { std.sys.Host } {
+        let command = std.sys.command("/bin/sleep")
+        command.args = ["5"]
+        let start = std.sys.Clock.now()
+        let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+            stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true
+        })?
+        let pid = child.pid()
+        child.close_stdin()
+        assert (try finish_measured(move child, start, 1000000)) is .Err(e) && e.kind is .TimedOut
+        assert !std.sys.Fs.exists("/proc/$pid")?
+    }
+}
