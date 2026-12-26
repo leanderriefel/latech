@@ -387,9 +387,13 @@ priv fn report_nesting<P>(mut e: TexEngine<P>, message: str, tracing: i64, at: l
 }
 
 priv fn report_box<P>(mut e: TexEngine<P>, body: str, at: latech.core.source.Origin, show: bool) fails { latech.core.source.CompileError } {
+    let log = e.interaction == .Batch || slot_value(e, .Count(TRACING_ONLINE)) <= 0
+    queue_box_report(mut e, body, at, show, log)?
+}
+
+priv fn queue_box_report<P>(mut e: TexEngine<P>, body: str, at: latech.core.source.Origin, show: bool, log: bool) fails { latech.core.source.CompileError } {
     let p = ShowPrinter { newline: number(e.state, .NewLineChar, -1), bytes: !e.native_bootstrap || e.mode == .ClassicBytes, width: e.max_print_line }
     let batch = e.interaction == .Batch
-    let log = batch || slot_value(e, .Count(TRACING_ONLINE)) <= 0
     let first = true
     for line in body.split("\n") {
         if !first { p.line() }

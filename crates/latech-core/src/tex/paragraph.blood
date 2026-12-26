@@ -71,7 +71,8 @@ priv fn paragraph_indent<P: latech.core.project.InputProvider>(mut e: TexEngine<
         }
         let initial_language = source_language(e, slot_value(e, .Count(LANGUAGE)))
         let body_depth = e.group_depth()
-        e.builders.push(Builder { vertical: false, paragraph: true, language: initial_language.language, initial_language, body_depth })
+        let context = PackingContext.Paragraph(input_line_number(e))
+        e.builders.push(Builder { vertical: false, paragraph: true, language: initial_language.language, initial_language, body_depth, context })
     }
     if indent {
         let width = slot_value(e, .Dimen(42_000))

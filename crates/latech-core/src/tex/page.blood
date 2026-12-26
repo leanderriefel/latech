@@ -11,6 +11,7 @@ priv const BOX_MAX_DEPTH: u32 = 40_013
 
 priv struct Page {
     pending: Builder = Builder {}
+    last_badness: i64 = 0
     colors: PdfColorStacks = PdfColorStacks {}
     shipped: Vec<ShippedPage> = []
     marks: Map<u32, PageMarks> = []
@@ -117,6 +118,7 @@ priv fn output_page<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, p
     let goal = slot_value(e, .Dimen(VSIZE))
     let size: Option<i64> = if goal > 0 { .Some(goal) } else { .None }
     let max_depth = slot_value(e, .Dimen(MAX_DEPTH))
+    list.context = .Page
     let id = pack(mut e, move list, size, max_depth, at)?
     let routine = token_list(e.state, .Output)
     if routine.is_empty() {

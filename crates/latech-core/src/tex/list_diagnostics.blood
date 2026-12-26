@@ -209,3 +209,65 @@ priv fn trace_shipout<P>(mut e: TexEngine<P>, id: u64, at: latech.core.source.Or
     let body = display_single_box(e, text, .Some(id), at)?
     report_box(mut e, body, at, false)?
 }
+
+priv fn short_box_list<P>(e: TexEngine<P>, mut text: str, nodes: [Node], at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let last: u16 = 0
+    for node in nodes {
+        match node.kind {
+            .Character { font, character } => {
+                if font != last {
+                    text.push(diagnostic_escape(e))
+                    if font == 0 { text.push("nullfont") }
+                    else { text.push(e.state.fonts.instances[font.to_u64() - 1].identifier) }
+                    text.push(" ")
+                    last = font
+                }
+                if node.components is .Some(parts) {
+                    for part in parts { text.push_scalar(part.character) }
+                } else { text.push_scalar(character) }
+            }
+            .Rule => text.push("|")
+            .Glue(plus, minus) => {
+                if node.glue_parameter.is_none() || (node.natural_width_sp ?? node.width) != 0 || plus.value != 0 || minus.value != 0 {
+                    text.push(" ")
+                }
+            }
+            .Kern | .FontKern | .Penalty(_) => ()
+            _ => text.push("[]")
+        }
+        if text.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(at, "TeX list diagnostic exceeds 1 MiB") }
+    }
+}
+
+priv fn report_packing_problem<P>(mut e: TexEngine<P>, id: u64, problem: PackingProblem, context: PackingContext, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let vertical = e.state.packed[id].vertical
+    let name = if vertical { "\\vbox" } else { "\\hbox" }
+    let preview = match problem {
+        .Overfull(excess) => {
+            let dimension = if vertical { "high" } else { "wide" }
+            "Overfull $name (${print_scaled(excess)}pt too $dimension)"
+        }
+        .Tight(n) => "Tight $name (badness $n)"
+        .Stretched(n) => {
+            let kind = if n > 100 { "Underfull" } else { "Loose" }
+            "$kind $name (badness $n)"
+        }
+    }
+    let line = input_line_number(e)
+    if e.page.in_output { preview.push(" has occurred while \\output is active") }
+    else if context is .Paragraph(start) { preview.push(" in paragraph at lines $start--$line") }
+    else { preview.push(" detected at line $line") }
+    if !vertical {
+        preview.push("\n")
+        short_box_list(e, mut preview, e.state.packed[id].nodes, at)?
+    }
+    let details = display_single_box(e, "", .Some(id), at)?
+    if e.interaction == .Batch || slot_value(e, .Count(TRACING_ONLINE)) > 0 {
+        if !vertical || !e.page.in_output { preview.push("\n") }
+        preview.push(details)
+        report_box(mut e, preview, at, false)?
+    } else {
+        queue_box_report(mut e, preview, at, false, false)?
+        report_box(mut e, details, at, false)?
+    }
+}

@@ -45,7 +45,12 @@ pub struct Node {
     pub shift: i64 = 0
 }
 
+@derive(Copy, Eq)
+priv enum PackingContext { Explicit, Page, Paragraph(i64) }
+
 priv struct Builder {
+    context: PackingContext = .Explicit
+    spread: i64 = 0
     vertical: bool = true
     paragraph: bool = false
     word: Vec<ShippedGlyphComponent> = []
@@ -136,8 +141,8 @@ priv fn unset_glue(mut node: Node) {
 
 // Use the cumulative real glue ratio and Web2C's signed half rounding.
 // Opposing infinite skips can cancel a whole order before selection.
-priv fn set_glue(mut nodes: Vec<Node>, delta: i64) {
-    if delta == 0 { return }
+priv fn set_glue(mut nodes: Vec<Node>, delta: i64) -> (u64, i64) {
+    if delta == 0 { return (0, 0) }
     let totals: [i64; 4] = [0; 4]
     for node in nodes {
         if node.kind is .Glue(plus, minus) {
@@ -148,7 +153,7 @@ priv fn set_glue(mut nodes: Vec<Node>, delta: i64) {
     let order: u64 = 3
     while order > 0 && totals[order] == 0 { order -= 1 }
     let total = totals[order]
-    if total == 0 { return }
+    if total == 0 { return (order, total) }
     let requested = if delta < 0 { -delta } else { delta }
     let change = if delta < 0 && order == 0 && requested > total { total } else { requested }
     let ratio = change.to_f64() / total.to_f64()
@@ -168,6 +173,7 @@ priv fn set_glue(mut nodes: Vec<Node>, delta: i64) {
             }
         }
     }
+    (order, total)
 }
 
 priv fn pack<P>(mut e: TexEngine<P>, move list: Builder, target: Option<i64>, max_depth: i64, at: latech.core.source.Origin) -> u64 fails { latech.core.source.CompileError } {
@@ -205,15 +211,18 @@ priv fn pack<P>(mut e: TexEngine<P>, move list: Builder, target: Option<i64>, ma
         height += depth - max_depth
         depth = max_depth
     }
-    if target is .Some(size) {
-        set_glue(mut nodes, size - (if vertical { height } else { width }))
-        if vertical { height = size } else { width = size }
-    }
+    let natural = if vertical { height } else { width }
+    let size = target ?? natural + list.spread
+    let delta = size - natural
+    let (order, available) = set_glue(mut nodes, delta)
+    if vertical { height = size } else { width = size }
     if width > MAX_DIMENSION || height > MAX_DIMENSION || width < -MAX_DIMENSION || height < -MAX_DIMENSION || depth > MAX_DIMENSION {
         fail e.source_map.error(at, "box dimension too large")
     }
+    let warning = packing_problem(mut e, mut nodes, vertical, list.context, delta, order, available, at)?
     let id = e.state.packed.len()
     e.state.packed.push(PackedBox { origin: at, vertical, nodes, width, height, depth, nesting })
+    if warning is .Some(problem) { report_packing_problem(mut e, id, problem, list.context, at)? }
     id
 }
 
@@ -236,6 +245,7 @@ priv fn consume_group<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
 priv fn build_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, entry: GroupEntry, at: latech.core.source.Origin, callback: Option<TexToken>) -> u64 fails { latech.core.source.CompileError } {
     if e.builders.len() >= MAX_BOX_DEPTH { fail e.source_map.error(at, "box nesting depth exceeded") }
     let size: Option<i64> = if keyword(mut e, "to")? { .Some(dimension(mut e, at)?) } else { .None }
+    let spread = if size.is_none() && keyword(mut e, "spread")? { dimension(mut e, at)? } else { 0 }
     // TeX installs the box group before expanding the opening delimiter.
     let vertical = entry is .Vbox | .Vtop
     begin_group(mut e, at, entry)
@@ -244,7 +254,7 @@ priv fn build_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, ent
     if !(open.kind is .Character(_, .BeginGroup)) { fail e.source_map.error(open.origin, "expected box contents in braces") }
     let body_depth = e.group_depth()
     if vertical && !e.native_bootstrap { normal_paragraph(mut e) }
-    e.builders.push(Builder { vertical, body_depth })
+    e.builders.push(Builder { vertical, body_depth, spread })
     let hook = token_list(e.state, .Toks(if vertical { EVERY_VBOX } else { EVERY_HBOX }))
     replay_tokens(mut e, move hook, at, false, false)?
     if callback is .Some(t) { unread(mut e, t) }
@@ -553,4 +563,41 @@ priv fn assign_box_measurement<P: latech.core.project.InputProvider>(mut e: TexE
     let next = e.state.packed.len()
     e.state.packed.push(move box)
     replace_box(mut e.state, index, .Some(next))
+}
+
+@derive(Copy)
+priv enum PackingProblem { Overfull(i64), Tight(i64), Stretched(i64) }
+
+priv fn packing_problem<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, vertical: bool, context: PackingContext,
+                           delta: i64, order: u64, available: i64, at: latech.core.source.Origin) -> Option<PackingProblem> fails { latech.core.source.CompileError } {
+    e.page.last_badness = 0
+    if delta == 0 || nodes.is_empty() || order != 0 { return .None }
+    let overfull = delta < 0 && -delta > available
+    let badness = if overfull { 1_000_000 } else {
+        latech.core.tex.line_break.badness(delta.abs(), available) catch {
+            _ => fail e.source_map.error(at, "invalid box packing badness")
+        }
+    }
+    e.page.last_badness = badness
+    if context == .Page { return .None }
+    let limit = assigned_number(e.state, .Count(if vertical { 41_044 } else { 41_043 }))
+    if overfull {
+        let excess = -delta - available
+        let fuzz = slot_value(e, .Dimen(if vertical { 40_017 } else { 40_016 }))
+        let rule = slot_value(e, .Dimen(40_018))
+        // TeX appends this rule after measuring the box. Its height and depth
+        // continue to follow the box if either is changed after packing.
+        if !vertical && excess > fuzz && rule > 0 {
+            if nodes.len() >= MAX_LIST_NODES || e.page.node_work >= MAX_NODE_WORK {
+                fail e.source_map.error(at, "box list node budget exceeded")
+            }
+            e.page.node_work += 1
+            nodes.push(Node { kind: .Rule, origin: at, width: rule, height: RUNNING, depth: RUNNING })
+        }
+        if limit is .Some(n) && (excess > fuzz || n < 100) { return .Some(.Overfull(excess)) }
+    } else if limit is .Some(n) && badness > n {
+        if delta < 0 { return .Some(.Tight(badness)) }
+        return .Some(.Stretched(badness))
+    }
+    .None
 }

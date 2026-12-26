@@ -71,6 +71,7 @@ priv fn solve_paragraph<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, initial: L
 }
 
 priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move list: Builder, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let context = list.context
     let initial = list.initial_language
     let nodes = list.nodes
     if nodes[nodes.len() - 1].kind is .Glue(_, _) { nodes.truncate(nodes.len() - 1) }
@@ -109,7 +110,7 @@ priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P
     for i in 0..count {
         let line = result.lines[i]
         let b = breaks[line.breakpoint]
-        let content = Builder { vertical: false }
+        let content = Builder { vertical: false, context }
         let marks: Vec<Node> = []
         if left.width != 0 || left.stretch.value != 0 || left.shrink.value != 0 { content.nodes.push(glue_node(left, at, 43_005)) }
         let prefix = std.mem.take(mut post)
