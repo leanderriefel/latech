@@ -32,6 +32,17 @@ test "map reencoding accepts exact named literal vectors and rejects transforms 
     for name in ["-Encoding", "TeXEncoding", "42abc", "1e", "tex#1"] { assert executable_name(name) }
 }
 
+test "map index keeps the first two locations for long names across files" {
+    let maps = FontMaps.new()
+    let name = "long-identifier-for-a-font-metric"
+    maps.add(source("% header\n$name First <first.pfb\n"))?
+    let extra = source("$name Second <second.pfb\n$name Third <third.pfb\n")
+    extra.path = "extra.map"
+    maps.add(move extra)?
+    assert (try maps.select(name)) is .Err(e) &&
+        e.message == "ambiguous dvips map entry \"$name\": fonts.map:2 and extra.map:1"
+}
+
 test "unused duplicate records consume the map budget without publishing a partial index" {
     let maps = FontMaps.new()
     assert (try maps.add(source(std.text.repeat("unused\n", 262145)))) is .Err(e) && e.message.contains("record budget")

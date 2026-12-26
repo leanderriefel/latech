@@ -77,7 +77,7 @@ pub fn FontMaps.new() -> FontMaps { FontMaps { indexed: false } }
 pub fn FontMaps.indexed(move source: Option<latech.core.project.BinaryInputSource>)
     -> FontMaps fails { latech.pdf.Error } {
     let maps = FontMaps { indexed: true }
-    if source is .Some(input) { maps.add(input)? }
+    if move source is .Some(input) { maps.add(move input)? }
     maps
 }
 
@@ -106,9 +106,12 @@ pub fn FontMaps.add(mut maps: FontMaps, move source: latech.core.project.BinaryI
         }
         start = next + 1
     }
-    for (name, record) in pending {
-        if !maps.first.contains(name) { maps.first.insert(name.clone(), record) }
-        else if !maps.duplicate.contains(name) { maps.duplicate.insert(name.clone(), record) }
+    for (name, record) in move pending {
+        let count = maps.first.len()
+        let index = maps.first.ensure(move name, record)
+        if maps.first.len() == count {
+            let _ = maps.duplicate.ensure_str(maps.first.keys_view()[index], record)
+        }
     }
     maps.records = records
     maps.bytes += data.len()
