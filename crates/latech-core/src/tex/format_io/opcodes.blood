@@ -214,7 +214,7 @@ priv fn decode_bindings(mut r: FormatReader, map: latech.core.source.SourceMap, 
             _ => n >= -MAX_TEX_INTEGER - 1 && n <= MAX_TEX_INTEGER
         }
         if !valid || state.base.numbers.contains(key) { fail bad_format("invalid or duplicate numeric register") }
-        state.base.numbers.insert(key, n)
+        set_number(mut state, key, n, true)
     }
     let lists = read_count(mut r, 32780, 128)?
     for _ in 0..lists {

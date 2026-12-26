@@ -66,3 +66,28 @@ test "control words stop before invalid lookahead and keep decoded call ranges" 
     assert e.source_map.source_slice(err.span) == .Some("^^7f")
     assert err.notes.is_empty()
 }
+
+test "decoded catcodes follow local restores and global overrides across format jobs" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode94=7 \catcode64=13 \def@{A}\dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let saved = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = saved.start_job(r"^^40{\catcode64=12 ^^40{\catcode64=13 @}\the\catcode64}^^40{\catcode64=11 {\global\catcode64=12 \catcode64=13 @}\the\catcode64}^^40\end", "job.tex")?
+    assert drain(mut job)? == "A{@{A}12}A{{A}12}@"
+    let again = saved.start_job(r"^^40\end", "job.tex")?
+    assert drain(mut again)? == "A"
+}
+
+test "restoring byte categories affects traces and the next control word" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode94=7 \catcode64=11 \tracingrestores=1 {\catcode64=12 }\def\name@a{Q}\name^^40a\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "{}Q"
+    assert job.source_map.log_messages.len() == 1
+    assert job.source_map.log_messages[0].diagnostic.message == r"TeX diagnostic (log): {restoring \catcode64=11}"
+}
+
+test "byte 255 and higher Unicode categories stay independent" {
+    let job = TexEngine.new(r"\catcode255=13 \defÿ{Y}\catcode256=13 \defĀ{Z}{\catcode255=12 \catcode256=12 ^^ffĀ}ÿĀ")
+    assert drain(mut job)? == "{ÿĀ}YZ"
+}

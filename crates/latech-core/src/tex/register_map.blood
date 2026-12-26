@@ -43,6 +43,7 @@ priv struct Group {
     detail: GroupDetail = .Plain
     saved: Registers = Registers {}
     binding_mask: u64 = 0
+    changed_categories: bool = false
     save_order: Vec<RestoreKey> = []
     save_overflow: bool = false
     after: Vec<TexToken> = []
@@ -57,6 +58,9 @@ priv struct State {
     outer_definitions: u64 = 0
     free_definitions: Vec<u64> = []
     base: Registers = Registers {}
+    // Values 0..15 are assignments. An unassigned byte still depends on
+    // the input mode and bootstrap defaults, so keep a distinct sentinel.
+    byte_categories: [u8; 256] = [16; 256]
     controls: Vec<ControlSlot> = []
     builtins: Vec<Primitive> = []
     groups: Vec<Group> = []
@@ -75,8 +79,16 @@ priv fn number(state: State, key: Slot, fallback: i64) -> i64 {
     assigned_number(state, key) ?? fallback
 }
 
+priv fn restore_category(mut state: State, key: Slot) {
+    if key is .CatCode(ch) && ch < 256 {
+        let value = number(state, key, 16)
+        state.byte_categories[ch.to_u64()] = value.to_u8()
+    }
+}
+
 // Consumption by a primitive updates the defining level without a new save.
 priv fn replace_live_number(mut state: State, key: Slot, value: i64) {
+    if key is .CatCode(ch) && ch < 256 { state.byte_categories[ch.to_u64()] = value.to_u8() }
     for i in 0..state.groups.len() {
         let n = state.groups.len() - 1 - i
         if state.groups[n].saved.numbers.contains(key) {
@@ -88,6 +100,13 @@ priv fn replace_live_number(mut state: State, key: Slot, value: i64) {
 }
 
 priv fn set_number(mut state: State, key: Slot, value: i64, global: bool) {
+    if key is .CatCode(ch) && ch < 256 {
+        state.byte_categories[ch.to_u64()] = value.to_u8()
+        if !global && !state.groups.is_empty() {
+            let n = state.groups.len() - 1
+            state.groups[n].changed_categories = true
+        }
+    }
     if global || state.groups.is_empty() {
         for g in mut state.groups { let _ = g.saved.numbers.remove(key) }
         state.base.numbers.insert(key, value)

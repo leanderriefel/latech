@@ -74,10 +74,11 @@ priv fn hex_digit(ch: u32) -> Option<u32> {
     .None
 }
 
-priv fn decoded<P>(e: TexEngine<P>, frame: InputFrame, bytes: [u8]) -> Option<InputChar> {
+priv fn decoded<P>(e: TexEngine<P>, frame: InputFrame, bytes: [u8]) -> Option<(InputChar, CatCode)> {
     if !frame.prepared { return .None }
     let item = physical(e, frame, bytes, frame.cursor)?
-    while !item.synthetic && category(e, item.ch) == .Superscript {
+    let cat = category(e, item.ch)
+    while !item.synthetic && cat == .Superscript {
         let .Some(second) = physical(e, frame, bytes, item.end) else { break }
         if second.synthetic || second.ch != item.ch { break }
         let .Some(third) = physical(e, frame, bytes, second.end) else { break }
@@ -92,8 +93,9 @@ priv fn decoded<P>(e: TexEngine<P>, frame: InputFrame, bytes: [u8]) -> Option<In
             item.end = third.end
             item.synthetic = third.synthetic
         }
+        cat = category(e, item.ch)
     }
-    .Some(item)
+    .Some((item, cat))
 }
 
 priv fn advance(mut frame: InputFrame, item: InputChar) {
@@ -102,13 +104,11 @@ priv fn advance(mut frame: InputFrame, item: InputChar) {
 }
 
 priv fn scan_name<P>(e: TexEngine<P>, mut frame: InputFrame, bytes: [u8]) -> str {
-    let .Some(first) = decoded(e, frame, bytes) else { return "" }
+    let .Some((first, cat)) = decoded(e, frame, bytes) else { return "" }
     advance(mut frame, first)
     let name = std.text.from_scalar(first.ch)
-    let cat = category(e, first.ch)
     if cat == .Letter {
-        while decoded(e, frame, bytes) is .Some(item) {
-            if category(e, item.ch) != .Letter { break }
+        while decoded(e, frame, bytes) is .Some((item, .Letter)) {
             name.push_scalar(item.ch)
             advance(mut frame, item)
         }
@@ -124,7 +124,7 @@ priv fn scan_file<P>(mut e: TexEngine<P>, mut frame: InputFrame) -> Option<TexTo
         if !frame.prepared && !prepare_line(mut frame, bytes, number(e.state, .EndLineChar, 13)) {
             return .None
         }
-        let .Some(item) = decoded(e, frame, bytes) else {
+        let .Some((item, cat)) = decoded(e, frame, bytes) else {
             frame.cursor = frame.next
             frame.prepared = false
             continue
@@ -132,7 +132,6 @@ priv fn scan_file<P>(mut e: TexEngine<P>, mut frame: InputFrame) -> Option<TexTo
         let previous = frame.line
         advance(mut frame, item)
         let origin = latech.core.source.Origin { span: latech.core.source.Span { start: span.start + item.start, end: span.start + item.end } }
-        let cat = category(e, item.ch)
         match cat {
             .Ignored => continue
             .Invalid => {

@@ -154,7 +154,11 @@ priv fn trace_restores<P>(mut e: TexEngine<P>, n: u64, at: latech.core.source.Or
                     true
                 } else { false }
             }
-            .Number(slot) => e.state.groups[n].saved.numbers.remove(slot).is_some()
+            .Number(slot) => {
+                let removed = e.state.groups[n].saved.numbers.remove(slot).is_some()
+                if removed { restore_category(mut e.state, slot) }
+                removed
+            }
             .List(slot) => e.state.groups[n].saved.lists.remove(slot).is_some()
             .Glue(slot) => e.state.groups[n].saved.glues.remove(slot).is_some()
             .Paragraph(array) => e.state.groups[n].saved.paragraph.remove(array).is_some()
