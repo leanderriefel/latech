@@ -9,7 +9,7 @@ priv fn keyword<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, word:
     for c in word.chars() {
         let next = if saved.is_empty() { next_nonspace(mut e)? } else { expanded(mut e)? }
         if next is .Some(t) {
-            saved.push(t)
+            saved.push(restore_alias(mut e, t))
             if t.kind is .Character(ch, _) && (ch == c || (ch >= 'A' && ch <= 'Z' && ch + 32 == c)) { continue }
         }
         if !saved.is_empty() {

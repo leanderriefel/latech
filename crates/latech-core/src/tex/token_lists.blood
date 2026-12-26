@@ -32,9 +32,18 @@ priv fn replay_tokens<P>(mut e: TexEngine<P>, move tokens: Vec<TexToken>, at: la
     e.replay.push(Replay { tokens, frozen, stop })
 }
 
+priv fn restore_alias<P>(mut e: TexEngine<P>, t: TexToken) -> TexToken {
+    if e.converted_alias is .Some((original, kind)) && original.origin == t.origin && kind == t.kind {
+        e.converted_alias = .None
+        return original
+    }
+    t
+}
+
 priv fn unread<P>(mut e: TexEngine<P>, token: TexToken) {
     trim_replay(mut e)
-    e.replay.push(Replay { tokens: [token], unread: true, frozen: e.frozen })
+    let original = restore_alias(mut e, token)
+    e.replay.push(Replay { tokens: [original], unread: true, frozen: e.frozen })
 }
 
 priv fn charge<P>(mut e: TexEngine<P>, token: TexToken) fails { latech.core.source.CompileError } {

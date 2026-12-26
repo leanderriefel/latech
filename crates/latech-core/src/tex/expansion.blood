@@ -325,6 +325,13 @@ priv fn expanded<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) -> O
     while read_raw(mut e)? is .Some(t) {
         if e.frozen || !expand_once(mut e, t)? {
             e.unproductive = 0
+            // A let-alias acts like its character in scanners. Saved lists and
+            // backed-up tokens must retain the original control sequence.
+            if !e.frozen && !collecting_tokens(e) && key_of(t.kind).is_some() && meaning(e, t.kind) is .Token(kind) &&
+                (kind is .Space | .Character(_, _)) {
+                e.converted_alias = .Some((t, kind))
+                return .Some(TexToken { kind, origin: t.origin })
+            }
             return .Some(t)
         }
     }

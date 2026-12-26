@@ -68,6 +68,7 @@ pub struct TexEngine<P> {
     priv input_bytes: u64
     priv replay: Vec<Replay> = []
     priv frozen: bool = false
+    priv converted_alias: Option<(TexToken, TexTokenKind)> = .None
     priv expansion_depth: u64 = 0
     priv notice_bytes: u64 = 0
     priv literal_depth: u64 = 0

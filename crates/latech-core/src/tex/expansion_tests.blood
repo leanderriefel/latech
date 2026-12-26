@@ -58,3 +58,19 @@ test "roman numeral conversion scans full numbers, expands away zero and bounds 
     let huge = TexEngine.new(r"\romannumeral2147483647")
     assert (try huge.next()) is .Err(err) && err.message.contains("Roman numeral exceeds token budget")
 }
+
+test "a space alias terminates the inner alphabetic constant in a nested roman numeral scan" {
+    let source = r"\def\bind#1{\let\stop= #1}\bind{ }\chardef\zero=0 \romannumeral\romannumeral`\^^@\stop\zero X"
+    let e = TexEngine.new(source)
+    assert drain(mut e)? == "X"
+}
+
+test "character aliases resolve in number scans but stored definitions retain the control token" {
+    let e = TexEngine.new(r"\let\seven=7\count1=1\seven\relax\edef\copy{\seven}\let\seven=9\the\count1:\copy")
+    assert drain(mut e)? == "17:9"
+}
+
+test "numeric lookahead restores a character alias before afterassignment reads it raw" {
+    let e = TexEngine.new(r"\let\letter=X\afterassignment\string\count1=12\letter")
+    assert drain(mut e)? == r"\letter"
+}
