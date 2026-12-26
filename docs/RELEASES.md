@@ -30,16 +30,18 @@ rejected because the packaged binary cannot be executed on the packaging host.
 
 ## Package a release
 
-Build the release CLI for the current platform, then run the packager.
+Run from the repository root so the packager can compile
+[`examples/project/main.tex`](../examples/project/main.tex). Build the
+release CLI for the current platform or pass an existing executable to
+`--binary`.
 
-Provide an existing native `latech` executable with `--binary` once the Blood
-CLI target is available.
-
-Linux:
+### Linux
 
 ```sh
+mkdir -p target/release
+blood build --release latech.cli.main -o target/release/latech
 blood run latech.scripts.release.main -- \
-  --binary /path/to/latech \
+  --binary target/release/latech \
   --version 0.1.0 \
   --target x86_64-unknown-linux-gnu \
   --output dist/latech-0.1.0-x86_64-unknown-linux-gnu.tar.gz
@@ -47,11 +49,13 @@ blood run latech.scripts.release.main -- \
 
 Use the matching `aarch64-unknown-linux-gnu` target on ARM64 hosts.
 
-macOS:
+### macOS
 
 ```sh
+mkdir -p target/release
+blood build --release latech.cli.main -o target/release/latech
 blood run latech.scripts.release.main -- \
-  --binary /path/to/latech \
+  --binary target/release/latech \
   --version 0.1.0 \
   --target aarch64-apple-darwin \
   --output dist/latech-0.1.0-aarch64-apple-darwin.tar.gz
@@ -59,35 +63,52 @@ blood run latech.scripts.release.main -- \
 
 Use `x86_64-apple-darwin` on Intel Macs.
 
-Windows PowerShell:
+### Windows PowerShell
 
 ```powershell
-blood run latech.scripts.release.main -- `
-  --binary C:\path\to\latech.exe `
+New-Item -ItemType Directory -Force target\release | Out-Null
+blood build --release latech.cli.main -o target\release\latech.exe
+blood build --release latech.scripts.release.main -o target\release\package-release.exe
+.\target\release\package-release.exe `
+  --binary target\release\latech.exe `
   --version 0.1.0 `
   --target x86_64-pc-windows-msvc `
   --output dist\latech-0.1.0-x86_64-pc-windows-msvc.zip
 ```
 
-The command prints the archive path, its SHA-256 and the verified compile output
-hash:
+The ZIP contains the CLI, manifest and checksums. Build the companion
+language server separately from the same revision. The following check
+exercises a framed session and compares the language server's PDF to the
+native CLI output.
+
+```powershell
+blood build --release latech.lsp.main -o target\release\latech-lsp.exe
+blood run latech.scripts.check_frontends.main -- --only lsp `
+  --cli target\release\latech.exe --lsp target\release\latech-lsp.exe
+```
+
+### Packager output
+
+The packager prints the absolute archive path, its SHA-256 and the verified
+compile output hash.
 
 ```text
-packaged: dist/latech-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+packaged: /path/to/latech/dist/latech-0.1.0-x86_64-unknown-linux-gnu.tar.gz
 archive sha256: ...
 verified: --help, --version 0.1.0, compile sha256: ...
 ```
 
-It exits with status 0 after publishing the verified archive and status 1 with
-an error on stderr otherwise. The output path must differ from the input binary
-and must not be an existing directory.
+The packager exits with status 0 after writing the verified archive. A
+verification failure returns status 1 and prints the error on stderr.
+Use a regular file path distinct from the binary and the project fixture.
+The packager creates missing parent directories.
 
 ## Build a faster executable
 
 The Blood port in `latech.scripts.optimized.main` preserves profile-guided
 optimization for the native compiler. It builds an instrumented CLI, runs it
-on example documents, merges the recorded counts, then builds again. It targets
-`latech.cli.main` and reports an error until that Blood CLI target is ported.
+on example documents, merges the recorded counts, then rebuilds
+`latech.cli.main` with that profile.
 
 ```sh
 blood run latech.scripts.optimized.main -- \
@@ -138,41 +159,35 @@ manifest:
 
 ## Determinism and atomic publication
 
-For the same binary, version and target on the same Python and zlib versions,
-the packager produces byte-identical archives. Manifest keys are sorted, entry
+Packaging the same binary, version and target twice with the same Blood
+packager produces byte-identical archives. Manifest keys are sorted, entry
 order is fixed, JSON and checksum text are UTF-8 with a final newline, tar
 entries use USTAR with mode `0755`/`0644`, owner and group `0` and mtime `0`.
-The gzip wrapper uses mtime `0`, OS byte `255` and compression level 9. Zip
+The gzip wrapper uses mtime `0`, OS byte `3` and compression level 9. ZIP
 entries use the fixed timestamp 1980-01-01 00:00:00, Unix create system and
 fixed external modes. No host paths, build timestamps or random values enter
 the archive.
 
-The packager writes a sibling temporary file, flushes it, verifies the
-extracted release, then replaces the output path atomically with `os.replace`.
-If validation or verification fails, the temporary file is removed and an
-existing output archive remains untouched.
+The packager verifies the in-memory archive and its extracted executable
+before calling Blood's `std.sys.Fs.write_durable`. This writes a sibling
+temporary file, flushes and closes it, then renames it over the output.
+Validation and verification failures leave the existing archive untouched.
 
 ## Validation and verification
 
-Before creating the archive, the packager validates:
-
-- the version is a semantic version string without path separators;
-- the target is one of the supported triples;
-- the input binary exists, is non-empty and has a matching ELF, PE or 64-bit
-  Mach-O header for the target operating system and architecture;
-- the target operating system matches the host;
-- the input binary's `--version` output matches the requested version;
-- the output path does not overwrite the input binary or target a directory.
+The packager checks the version string, target triple and host operating
+system. It verifies the architecture in the executable's ELF, PE or 64-bit
+Mach-O header and checks the binary's `--version` output against the requested
+version. It rejects output paths that name a directory or alias either input.
 
 Archive extraction refuses absolute paths, `..`, backslashes, drive prefixes,
 empty or dot path components, NUL bytes, duplicate or unexpected entries,
 directories, symbolic links, hard links, other non-regular entries, encrypted
-zip entries and CRC errors. It writes only the expected regular files by name
-instead of using `extractall`.
+zip entries and CRC errors. It writes only the expected regular files by name.
 
-After extraction, the packager verifies `SHA256SUMS`, the manifest fields and
-the executable mode. It then runs the extracted binary for `--help` and
-`--version`, and compiles the repository fixture `examples/project/main.tex`
+The packager verifies `SHA256SUMS` and the manifest fields, extracts the files
+and checks their bytes and (on POSIX) modes. It runs the extracted binary
+with `--help` and `--version`, then compiles `examples/project/main.tex`
 with both the input binary and the packaged binary. Both PDFs must have the
 same SHA-256 hash. Verification runs in a temporary directory that is removed
 on completion.
@@ -220,25 +235,83 @@ Get-Content SHA256SUMS | ForEach-Object {
 deterministic archive round trips for all nine targets, canonical manifests,
 malformed version/architecture/truncated-binary rejection, independent checksum
 and manifest verification, unsafe archive entries, and preservation of existing
-outputs on missing inputs or binary aliases. Default packaging also verifies an
+outputs on missing inputs, binary aliases or hard links to the fixture.
+Tests cover both POSIX and Windows output paths. Default packaging also verifies an
 extracted real executable with `--help`, `--version` and a compile job; that
 end-to-end check requires a native release binary.
 
 ## Platform verification status
 
-The Linux x86-64 archive path was packaged, extracted, checksum-verified and
-executed with the existing release binary on this Linux host. On 2026-12-25 the
+### Windows x86-64
+
+On 2026-12-26, a native Windows build of `bcf6196f` used Blood 0.0.23
+and Clang 23.1.7 for `x86_64-pc-windows-msvc`. The table records the
+local verification artifacts. Rebuilding the executable can change its hash.
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `latech-0.1.0-x86_64-pc-windows-msvc.zip` | 5,026,718 | `4fe8a7e261eaecb5673784736e4b26433b41f32e86013bd628bc989960e806c2` |
+| `latech.exe` | 10,722,304 | `f9947d2309cba83e47ef7d0eb64fbfa44633de55b8dffdc933e3967aebdeac44` |
+| Separate `latech-lsp.exe` | 7,533,056 | `79ff64e337653cf96c693108c6920a962283342ca53dec8be018f3184b4e46e3` |
+| Two-page project PDF | 133,261 | `867dbc32ff8f97312571da2fb23202e9ff3e4b849e6518f4c61cafa21128e77e` |
+
+Two invocations produced the same ZIP, one in a new relative directory and
+one in an absolute directory with spaces. PowerShell extracted the ZIP into
+a fresh directory. The three names, both checksums and the executable's size
+and digest matched the manifest and original build. The extracted CLI
+reported `latech 0.1.0`, printed help and compiled the sample to the same
+PDF as the original CLI. Linux `unzip -t` independently verified the ZIP.
+The packager also refused a case-only alias of a test executable and a
+version mismatch. The previous executable and archive stayed intact.
+
+The companion language server passed all seven frontend cases with the
+extracted CLI, including an unsaved dependency, UTF-16 diagnostics and
+clean shutdown. A separate pipe client verified both framed responses to
+initialize and shutdown. Closing the client's read end while leaving its
+write end open caused the server to report `BrokenPipe` and exit with
+status 1 without waiting for stdin to close.
+
+The extracted CLI passed the strict smoke suite's four compile cases
+and one expected rejection. A fresh format captured from TeX Live 2026
+also ran [hello](../examples/hello.tex), the [kernel article](../conformance/fixtures/kernel/article.tex),
+the [research paper](../examples/research-paper/main.tex) and the
+[ACM sample](../examples/lost-sample/main.tex). All five pages matched
+the same-input pdfLaTeX references in Poppler layout text, MuPDF text,
+page boxes, rotation and RGB at both 72 and 144 dpi. The 14 links and
+nine bookmarks matched after ignoring internal IDs and rounding coordinates
+to three decimals. The ACM sample's XMP parsed with `dc:source` equal to
+`main.tex`. It warned that shell escape was disabled.
+
+The [memory checker](PERFORMANCE.md#native-cli-memory-and-allocation-budgets)
+ran each job five times with default limits and a stable PDF digest per job.
+These peaks cover the checker's fixtures only.
+
+| Windows profile | Passed | Peak working set (bytes) | Peak private commit (bytes) |
+| --- | ---: | ---: | ---: |
+| `compile` | 35/35 | 11,542,528 | 9,498,624 |
+| `build --format` | 10/10 | 391,970,816 | 441,917,440 |
+
+### Linux x86-64
+
+On 2026-12-26 the Blood packager at `9e292311` packaged the release CLI
+from `9e0a16ac` twice, once to a relative path and once to an absolute path
+with spaces. Both tarballs had SHA-256
+`f1ae98433100d67a7466be12751ef3aaa3ca72577c57464ead6fe68d6e6c0362`.
+Fresh extraction, `sha256sum -c SHA256SUMS`, `--version` and the packager's
+two-executable PDF comparison passed.
+
+On 2026-12-25 the
 release binary at `180081c820d28eba798f169f7342c1f6a0d4682cda95104c3b37a4daab4f701d`
 passed all four pre-migration package-release self-tests (the packager now
 lives in `latech.scripts.release.main` and has Blood tests) and produced the
 deterministic archive `latech-0.1.0-x86_64-unknown-linux-gnu.tar.gz` with SHA-256
-`c47f7ac43a419522cbdfbd8624cad78f6443abf81b9e768b63172e48a6e88d3a`; extraction,
-`sha256sum -c SHA256SUMS`, `--version` and `--help` all succeeded. Windows and
-macOS binaries themselves were not built, packaged, extracted or executed on
-this host. The tests cover Windows PE and macOS Mach-O header validation and
-the zip and tar.gz archive layouts, but those checks do not establish runtime
-behavior of Windows or macOS builds. Native Windows and macOS builds still
-need to be packaged and verified on their respective platforms.
+`c47f7ac43a419522cbdfbd8624cad78f6443abf81b9e768b63172e48a6e88d3a`.
+Extraction, `sha256sum -c SHA256SUMS`, `--version` and `--help` all succeeded.
+
+### Remaining targets
+
+Header validation and archive round trips cover all nine targets. Native
+execution still needs verification on macOS and the other untested targets.
 
 Public package release remains blocked on an owner-selected code license for
 `@latech/math` and `@latech/fast-math`, removal of their private flags, registry
