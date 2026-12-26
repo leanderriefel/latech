@@ -213,6 +213,27 @@ priv fn resume_after_eof<P>(mut e: TexEngine<P>, i: u64, move frame: InputFrame)
 }
 
 priv fn read_raw<P>(mut e: TexEngine<P>, access: RawAccess) -> Option<TexToken> fails { latech.core.source.CompileError } {
+    // The usual case is a token from a plain macro replay. Keep the file,
+    // frame-transition and diagnostic paths out of this small return path.
+    if e.tokens > 0 && e.replay.len() > replay_floor(e) && e.tokens < e.next_cancel_check && e.tokens < e.budget &&
+        e.alignment.frames.is_empty() && (e.state.outer_definitions == 0 || e.scanner.is_none() || access == .Inspect) {
+        let n = e.replay.len() - 1
+        let pos = e.replay[n].pos
+        if pos < e.replay[n].tokens.len() && !e.replay[n].noexpand && e.replay[n].alignment.is_none() {
+            let t = e.replay[n].tokens[pos]
+            if e.replay[n].body_trace is .Some(trace) { t.origin.expansion = .Some(trace) }
+            e.replay[n].pos = pos + 1
+            if !e.replay[n].unread { e.tokens += 1 }
+            e.frozen = e.replay[n].frozen
+            e.raw_noexpand = false
+            e.converted_alias = .None
+            return .Some(t)
+        }
+    }
+    read_raw_slow(mut e, access)?
+}
+
+priv fn read_raw_slow<P>(mut e: TexEngine<P>, access: RawAccess) -> Option<TexToken> fails { latech.core.source.CompileError } {
     if e.tokens == 0 { validate_input(e, e.source_map.main_origin())? }
     e.frozen = false
     e.raw_noexpand = false

@@ -101,6 +101,9 @@ priv fn scan_macro_argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origi
     let prefixes = delimiter_prefixes(delimiter)
     let matched: u64 = 0
     loop {
+        if depth > 0 {
+            depth = scan_grouped_replay(mut e, mut result, depth, MAX_WHATSIT_TOKENS, true, allow_paragraph, false)
+        }
         let t = read_raw(mut e, .Scan)? ?? fail scanner_eof(e, e.source_map.main_source, .Matching(at))
         if delimiter.is_empty() && result.is_empty() && t.kind == .Space { continue }
         // Only unmatched input is subject to runaway checks. TeX permits
