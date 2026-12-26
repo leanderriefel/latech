@@ -123,3 +123,65 @@ test "unused PK glyphs are prepared at the job resolution without creating page 
     assert d.find(0, d.len(), "/CharProcs << /a65 3 0 R") < d.len()
     assert d.find(0, d.len(), "/Font <<") == d.len() && d.find(0, d.len(), " Tj") == d.len()
 }
+
+test "executed pdfincludechars embeds an unused subset without creating page text or font references" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file())?
+    let src = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \font\f=single at 10pt \font\g=single at 12pt \pdfmovechars=1 \def\codes{ZCBBAC}\pdfincludechars\f{\codes}\pdfincludechars\g{Z}\shipout\hbox{\vrule width1pt height2pt}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(src, "doc.tex", move files)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let job = execute_source(mut engine)?
+    assert engine.take_pdf_included_chars().is_empty()
+    assert job.render_data().font_count() == 1
+    assert job.map.warnings.len() == 1 && job.map.warnings[0].message == r"Primitive \pdfmovechars is obsolete."
+    let needed = job.render_data().needed(1) ?? fail NotFound {}
+    assert needed.len() == 3 && needed[0].character == 65 && needed[1].character == 66 && needed[2].character == 67
+    assert job.render_data().font(2).is_none()
+    assert job.pages.display_list(0).len() == 1 && job.pages.display_list(0)[0] is .Rule { .. }
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let fonts = SourceFontResources.new(job.render_data(), .{})?
+    fonts.supply(loaded("pdftex.map", "single CMR10 <cmr10.pfb"))?
+    fonts.supply(loaded("cmr10.pfb", program))?
+    fonts.bind(mut job.pages)?
+    let result = job.pages.render(.{})?
+    let d = result.view_of()
+    verify_xref(d, 9)
+    assert d.find(0, d.len(), "/Differences [65 /A /B /C]") < d.len()
+    assert d.find(0, d.len(), "/Font <<") == d.len() && d.find(0, d.len(), "BT ") == d.len()
+    assert d.find(0, d.len(), " re f") < d.len()
+}
+
+test "post-shipout inclusions merge per scaled font and coexist with direct slot requests" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file())?
+    let src = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfdecimaldigits=3 \font\f=single at 10pt \font\g=single at 12pt \shipout\hbox{\f A}\pdfincludechars\g{BBA}\pdfincludechars\f{C}\pdfincludechars\f{AC}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(src, "doc.tex", move files)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let job = execute_source(mut engine)?
+    assert job.render_data().font_count() == 2
+    let small = job.render_data().font(1) ?? fail NotFound {}
+    let large = job.render_data().font(2) ?? fail NotFound {}
+    assert small.size_sp == 655360 && large.size_sp == 786432
+    let a = job.render_data().needed(1) ?? fail NotFound {}
+    let b = job.render_data().needed(2) ?? fail NotFound {}
+    assert a.len() == 2 && a[0].character == 65 && a[1].character == 67
+    assert b.len() == 2 && b[0].character == 65 && b[1].character == 66
+    assert (try job.check_backend(.Dvips { headers: [], eps: [] })) is .Err(e) && e.message.contains("native PDF backend")
+    job.pages.include_chars(engine, 1, "BB")?
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let fonts = SourceFontResources.new(job.render_data(), .{})?
+    fonts.supply(loaded("pdftex.map", "single CMR10 <cmr10.pfb"))?
+    fonts.supply(loaded("cmr10.pfb", program))?
+    fonts.bind(mut job.pages)?
+    let result = job.pages.render(square_page())?
+    let d = result.view_of()
+    verify_xref(d, 11)
+    assert d.find(0, d.len(), "/Differences [65 /A /B /C]") < d.len()
+    assert d.find(0, d.len(), "/Differences [65 /A /B]") < d.len()
+    assert d.find(0, d.len(), "/Font << /F5 5 0 R >>") < d.len()
+    assert d.find(0, d.len(), "[<41>] TJ\nET\n") < d.len()
+    assert job.pages.display_list(0).len() == 1
+    assert job.pages.render(square_page())? == result
+}

@@ -126,6 +126,23 @@ pub fn execute_source<P: latech.core.project.InputProvider>(mut engine: latech.c
     pages.data = prepare_render_data(pages, engine) catch {
         error => fail latech.core.project.ProjectError { error, source_map: Box.new(engine.take_source_map()) }
     }
+    // Merge job-wide inclusions after all painted faces, before resolving
+    // resources. A scaled font ID identifies the size even for an unused face.
+    let included = engine.take_pdf_included_chars()
+    let fonts = included.keys()
+    fonts.sort()
+    for font in fonts {
+        let entry = included.get_view(font) ?? continue
+        let slots: Vec<u8> = []
+        for code in entry.1 { slots.push(code.to_u8()) }
+        pages.include_chars(engine, font, slots) catch {
+            e => {
+                let map = engine.take_source_map()
+                let error = map.error(e.origin ?? map.main_origin(), e.message)
+                fail latech.core.project.ProjectError { error, source_map: Box.new(move map) }
+            }
+        }
+    }
     pages.settings.version = engine.fixed_pdf_version()
     pages.settings.object_compression = engine.fixed_pdf_object_compression()
     pages.settings.pk_resolution = engine.fixed_pdf_pk_resolution()
@@ -168,6 +185,9 @@ pub struct SourceRenderData {
 }
 
 pub fn SourceExecution.render_data(job: SourceExecution) -> view SourceRenderData { job.pages.data }
+
+/// Count scaled source font instances, including fonts requested only by \pdfincludechars.
+pub fn SourceRenderData.font_count(data: SourceRenderData) -> u64 { data.faces.len() }
 
 pub fn SourceRenderData.font(data: SourceRenderData, id: u16) -> Option<view latech.core.tex.TexFontSnapshot> {
     let i = data.index.get_cloned(id)?
