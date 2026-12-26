@@ -47,7 +47,7 @@ A skipped or unsupported case cannot establish compatibility.
 | Script or helper | Blood command or test | Coverage still requiring the older implementation |
 | --- | --- | --- |
 | `conformance.py` | `conformance` | The older process tests import this module. Blood covers local contracts, reference comparisons, PNG signatures, plain l3build and [one- to four-pass format suites](CONFORMANCE.md#running-the-format-suites-in-blood). |
-| `verify_conformance.py` | `verify_conformance_tests.blood`, `l3build_tests.blood`, `raster_tests.blood` | Native process ownership tests including failed Windows Job Object assignment |
+| `verify_conformance.py` | `verify_conformance_tests.blood`, `l3build_tests.blood`, `raster_tests.blood`, `host_tests.blood` | Windows process ownership checks, including failed Job Object assignment |
 | `check-document-matrix.py` | `check_document_matrix` | Original PyMuPDF extraction and pixel baseline. Blood runs [reference jobs and full-page comparisons](DOCUMENT-MATRIX.md) with explicit local tools. |
 | `showcase.py` | `showcase` | [Four-engine runs](showcase/README.md#run-the-four-engines) are wired in Blood. Native gallery jobs still block a full measured run and publication. |
 | `showcase_pdf.py` | `showcase` | Historical PyMuPDF measurements. Blood records a separate structure, text layout and RGB baseline with `--renderer` and `--pdftotext` and generates previews with `--preview-dir`. |
@@ -57,6 +57,13 @@ A skipped or unsupported case cannot establish compatibility.
 See [conformance](CONFORMANCE.md), [pinned corpus inputs](../conformance/UPSTREAMS.md),
 [gallery refresh](showcase/README.md#refresh-locally) and [package checks](PACKAGES.md)
 for tool-specific setup and evidence requirements.
+
+On Linux, `blood test scripts/src/conformance/host_tests.blood --engine native`
+checks the process runner with `/bin/sh`, `/bin/sleep` and procfs. It verifies
+timeout and log limits and checks the recorded parent and descendant PIDs
+after a timeout and a successful parent exit. The tests use temporary
+directories and a bounded sleeper. Windows Job Object behavior still needs
+verification on Windows.
 
 ## Gallery reference verification
 

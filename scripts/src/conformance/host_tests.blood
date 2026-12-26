@@ -1,0 +1,80 @@
+namespace latech.scripts.conformance
+
+test "logged commands reject nonfinite and unrepresentable deadlines before opening logs" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("latech-deadline")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let out = temp.join("stdout")?
+        let err = temp.join("stderr")?
+        for seconds in [std.f64.NAN, std.f64.INFINITY, std.f64.NEG_INFINITY, 0.0, -1.0, 18446744073.0] {
+            let rejected = try {
+                let _ = run_logged([temp.join("missing")?], temp.path(), .Some([]), seconds, out, err, 32)?
+                false
+            } catch { std.sys.IoError { kind, .. } => kind is .Invalid }
+            assert rejected && !std.sys.Fs.exists(out)? && !std.sys.Fs.exists(err)?
+        }
+    }
+}
+
+@target(os: "linux")
+test "Linux process logs enforce independent byte limits and a wall time bound" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("latech-log-bounds")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let out = temp.join("stdout")?
+        let err = temp.join("stderr")?
+        let exact = run_logged(["/bin/sh", "-c", "printf 1234; printf 5678 >&2"], temp.path(), .Some([]), 2.0, out, err, 4)?
+        assert exact.exit == 0 && !exact.log_limit && !exact.timed_out
+        assert std.sys.Fs.read_text(out)? == "1234" && std.sys.Fs.read_text(err)? == "5678"
+        for script in ["printf 12345", "printf 12345 >&2"] {
+            let over = run_logged(["/bin/sh", "-c", script.clone()], temp.path(), .Some([]), 2.0, out, err, 4)?
+            assert over.log_limit && !over.timed_out
+        }
+        let slow = run_logged(["/bin/sleep", "5"], temp.path(), .Some([]), 0.05, out, err, 32)?
+        assert slow.timed_out && !slow.log_limit && slow.exit != 0
+        assert slow.pid > 0 && !std.sys.Fs.exists("/proc/${slow.pid}")?
+    }
+}
+
+// Only the shell and a single bounded sleeper join this process group.
+// The sleeper expires on its own if group cleanup regresses.
+priv fn check_owned_group(wait_for_child: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad } {
+    let temp = std.r#test.TempDir.with_prefix("latech-owned-group")?
+    defer std.r#test.TempDir.close_quiet(move temp)
+    assert std.sys.Fs.exists("/proc/self/stat")?
+    let script = r#"/bin/sleep 3 & echo "$$" "$!""#
+    if wait_for_child { script.push("; wait") }
+    let timeout = if wait_for_child { 0.4 } else { 1.0 }
+    let run = recorded_process(["/bin/sh", "-c", script], temp.path(), temp.path(), "owned", timeout, [])?
+    let pids = std.sys.Fs.read_text(run.stdout_path)?.trim().split(" ")
+    assert pids.len() == 2 && std.num.parse_u64(pids[0])? == run.pid.to_u64()
+    let pid = std.num.parse_u64(pids[1])?
+    assert pid > 1 && pid != run.pid.to_u64()
+    let path = "/proc/$pid"
+    // The host reaps the orphan asynchronously. Check the actual PIDs
+    // independently of the ownership flags saved in the process record.
+    for _ in 0..100 {
+        if !std.sys.Fs.exists(path)? { break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    let gone = !std.sys.Fs.exists(path)?
+    if !gone { std.sys.Clock.sleep(std.time.millis(3100)) }
+    assert gone && !std.sys.Fs.exists("/proc/${run.pid}")?
+    assert run.stopped && run.owned_tree_stopped && !run.log_limit
+    assert run.timed_out == wait_for_child && (run.exit != 0) == wait_for_child
+    let record = std.json.decode<ProcessLog>(std.sys.Fs.read_text(temp.join("owned.process.json")?)?)?
+    assert record.pid == run.pid && record.exit == run.exit && record.timed_out == wait_for_child
+    assert record.owned_tree_stopped && record.stopped
+}
+
+@target(os: "linux")
+test "Linux timeout stops and reaps the owned process group" {
+    provide { std.sys.Host } { check_owned_group(true)? }
+}
+
+@target(os: "linux")
+test "Linux successful parent exit still stops the owned descendant" {
+    provide { std.sys.Host } { check_owned_group(false)? }
+}
