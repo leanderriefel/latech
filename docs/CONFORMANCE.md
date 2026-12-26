@@ -400,16 +400,18 @@ The adapter checks staged bytes before execution and bounds the subprocesses.
 Missing tools produce `SKIP` and fail strict runs. Compiler and library calls
 never invoke these external programs.
 
-On Blood revision `4b179679`, both `plain-pdftex.lvt` and `m3plain002.lvt`
-matched their complete pinned transcripts in native and live reference runs.
-The strict two-case run passed with no residual tokens. In `m3plain002.lvt`
-the native run emitted only the expected loader error and reproduced all
-five restoration records after `TIMO`. Both cases still passed at `bd37fda4`.
-At `963e797a` and `7882b78f` the live references matched, but both native
-jobs failed after `END-TEST-LOG`. The output routine read
-`\insertpenalties` in `plain.tex` line 1205 and reported an invalid
-internal number or dimension. A complete log frame alone cannot pass
-either contract.
+On Linux with the release CLI at `351150fe`, both `plain-pdftex.lvt`
+and `m3plain002.lvt` passed the strict native and live reference checks.
+Each native job shipped one semantic page with no residual tokens.
+The raw events and normalized transcripts matched the passing `bd37fda4`
+artifacts byte for byte. In `m3plain002.lvt` the native run emitted only
+the expected loader error and reproduced all five restoration records
+after `TIMO`.
+
+These runs confirmed the fix for a regression seen at `963e797a` and
+`7882b78f`. Both jobs reached `END-TEST-LOG` and then failed reading
+`\insertpenalties` in the output routine at `plain.tex` line 1205.
+The adapter checks the exit and diagnostics even after the log frame closes.
 
 The LaTeX3 `m3plain002.lvt` contract uses the same opt-in plain format and
 normalizer. It extracts `expl3-generic.tex` with the pinned LaTeX3 DocStrip
@@ -572,6 +574,13 @@ Every final reference transcript matched its pinned file.
 | Three-pass tools | 5/7 | `github-0822` now passed. The other two cases stopped at `\halign` in `array.sty` and `\pagegoal` in `multicol.sty`. |
 | Four-pass LaTeX Lab, DVI | 3/3 | `gh-tagging998` and `tlb-context-002` joined `documentmetadata-support-002-language`. Both new passes previously stopped at `\over` in `amsmath`. |
 | Four-pass LaTeX Lab, PDF | 0/2 | `bib-001` and `bib-003` passed color stack initialization, then stopped at `\tex_pdfobj:D` in the pdfTeX backend. |
+
+A fresh run of the seven three-pass tools cases at `351150fe` passed six.
+All 21 live reference transcripts matched. Native `github-0042` matched
+on all three passes. The first native `github-0053` pass exited successfully
+but shipped two pages instead of four. Its second page held the remaining
+three columns and the text after `multicols*`. The complete transcript
+differed starting on line 62, so the runner stopped before the second pass.
 
 ### Historical baseline and reviewed cases
 
