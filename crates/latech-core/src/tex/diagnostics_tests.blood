@@ -76,3 +76,24 @@ test "the nine diagnostic fixtures reproduce their entire reference event stream
     }
     assert count == 105
 }
+
+test "errmessage preserves a closed active macro and the input line before literal errhelp" {
+    let source = "\\catcode123=1 \\catcode125=2 \\catcode126=13 \\errorcontextlines=-1 \\errhelp{more}\n\\begingroup\\def~{\\errmessage{bad}}\\expandafter\\endgroup~Tail\\end"
+    let job = TexEngine.new_initialization(source)
+    job.enable_error_recovery(.Nonstop)?
+    assert drain(mut job)? == "Tail"
+    let message = job.source_map.recovered_errors[0].diagnostic.message.clone()
+    assert message.starts_with("TeX diagnostic: ! bad.\n~->\\errmessage {bad}\n")
+    assert message.contains("l.2 ...")
+    assert message.contains("\\expandafter\\endgroup~\n")
+    assert message.ends_with("Tail\\end\nmore\n")
+}
+
+test "errmessage with no errhelp gives the full explanation just once" {
+    let job = TexEngine.new(r"\errmessage{first}\par\errmessage{again}")
+    job.enable_error_recovery(.Nonstop)?
+    let _ = drain(mut job)?
+    assert job.source_map.recovered_errors.len() == 2
+    assert job.source_map.recovered_errors[0].diagnostic.message.contains("Hercule Poirot")
+    assert job.source_map.recovered_errors[1].diagnostic.message.ends_with("(That was another \\errmessage.)\n")
+}

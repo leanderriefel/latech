@@ -56,6 +56,7 @@ pub struct TexEngine<P> {
     priv recovery_enabled: bool = false
     priv diagnostic_reports: u64 = 0
     priv errors_since_paragraph: u64 = 0
+    priv long_help_seen: bool = false
     priv max_print_line: u64 = 79
     priv cancelled: Option<fn() -> bool> = .None
     priv next_cancel_check: u64 = 0

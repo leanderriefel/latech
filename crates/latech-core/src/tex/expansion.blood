@@ -171,6 +171,7 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
         replay_tokens(mut e, move output, at, false, false)?
         let frame = e.replay.len() - 1
         e.replay[frame].body_trace = .Some(trace)
+        if args.is_empty() && prefix.is_empty() { e.replay[frame].simple_call = .Some(token.kind) }
         for k in 0..args.len() { e.replay[frame].argument_lengths[k] = args[k].len().to_u32() }
     }
 }

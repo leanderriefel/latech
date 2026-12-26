@@ -9,6 +9,9 @@ priv struct Replay {
     frozen: bool = false
     noexpand: bool = false
     body_trace: Option<u32> = .None
+    // A group can release the macro after expandafter but before its body
+    // runs. Parameterless bodies can still be displayed from this replay.
+    simple_call: Option<TexTokenKind> = .None
     argument_lengths: [u32; 9] = [0; 9]
     unread: bool = false
     close_frontend: Option<(latech.core.source.Origin, u64)> = .None
