@@ -234,6 +234,8 @@ pub enum Command {
     Shipout
     Special
     Deadcycles
+    Insertpenalties
+    Dimension(u8)
     Outputpenalty
     Hsize
     Vsize
@@ -594,6 +596,15 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "shipout" => .Page(.Shipout)
         "special" => .Page(.Special)
         "deadcycles" => .Page(.Deadcycles)
+        "insertpenalties" => .Page(.Insertpenalties)
+        "pagegoal" => .Page(.Dimension(0))
+        "pagetotal" => .Page(.Dimension(1))
+        "pagestretch" => .Page(.Dimension(2))
+        "pagefilstretch" => .Page(.Dimension(3))
+        "pagefillstretch" => .Page(.Dimension(4))
+        "pagefilllstretch" => .Page(.Dimension(5))
+        "pageshrink" => .Page(.Dimension(6))
+        "pagedepth" => .Page(.Dimension(7))
         "outputpenalty" => .Page(.Outputpenalty)
         "hsize" => .Page(.Hsize)
         "vsize" => .Page(.Vsize)

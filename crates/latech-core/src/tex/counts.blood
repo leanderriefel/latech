@@ -64,6 +64,7 @@ priv fn scan_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: 
         .Primitive(.Dimension(.Boxmaxdepth)) => .Dimen(BOX_MAX_DEPTH)
         .Primitive(.Pdfcompresslevel) => .Count(PDF_COMPRESS_LEVEL)
         .Primitive(.Pdfoutput) => .Count(PDF_OUTPUT)
+        .Primitive(.Page(.Outputpenalty)) => .Count(OUTPUT_PENALTY)
         .Primitive(.Page(.Hsize)) => .Dimen(HSIZE)
         .Primitive(.Page(.Vsize)) => .Dimen(VSIZE)
         .Primitive(.Page(.Maxdepth)) => .Dimen(MAX_DEPTH)
@@ -180,8 +181,9 @@ priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
             return (metrics[slot], true)
         }
         .Primitive(.Image(.LastForm)) => e.forms.len().to_i64()
-        .Primitive(.Page(.Outputpenalty)) => e.page.penalty
         .Primitive(.Page(.Deadcycles)) => e.page.deadcycles
+        .Primitive(.Page(.Insertpenalties)) => e.page.insert_penalties
+        .Primitive(.Page(.Dimension(index))) => return (page_dimension(e.page, index.to_u64()), true)
         .Primitive(.Stream(.Inputlineno)) => input_line_number(e)
         .Primitive(.Runtime(op)) => runtime_integer(e, op, t.origin)?
         _ => fail e.source_map.error(t.origin, "expected an internal number or dimension")

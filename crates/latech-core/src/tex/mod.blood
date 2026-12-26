@@ -282,10 +282,19 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
             .Primitive(.Font(op)) if op is .Fontdimen | .Hyphenchar | .Skewchar => assign_font_parameter(mut e, op, at)?
             .Primitive(.Font(.Nullfont)) => select_font(mut e, 0, force, at)?
             .Token(.Font(id)) => select_font(mut e, id, force, at)?
-            .Primitive(.Page(.Deadcycles)) => {
+            .Primitive(.Page(op)) if op is .Deadcycles | .Insertpenalties => {
                 optional_equals(mut e)?
                 let n = integer(mut e, at)?
-                e.page.deadcycles = n
+                if op is .Deadcycles { e.page.deadcycles = n } else { e.page.insert_penalties = n }
+            }
+            .Primitive(.Page(.Dimension(index))) => {
+                optional_equals(mut e)?
+                let n = dimension(mut e, at)?
+                if n < -MAX_DIMENSION || n > MAX_DIMENSION {
+                    fail e.source_map.error(at, "page dimension assignment exceeds TeX's dimension range")
+                }
+                if e.page.in_output { e.page.output_dimensions[index.to_u64()] = n }
+                else { e.page.dimensions[index.to_u64()] = n }
             }
             .Primitive(.Box(op)) if op is .Wd | .Ht | .Dp => assign_box_measurement(mut e, op, at)?
             .Primitive(.Box(.Parshape)) => assign_paragraph_array(mut e, .Shape, at, force)?

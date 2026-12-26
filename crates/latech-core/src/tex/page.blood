@@ -1,6 +1,7 @@
 namespace latech.core.tex
 
 pub const DEFAULT_PDF_ORIGIN_SP: i64 = 4_736_287
+priv const OUTPUT_PENALTY: u32 = 41_038
 priv const HSIZE: u32 = 40_000
 priv const VSIZE: u32 = 40_001
 priv const TOP_SKIP: u32 = 43_007
@@ -18,12 +19,14 @@ priv struct Page {
     split_marks: Map<u32, PageMarks> = []
     split_discards: Vec<Node> = []
     generation: u64 = 0
-    penalty: i64 = 0
     deadcycles: i64 = 0
     in_output: bool = false
     started: bool = false
-    total: i64 = 0
-    depth: i64 = 0
+    insert_penalties: i64 = 0
+    // Goal, total, four stretch orders, finite shrink and depth.
+    dimensions: [i64; 8] = [0; 8]
+    output_dimensions: [i64; 8] = [0; 8]
+    max_depth: i64 = 0
     candidate: Option<(u64, i64)> = .None
     node_work: u64 = 0
     shipout_work: u64 = 0
@@ -59,6 +62,17 @@ pub fn ShippedPage.display_list(page: ShippedPage) -> [ShippedItem] { page.items
 pub fn TexEngine.shipped_pages<P>(e: TexEngine<P>) -> [ShippedPage] { e.page.shipped.view_of() }
 pub fn TexEngine.take_shipped_pages<P>(mut e: TexEngine<P>) -> Vec<ShippedPage> { std.mem.take(mut e.page.shipped) }
 
+priv fn page_dimension(page: Page, index: u64) -> i64 {
+    if page.in_output { return page.output_dimensions[index] }
+    if page.started { return page.dimensions[index] }
+    if index == 0 { MAX_DIMENSION } else { 0 }
+}
+
+priv fn page_flex(mut page: Page, plus: Flex, minus: Flex) {
+    page.dimensions[2 + plus.order] += plus.value
+    page.dimensions[6] += minus.value
+}
+
 priv fn append_node<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move node: Node) fails { latech.core.source.CompileError } {
     let at = node.origin
     if e.initialization { retain_deferred_traces(mut e.deferred_traces, node) }
@@ -73,8 +87,7 @@ priv fn append_node<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, m
     }
     if e.page.pending.nodes.len() >= MAX_LIST_NODES { fail e.source_map.error(at, "page node limit exceeded") }
     if !e.page.started && (node.kind is .Glue(_, _) | .Kern | .Penalty(_)) { return }
-    let goal = slot_value(e, .Dimen(VSIZE))
-    let max_depth = slot_value(e, .Dimen(MAX_DEPTH))
+    let goal = e.page.dimensions[0]
     if node.kind is .Penalty(p) && !e.page.in_output {
         if p <= -10000 {
             output_page(mut e, p, at)?
@@ -83,25 +96,31 @@ priv fn append_node<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, m
         if p < 10000 { e.page.candidate = .Some((e.page.pending.nodes.len(), p)) }
     }
     if node.kind is .Rule | .Box(_) | .Form(_) {
-        let extent = node.height + std.num.max(0, node.depth - max_depth)
-        if !e.page.in_output && goal > 0 && e.page.total + e.page.depth + extent > goal && e.page.candidate is .Some(point) {
+        let extent = node.height + std.num.max(0, node.depth - e.page.max_depth)
+        if !e.page.in_output && goal > 0 && e.page.dimensions[1] + e.page.dimensions[7] + extent > goal && e.page.candidate is .Some(point) {
             let remaining = e.page.pending.nodes.slice(point.0 + 1, e.page.pending.nodes.len())
             e.page.pending.nodes.truncate(point.0)
             output_page(mut e, point.1, at)?
             for item in move remaining { append_node(mut e, move item)? }
         }
         if !e.page.started {
+            // The first box freezes the specifications for this page.
+            e.page.dimensions = [0; 8]
+            e.page.dimensions[0] = slot_value(e, .Dimen(VSIZE))
+            e.page.max_depth = slot_value(e, .Dimen(MAX_DEPTH))
             let top = glue_value(e.state, .Skip(TOP_SKIP))
             let skip = std.num.max(0, top.width - node.height)
             e.page.pending.nodes.push(Node { kind: .Glue(top.stretch, top.shrink), width: skip, origin: at, glue_parameter: .Some(TOP_SKIP) })
-            e.page.total = skip
+            e.page.dimensions[1] = skip
+            page_flex(mut e.page, top.stretch, top.shrink)
             e.page.started = true
         }
-        e.page.total += e.page.depth + extent
-        e.page.depth = std.num.min(max_depth, node.depth)
+        e.page.dimensions[1] += e.page.dimensions[7] + node.height + std.num.max(0, node.depth - e.page.max_depth)
+        e.page.dimensions[7] = std.num.min(e.page.max_depth, node.depth)
     } else if node.kind is .Glue(_, _) | .Kern {
-        e.page.total += e.page.depth + node.width
-        e.page.depth = 0
+        e.page.dimensions[1] += e.page.dimensions[7] + node.width
+        e.page.dimensions[7] = 0
+        if node.kind is .Glue(plus, minus) { page_flex(mut e.page, plus, minus) }
     }
     e.page.pending.nodes.push(node)
 }
@@ -110,14 +129,18 @@ priv fn output_page<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, p
     if e.page.in_output { fail e.source_map.error(at, "recursive output routine") }
     let list = std.mem.replace(mut e.page.pending, Builder {})
     e.page.started = false
-    e.page.total = 0
-    e.page.depth = 0
+    // The routine sees the triggering totals, with the held depth reset.
+    // Material added by the routine belongs to the next page.
+    e.page.output_dimensions = e.page.dimensions
+    e.page.output_dimensions[7] = 0
+    e.page.dimensions = [0; 8]
+    e.page.insert_penalties = 0
     e.page.candidate = .None
-    e.page.penalty = penalty
+    set_number(mut e.state, .Count(OUTPUT_PENALTY), penalty, true)
     update_page_marks(mut e.page, list.nodes)
-    let goal = slot_value(e, .Dimen(VSIZE))
+    let goal = e.page.output_dimensions[0]
     let size: Option<i64> = if goal > 0 { .Some(goal) } else { .None }
-    let max_depth = slot_value(e, .Dimen(MAX_DEPTH))
+    let max_depth = e.page.max_depth
     list.context = .Page
     let id = pack(mut e, move list, size, max_depth, at)?
     let routine = token_list(e.state, .Output)
@@ -141,6 +164,7 @@ priv fn output_page<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, p
     begin_group(mut e, at, .Output)
     consume_group(mut e, at)?
     e.page.in_output = false
+    e.page.insert_penalties = 0
     if box_id(e.state, 255).is_some() { fail e.source_map.error(at, "output routine did not use all of box255") }
 }
 

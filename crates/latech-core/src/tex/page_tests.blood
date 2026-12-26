@@ -1,0 +1,31 @@
+namespace latech.core.tex
+
+test "page goal and totals are masked until the first box freezes page settings" {
+    let source = r"\pagegoal=3pt \pagetotal=8pt \the\pagegoal:\the\pagetotal:\vsize=20pt \maxdepth=1pt \topskip=4pt plus1pt minus1pt \hrule height2pt depth2pt width1pt \relax\vsize=30pt \the\pagegoal:\the\pagetotal:\the\pagedepth:\vskip3pt plus2fil minus1pt \relax\the\pagetotal:\the\pagedepth:\the\pagestretch:\the\pagefilstretch:\the\pageshrink\penalty-10000 \end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "16383.99998pt:0.0pt:20.0pt:5.0pt:1.0pt:9.0pt:0.0pt:1.0pt:2.0pt:2.0pt"
+    assert job.shipped_pages()[0].height_sp == 20 * UNITY
+}
+
+test "page dimension and insertion penalty assignments are global and survive group exit" {
+    let source = r"\catcode123=1 \catcode125=2 \hrule width1pt height1pt \relax\begingroup\pagegoal=9pt \pagetotal=5pt \pagefillstretch=8pt \pagefilllstretch=7pt \insertpenalties=12 \endgroup\dimen0=\pagegoal \advance\dimen0 -\pagetotal \the\dimen0:\the\pagefillstretch:\the\pagefilllstretch:\the\insertpenalties:\penalty-10000 \the\insertpenalties\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "4.0pt:8.0pt:7.0pt:12:0"
+    assert job.shipped_pages()[0].height_sp == 9 * UNITY
+}
+
+test "plain output can inspect its triggering page and stop ejecting when no insertions remain" {
+    let source = r"\catcode123=1 \catcode125=2 \def\dosupereject{\ifnum\insertpenalties>0 \errmessage{stray insert}\fi}\output{\message{\the\pagegoal:\the\pagetotal:\the\pagedepth}\shipout\box255\dosupereject}\vsize=12pt \maxdepth=3pt \hrule width1pt height2pt depth1pt \penalty-10000 \the\pagegoal:\the\pagetotal\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "16383.99998pt:0.0pt"
+    assert job.source_map.warnings[0].message == "TeX message: 12.0pt:2.0pt:0.0pt"
+    assert job.shipped_pages().len() == 1
+}
+
+test "the winning page penalty is assigned globally before a locally adjustable output routine" {
+    let source = r"\catcode123=1 \catcode125=2 \output{\message{\the\outputpenalty}\outputpenalty=3 \advance\outputpenalty by1 \message{\the\outputpenalty}\shipout\box255}\hrule\penalty-10001 \the\outputpenalty\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "-10001"
+    assert job.source_map.warnings[0].message == "TeX message: -10001"
+    assert job.source_map.warnings[1].message == "TeX message: 4"
+}
