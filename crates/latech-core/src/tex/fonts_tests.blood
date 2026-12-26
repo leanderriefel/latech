@@ -118,3 +118,37 @@ test "only the latest font can grow and extension is bounded" {
     let restored = fmt.start_job(r"\the\fontdimen8\nullfont\end", "job.tex")?
     assert drain(mut restored)? == "3.0pt"
 }
+
+test "math family tables are scoped independently and copy by font identity" {
+    let source = r"\catcode123=1 \catcode125=2 \font\a=single \font\b=single at 12pt \textfont0=\a \scriptfont0=\b \scriptscriptfont15=\textfont0 {\textfont0=\nullfont \global\scriptfont0=\scriptscriptfont15 \message{\fontname\textfont0}} \message{\the\fontcharwd\textfont0 65:\the\fontcharwd\scriptfont0 65:\fontname\scriptscriptfont0}\end"
+    let job = TexEngine.initialization_with_provider(source, "families.tex", single_metric_files()?)
+    job.run_format_initialization()?
+    assert job.selected_font_identity() == 0
+    assert job.source_map.warnings[0].message == "TeX message: nullfont"
+    assert job.source_map.warnings[1].message == "TeX message: 5.0pt:5.0pt:nullfont"
+}
+
+test "math family references in the and fontdimen retain their instance across capture" {
+    let source = r"\catcode123=1 \catcode125=2 \font\a=single \textfont15=\a \fontdimen1\textfont15 2pt \edef\saved{\the\textfont15}\let\small\scriptfont \small1=\a \dump"
+    let init = TexEngine.initialization_with_provider(source, "families.tex", single_metric_files()?)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    assert fmt.to_bytes()? == bytes
+    let restored = fmt.start_job(r"\message{\the\fontdimen1\small1:\the\fontdimen1\textfont15}\saved\shipout\hbox{A}\end", "job.tex")?
+    restored.run_format_initialization()?
+    assert restored.source_map.warnings[0].message == "TeX message: 2.0pt:2.0pt"
+    assert restored.shipped_pages()[0].width_sp == 5 * UNITY
+}
+
+test "a family is four bits and nonstop recovery substitutes family zero" {
+    let strict = TexEngine.new_initialization(r"\textfont16=\nullfont\end")
+    assert (try strict.next()) is .Err(err) && err.message == "Bad number (16): expected a math font family between 0 and 15"
+    let source = r"\catcode123=1 \catcode125=2 \font\a=single \scriptfont-1=\a \message{\the\fontcharwd\scriptfont0 65}\end"
+    let job = TexEngine.initialization_with_provider(source, "families.tex", single_metric_files()?)
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 1
+    assert job.source_map.warnings[0].message == "TeX message: 5.0pt"
+}

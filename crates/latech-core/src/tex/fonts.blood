@@ -1,7 +1,10 @@
 namespace latech.core.tex.fonts
 
 @derive(Copy, Eq)
-pub enum Command { Font, Nullfont, Fontname, Fontdimen, Hyphenchar, Skewchar, Fontcharwd, Fontcharht, Fontchardp, Fontcharic }
+pub enum MathFontSize { Text, Script, ScriptScript }
+
+@derive(Copy, Eq)
+pub enum Command { Font, Nullfont, MathFamily(MathFontSize), Fontname, Fontdimen, Hyphenchar, Skewchar, Fontcharwd, Fontcharht, Fontchardp, Fontcharic }
 
 namespace latech.core.tex
 
@@ -191,14 +194,34 @@ priv fn select_font<P>(mut e: TexEngine<P>, id: u16, global: bool, at: latech.co
     }
 }
 
+priv fn family_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, size: latech.core.tex.fonts.MathFontSize,
+                          at: latech.core.source.Origin) -> Slot fails { latech.core.source.CompileError } {
+    let family = integer(mut e, at)?
+    if family < 0 || family > 15 {
+        if !recovery_active(e) { fail e.source_map.error(at, "Bad number ($family): expected a math font family between 0 and 15") }
+        report_error(mut e, at, "Bad number ($family)")?
+        family = 0
+    }
+    let base: u8 = match size { .Text => 0, .Script => 16, .ScriptScript => 32 }
+    .MathFamily(base + family.to_u8())
+}
+
+priv fn font_identity_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) -> Option<u16> fails { latech.core.source.CompileError } {
+    match meaning(e, t.kind) {
+        .Primitive(.Font(.Font)) => .Some(e.selected_font_identity())
+        .Primitive(.Font(.Nullfont)) => .Some(0)
+        .Token(.Font(id)) => .Some(id)
+        .Primitive(.Font(.MathFamily(size))) => {
+            let key = family_slot(mut e, size, t.origin)?
+            .Some(number(e.state, key, 0).to_u16())
+        }
+        _ => .None
+    }
+}
+
 priv fn font_reference<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> u16 fails { latech.core.source.CompileError } {
     let t = required(mut e, at)?
-    match meaning(e, t.kind) {
-        .Primitive(.Font(.Font)) => e.selected_font_identity()
-        .Primitive(.Font(.Nullfont)) => 0
-        .Token(.Font(id)) => id
-        _ => fail e.source_map.error(t.origin, "expected a font identifier")
-    }
+    font_identity_value(mut e, t)? ?? fail e.source_map.error(t.origin, "expected a font identifier")
 }
 
 priv fn font_description<P>(e: TexEngine<P>, id: u16) -> str {

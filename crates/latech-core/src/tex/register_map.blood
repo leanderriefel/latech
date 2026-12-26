@@ -13,6 +13,7 @@ priv enum Slot {
     EscapeChar
     GlobalDefs
     Font
+    MathFamily(u8)
     EveryJob
     EveryEof
     Output
