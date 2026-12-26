@@ -19,7 +19,7 @@ priv fn plain_tokens(source: str) -> Option<latech.core.tex.plain_math.PlainMath
     let e = TexEngine.new(source)
     let tokens: Vec<TexToken> = []
     let depth: u64 = 0
-    while read_raw(mut e)? is .Some(t) {
+    while read_raw(mut e, .Scan)? is .Some(t) {
         if tokens.len() >= 262_144 { return .None }
         match t.kind {
             .Control(id) => {

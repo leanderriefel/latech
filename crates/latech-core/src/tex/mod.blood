@@ -707,7 +707,7 @@ pub fn TexEngine.queue_frontend_token<P>(mut e: TexEngine<P>, name: str, origin:
 
 pub fn TexEngine.finish_document<P>(mut e: TexEngine<P>) fails { latech.core.source.CompileError } {
     for frame in mut e.input { frame.eof_hook = true }
-    while read_raw(mut e)? is .Some(t) {
+    while read_raw(mut e, .Scan)? is .Some(t) {
         if t.kind == .Space { continue }
         if t.origin.expansion.is_none() && e.is_paragraph_end_primitive(t.kind) {
             let span = t.origin.span

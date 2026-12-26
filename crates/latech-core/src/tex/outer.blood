@@ -29,15 +29,10 @@ priv fn scanner_start(context: ScannerContext) -> (latech.core.source.Origin, st
     }
 }
 
-// Restrictions apply before expansion, including to raw macro parameters.
-// Inspection commands deliberately take their operand with read_raw_normal.
-priv fn read_raw<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { latech.core.source.CompileError } {
-    let .Some(token) = read_raw_normal(mut e)? else { return .None }
-    if e.scanner is .Some(context) && !e.frozen && !e.raw_noexpand && is_outer(e, token.kind) {
-        fail forbidden_outer(e, token, context)
-    }
-    .Some(token)
-}
+// Inspection operands and skipped conditional text bypass the outer check.
+// They still honor the active scanner at EOF.
+@derive(Copy, Eq)
+priv enum RawAccess { Scan, Inspect }
 
 priv fn incomplete_conditional<P>(mut e: TexEngine<P>, token: TexToken, start: i64) fails { latech.core.source.CompileError } {
     let n = e.conditionals.len() - 1

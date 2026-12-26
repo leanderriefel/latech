@@ -168,76 +168,92 @@ priv fn scan_file<P>(mut e: TexEngine<P>, mut frame: InputFrame) -> Option<TexTo
     }
 }
 
-priv fn read_raw_normal<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { latech.core.source.CompileError } {
+priv fn finish_replay<P>(mut e: TexEngine<P>, last: u64) -> bool fails { latech.core.source.CompileError } {
+    let stop = e.replay[last].stop
+    if e.replay[last].alignment is .Some(.Prefix(n)) && !start_cell_scan(mut e, n) {
+        fail e.source_map.error(e.source_map.main_origin(), "interwoven TeX alignment templates")
+    }
+    let close = e.replay[last].close_frontend
+    e.replay.truncate(last)
+    if close is .Some(end) {
+        if e.group_depth() != end.1 { fail e.source_map.error(end.0, "environment end body did not restore its group depth") }
+        e.end_frontend_group(end.0)?
+    }
+    stop
+}
+
+// An EOF hook or a resource may queue more input. Optional scans stop before
+// leaving their current resource.
+priv fn resume_after_eof<P>(mut e: TexEngine<P>, i: u64, move frame: InputFrame) -> bool fails { latech.core.source.CompileError } {
+    if !frame.eof_hook && !frame.forced_end {
+        let hook = token_list(e.state, .EveryEof)
+        if !hook.is_empty() {
+            frame.eof_hook = true
+            e.input[i] = frame
+            let at = e.source_map.main_origin()
+            replay_tokens(mut e, move hook, at, false, false)?
+            return true
+        }
+    }
+    if e.scanner is .Some(context) && context is .Matching(_) | .Absorbing(_) {
+        fail scanner_eof(e, frame.index, context)
+    }
+    if frame.resource is .Some(resource) {
+        if e.latex.optional_scan { e.input[i] = frame; return false }
+        if finish_resource(mut e, resource)? { e.input[i] = frame; return true }
+    }
+    if frame.restore_at is .Some(saved) { set_number(mut e.state, .CatCode('@'), saved.number(), false) }
+    if frame.index != e.source_map.main_source {
+        e.input[i] = frame
+        finish_input_scope(mut e, i)?
+    }
+    trace_input_close(mut e, i, false)?
+    e.input.truncate(i)
+    true
+}
+
+priv fn read_raw<P>(mut e: TexEngine<P>, access: RawAccess) -> Option<TexToken> fails { latech.core.source.CompileError } {
     if e.tokens == 0 { validate_input(e, e.source_map.main_origin())? }
     e.frozen = false
     e.raw_noexpand = false
     e.converted_alias = .None
     loop {
-        let floor = replay_floor(e)
-        if e.replay.len() > floor {
+        let token = if e.replay.len() > replay_floor(e) {
             let last = e.replay.len() - 1
             let pos = e.replay[last].pos
-            if pos == e.replay[last].tokens.len() {
-                let stop = e.replay[last].stop
-                if e.replay[last].alignment is .Some(.Prefix(n)) && !start_cell_scan(mut e, n) {
-                    fail e.source_map.error(e.source_map.main_origin(), "interwoven TeX alignment templates")
-                }
-                let close = e.replay[last].close_frontend
-                e.replay.truncate(last)
-                if close is .Some(end) {
-                    if e.group_depth() != end.1 { fail e.source_map.error(end.0, "environment end body did not restore its group depth") }
-                    e.end_frontend_group(end.0)?
-                }
-                if stop { return .None }
+            let end = e.replay[last].tokens.len()
+            if pos == end {
+                if finish_replay(mut e, last)? { return .None }
                 continue
             }
-            let token = e.replay[last].tokens[pos]
-            if e.replay[last].body_trace is .Some(trace) { token.origin.expansion = .Some(trace) }
-            e.replay[last].pos += 1
-            if e.replay[last].alignment is .Some(.Suffix(n)) && e.replay[last].pos == e.replay[last].tokens.len() {
-                if e.alignment.frames.len() != n + 1 { fail e.source_map.error(token.origin, "interwoven TeX alignment templates") }
+            let t = e.replay[last].tokens[pos]
+            if e.replay[last].body_trace is .Some(trace) { t.origin.expansion = .Some(trace) }
+            e.replay[last].pos = pos + 1
+            if pos + 1 == end && e.replay[last].alignment is .Some(.Suffix(n)) {
+                if e.alignment.frames.len() != n + 1 { fail e.source_map.error(t.origin, "interwoven TeX alignment templates") }
                 e.alignment.frames[n].ending = true
             }
             e.frozen = e.replay[last].frozen
-            e.raw_noexpand = e.replay[last].noexpand && token_command_expandable(e, token.kind)
-            if !e.replay[last].unread { charge(mut e, token)? }
-            if !e.alignment.frames.is_empty() && alignment_raw(mut e, token)? { continue }
-            return .Some(token)
+            e.raw_noexpand = e.replay[last].noexpand && token_command_expandable(e, t.kind)
+            if !e.replay[last].unread { charge(mut e, t)? }
+            t
+        } else {
+            if e.input.is_empty() { return .None }
+            let i = e.input.len() - 1
+            let frame = e.input[i].clone()
+            let .Some(t) = scan_file(mut e, mut frame)? else {
+                if !resume_after_eof(mut e, i, move frame)? { return .None }
+                continue
+            }
+            e.input[i] = frame
+            charge(mut e, t)?
+            t
         }
-        if e.input.is_empty() { return .None }
-        let i = e.input.len() - 1
-        let frame = e.input[i].clone()
-        let .Some(token) = scan_file(mut e, mut frame)? else {
-            if !frame.eof_hook && !frame.forced_end {
-                let hook = token_list(e.state, .EveryEof)
-                if !hook.is_empty() {
-                    frame.eof_hook = true
-                    e.input[i] = frame
-                    let at = e.source_map.main_origin()
-                    replay_tokens(mut e, move hook, at, false, false)?
-                    continue
-                }
-            }
-            if e.scanner is .Some(context) && context is .Matching(_) | .Absorbing(_) {
-                fail scanner_eof(e, frame.index, context)
-            }
-            if frame.resource is .Some(resource) {
-                if e.latex.optional_scan { e.input[i] = frame; return .None }
-                if finish_resource(mut e, resource)? { e.input[i] = frame; continue }
-            }
-            if frame.restore_at is .Some(saved) { set_number(mut e.state, .CatCode('@'), saved.number(), false) }
-            if frame.index != e.source_map.main_source {
-                e.input[i] = frame
-                finish_input_scope(mut e, i)?
-            }
-            trace_input_close(mut e, i, false)?
-            e.input.truncate(i)
-            continue
-        }
-        e.input[i] = frame
-        charge(mut e, token)?
         if !e.alignment.frames.is_empty() && alignment_raw(mut e, token)? { continue }
+        if access == .Scan && e.state.outer_definitions != 0 && !e.frozen && !e.raw_noexpand &&
+           e.scanner is .Some(context) && is_outer(e, token.kind) {
+            fail forbidden_outer(e, token, context)
+        }
         return .Some(token)
     }
 }

@@ -6,7 +6,7 @@ priv fn optional_lookahead<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { l
     let saved = e.latex.optional_scan
     e.latex.optional_scan = true
     defer { e.latex.optional_scan = saved }
-    while read_raw(mut e)? is .Some(t) {
+    while read_raw(mut e, .Scan)? is .Some(t) {
         if t.kind != .Space { return .Some(t) }
     }
     .None

@@ -167,7 +167,7 @@ priv fn open_math_frame<P>(mut e: TexEngine<P>, entry: GroupEntry, at: latech.co
 priv fn start_source_math<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     // Look ahead with get_token. Expanding here would observe the enclosing
     // horizontal mode and run before everymath has installed the math fonts.
-    let next = read_raw(mut e)? ?? fail e.source_map.error(at, "unclosed source math formula")
+    let next = read_raw(mut e, .Scan)? ?? fail e.source_map.error(at, "unclosed source math formula")
     if in_paragraph(e) && current_raw_meaning(e, next.kind) is .Token(.Character(_, .MathShift)) {
         start_display(mut e, at)?
         return

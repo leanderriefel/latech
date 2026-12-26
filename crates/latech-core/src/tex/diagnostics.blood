@@ -173,7 +173,7 @@ priv fn execute_show<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, 
     p.write("> ")
     match op {
         .Show => {
-            let token = read_raw(mut e)? ?? fail e.source_map.error(at, "missing token after \\show")
+            let token = read_raw(mut e, .Scan)? ?? fail e.source_map.error(at, "missing token after \\show")
             if key_of(token.kind).is_some() { p.write(token_text(e, [token], false)); p.write("=") }
             let description = token_meaning(e, token)?
             if current_raw_meaning(e, token.kind) is .Macro(_) && (try description.split_once("macro:")) is .Ok(parts) {

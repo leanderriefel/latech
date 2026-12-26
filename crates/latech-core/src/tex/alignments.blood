@@ -122,7 +122,7 @@ priv fn alignment_raw<P>(mut e: TexEngine<P>, token: TexToken) -> bool fails { l
 
 priv fn preamble_token<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> TexToken fails { latech.core.source.CompileError } {
     loop {
-        let t = read_raw(mut e)? ?? fail e.source_map.error(at, "unfinished TeX alignment preamble")
+        let t = read_raw(mut e, .Scan)? ?? fail e.source_map.error(at, "unfinished TeX alignment preamble")
         while !e.raw_noexpand && meaning(e, t.kind) == .Primitive(.Alignment(.Span)) {
             t = raw_required(mut e, at)?
             if !e.raw_noexpand && expand_once(mut e, t)? { t = raw_required(mut e, at)? }

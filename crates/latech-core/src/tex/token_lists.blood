@@ -71,7 +71,7 @@ priv fn charge<P>(mut e: TexEngine<P>, token: TexToken) fails { latech.core.sour
 }
 
 priv fn raw_required<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> TexToken fails { latech.core.source.CompileError } {
-    read_raw(mut e)? ?? fail e.source_map.error(at, "unexpected end of TeX input")
+    read_raw(mut e, .Scan)? ?? fail e.source_map.error(at, "unexpected end of TeX input")
 }
 
 priv fn raw_nonspace<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> TexToken fails { latech.core.source.CompileError } {
@@ -156,7 +156,7 @@ priv fn collect_body_context<P: latech.core.project.InputProvider>(mut e: TexEng
     let tokens: Vec<TexToken> = []
     let depth: u64 = 0
     loop {
-        let next = if expand { expanded(mut e)? } else { read_raw(mut e)? }
+        let next = if expand { expanded(mut e)? } else { read_raw(mut e, .Scan)? }
         let .Some(t) = next else { fail e.source_map.error(at, "unclosed token list") }
         if !context.is_empty() && !e.frozen && !e.raw_noexpand && key_of(t.kind).is_some() && meaning(e, t.kind) == .Undefined {
             let name = ""
@@ -165,7 +165,7 @@ priv fn collect_body_context<P: latech.core.project.InputProvider>(mut e: TexEng
         }
         if t.kind is .Character(_, .Parameter) && definition is .Some((key, arity)) && recovery_active(e) {
             if tokens.len() + 2 > limit { fail e.source_map.error(at, "token list budget exceeded") }
-            let following = if expand { expanded(mut e)? } else { read_raw(mut e)? }
+            let following = if expand { expanded(mut e)? } else { read_raw(mut e, .Scan)? }
             let item = following ?? fail e.source_map.error(at, "unclosed token list")
             if item.kind is .Character(_, .Parameter) {
                 tokens.push(item)

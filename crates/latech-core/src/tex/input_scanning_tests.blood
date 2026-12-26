@@ -12,11 +12,11 @@ test "physical CR, CRLF and decoded characters retain byte ranges in both modes"
         let engine = TexEngine.new(source)
         engine.set_input_mode(mode)?
         for i in 0..kinds.len() {
-            let token = read_raw(mut engine)? ?? fail NotFound {}
+            let token = read_raw(mut engine, .Scan)? ?? fail NotFound {}
             assert token.kind == kinds[i]
             assert token.origin.span == latech.core.source.Span { start: spans[i].0, end: spans[i].1 }
         }
-        assert read_raw(mut engine)?.is_none()
+        assert read_raw(mut engine, .Scan)?.is_none()
     }
 }
 
@@ -28,18 +28,18 @@ test "initialization and native profiles have independent budgets and categories
     assert (try engine.set_execution_token_budget(0)).is_err()
     assert (try engine.set_execution_token_budget(1_024_000_001)).is_err()
     engine.set_execution_token_budget(1_024_000_000)?
-    let first = read_raw(mut engine)? ?? fail NotFound {}
+    let first = read_raw(mut engine, .Scan)? ?? fail NotFound {}
     assert first.kind == .Character('{', .Other)
     assert (try engine.set_code_limits(.Etex)).is_err()
     let native = TexEngine.new("\\hel^^6co  é")
     assert native.execution_token_budget() == 2_000_000
     native.set_execution_token_budget(2)?
-    let control = read_raw(mut native)? ?? fail NotFound {}
+    let control = read_raw(mut native, .Scan)? ?? fail NotFound {}
     assert control.kind is .Control(id) && native.name(id) == "hello"
-    let letter = read_raw(mut native)? ?? fail NotFound {}
+    let letter = read_raw(mut native, .Scan)? ?? fail NotFound {}
     assert letter.kind == .Character(233, .Letter)
     assert (try native.set_execution_token_budget(1)).is_err()
-    assert (try read_raw(mut native)) is .Err(err) && err.message == "TeX token budget exceeded"
+    assert (try read_raw(mut native, .Scan)) is .Err(err) && err.message == "TeX token budget exceeded"
 }
 
 test "raw classic bytes bypass the display snapshot" {
@@ -47,7 +47,7 @@ test "raw classic bytes bypass the display snapshot" {
     let rejected = try TexEngine.initialization_with_source(source.clone(), .Unicode, latech.core.project.MemoryFiles.new())
     assert rejected is .Err(e) && e.message.contains("UTF-8")
     let engine = TexEngine.initialization_with_source(move source, .ClassicBytes, latech.core.project.MemoryFiles.new())?
-    let token = read_raw(mut engine)? ?? fail NotFound {}
+    let token = read_raw(mut engine, .Scan)? ?? fail NotFound {}
     assert token.kind == .Character(255, .Other)
     assert engine.source_map.locate_display(token.origin.span) is .Some(pair) && pair.1.end == 4
 }

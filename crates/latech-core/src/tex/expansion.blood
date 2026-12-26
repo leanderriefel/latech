@@ -101,7 +101,7 @@ priv fn scan_macro_argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origi
     let prefixes = delimiter_prefixes(delimiter)
     let matched: u64 = 0
     loop {
-        let t = read_raw(mut e)? ?? fail scanner_eof(e, e.source_map.main_source, .Matching(at))
+        let t = read_raw(mut e, .Scan)? ?? fail scanner_eof(e, e.source_map.main_source, .Matching(at))
         if delimiter.is_empty() && result.is_empty() && t.kind == .Space { continue }
         // Only unmatched input is subject to runaway checks. TeX permits
         // \par even in an abandoned prefix of a non-long macro's delimiter.
@@ -168,7 +168,7 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
     defer { e.scanner = previous }
     let prefix = e.state.definitions[id].prefix.clone()
     for kind in prefix {
-        let t = read_raw(mut e)? ?? fail scanner_eof(e, e.source_map.main_source, .Matching(at))
+        let t = read_raw(mut e, .Scan)? ?? fail scanner_eof(e, e.source_map.main_source, .Matching(at))
         if t.kind != kind {
             if !recovery_active(e) { fail e.source_map.error(t.origin, "macro prefix mismatch") }
             let name = token_text(e, [token], false)
@@ -337,17 +337,17 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
             replay_tokens(mut e, string_tokens(text, at), at, false, false)?
         }
         .Expansion(.Meaning) => {
-            let item = read_raw_normal(mut e)? ?? fail e.source_map.error(at, "missing token after meaning")
+            let item = read_raw(mut e, .Inspect)? ?? fail e.source_map.error(at, "missing token after meaning")
             let text = token_meaning(e, item)?
             replay_tokens(mut e, string_tokens(text, at), at, false, false)?
         }
         .Extra(.String) => {
-            let item = read_raw_normal(mut e)? ?? fail e.source_map.error(at, "unexpected end of TeX input")
+            let item = read_raw(mut e, .Inspect)? ?? fail e.source_map.error(at, "unexpected end of TeX input")
             let text = token_text(e, [item], false)
             replay_tokens(mut e, string_tokens(text, at), at, false, false)?
         }
         .Noexpand => {
-            let item = read_raw_normal(mut e)? ?? fail e.source_map.error(at, "missing token after \\noexpand")
+            let item = read_raw(mut e, .Inspect)? ?? fail e.source_map.error(at, "missing token after \\noexpand")
             replay_tokens(mut e, [item], at, false, false)?
             if !e.alignment.frames.is_empty() { alignment_back(mut e, item.kind) }
             e.replay[e.replay.len() - 1].noexpand = true
@@ -382,7 +382,7 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
             return true
         }
         .Conditional(.Unless) => {
-            let item = read_raw(mut e)? ?? fail e.source_map.error(at, "missing boolean conditional after \\unless")
+            let item = read_raw(mut e, .Scan)? ?? fail e.source_map.error(at, "missing boolean conditional after \\unless")
             if !e.raw_noexpand && meaning(e, item.kind) is .Primitive(predicate) && conditional_code(predicate) != 0 && predicate != .Conditional(.Ifcase) {
                 conditional(mut e, predicate, item.origin, true)?
                 return true
@@ -417,7 +417,7 @@ priv fn expanded<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) -> O
     }
     e.expansion_depth += 1
     defer { e.expansion_depth -= 1 }
-    while read_raw(mut e)? is .Some(t) {
+    while read_raw(mut e, .Scan)? is .Some(t) {
         if e.frozen || e.raw_noexpand || !expand_once(mut e, t)? {
             e.unproductive = 0
             // A let-alias acts like its character in scanners. Saved lists and

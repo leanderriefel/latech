@@ -59,3 +59,26 @@ test "a shadowed outer meaning is allowed and active outer calls obey the same r
     let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \catcode94=7 \catcode12=13 \outer\def^^L{\par}\def\illegal{^^L}\end")
     assert (try drain(mut job)) is .Err(err) && err.message.contains("while scanning a macro definition")
 }
+
+test "an inspected outer token is checked on reread without charging twice" {
+    let e = TexEngine.new(r"\outer\def\guard{G}!\guard")
+    let marker = e.next()? ?? fail NotFound {}
+    e.scanner = .Some(.Absorbing(marker.origin))
+    let before = e.execution_token_count()
+    let item = read_raw(mut e, .Inspect)? ?? fail NotFound {}
+    assert e.source_map.source_slice(item.origin.span) == .Some(r"\guard")
+    assert e.execution_token_count() == before + 1
+    unread(mut e, item)
+    let .Err(err) = try read_raw(mut e, .Scan) else { fail NotFound {} }
+    assert err.message == r"forbidden outer control sequence \guard while scanning a balanced token list"
+    assert err.span == item.origin.span && e.execution_token_count() == before + 1
+}
+
+test "inspection still reports a scanner EOF at the requesting source" {
+    let e = TexEngine.new("X%")
+    let t = read_raw(mut e, .Scan)? ?? fail NotFound {}
+    e.scanner = .Some(.Matching(t.origin))
+    let .Err(err) = try read_raw(mut e, .Inspect) else { fail NotFound {} }
+    assert err.message == "file ended while scanning macro arguments"
+    assert err.span.start == 2 && err.span.end == 2 && err.notes[0].span == t.origin.span
+}

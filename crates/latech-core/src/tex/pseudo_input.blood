@@ -91,7 +91,7 @@ priv fn scan_pseudo_text<P: latech.core.project.InputProvider>(mut e: TexEngine<
     let depth: u64 = 0
     let piece = ""
     loop {
-        let t = read_raw(mut e)? ?? fail e.source_map.error(origin, "unclosed token list")
+        let t = read_raw(mut e, .Scan)? ?? fail e.source_map.error(origin, "unclosed token list")
         if t.kind is .Character(_, .BeginGroup) { depth += 1 }
         if t.kind is .Character(_, .EndGroup) {
             if depth == 0 { break }
