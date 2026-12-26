@@ -5,9 +5,20 @@ namespace latech.pdf.source_graphics
 pub fn decimal(value: f64) -> str {
     let shortest = ""
     std.text.push_f64_shortest_compact(mut shortest, value)
-    let e = shortest.find("e") ?? return shortest
-    let shift = std.num.parse_i64(shortest[e + 1..]) ?? return shortest
-    let result = if value < 0.0 { "-" } else { "" }
+    expanded_decimal(shortest, value < 0.0)
+}
+
+priv fn channel(value: f32) -> str {
+    let shortest = ""
+    std.text.push_f32_shortest(mut shortest, value)
+    if shortest.ends_with(".0") { return shortest[..shortest.len() - 2].clone() }
+    expanded_decimal(shortest, value < 0.0)
+}
+
+priv fn expanded_decimal(shortest: str, negative: bool) -> str {
+    let e = shortest.find("e") ?? return shortest.clone()
+    let shift = std.num.parse_i64(shortest[e + 1..]) ?? return shortest.clone()
+    let result = if negative { "-" } else { "" }
     let digits = ""
     let bytes: [u8] = shortest[..e]
     for byte in bytes {
@@ -29,4 +40,189 @@ pub fn decimal(value: f64) -> str {
         }
     }
     result
+}
+
+priv fn error(message: str) -> latech.pdf.Error { latech.pdf.Error { message: message.clone() } }
+
+@derive(Copy, Eq)
+priv enum Path { Empty, Open, Clip }
+
+priv struct Saved {
+    matrix: [f64; 6]
+    origin: [f64; 2]
+    point: [f64; 2]
+}
+
+pub struct PdfGraphicsState {
+    priv matrix: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    priv saved: Vec<Saved> = []
+    priv position: [f64; 2] = [0.0; 2]
+    priv origin: [f64; 2] = [0.0; 2]
+    priv path: Path = .Empty
+    priv required: Option<latech.core.pdf_version.PdfVersion> = .None
+    priv marked: u64 = 0
+}
+
+pub fn PdfGraphicsState.new() -> PdfGraphicsState { PdfGraphicsState {} }
+pub fn PdfGraphicsState.origin(state: PdfGraphicsState) -> [f64; 2] { state.origin }
+pub fn PdfGraphicsState.required_version(state: PdfGraphicsState) -> Option<latech.core.pdf_version.PdfVersion> { state.required }
+
+priv fn PdfGraphicsState.require_version(mut state: PdfGraphicsState, version: Option<latech.core.pdf_version.PdfVersion>) {
+    if version is .Some(v) && (state.required.is_none() || (state.required ?? v) < v) { state.required = .Some(v) }
+}
+
+pub fn PdfGraphicsState.check_path_end(state: PdfGraphicsState) fails { latech.pdf.Error } {
+    if state.path != .Empty { fail error("unfinished path in \\pdfliteral") }
+}
+
+priv fn PdfGraphicsState.update_matrix(mut state: PdfGraphicsState, m: [f64; 6]) fails { latech.pdf.Error } {
+    let a = state.matrix
+    let product = [
+        a[0] * m[0] + a[2] * m[1], a[1] * m[0] + a[3] * m[1],
+        a[0] * m[2] + a[2] * m[3], a[1] * m[2] + a[3] * m[3],
+        a[0] * m[4] + a[2] * m[5] + a[4], a[1] * m[4] + a[3] * m[5] + a[5]
+    ]
+    for i in 0..6 {
+        if !(m[i].abs() <= 3.4028234663852886e38 && product[i].abs() <= 3.4028234663852886e38) {
+            fail error("PDF graphics transformation exceeds the supported PDF real range")
+        }
+    }
+    state.matrix = product
+}
+
+priv fn PdfGraphicsState.concatenate(mut state: PdfGraphicsState, m: [f64; 6], mut out: std.bytes.Bytes) fails { latech.pdf.Error } {
+    state.update_matrix(m)?
+    for value in m { out.push_str(decimal(value)); out.push_byte(' ') }
+    out.push_str("cm\n")
+}
+
+priv fn PdfGraphicsState.move_origin(mut state: PdfGraphicsState, point: [f64; 2], mut out: std.bytes.Bytes) fails { latech.pdf.Error } {
+    if state.origin == point { return }
+    state.check_path_end()?
+    let previous = state.origin
+    state.concatenate([1.0, 0.0, 0.0, 1.0, point[0] - previous[0], point[1] - previous[1]], mut out)?
+    state.origin = point
+}
+
+pub fn PdfGraphicsState.native_paint(mut state: PdfGraphicsState, text: bool, mut out: std.bytes.Bytes) fails { latech.pdf.Error } {
+    state.check_path_end()?
+    if text { state.position = [0.0; 2] }
+    state.move_origin([0.0; 2], mut out)?
+}
+
+priv fn PdfGraphicsState.save(mut state: PdfGraphicsState, point: [f64; 2]) {
+    state.saved.push(.{ matrix: state.matrix, origin: state.origin, point })
+}
+
+priv fn write_color(mut out: std.bytes.Bytes, color: latech.core.tex.PdfDeviceColor, stroke: bool) {
+    match color {
+        .Gray(g) => {
+            out.push_str(channel(g))
+            out.push_str(if stroke { " G\n" } else { " g\n" })
+        }
+        .Rgb(rgb) => {
+            for x in rgb { out.push_str(channel(x)); out.push_byte(' ') }
+            out.push_str(if stroke { "RG\n" } else { "rg\n" })
+        }
+        .Cmyk(cmyk) => {
+            for x in cmyk { out.push_str(channel(x)); out.push_byte(' ') }
+            out.push_str(if stroke { "K\n" } else { "k\n" })
+        }
+    }
+}
+
+priv fn PdfGraphicsState.literal_op(mut state: PdfGraphicsState, op: latech.core.tex.PdfLiteralOp,
+    objects: latech.pdf.source_objects.NumberedObjects, entries: Option<view latech.core.pdf_input.objects.PdfEntries>,
+    key: latech.pdf.source_objects.SurfaceKey, masks: latech.pdf.source_objects.MaskForms) fails { latech.pdf.Error } {
+    match op {
+        .Paint => state.path = .Empty
+        .Move if state.path != .Clip => state.path = .Open
+        .Draw if state.path == .Open => ()
+        .Clip if state.path == .Open => state.path = .Clip
+        .Move | .Draw | .Clip => fail error("invalid path in \\pdfliteral")
+        _ if state.path != .Empty => fail error("unfinished path in \\pdfliteral")
+        .Save => {
+            let origin = state.origin
+            state.save(origin)
+        }
+        .Restore => {
+            // Q restores the CTM but leaves pdfTeX's logical origin intact.
+            let saved = state.saved.pop() ?? fail error("unmatched Q in \\pdfliteral")
+            state.matrix = saved.matrix
+        }
+        .Matrix(operand) => state.update_matrix(operand)?
+        .Resource(resource) => state.require_version(objects.check_literal(entries, key, masks, resource)?)
+        .BeginMarkedContentProperty(name) => {
+            state.require_version(objects.check_literal(entries, key, masks, .Properties(name.clone()))?)
+            state.marked += 1
+        }
+        .BeginMarkedContentOcDictionary(dict) => {
+            let version = latech.core.pdf_input.objects.validate_inline_oc_dictionary_version(dict) catch { e => fail error(e.message) }
+            state.require_version(version)
+            state.marked += 1
+        }
+        .BeginMarkedContent(_) => state.marked += 1
+        .EndMarkedContent => {
+            if state.marked == 0 { fail error("unmatched EMC in \\pdfliteral") }
+            state.marked -= 1
+        }
+        .State => ()
+    }
+}
+
+pub fn PdfGraphicsState.write(mut state: PdfGraphicsState, op: latech.core.tex.PdfGraphicsOperation, point: [f64; 2],
+    objects: latech.pdf.source_objects.NumberedObjects, entries: Option<view latech.core.pdf_input.objects.PdfEntries>,
+    key: latech.pdf.source_objects.SurfaceKey, masks: latech.pdf.source_objects.MaskForms, mut out: std.bytes.Bytes)
+    fails { latech.pdf.Error } {
+    if !(op is .Literal(_)) {
+        state.check_path_end()?
+        if !(op is .Color(_)) { state.position = point }
+    }
+    match op {
+        .FakeSpace | .InterwordSpace(_) => fail error("PDF text operation reached the graphics writer")
+        .Literal(literal) => {
+            if literal.mode == .Positioned { state.position = point }
+            let position = state.position
+            state.move_origin(position, mut out)?
+            let cursor = literal.cursor()
+            loop {
+                let item = cursor.next() catch { e => fail error(e.message) }
+                let .Some(operation) = item else { break }
+                state.literal_op(operation, objects, entries, key, masks)?
+            }
+            out.push_str(literal.text())
+            out.push_byte('\n')
+        }
+        .Color(color) => {
+            for name in color.graphics_states() {
+                state.require_version(objects.check_literal(entries, key, masks, .ExtGState(name.clone()))?)
+                out.push_byte('/')
+                out.push_bytes(name)
+                out.push_str(" gs\n")
+            }
+            if color.fill is .Some(fill) { write_color(mut out, fill, false) }
+            if color.stroke is .Some(stroke) { write_color(mut out, stroke, true) }
+        }
+        .Save => { state.save(point); out.push_str("q\n") }
+        .SetMatrix(m) => {
+            let a = m.coefficients()
+            state.move_origin(point, mut out)?
+            state.concatenate([a[0], a[1], a[2], a[3], 0.0, 0.0], mut out)?
+        }
+        .Restore => {
+            let saved = state.saved.pop() ?? fail error("unmatched PDF graphics restore")
+            state.matrix = saved.matrix
+            state.origin = saved.origin
+            out.push_str("Q\n")
+            if saved.point != point {
+                state.concatenate([1.0, 0.0, 0.0, 1.0, saved.point[0] - point[0], saved.point[1] - point[1]], mut out)?
+            }
+        }
+    }
+}
+
+pub fn PdfGraphicsState.finish(mut state: PdfGraphicsState, mut out: std.bytes.Bytes) fails { latech.pdf.Error } {
+    state.native_paint(false, mut out)?
+    if state.marked != 0 { fail error("unfinished marked content in \\pdfliteral") }
+    if !state.saved.is_empty() { fail error("unmatched PDF graphics save") }
 }

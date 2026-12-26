@@ -95,7 +95,7 @@ priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex
     let remaining: u64 = 2000000
     for surface in plan.list {
         let raw = surface_items(surface, pages, forms)
-        let expanded = expand_virtual(data, raw, mut remaining)?
+        let expanded = expand_virtual(data, raw, mut remaining, false)?
         let items = if data.packets.is_some() { expanded.items.view_of() } else { raw }
         for item_index in 0..items.len() {
             let item: view latech.core.tex.ShippedItem = items[item_index]
@@ -723,6 +723,7 @@ priv fn bind_physical(pending: SourceFontResources, mut data: SourceRenderData, 
 }
 
 priv struct ExpandedSurface {
+    boundaries: Vec<u64> = []
     items: Vec<latech.core.tex.ShippedItem> = []
     logical: Map<u64, str> = []
     notices: Vec<(latech.core.source.Origin, str)> = []
@@ -762,12 +763,13 @@ priv fn virtual_text(data: SourceRenderData, font: u16, parts: [latech.core.tex.
 
 // Apply packet coordinates only to the PDF display list. The outer TFM advances
 // and original font identities remain available for classic DVI serialization.
-priv fn expand_virtual(data: SourceRenderData, items: [latech.core.tex.ShippedItem], mut remaining: u64)
+priv fn expand_virtual(data: SourceRenderData, items: [latech.core.tex.ShippedItem], mut remaining: u64, positions: bool)
     -> ExpandedSurface fails { Error } {
     let result = ExpandedSurface {}
     let .Some(packets) = data.packets else { return result }
     let warned: Set<str> = []
     for item in items {
+        if positions { result.boundaries.push(result.items.len()) }
         if item is .Glyph { font, character, x_sp, baseline_sp, expansion, components, origin, .. } &&
             packets.get(font, character, expansion) is .Some(marks) {
             if marks.len() > remaining { fail Error { message: "virtual font expansion exceeds 2000000 placed items" } }
@@ -808,5 +810,6 @@ priv fn expand_virtual(data: SourceRenderData, items: [latech.core.tex.ShippedIt
             result.items.push(item.clone())
         }
     }
+    if positions { result.boundaries.push(result.items.len()) }
     result
 }

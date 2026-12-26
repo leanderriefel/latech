@@ -69,6 +69,9 @@ pub struct SourceObjects {
     priv page_refs: Vec<(u32, u64)> = []
     priv graphics: Vec<(u32, u64)> = []
     priv links: Vec<u32> = []
+    priv pages: Map<u64, PageEntries> = []
+    priv operations: Map<SurfaceKey, Vec<PositionedGraphics>> = []
+    priv count: u64 = 0
 }
 
 pub fn SourceObjects.new() -> SourceObjects { SourceObjects {} }
@@ -185,3 +188,110 @@ pub fn NumberedObjects.write(objects: NumberedObjects, mut doc: latech.pdf.Pdf) 
 
 pub fn SourceObjects.graphics(objects: SourceObjects) -> [(u32, u64)] { objects.graphics.view_of() }
 pub fn SourceObjects.has_reserved_links(objects: SourceObjects) -> bool { !objects.links.is_empty() }
+
+@derive(Copy, Eq, Hash)
+pub enum SurfaceKey { Page(u64), Form(u64) }
+
+pub struct PageEntries {
+    pub attributes: Option<latech.core.pdf_input.objects.PdfEntries> = .None
+    pub resources: Option<latech.core.pdf_input.objects.PdfEntries> = .None
+}
+
+/// The boundary is in the original TeX list, before virtual glyph expansion.
+/// A boundary equal to the list length follows the final item.
+pub struct PositionedGraphics {
+    pub before: u64
+    pub point_sp: [i64; 2]
+    pub operation: latech.core.tex.PdfGraphicsOperation
+}
+
+pub fn SourceObjects.set_page(mut objects: SourceObjects, index: u64, move entries: PageEntries) fails { latech.pdf.Error } {
+    if objects.pages.contains(index) { fail latech.pdf.Error { message: "duplicate source PDF page dictionary" } }
+    objects.pages.insert(index, move entries)
+}
+
+pub fn SourceObjects.page(objects: SourceObjects, index: u64) -> Option<view PageEntries> { objects.pages.get_view(index) }
+
+pub fn SourceObjects.set_graphics(mut objects: SourceObjects, key: SurfaceKey, move ops: Vec<PositionedGraphics>)
+    fails { latech.pdf.Error } {
+    if objects.operations.contains(key) { fail latech.pdf.Error { message: "duplicate source PDF graphics list" } }
+    if ops.len() > 2000000 - objects.count { fail latech.pdf.Error { message: "source PDF exceeds the 2000000-item limit" } }
+    let last: u64 = 0
+    for op in ops {
+        if op.before < last { fail latech.pdf.Error { message: "PDF graphics must follow display list order" } }
+        last = op.before
+    }
+    objects.count += ops.len()
+    objects.operations.insert(key, move ops)
+}
+
+pub fn SourceObjects.operations(objects: SourceObjects, key: SurfaceKey) -> Option<[PositionedGraphics]> {
+    .Some(objects.operations.get_view(key)?.view_of())
+}
+
+pub fn SourceObjects.validate_surfaces(objects: SourceObjects, pages: u64, forms: Map<u64, u32>) fails { latech.pdf.Error } {
+    for index in objects.pages.keys() {
+        if index >= pages { fail latech.pdf.Error { message: "missing referenced PDF page" } }
+    }
+    for key in objects.operations.keys() {
+        match key {
+            .Page(index) if index >= pages => fail latech.pdf.Error { message: "missing referenced PDF page" }
+            .Form(slot) if !forms.contains(slot) => fail latech.pdf.Error { message: "missing PDF form resource" }
+            _ => ()
+        }
+    }
+}
+
+pub struct MaskForms {
+    priv forms: [latech.core.tex.ShippedForm]
+    priv groups: Map<u32, u64> = []
+    priv members: Set<u64> = []
+}
+
+// A form used as a soft mask cannot itself place another soft mask.
+// Follow actual child placements, since resource dictionaries can be shared.
+pub fn MaskForms.new(graphics: [(u32, u64)], forms: [latech.core.tex.ShippedForm]) -> MaskForms from { forms } {
+    let result = MaskForms { forms }
+    if graphics.is_empty() { return result }
+    let indices: Map<u64, u64> = []
+    for i in 0..forms.len() { indices.insert(forms[i].slot, i) }
+    let pending: Vec<u64> = []
+    for (number, slot) in graphics {
+        if indices.get_cloned(slot) is .Some(i) && forms[i].pdf_attributes.contains("Group") {
+            result.groups.insert(number, i)
+            pending.push(slot)
+        }
+    }
+    while !pending.is_empty() {
+        let slot = pending.pop() ?? break
+        if !result.members.insert(slot) { continue }
+        if indices.get_cloned(slot) is .Some(i) {
+            for item in forms[i].items() { if item is .Form { slot: child, .. } { pending.push(child) } }
+        }
+    }
+    result
+}
+
+priv fn mask_group(masks: MaskForms, key: SurfaceKey, number: u32) -> Option<view latech.core.pdf_input.objects.PdfEntries> from { masks } {
+    if key is .Form(slot) && masks.members.contains(slot) { return .None }
+    let i = masks.groups.get_cloned(number)?
+    .Some(masks.forms[i].pdf_attributes)
+}
+
+pub fn NumberedObjects.check_literal(objects: NumberedObjects, entries: Option<view latech.core.pdf_input.objects.PdfEntries>,
+    key: SurfaceKey, masks: MaskForms, resource: latech.core.pdf_input.objects.LiteralResource)
+    -> Option<latech.core.pdf_version.PdfVersion> fails { latech.pdf.Error } {
+    let resources = entries ?? fail latech.pdf.Error { message: "missing PDF literal resources" }
+    resources.check_literal_version(resource, { id => objects.source_object(id) }, { id => mask_group(masks, key, id) }) catch {
+        e => fail latech.pdf.Error { message: e.message }
+    }
+}
+
+pub fn SourceObjects.page_resources(objects: SourceObjects, index: u64) -> Option<view latech.core.pdf_input.objects.PdfEntries> {
+    page_resource(objects.page(index)?)
+}
+
+priv fn page_resource(page: PageEntries) -> Option<view latech.core.pdf_input.objects.PdfEntries> {
+    if page.resources is .Some(resources) { return .Some(resources) }
+    .None
+}

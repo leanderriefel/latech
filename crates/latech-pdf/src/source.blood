@@ -353,6 +353,8 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     if definitions.has_reserved_links() { fail Error { message: "source PDF links require an annotation writer" } }
     let plan = surfaces(pages, forms, definitions.graphics(), first_page)?
     let next = plan.next_id
+    definitions.validate_surfaces(pages.len(), plan.form_ids)?
+    let masks = latech.pdf.source_objects.MaskForms.new(definitions.graphics(), forms)
     let objects = definitions.allocate(mut next, plan.page_ids, plan.form_ids)?
     let sizes: Vec<Geometry> = []
     for i in 0..pages.len() {
@@ -376,7 +378,21 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
         let i = surface_page_index(surface)
         let g = surface.geometry(sizes, forms)
         let raw = surface_items(surface, pages, forms)
-        let expanded = expand_virtual(data, raw, mut remaining)?
+        let key: latech.pdf.source_objects.SurfaceKey = match surface {
+            .Page(index) => .Page(index)
+            .Form { index, .. } => .Form(forms[index].slot)
+        }
+        let empty: Vec<latech.pdf.source_objects.PositionedGraphics> = []
+        let operations = definitions.operations(key) ?? empty.view_of()
+        if !operations.is_empty() && operations[operations.len() - 1].before > raw.len() {
+            fail Error { message: "PDF graphics outside the shipped display list" }
+        }
+        let entries: Option<view latech.core.pdf_input.objects.PdfEntries> = match surface {
+            .Form { index, .. } => .Some(forms[index].pdf_resources)
+            .Page(index) => definitions.page_resources(index)
+        }
+        let graphics = latech.pdf.source_graphics.PdfGraphicsState.new()
+        let expanded = expand_virtual(data, raw, mut remaining, !operations.is_empty())?
         let items = if data.packets.is_some() { expanded.items.view_of() } else { raw }
         for (origin, message) in expanded.notices {
             if warned.insert(message.clone()) { notices.push((origin, message.clone())) }
@@ -395,7 +411,25 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
             }
         }
         if surface is .Page(_) { colors.paint_page(has_specials, g.width, g.height, mut content)? }
-        for item_index in 0..items.len() {
+        let cursor: u64 = 0
+        for item_index in 0..(items.len() + 1) {
+            while cursor < operations.len() {
+                let op: view latech.pdf.source_objects.PositionedGraphics = operations[cursor]
+                let before = if expanded.boundaries.is_empty() { op.before } else { expanded.boundaries[op.before] }
+                if before != item_index { break }
+                let point = g.position(op.point_sp[0], op.point_sp[1])?
+                let x = std.num.parse_f64(g.coordinate(point[0])) ?? fail Error { message: "invalid PDF graphics x coordinate" }
+                let y = std.num.parse_f64(g.coordinate(point[1])) ?? fail Error { message: "invalid PDF graphics y coordinate" }
+                graphics.write(op.operation, [x, y], objects, entries, key, masks, mut content)?
+                if content.len() > 268435456 { fail Error { message: "source PDF content exceeds 256 MiB" } }
+                cursor += 1
+            }
+            if item_index == items.len() { break }
+            match items[item_index] {
+                .Glyph { .. } => graphics.native_paint(true, mut content)?
+                .Rule { .. } | .Special { .. } => graphics.native_paint(false, mut content)?
+                .Form { .. } => graphics.check_path_end()?
+            }
             match items[item_index] {
                 .Rule { x_sp, y_sp, width_sp, height_sp, .. } => g.write_rule(mut content, x_sp, y_sp, width_sp, height_sp)?
                 .Form { slot, x_sp, y_sp, width_sp, height_sp, .. } => {
@@ -405,7 +439,8 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
                         fail Error { message: "invalid source image dimensions" }
                     }
                     let id = plan.form_ids.get_cloned(slot) ?? fail Error { message: "missing PDF form resource" }
-                    images.paint_form(id, g.coordinate(pos[0]), g.coordinate(pos[1]), mut content)
+                    let origin = graphics.origin()
+                    images.paint_form(id, g.coordinate(pos[0] - origin[0]), g.coordinate(pos[1] - origin[1]), mut content)
                 }
                 .Glyph { font, character, x_sp, baseline_sp, size_sp, expansion, components, .. } => {
                     let index = data.index.get_cloned(font) ?? fail Error { message: "missing source font $font" }
@@ -424,12 +459,23 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
             }
             if content.len() > 268435456 { fail Error { message: "source PDF content exceeds 256 MiB" } }
         }
+        graphics.finish(mut content)?
+        if graphics.required_version() is .Some(version) { doc.require_version(version, "PDF optional content /VE")? }
         match surface {
             .Page(index) => {
                 let resources = std.bytes.Bytes.new()
+                let attributes = std.bytes.Bytes.new()
                 write_fonts(used_fonts, mut resources)
                 images.write_resources(mut resources)
-                doc.page(plan.page_ids[index], g, "", resources, content, pages[index].pdf_stream_compression.level)?
+                if entries is .Some(dictionary) {
+                    latech.pdf.source_objects.check_resources(dictionary, !used_fonts.is_empty(), images)?
+                    objects.ids().append(mut resources, dictionary)?
+                }
+                if definitions.page(index) is .Some(page) && page.attributes is .Some(attrs) {
+                    latech.pdf.source_objects.check_attributes(attrs, false)?
+                    objects.ids().append(mut attributes, attrs)?
+                }
+                doc.page(plan.page_ids[index], g, attributes, resources, content, pages[index].pdf_stream_compression.level)?
             }
             .Form { index, .. } => {
                 let form: view latech.core.tex.ShippedForm = forms[index]

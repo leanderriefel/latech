@@ -1,0 +1,123 @@
+namespace latech.pdf
+
+priv fn graphics_job() -> SourceExecution fails { latech.core.source.CompileError, latech.core.project.ProjectError } {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \shipout\hbox{\vrule width5bp height10bp}\end")?
+    job.pages.shipped[0].pdf_precision = .Some(3)
+    job
+}
+
+priv fn square_page() -> SourcePdfOptions {
+    .{ page_width_sp: .Some(6578176), page_height_sp: .Some(6578176), offset_x_sp: 0, offset_y_sp: 0 }
+}
+
+priv fn graphics_at(before: u64, move operation: latech.core.tex.PdfGraphicsOperation)
+    -> latech.pdf.source_objects.PositionedGraphics {
+    .{ before, point_sp: [1644544, 3289088], operation }
+}
+
+priv fn direct_literal(before: u64, text: str) -> latech.pdf.source_objects.PositionedGraphics fails { latech.core.pdf_input.Error } {
+    graphics_at(before, .Literal(latech.core.tex.PdfLiteral.new(.Direct, text.clone())?))
+}
+
+test "native PDF rules reset the origin temporarily and direct literals resume the positioned pivot" {
+    let job = graphics_job()?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    let start = latech.core.tex.PdfLiteral.new(.Positioned, "0.5 g")?
+    objects.set_graphics(.Page(0), [
+        graphics_at(0, .Literal(start)), direct_literal(1, "0 0 5 5 re f")?
+    ])?
+    let result = job.pages.paint_with_objects(square_page(), objects)?
+    let d = result.pdf.view_of()
+    verify_xref(d, 5)
+    assert d.find(0, d.len(), "1 0 0 1 25 50 cm\n0.5 g\n1 0 0 1 -25 -50 cm\n0 90 5 10 re f\n1 0 0 1 25 50 cm\n0 0 5 5 re f\n1 0 0 1 -25 -50 cm\n") < d.len()
+}
+
+test "native PDF matrix saves retain separate pivots and restore at the new point" {
+    let job = graphics_job()?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    let matrix = latech.core.tex.PdfTransform.parse("0 1 -1 0")?
+    objects.set_graphics(.Page(0), [
+        graphics_at(0, .Save), graphics_at(0, .SetMatrix(matrix)),
+        graphics_at(0, .Color(latech.core.tex.PdfColor.parse("0.1 0.02 0.0000001 rg 0 1 0 0 K")?)),
+        .{ before: 1, point_sp: [0, 0], operation: .Restore }
+    ])?
+    let result = job.pages.paint_with_objects(square_page(), objects)?
+    let d = result.pdf.view_of()
+    assert d.find(0, d.len(), "q\n1 0 0 1 25 50 cm\n0 1 -1 0 0 0 cm\n0.1 0.02 0.0000001 rg\n0 1 0 0 K\n1 0 0 1 -25 -50 cm\n0 90 5 10 re f\nQ\n1 0 0 1 25 -50 cm\n") < d.len()
+}
+
+test "page dictionaries relocate resources and attributes and require the active literal PDF version" {
+    let job = graphics_job()?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.define(21, latech.core.pdf_input.objects.PdfObject.parse("<< /ca .8 /BM /Multiply >>")?, .{})?
+    objects.set_page(0, .{
+        resources: .Some(latech.core.pdf_input.objects.PdfEntries.parse("/ExtGState << /A 21 0 R >>")?),
+        attributes: .Some(latech.core.pdf_input.objects.PdfEntries.parse("/Rotate 90")?)
+    })?
+    objects.set_graphics(.Page(0), [graphics_at(0, .Color(latech.core.tex.PdfColor.parse("/A gs .3 g")?)),
+        direct_literal(0, "/OC <</Type /OCMD /VE [/Not <</Type/OCG /Name (X)>>]>> BDC")?, direct_literal(1, "EMC")?])?
+    job.pages.settings.version = .Some(.V1_5)
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.message.contains("1.6")
+    job.pages.settings.version = .Some(.V1_6)
+    let result = job.pages.paint_with_objects(square_page(), objects)?
+    let d = result.pdf.view_of()
+    verify_xref(d, 6)
+    assert d.find(0, d.len(), "/Rotate 90") < d.len()
+    assert d.find(0, d.len(), "/A 5 0 R") < d.len()
+    assert d.find(0, d.len(), "/A gs\n0.3 g\n/OC") < d.len()
+}
+
+test "PDF literals reject invalid paths, unbalanced restores, missing resources and overflowing transforms" {
+    let job = graphics_job()?
+    for (text, message) in [("1 0 l", "invalid path"), ("0 0 m", "unfinished path"), ("0 0 m W 1 1 l", "invalid path"),
+        ("Q", "unmatched Q"), ("/A gs", "missing PDF literal resources"), ("/Artifact BMC", "marked content"),
+        ("100000000000000000000 0 0 1 0 0 cm 100000000000000000000 0 0 1 0 0 cm", "real range")] {
+        let objects = latech.pdf.source_objects.SourceObjects.new()
+        objects.set_graphics(.Page(0), [direct_literal(0, text)?])?
+        assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.message.contains(message)
+    }
+    let misplaced = latech.pdf.source_objects.SourceObjects.new()
+    assert (try misplaced.set_graphics(.Page(0), [graphics_at(1, .Save), graphics_at(0, .Restore)])).is_err()
+    misplaced.set_graphics(.Page(0), [graphics_at(2, .Save)])?
+    assert (try job.pages.paint_with_objects(square_page(), misplaced)) is .Err(e) && e.message.contains("outside")
+}
+
+test "graphics in a form resolve local named states and page attributes reject writer keys" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \setbox0=\hbox{\vrule width2pt height2pt}\pdfxform resources{/ExtGState << /Local << /ca .8 >> >>}0 \shipout\hbox{\pdfrefxform1}\end")?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.set_graphics(.Form(0), [direct_literal(0, "/Local gs")?])?
+    let painted = job.pages.paint_with_objects(.{}, objects)?
+    let d = painted.pdf.view_of()
+    assert d.find(0, d.len(), "/Local gs\n") < d.len()
+    objects.set_page(0, .{ attributes: .Some(latech.core.pdf_input.objects.PdfEntries.parse("/MediaBox [0 0 9 9]")?) })?
+    assert (try job.pages.paint_with_objects(.{}, objects)) is .Err(e) && e.message.contains("MediaBox")
+}
+
+test "soft masks resolve only to group forms and cannot be nested through actual child placement" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \setbox0=\hbox{\vrule width2pt height2pt}\immediate\pdfxform resources{/ExtGState << /M << /SMask << /G 10 0 R /S /Luminosity >> >> >>}0 \setbox1=\hbox{\pdfrefxform1}\pdfxform attr{/Group <</S/Transparency /CS/DeviceGray>>}1 \shipout\hbox{\pdfrefxform2}\end")?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.reference_graphic(10, 1)?
+    objects.set_page(0, .{ resources: .Some(latech.core.pdf_input.objects.PdfEntries.parse("/ExtGState << /M << /SMask << /G 10 0 R /S /Luminosity >> >> >>")?) })?
+    objects.set_graphics(.Page(0), [direct_literal(0, "/M gs")?])?
+    let painted = job.pages.paint_with_objects(.{}, objects)?
+    let d = painted.pdf.view_of()
+    assert d.find(0, d.len(), "/G 5 0 R") < d.len()
+    objects.set_graphics(.Form(0), [direct_literal(0, "/M gs")?])?
+    assert (try job.pages.paint_with_objects(.{}, objects)) is .Err(e) && e.message.contains("ExtGState")
+}
+
+test "PDF graphics boundaries span a virtual glyph as one original item" {
+    let job = virtual_job("AA")?
+    let fonts = virtual_loader(job)?
+    let rule: Vec<u8> = [137, 0, 4, 0, 0, 0, 8, 0, 0, 137, 0, 1, 0, 0, 0, 2, 0, 0]
+    fonts.supply(loaded("single.vf", vf_bytes("", [rule])))?
+    fonts.bind(mut job.pages)?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.set_graphics(.Page(0), [direct_literal(0, "q")?, direct_literal(1, "Q")?])?
+    let painted = job.pages.paint_with_objects(.{}, objects)?
+    let d = painted.pdf.view_of()
+    let a = d.find(0, d.len(), " re f\n")
+    let b = d.find(a + 1, d.len(), " re f\nQ\n")
+    let c = d.find(b + 1, d.len(), " re f\n")
+    assert a < b && b < c && c < d.len()
+}
