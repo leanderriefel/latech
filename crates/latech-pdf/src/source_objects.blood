@@ -68,6 +68,7 @@ pub struct SourceObjects {
     pub catalog: Option<latech.core.pdf_input.catalog.PdfCatalog> = .None
     pub info: Option<latech.core.pdf_input.PdfInfo> = .None
     pub suppress_ptex_info: i64 = 0
+    pub outlines: Vec<latech.core.pdf_input.links.PdfOutline> = []
     priv bodies: Vec<Definition> = []
     priv claimed: Set<u32> = []
     priv page_refs: Vec<(u32, u64)> = []

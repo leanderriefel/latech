@@ -45,24 +45,42 @@ priv fn hierarchy(entries: [Outline]) -> Vec<Node> fails { latech.pdf.Error } {
 }
 
 pub fn write(entries: [Outline], mut doc: latech.pdf.Pdf, refs: latech.pdf.pdfmark.References) -> u32 fails { latech.pdf.Error } {
+    emit(entries, .None, .Some(refs), mut doc)?
+}
+
+/// Fields are already relocated and exclude dictionary delimiters, tree
+/// pointers and counts. Keep both backends on the same preorder traversal.
+pub fn write_encoded(entries: [Outline], encoded: [Vec<u8>], mut doc: latech.pdf.Pdf) -> u32 fails { latech.pdf.Error } {
+    if entries.len() != encoded.len() { fail latech.pdf.pdfmark.error("PDF outline field count does not match the outline tree") }
+    emit(entries, .Some(encoded), .None, mut doc)?
+}
+
+priv fn emit(entries: [Outline], encoded: Option<[Vec<u8>]>, refs: Option<view latech.pdf.pdfmark.References>,
+    mut doc: latech.pdf.Pdf) -> u32 fails { latech.pdf.Error } {
     let nodes = hierarchy(entries)?
     let root = doc.next_id()?
     let next = root
     let ids: Vec<u32> = []
     for _ in nodes { ids.push(latech.pdf.allocate_id(mut next)?) }
+    let body = std.bytes.Bytes.new()
     for i in 0..nodes.len() {
         let n = nodes[i]
-        let s = if i == 0 { "<< /Type /Outlines" }
+        body.clear()
+        if i == 0 { body.push_str("<< /Type /Outlines") }
         else {
-            let item = entries[i-1].fields.ordered_entries(refs, ["Title", "Dest", "A", "F", "SE", "C"])?
-            "<< /Parent ${ids[n.parent]} 0 R$item"
+            body.push_str("<< /Parent ${ids[n.parent]} 0 R")
+            if encoded is .Some(fields) { body.push_bytes(fields[i - 1]) }
+            else {
+                let .Some(mapping) = refs else { fail latech.pdf.pdfmark.error("missing PDF outline references") }
+                body.push_str(entries[i - 1].fields.ordered_entries(mapping, ["Title", "Dest", "A", "F", "SE", "C"])?)
+            }
         }
-        if n.visible != 0 { s.push(" /Count ${n.visible}") }
+        if n.visible != 0 { body.push_str(" /Count ${n.visible}") }
         for (k, j) in [("First", n.first), ("Last", n.last), ("Prev", n.prev), ("Next", n.next)] {
-            if j != 0 { s.push(" /$k ${ids[j]} 0 R") }
+            if j != 0 { body.push_str(" /$k ${ids[j]} 0 R") }
         }
-        s.push(" >>")
-        doc.object(ids[i], s)?
+        body.push_str(" >>")
+        doc.object(ids[i], body)?
     }
     root
 }

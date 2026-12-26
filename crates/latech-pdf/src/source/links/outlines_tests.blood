@@ -1,0 +1,57 @@
+namespace latech.pdf
+
+test "native outline preorder counts visible descendants and relocates typed link targets" {
+    let job = graphics_job()?
+    let origin = job.map.main_origin()
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.reference_page(17, 0)?
+    objects.set_marks(0, [.Destination { name: b"rule", point_sp: [0, 0], view: .Fit, origin }])?
+    let b = latech.core.pdf_input.Budget.new()
+    let fit = latech.core.pdf_input.catalog.StartView.parse("/FitV 2", mut b)?
+    objects.outlines = [
+        latech.core.pdf_input.links.outline("/F 2 /C [0.25 0 1]", .Named(b"rule"), .None, .None, [], 2, "Top", mut b)?,
+        latech.core.pdf_input.links.outline("", .GoToSourcePage { source: 17, view: fit }, .None, .None, [], -1, "Group", mut b)?,
+        latech.core.pdf_input.links.outline("", .Viewer(.Find), .None, .None, [], 0, "Hidden", mut b)?,
+        latech.core.pdf_input.links.outline("", .Uri(.{ uri: b"https://example.org", is_map: false }), .None, .None, [], 0, "Web", mut b)?,
+        latech.core.pdf_input.links.outline("", .Named(b"rule"), .None, .None, [], 0, "Last", mut b)?
+    ]
+    let output = job.pages.paint_with_objects(square_page(), objects)?
+    let d = output.pdf.view_of()
+    verify_xref(d, 12)
+    assert d.find(0, d.len(), "/Outlines 6 0 R") < d.len()
+    assert d.find(0, d.len(), "/Type /Outlines /Count 4 /First 7 0 R /Last 11 0 R") < d.len()
+    assert d.find(0, d.len(), "/Parent 6 0 R /Title <546F70> /A << /S /GoTo /D <72756C65> >> /F 2") < d.len()
+    assert d.find(0, d.len(), "/Count 2 /First 8 0 R /Last 10 0 R /Next 11 0 R") < d.len()
+    assert d.find(0, d.len(), "/D [3 0 R /FitV 2] >> /Count -1 /First 9 0 R /Last 9 0 R /Next 10 0 R") < d.len()
+    assert d.find(0, d.len(), "/Parent 8 0 R /Title <48696464656E> /A << /S /Named /N /Find >>") < d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 1
+}
+
+test "native outlines allow incomplete child counts but check structure element versions and types" {
+    let job = graphics_job()?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    let b = latech.core.pdf_input.Budget.new()
+    objects.define(27, latech.core.pdf_input.objects.PdfObject.parse("<< /Type /StructElem /S /Document /P 28 0 R >>")?, .{})?
+    objects.define(28, latech.core.pdf_input.objects.PdfObject.parse("<< /Type /StructTreeRoot /K 27 0 R /ParentTree 29 0 R >>")?, .{})?
+    objects.define(29, latech.core.pdf_input.objects.PdfObject.parse("<< /Nums [0 27 0 R] >>")?, .{})?
+    objects.catalog = .Some(native_catalog(job, "/StructTreeRoot 28 0 R")?)
+    objects.outlines.push(latech.core.pdf_input.links.outline("/SE 27 0 R", .Viewer(.GoBack), .None, .None, [], 3, "Back", mut b)?)
+    job.pages.settings.version = .Some(.V1_5)
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.message.contains("PDF outline /SE requires PDF 1.6")
+    job.pages.settings.version = .Some(.V1_7)
+    let output = job.pages.paint_with_objects(square_page(), objects)?
+    let d = output.pdf.view_of()
+    assert d.find(0, d.len(), "/StructTreeRoot 6 0 R") < d.len()
+    assert d.find(0, d.len(), "/SE 5 0 R") < d.len()
+    assert d.find(0, d.len(), "/Type /Outlines /Count 1") < d.len()
+    objects.outlines[0].structure_element = .Some(.Reference(28))
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.message.contains("does not describe an emitted /StructElem")
+}
+
+test "the shared outline writer rejects mismatched encoded fields before allocating anything" {
+    let doc = Pdf.new(.{})?
+    let entries: Vec<latech.pdf.pdfmark.outline.Outline> = [.{ fields: .{} }]
+    assert (try latech.pdf.pdfmark.outline.write_encoded(entries, [], mut doc)) is .Err(_)
+    assert doc.next_id()? == 1
+}
