@@ -70,6 +70,12 @@ priv fn dimension<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at:
     sign * dimension_unit(mut e, amount, at)?
 }
 
+// Split the fixed-point coefficient before multiplying so that large
+// integers times a one-sp register do not overflow the intermediate product.
+priv fn scale_internal_unit(amount: i64, scale: i64) -> i64 {
+    (amount / UNITY) * scale + (amount % UNITY) * scale / UNITY
+}
+
 priv fn dimension_unit<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, coefficient_sp: i64, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
     let amount = coefficient_sp
     let unit = required(mut e, at)?
@@ -87,10 +93,8 @@ priv fn dimension_unit<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
     }
     if !(unit.kind is .Character(_, _)) {
         let (scale, dim) = numeric_value(mut e, unit)?
-        if !dim || amount < -MAX_TEX_INTEGER || amount > MAX_TEX_INTEGER {
-            fail e.source_map.error(at, "invalid dimension unit or scale")
-        }
-        amount = amount * scale / UNITY
+        if !dim { fail e.source_map.error(at, "invalid dimension unit or scale") }
+        amount = scale_internal_unit(amount, scale)
     } else {
         let next = expanded(mut e)? ?? fail e.source_map.error(unit.origin, "missing dimension unit")
         let name = std.text.ascii_lower_str(token_text(e, [unit, next], false))
@@ -239,8 +243,7 @@ priv fn glue_component<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
                 fail e.source_map.error(unit.origin, "expected mu unit")
             }
             if !is_mu { incompatible_glue(mut e, unit.origin)? }
-            if amount < -MAX_TEX_INTEGER || amount > MAX_TEX_INTEGER { fail e.source_map.error(at, "invalid dimension scale") }
-            amount = amount * scale.width / UNITY
+            amount = scale_internal_unit(amount, scale.width)
         }
     } else { amount = dimension_unit(mut e, amount, at)? }
     if amount < -MAX_DIMENSION || amount > MAX_DIMENSION { fail e.source_map.error(at, "glue component too large") }

@@ -143,6 +143,15 @@ priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
             let index = register_index(mut e, t.origin)?
             return (box_measurement(e.state, index, op), true)
         }
+        .Primitive(.Font(.Fontdimen)) => {
+            let item = checked_font_parameter(mut e, t.origin, false)?
+            if item is .Some((id, i)) { return (e.state.fonts.parameters[id].dimensions[i], true) }
+            return (0, true)
+        }
+        .Primitive(.Font(op)) if op is .Hyphenchar | .Skewchar => {
+            let id = font_reference(mut e, t.origin)?.to_u64()
+            if op == .Hyphenchar { e.state.fonts.parameters[id].hyphenchar } else { e.state.fonts.parameters[id].skewchar }
+        }
         .Primitive(.Font(op)) if op is .Fontcharwd | .Fontcharht | .Fontchardp | .Fontcharic => {
             let id = font_reference(mut e, t.origin)?
             let ch = character_code(mut e, t.origin)?

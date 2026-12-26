@@ -157,6 +157,13 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
 
 priv fn the_tokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Vec<TexToken> fails { latech.core.source.CompileError } {
     let t = required(mut e, at)?
+    let font: Option<u16> = match meaning(e, t.kind) {
+        .Token(.Font(id)) => .Some(id)
+        .Primitive(.Font(.Font)) => .Some(e.selected_font_identity())
+        .Primitive(.Font(.Nullfont)) => .Some(0)
+        _ => .None
+    }
+    if font is .Some(id) { return [TexToken { kind: .Font(id), origin: t.origin }] }
     if internal_glue(mut e, t)? is .Some((glue, mu)) { return string_tokens(print_glue(glue, mu), at) }
     let (value, dim) = if scan_slot(mut e, t)? is .Some(key) {
         if key is .Toks(_) | .EveryJob | .EveryEof | .Output { return token_list(e.state, key) }

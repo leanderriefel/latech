@@ -1,7 +1,7 @@
 namespace latech.core.tex.fonts
 
 @derive(Copy, Eq)
-pub enum Command { Font, Nullfont, Fontname, Fontcharwd, Fontcharht, Fontchardp, Fontcharic }
+pub enum Command { Font, Nullfont, Fontname, Fontdimen, Hyphenchar, Skewchar, Fontcharwd, Fontcharht, Fontchardp, Fontcharic }
 
 namespace latech.core.tex
 
@@ -40,14 +40,23 @@ priv struct Instance {
     size: i64
     design: i64
     frontend: bool
-    ex: Option<i64>
-    space: i64
-    stretch: i64
-    shrink: i64
+    ex_known: bool
     metrics: Option<latech.core.tfm.ScaledTfm> = .None
 }
 
+priv const MAX_FONT_PARAMETERS: u64 = 2_097_152
+priv const MAX_PARAMETER_SLOTS: u64 = 4_194_304
+
+priv struct FontParameters {
+    dimensions: Vec<i64> = [0, 0, 0, 0, 0, 0, 0]
+    hyphenchar: i64 = 45
+    skewchar: i64 = -1
+}
+
 priv struct Fonts {
+    // Parameter indices are font identities, including nullfont at zero.
+    parameters: Vec<FontParameters> = [FontParameters {}]
+    parameter_slots: u64 = 7
     faces: Vec<FontFace> = []
     by_name: Map<str, u64> = []
     resident: Option<u64> = .None
@@ -110,8 +119,10 @@ pub fn TexEngine.validate_resident_paint<P>(e: TexEngine<P>, id: u16, origin: la
 
 priv fn sync_font<P>(mut e: TexEngine<P>) {
     let id = e.selected_font_identity()
-    e.em = e.selected_font_size()
-    e.ex = if id == 0 { .Some(0) } else { e.state.fonts.instances[id.to_u64() - 1].ex }
+    e.em = e.state.fonts.parameters[id.to_u64()].dimensions[5]
+    e.ex = if id == 0 || e.state.fonts.instances[id.to_u64() - 1].ex_known {
+        .Some(e.state.fonts.parameters[id.to_u64()].dimensions[4])
+    } else { .None }
 }
 
 priv fn font_instance<P>(mut e: TexEngine<P>, index: u64, size: i64, name: str, identifier: str, frontend: bool, at: latech.core.source.Origin) -> u16 fails { latech.core.source.CompileError } {
@@ -123,23 +134,36 @@ priv fn font_instance<P>(mut e: TexEngine<P>, index: u64, size: i64, name: str, 
         }
     }
     if e.state.fonts.instances.len() >= 1023 { fail e.source_map.error(at, "font instance limit of 1024 exceeded") }
+    let dimensions: Vec<i64> = []
     let entry = match e.state.fonts.faces[index].face {
         .Metric(tfm) => {
             let scaled = tfm.scaled(size) catch {
                 latech.core.tfm.Error { message } => fail e.source_map.error(at, message)
             }
+            dimensions = scaled.parameters().to_vec()
+            if dimensions.len() < 7 {
+                dimensions.reserve(7 - dimensions.len())
+                while dimensions.len() < 7 { dimensions.push(0) }
+            }
             Instance { face: index, size, design: tfm.design_size_sp(), name: name.clone(), identifier: identifier.clone(), frontend,
-                ex: .Some(scaled.fontdimen(5) ?? 0), space: scaled.fontdimen(2) ?? 0,
-                stretch: scaled.fontdimen(3) ?? 0, shrink: scaled.fontdimen(4) ?? 0, metrics: .Some(scaled) }
+                ex_known: true, metrics: .Some(scaled) }
         }
         .Resident(font) => {
             let unit = font.units_per_em().to_i64()
             let space = if font.glyph(' ') is .Some(g) { (size * g.advance.to_i64() + unit / 2) / unit } else { 0 }
             let ex: Option<i64> = if font.x_height() is .Some(x) { .Some((size * x.to_i64() + unit / 2) / unit) } else { .None }
+            dimensions = [0, space, space / 2, space / 3, ex ?? 0, size, space / 3]
             Instance { face: index, size, design: 10 * UNITY, name: name.clone(), identifier: identifier.clone(), frontend,
-                ex, space, stretch: space / 2, shrink: space / 3 }
+                ex_known: ex.is_some() }
         }
     }
+    if dimensions.len() > MAX_PARAMETER_SLOTS - e.state.fonts.parameter_slots {
+        fail e.source_map.error(at, "font parameter storage budget exceeded")
+    }
+    let hyphenchar = slot_value(e, .Count(DEFAULT_HYPHEN_CHAR))
+    let skewchar = slot_value(e, .Count(DEFAULT_SKEW_CHAR))
+    e.state.fonts.parameter_slots += dimensions.len()
+    e.state.fonts.parameters.push(FontParameters { dimensions, hyphenchar, skewchar })
     e.state.fonts.instances.push(entry)
     e.state.fonts.instances.len().to_u16()
 }
@@ -313,4 +337,67 @@ pub fn TexEngine.font_character_present<P>(e: TexEngine<P>, id: u16, character: 
         return metrics.has_glyph(character.to_u8())
     }
     e.font_glyph_id(id, character).is_some()
+}
+
+/// Live TeX parameters are one-based and can differ from the original TFM metrics.
+pub fn TexEngine.source_font_parameter<P>(e: TexEngine<P>, id: u16, index: u64) -> Option<i64> {
+    if index == 0 { return .None }
+    e.state.fonts.parameters.get_view(id.to_u64())?.dimensions.get_cloned(index - 1)
+}
+
+pub fn TexEngine.source_font_parameter_count<P>(e: TexEngine<P>, id: u16) -> u64 {
+    let .Some(params) = e.state.fonts.parameters.get_view(id.to_u64()) else { return 0 }
+    params.dimensions.len()
+}
+
+pub fn TexEngine.source_font_is_tfm<P>(e: TexEngine<P>, id: u16) -> bool {
+    id > 0 && id.to_u64() <= e.state.fonts.instances.len() && e.state.fonts.instances[id.to_u64() - 1].metrics.is_some()
+}
+
+priv fn checked_font_parameter<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, origin: latech.core.source.Origin, writing: bool) -> Option<(u64, u64)> fails { latech.core.source.CompileError } {
+    let number = integer(mut e, origin)?
+    let id = font_reference(mut e, origin)?.to_u64()
+    let count = e.state.fonts.parameters[id].dimensions.len()
+    let cannot_extend = number > count.to_i64() && id != e.state.fonts.instances.len()
+    if (number <= 0 || cannot_extend) && recovery_active(e) {
+        report_error(mut e, origin, "Font has only $count fontdimen parameters")?
+        return .None
+    }
+    if number < 1 || number > MAX_FONT_PARAMETERS.to_i64() {
+        fail e.source_map.error(origin, "font parameter index must be 1..$MAX_FONT_PARAMETERS")
+    }
+    if cannot_extend {
+        let message = if writing { "only the most recently loaded font can gain parameters" } else { "font does not have the requested parameter" }
+        fail e.source_map.error(origin, message)
+    }
+    let index = number.to_u64()
+    if index > count {
+        if index - count > MAX_PARAMETER_SLOTS - e.state.fonts.parameter_slots {
+            fail e.source_map.error(origin, "font parameter storage budget exceeded")
+        }
+        e.state.fonts.parameters[id].dimensions.reserve(index - count)
+        for _ in count..index { e.state.fonts.parameters[id].dimensions.push(0) }
+        e.state.fonts.parameter_slots += index - count
+    }
+    .Some((id, index - 1))
+}
+
+priv fn assign_font_parameter<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: latech.core.tex.fonts.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    // Font parameters are properties of the registered face at this size.
+    // Assignment survives group restoration, even if a local alias disappears.
+    if op == .Fontdimen {
+        let item = checked_font_parameter(mut e, at, true)?
+        optional_equals(mut e)?
+        let value = dimension(mut e, at)?
+        if item is .Some((id, slot)) {
+            e.state.fonts.parameters[id].dimensions[slot] = value
+            if e.selected_font_identity().to_u64() == id { sync_font(mut e) }
+        }
+        return
+    }
+    let id = font_reference(mut e, at)?.to_u64()
+    optional_equals(mut e)?
+    let value = integer(mut e, at)?
+    if op == .Hyphenchar { e.state.fonts.parameters[id].hyphenchar = value }
+    else { e.state.fonts.parameters[id].skewchar = value }
 }

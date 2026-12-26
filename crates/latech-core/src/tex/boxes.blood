@@ -364,13 +364,11 @@ priv fn box_space<P>(e: TexEngine<P>, font: u16, factor: i64, at: latech.core.so
         if nonzero_glue(extra) { return extra }
     }
     let spec = glue_value(e.state, .Skip(SPACE_SKIP))
-    if font > 0 {
-        let f: view Instance = e.state.fonts.instances[font.to_u64() - 1]
-        if !nonzero_glue(spec) {
-            spec = Glue { width: f.space, stretch: Flex { value: f.stretch }, shrink: Flex { value: f.shrink } }
-        }
-        if factor >= 2000 && f.metrics is .Some(metrics) { spec.width += metrics.fontdimen(7) ?? 0 }
+    let dims: [i64] = e.state.fonts.parameters[font.to_u64()].dimensions.view_of()
+    if !nonzero_glue(spec) {
+        spec = Glue { width: dims[1], stretch: Flex { value: dims[2] }, shrink: Flex { value: dims[3] } }
     }
+    if factor >= 2000 { spec.width += dims[6] }
     spec.stretch.value = spec.stretch.value * factor / 1000
     spec.shrink.value = spec.shrink.value * 1000 / factor
     for value in [spec.width, spec.stretch.value, spec.shrink.value] {

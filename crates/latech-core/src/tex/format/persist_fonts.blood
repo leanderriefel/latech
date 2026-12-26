@@ -25,6 +25,10 @@ priv fn encode_faces(mut w: FormatWriter, fonts: Fonts) fails { FormatError } {
         put_blob(mut w, name)?
         put_word(mut w, fonts.by_name.lookup(name) ?? fail bad_format("missing font face index"))?
     }
+    let null: view FontParameters = fonts.parameters[0]
+    let parameters = !fonts.instances.is_empty() || null.dimensions.len() != 7 || null.hyphenchar != 45 ||
+        null.skewchar != -1 || (null.dimensions.any { n => n != 0 })
+    if parameters { put_word(mut w, 0xffffffff)? }
     put_word(mut w, fonts.instances.len())?
     for instance in fonts.instances {
         put_word(mut w, instance.face)?
@@ -32,6 +36,14 @@ priv fn encode_faces(mut w: FormatWriter, fonts: Fonts) fails { FormatError } {
         put_blob(mut w, instance.name)?
         put_blob(mut w, instance.identifier)?
         put_flag(mut w, instance.frontend)?
+    }
+    if parameters {
+        for p in fonts.parameters {
+            put_word(mut w, p.dimensions.len())?
+            for n in p.dimensions { put_signed(mut w, n)? }
+            put_signed(mut w, p.hyphenchar)?
+            put_signed(mut w, p.skewchar)?
+        }
     }
 }
 
@@ -81,7 +93,11 @@ priv fn decode_faces(mut r: FormatReader, map: latech.core.source.SourceMap) -> 
         if index >= count || e.state.fonts.by_name.contains(name) { fail bad_format("invalid font name index") }
         e.state.fonts.by_name.insert(name, index)
     }
-    r.fonts = read_count(mut r, 1023, 1024)?
+    let header = read_word(mut r)?
+    let parameters = header == 0xffffffff
+    r.fonts = if parameters { read_word(mut r)? } else { header }
+    if r.fonts > 1023 { fail bad_format("invalid font instance count") }
+    read_claim(mut r, r.fonts * 1024)?
     for i in 0..r.fonts {
         let index = read_word(mut r)?
         if index >= count { fail bad_format("invalid font face index") }
@@ -96,6 +112,28 @@ priv fn decode_faces(mut r: FormatReader, map: latech.core.source.SourceMap) -> 
             latech.core.source.CompileError { message, .. } => fail bad_format(message)
         }
         if id.to_u64() != i + 1 { fail bad_format("duplicate font instance") }
+    }
+    if parameters {
+        for id in 0..(r.fonts + 1) {
+            let count = read_count(mut r, MAX_FONT_PARAMETERS, 8)?
+            let original = e.state.fonts.parameters[id].dimensions.len()
+            if count < original || count - original > MAX_PARAMETER_SLOTS - e.state.fonts.parameter_slots {
+                fail bad_format("font parameter storage limit exceeded")
+            }
+            e.state.fonts.parameter_slots += count - original
+            let dimensions: Vec<i64> = []
+            for _ in 0..count {
+                let value = read_signed(mut r)?
+                if value < -MAX_DIMENSION || value > MAX_DIMENSION { fail bad_format("invalid font dimension") }
+                dimensions.push(value)
+            }
+            let hyphenchar = read_signed(mut r)?
+            let skewchar = read_signed(mut r)?
+            for n in [hyphenchar, skewchar] {
+                if n < -MAX_TEX_INTEGER - 1 || n > MAX_TEX_INTEGER { fail bad_format("invalid font character parameter") }
+            }
+            e.state.fonts.parameters[id] = FontParameters { dimensions, hyphenchar, skewchar }
+        }
     }
     e.state.fonts
 }

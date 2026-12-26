@@ -53,7 +53,7 @@ test "source SFNT files retain glyph identity baseline original font bytes and s
     assert e.source_map.binary_sources.len() == 1
 }
 
-test "TFM register and shipped glyph preserve local code with no implicit Unicode binding" {
+priv fn single_metric_files() -> latech.core.project.MemoryFiles fails { latech.core.project.InputError } {
     let bytes: Vec<u8> = []
     let sizes: [u16; 12] = [14, 2, 65, 65, 2, 1, 1, 1, 0, 0, 0, 0]
     let words: [u32; 8] = [5, 10 << 20, 1 << 24, 0, 1 << 19, 0, 0, 0]
@@ -61,6 +61,11 @@ test "TFM register and shipped glyph preserve local code with no implicit Unicod
     for v in words { bytes.push_u32_be(v) }
     let files = latech.core.project.MemoryFiles.new()
     files.insert_binary("single.tfm", bytes)?
+    files
+}
+
+test "TFM register and shipped glyph preserve local code with no implicit Unicode binding" {
+    let files = single_metric_files()?
     let e = TexEngine.initialization_with_provider(r"\catcode123=1 \catcode125=2 \font\test=single scaled 1200 \test\message{\the\fontcharwd\test65}\shipout\hbox{AA}\end", "doc.tex", move files)
     e.run_format_initialization()?
     assert e.shipped_pages()[0].width_sp == 12 * UNITY
@@ -70,4 +75,46 @@ test "TFM register and shipped glyph preserve local code with no implicit Unicod
     assert snapshot.source is .Metric { path, metrics } && path == "single.tfm" && metrics.checksum() == 5
     assert e.font_unicode_scalar(id, 'A').is_none() && e.font_glyph_id(id, 'A').is_none()
     assert (try e.validate_resident_paint(id, e.source_map.main_origin())).is_err()
+}
+
+test "mutable font dimensions back expl3 arrays without changing the original TFM" {
+    let source = r"\catcode123=1 \catcode125=2 \defaulthyphenchar=17 \defaultskewchar=-5 \font\table=single at 1sp \table\dimen0=1sp \message{\the\hyphenchar\table:\the\skewchar\table}{\fontdimen8\table 111051709\dimen0 \fontdimen10\table -1073741823\dimen0 \hyphenchar\table=10 \skewchar\table=3 }\edef\saved{\the\font}\dump"
+    let init = TexEngine.initialization_with_provider(source, "init.tex", single_metric_files()?)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    assert init.source_map.warnings[0].message == "TeX message: 17:-5"
+    let id = init.selected_font_identity()
+    assert init.source_font_is_tfm(id)
+    assert init.source_font_parameter_count(id) == 10
+    assert init.source_font_parameter(id, 8) == .Some(111051709)
+    assert init.source_font_parameter(id, 9) == .Some(0)
+    assert init.source_font_parameter(id, 0).is_none() && init.source_font_parameter(id, 11).is_none()
+    let snapshot = init.font_snapshot(id) ?? fail NotFound {}
+    assert snapshot.source is .Metric { metrics, .. } && metrics.parameters_fix().is_empty()
+    let data = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(data)?
+    assert fmt.to_bytes()? == data
+    let restored = fmt.start_job(r"\message{\number\fontdimen8\saved:\number\fontdimen10\table:\the\hyphenchar\table:\the\skewchar\table}\end", "job.tex")?
+    restored.run_format_initialization()?
+    assert restored.source_map.warnings[0].message == "TeX message: 111051709:-1073741823:10:3"
+}
+
+test "font dimensions change live em, ex and spacing across a group" {
+    let source = r"\catcode123=1 \catcode125=2 \font\face=single \face{\fontdimen5\font=3pt \fontdimen6\font=11pt \fontdimen2\face=5pt }\dimen3=2em \dimen4=3ex \setbox1=\hbox{A A}\message{\the\dimen3:\the\dimen4:\the\wd1}\end"
+    let job = TexEngine.initialization_with_provider(source, "job.tex", single_metric_files()?)
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 22.0pt:9.0pt:15.0pt"
+}
+
+test "only the latest font can grow and extension is bounded" {
+    for s in [r"\fontdimen0\nullfont=0pt", r"\fontdimen2097153\nullfont=1sp", r"\font\f=single \fontdimen8\nullfont=2pt", r"\font\f=single \font\g=single at 2pt \the\fontdimen8\f"] {
+        let job = TexEngine.initialization_with_provider(s, "job.tex", single_metric_files()?)
+        assert (try drain(mut job)).is_err()
+    }
+    let job = TexEngine.new_initialization(r"\fontdimen8\nullfont=3pt \dump")
+    job.enable_format_capture()?
+    job.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(job.capture_format()?.to_bytes()?)?
+    let restored = fmt.start_job(r"\the\fontdimen8\nullfont\end", "job.tex")?
+    assert drain(mut restored)? == "3.0pt"
 }
