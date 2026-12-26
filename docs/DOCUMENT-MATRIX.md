@@ -351,6 +351,28 @@ action dictionaries omit the optional `/Type /Action` entry present in
 both pdfLaTeX references. The comparator checks the bounds, action kind
 and target. It does not check this key.
 
+### Native article hash verification
+
+The full runs above predate the `native-hello` hash correction. Commit
+`b30b8c6d` changed “native Rust article profile” to “native Blood article
+profile” in [hello.tex](../examples/hello.tex). In separate clean directories,
+the [preserved Linux release](RELEASES.md#platform-verification-status)
+(SHA-256 `180081c820d28eba798f169f7342c1f6a0d4682cda95104c3b37a4daab4f701d`)
+and the Blood release CLI at `578d5908` each ran
+`latech compile hello.tex -o latech.pdf` on both revisions of the source.
+Both produced the original pinned PDF on the `3f0caf69` input. Both produced
+the same 26,657-byte PDF on the updated input, with SHA-256
+`c153e8c838fef8a653331f6ed7d8a7ccf8eafbc5cd55dcd3384a58e86b8e5f98`.
+It has one 612 × 792 pt page, embedded Libertinus Serif and both expected
+text fragments.
+
+The preserved release reproduced all five original hashes on the archived
+inputs. After updating only the hello hash, a strict rerun of the five
+`native-document` cases at `578d5908` passed `native-hello` and
+`native-article` and exited 1. The unchanged hashes for `native-project`,
+`native-kernel` and `native-mathematics` still failed. In each PDF only
+the first page's content stream differed, starting at a numbered heading.
+
 ## Current coverage and limits
 
 The tracked manifest contains 137 cases:
