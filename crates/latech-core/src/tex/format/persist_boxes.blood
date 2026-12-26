@@ -89,6 +89,7 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                 .Graphics(op) => { put_byte(mut w, 24)?; encode_graphics(mut w, op)? }
                 .PdfLink(_) => fail bad_format("PDF links in saved format boxes are unsupported")
                 .Object(_) => fail bad_format("cannot store PDF objects in a Blood snapshot")
+                .Image(_) => fail bad_format("cannot store PDF images in a Blood snapshot")
                 .Form(_) => fail bad_format("cannot store PDF forms in a Blood snapshot")
                 .Glue(plus, minus) => {
                     if node.leaders is .Some(leader) {

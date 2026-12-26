@@ -185,6 +185,8 @@ priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
             let slot: u64 = match op { .Fontcharwd => 0, .Fontcharht => 1, .Fontchardp => 2, _ => 3 }
             return (metrics[slot], true)
         }
+        .Primitive(.Image(.Last)) => e.pdf.images.last.to_i64()
+        .Primitive(.Image(.Pages)) => e.pdf.images.pages.to_i64()
         .Primitive(.Image(.LastForm)) => e.pdf.last_form.to_i64()
         .Primitive(.Image(.LastObject)) => e.pdf.last_object.to_i64()
         .Primitive(.Image(.LastLink)) => e.pdf.last_link.to_i64()

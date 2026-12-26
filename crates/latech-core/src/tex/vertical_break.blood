@@ -49,7 +49,7 @@ priv fn vertical_break<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, target: i64
         if i == nodes.len() { penalty = EJECT_PENALTY }
         else {
             match nodes[i].kind {
-                .Box(_) | .Rule | .Form(_) => {
+                .Box(_) | .Rule | .Form(_) | .Image(_) => {
                     let h = if nodes[i].height == RUNNING { 0 } else { nodes[i].height }
                     height = checked_vertical(e, checked_vertical(e, height + depth, at)? + h, at)?
                     depth = if nodes[i].depth == RUNNING { 0 } else { nodes[i].depth }

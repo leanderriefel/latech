@@ -136,6 +136,9 @@ priv fn immediate<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at:
         register_pdf_object(mut e, t.origin, true)?
         return
     }
+    if meaning(e, t.kind) == .Primitive(.Image(.Register)) {
+        fail e.source_map.error(t.origin, r"\immediate\pdfximage is unsupported")
+    }
     if meaning(e, t.kind) == .Primitive(.Image(.RegisterForm)) {
         register_form(mut e, t.origin, true)?
         return

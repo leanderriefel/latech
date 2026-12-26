@@ -18,6 +18,7 @@ pub enum NodeKind {
     Character { character: u32, font: u16 }
     Rule
     Box(u64)
+    Image(u32)
     Form(u64)
     Object(u32)
     ColorStack(u16, ColorStackCommand)
@@ -151,7 +152,7 @@ priv fn last_node_type<P>(e: TexEngine<P>) -> i64 {
         .Insertion(_) => 4
         .Adjustment(_, _) => 6
         .Discretionary => 8
-        .Language(_) | .Special(_) | .Deferred(_) | .Form(_) | .Object(_) | .ColorStack(_, _) | .Graphics(_) | .PdfLink(_) => 9
+        .Language(_) | .Special(_) | .Deferred(_) | .Form(_) | .Image(_) | .Object(_) | .ColorStack(_, _) | .Graphics(_) | .PdfLink(_) => 9
         .Glue(_, _) => 11
         .MathBoundary(_) => 10
         .Kern | .FontKern | .MarginKern(_) => 12
@@ -218,7 +219,7 @@ priv fn pack<P>(mut e: TexEngine<P>, move list: Builder, target: Option<i64>, ma
         if node.kind is .Insertion(item) { nesting = std.num.max(nesting, e.state.packed[item.view().id].nesting + 1) }
         if node.kind is .Box(child) | .Adjustment(child, _) { nesting = std.num.max(nesting, e.state.packed[child].nesting + 1) }
         match node.kind {
-            .Rule | .Box(_) | .Form(_) | .Character { .. } => {
+            .Rule | .Box(_) | .Form(_) | .Image(_) | .Character { .. } => {
                 if vertical {
                     height += depth + node.height
                     depth = node.depth
@@ -548,7 +549,7 @@ priv fn append_split_tail<P>(mut e: TexEngine<P>, move node: Node, mut tail: Bui
         if save { e.page.split_discards.push(move node) }
         return
     }
-    if prune && (node.kind is .Box(_) | .Rule | .Form(_)) {
+    if prune && (node.kind is .Box(_) | .Rule | .Form(_) | .Image(_)) {
         let height = if node.height == RUNNING { 0 } else { node.height }
         let width = checked_vertical(e, std.num.max(0, skip.width - height), at)?
         tail.nodes.push(Node { kind: .Glue(skip.stretch, skip.shrink), width, origin: at, glue_parameter: .Some(SPLIT_TOP_SKIP) })

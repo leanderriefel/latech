@@ -61,6 +61,7 @@ pub struct ShippedPage {
     /// Combined page-start color before processing any graphics or display items.
     pub initial_color: PdfColor = PdfColor {}
     pub graphics: Vec<ShippedGraphics> = []
+    pub images: Vec<ShippedImagePlacement> = []
     pub pdf_marks: Vec<ShippedPdfMark> = []
     pub items: Vec<ShippedItem> = []
     priv nodes: u64
@@ -153,14 +154,14 @@ priv fn contribute_node<P: latech.core.project.InputProvider>(mut e: TexEngine<P
     }
     // An insertion can freeze the page goal before the first box. Only
     // the first box contributes topskip and enables ordinary breakpoints.
-    if !e.page.started && e.page.insertions.is_empty() && (node.kind is .Insertion(_) | .Rule | .Box(_) | .Form(_)) {
+    if !e.page.started && e.page.insertions.is_empty() && (node.kind is .Insertion(_) | .Rule | .Box(_) | .Form(_) | .Image(_)) {
         e.page.dimensions = [0; 8]
         e.page.dimensions[0] = slot_value(e, .Dimen(VSIZE))
         e.page.max_depth = slot_value(e, .Dimen(MAX_DEPTH))
     }
     if node.kind is .Insertion(_) {
         plan_insertion(mut e, mut node)?
-    } else if node.kind is .Rule | .Box(_) | .Form(_) {
+    } else if node.kind is .Rule | .Box(_) | .Form(_) | .Image(_) {
         if !e.page.started {
             let top = glue_value(e.state, .Skip(TOP_SKIP))
             let skip = std.num.max(0, top.width - node.height)

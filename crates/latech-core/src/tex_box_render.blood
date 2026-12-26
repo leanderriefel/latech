@@ -118,7 +118,7 @@ priv fn Painter.paint<P>(mut p: Painter, engine: latech.core.tex.TexEngine<P>, i
             .Deferred(_) if doing_leaders => continue
             .Deferred(_) => fail engine.source_map.error(origin,
                 "deferred TeX output requires source-profile shipout; native box painting cannot execute it")
-            .Form(_) | .Object(_) => fail engine.source_map.error(origin, "pdfTeX object references require the native source PDF backend")
+            .Image(_) | .Form(_) | .Object(_) => fail engine.source_map.error(origin, "pdfTeX object references require the native source PDF backend")
             .Special(_) => fail engine.source_map.error(origin,
                 "TeX special backend interpretation is not implemented by native box painting")
         }

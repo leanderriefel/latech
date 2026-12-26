@@ -1,0 +1,143 @@
+namespace latech.core.tex
+
+/// Top-left placement and total extent in TeX scaled points. Images do not
+/// increment before, which indexes the merged graphics and display list.
+@derive(Eq, Show)
+pub struct ShippedImagePlacement {
+    pub origin: latech.core.source.Origin
+    pub before: u64
+    pub source: u32
+    pub point_sp: [i64; 2]
+    pub size_sp: [i64; 2]
+}
+
+priv const MAX_DECODED_IMAGE_BYTES: u64 = 64 * 1024 * 1024
+priv const SP_PER_100_INCH: i64 = 473_628_672
+priv const MAX_RESOLUTION: i64 = 65535
+priv const MAX_IMAGE_STRING_BYTES: u64 = 4096
+
+@derive(Copy)
+priv enum ImageFile { Raster(u64), Pdf(u64) }
+
+priv struct ImageRegistry {
+    files: Map<str, ImageFile> = []
+    rasters: Vec<latech.core.raster.RasterImage> = []
+    raster_bytes: Vec<u64> = []
+    documents: Vec<latech.core.pdf_input.PdfInput> = []
+    plan_bytes: Map<(u64, latech.core.pdf_input.PageRequest), u64> = []
+    slots: Vec<ImageSlot> = []
+    decoded: u64 = 0
+    last: u32 = 0
+    pages: u32 = 0
+    warned_pagebox: bool = false
+}
+
+priv enum ImageData {
+    Raster(u64, Option<bool>)
+    Pdf(latech.core.pdf_input.PdfPageImage)
+}
+
+priv struct ImageSlot {
+    size: [i64; 3]
+    payload: Option<ImageData>
+    used: bool = false
+}
+
+/// Transfer each newly referenced definition once in object-number order.
+/// Registrations that have not reached shipout stay available to the job.
+pub fn TexEngine.take_shipped_images<P>(mut e: TexEngine<P>) -> Vec<(u32, latech.core.pdf_input.SourceImage)> {
+    let output: Vec<(u32, latech.core.pdf_input.SourceImage)> = []
+    for i in 0..e.pdf.entries.len() {
+        if e.pdf.entries[i] is .Image(slot) && e.pdf.images.slots[slot].used {
+            if std.mem.replace(mut e.pdf.images.slots[slot].payload, .None) is .Some(image) {
+                let value = match move image {
+                    .Pdf(page) => latech.core.pdf_input.SourceImage.Pdf(move page)
+                    .Raster(index, interpolation) => {
+                        let raster = e.pdf.images.rasters[index].clone()
+                        if interpolation is .Some(interpolate) {
+                            latech.core.pdf_input.SourceImage.RasterWithInterpolation { image: move raster, interpolate }
+                        } else { latech.core.pdf_input.SourceImage.Raster(move raster) }
+                    }
+                }
+                output.push(((i + 1).to_u32(), move value))
+            }
+        }
+    }
+    output
+}
+
+priv fn image_index(pdf: PdfRegistrations, id: i64) -> Option<u64> {
+    if id > 0 && id <= pdf.entries.len().to_i64() && pdf.entries[id.to_u64() - 1] is .Image(slot) { return .Some(slot) }
+    .None
+}
+
+priv fn mark_image<P>(mut e: TexEngine<P>, source: u32, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let slot = image_index(e.pdf, source.to_i64()) ?? fail e.source_map.error(at, "unregistered image at shipout")
+    if e.pdf.images.slots[slot].used { return }
+    // Raster payloads stay shared until the writer takes ownership. Repeated
+    // placements of one registration cost only a single exported definition.
+    if e.pdf.images.slots[slot].payload is .Some(.Raster(index, _)) {
+        let n = e.pdf.images.raster_bytes[index]
+        e.pdf_budget.expand(n) catch { latech.core.pdf_input.Error { message } => fail e.source_map.error(at, message) }
+    }
+    e.pdf.images.slots[slot].used = true
+}
+
+priv fn reference_image<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if selected_output(e) is .Some(mode) && mode <= 0 {
+        fail e.source_map.error(at, r"\pdfrefximage is unavailable in DVI mode (\pdfoutput <= 0)")
+    }
+    let id = integer(mut e, at)?
+    let slot = image_index(e.pdf, id) ?? fail e.source_map.error(at, "no image registered for \\pdfrefximage $id")
+    let size = e.pdf.images.slots[slot].size
+    let node = Node { kind: .Image(id.to_u32()), origin: at, width: size[0], height: size[1], depth: size[2] }
+    append_node(mut e, move node)?
+}
+
+priv fn raster_error(error: latech.core.raster.Error) -> str {
+    match error {
+        .Unsupported(name) => "unsupported image format for \"$name\""
+        .Png(reason) => match reason {
+            .ChunkCrc(chunk) => "PNG chunk $chunk has an invalid checksum"
+            .UnsupportedChunk(chunk) => "unsupported PNG chunk $chunk"
+            .Invalid(s) | .Unsupported(s) | .Limit(s) => "PNG: $s"
+        }
+        .Jpeg(reason) => match reason {
+            .Invalid(s) | .Unsupported(s) | .Limit(s) => "JPEG: $s"
+        }
+    }
+}
+
+priv fn load_image<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, name: str, at: latech.core.source.Origin) -> ImageFile fails { latech.core.source.CompileError } {
+    let root = e.source_map.sources[physical_input(e)].path.clone()
+    let file = e.provider.load_binary(root, name) catch {
+        latech.core.project.InputError { message } => fail e.source_map.error(at, message)
+    }
+    if e.pdf.images.files.lookup(file.path) is .Some(known) { return known }
+    record_pdf_input(mut e, file.path, file.data.len(), "image", at)?
+    let bytes = file.data.view_of()
+    let kind = if (bytes.len() >= 5 && bytes[..5].eq("%PDF-")) ||
+        (std.text.ascii_lower_str(name).ends_with(".pdf") && !latech.core.raster.RasterImage.has_signature(bytes)) {
+        let doc = latech.core.pdf_input.PdfInput.read(bytes, mut e.pdf_budget) catch {
+            error => fail e.source_map.error(at, "PDF image \"$name\": ${error.message()}")
+        }
+        let slot = e.pdf.images.documents.len()
+        e.pdf.images.documents.push(move doc)
+        ImageFile.Pdf(slot)
+    } else {
+        let raster = latech.core.raster.RasterImage.read(name, bytes) catch {
+            error => fail e.source_map.error(at, raster_error(error))
+        }
+        let decoded = raster.decoded_bytes()
+        if decoded > MAX_DECODED_IMAGE_BYTES - e.pdf.images.decoded {
+            fail e.source_map.error(at, "decoded PNG image byte budget exceeded")
+        }
+        e.pdf.images.decoded += decoded
+        let slot = e.pdf.images.rasters.len()
+        e.pdf.images.raster_bytes.push(decoded + file.data.len())
+        e.pdf.images.rasters.push(move raster)
+        ImageFile.Raster(slot)
+    }
+    e.pdf.images.files.insert(file.path, kind)
+    kind
+}

@@ -98,3 +98,13 @@ test "large opaque specials use xxx4 and malformed pages fail with the original 
     assert (try serialize_dvi(pages, { _ => .None })) is .Err(err) && err.origin == origin && err.message == "DVI rule bottom overflow"
     assert (try serialize_dvi([], { _ => .None })) is .Err(err) && err.message.contains("at least one shipped page")
 }
+
+test "DVI rejects native image placements at the image origin" {
+    let e = latech.core.tex.TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \shipout\hbox{\vrule width1pt height2pt depth0pt}\end")
+    e.run_format_initialization()?
+    let pages = e.take_shipped_pages()
+    let .Rule { origin, .. } = pages[0].items[0] else { fail NotFound {} }
+    assert origin != pages[0].origin
+    pages[0].images.push(.{ origin, before: 1, source: 7, point_sp: [0, 0], size_sp: [65536, 65536] })
+    assert (try serialize_dvi(pages, { _ => .None })) is .Err(err) && err.origin == origin && err.message.contains("native images")
+}

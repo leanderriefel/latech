@@ -1,7 +1,7 @@
 namespace latech.core.tex.images
 
 @derive(Copy, Eq)
-pub enum Command { RegisterForm, ReferenceForm, LastForm, RegisterObject, ReferenceObject, LastObject, LastLink, LastAnnot }
+pub enum Command { Register, Reference, Last, Pages, RegisterForm, ReferenceForm, LastForm, RegisterObject, ReferenceObject, LastObject, LastLink, LastAnnot }
 
 namespace latech.core.tex
 

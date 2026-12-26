@@ -106,6 +106,7 @@ priv fn units(mut w: std.bytes.Writer, mag: u32) {
 
 priv fn write_page(mut w: std.bytes.Writer, mut fonts: Map<u16, Font>, page: latech.core.tex.ShippedPage, previous: u32,
     resolve: |u16| -> Option<latech.core.tex.TexFontSnapshot>) fails { latech.core.tex.ShippedLayoutError } {
+    if !page.images.is_empty() { fail error(page.images[0].origin, "classic DVI cannot encode native images") }
     check_size(w, 45, page.origin)?
     w.push_u8(BOP)
     for count in page.counts {

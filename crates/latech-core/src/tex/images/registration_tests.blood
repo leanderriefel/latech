@@ -1,0 +1,126 @@
+namespace latech.core.tex
+
+priv fn sample_image_pdf() -> str {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /MediaBox [0 0 80 40] /Resources << >> >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /CropBox [5 5 35 35] /Contents 5 0 R >>",
+        "<< /Length 3 >>\nstream\nq Q\nendstream"
+    ]
+    let pdf = "%PDF-1.5\n"
+    let rows = "0 1\n0 65535 f\n"
+    for i in 0..objects.len() {
+        rows.push("${i + 1} 1\n${pdf.len()} 0 n\n")
+        pdf.push("${i + 1} 0 obj\n${objects[i]}\nendobj\n")
+    }
+    let at = pdf.len()
+    pdf.push("xref\n${rows}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n$at\n%%EOF\n")
+    pdf
+}
+
+priv fn image_job(source: str) -> TexEngine<latech.core.project.MemoryFiles> fails { latech.core.project.InputError, latech.core.raster_png.PngError, latech.core.source.CompileError } {
+    let files = latech.core.project.MemoryFiles.new()
+    let png = latech.core.raster_png.encode_png_rgba(2, 1, [255, 0, 0, 255, 0, 255, 0, 255])?
+    files.insert_binary("doc/a b.png", png)?
+    files.insert_binary("doc/sample.pdf", sample_image_pdf())?
+    files.insert_binary("doc/invalid.jpg", b"no image")?
+    let e = TexEngine.initialization_with_provider("\\catcode123=1 \\catcode125=2 $source", "doc/main.tex", move files)
+    e.set_input_mode(.ClassicBytes)?
+    e.enable_pdftex_compatibility()?
+    e
+}
+
+test "image references merge with display items, page color and graphics in source order" {
+    let e = image_job(r"\pdfoutput=1 \count0=\pdfcolorstackinit page{.5 g}\pdfobj reserveobjnum \def\name{a b.png}\pdfximage width8pt depth1pt attr{/Interpolate true}{\name}\count1=\pdflastximage \count2=\pdflastximagepages \setbox1=\hbox{\pdfrefximage2 }\pdfxform1 \pdfximage{a b.png}\count3=\pdflastxform \count4=\pdflastximage \shipout\hbox{\pdfliteral direct{0 g}\vrule height5pt depth0pt width3pt\pdfrefximage2 \pdfrefximage2 \pdfrefxform3 }\shipout\hbox{\pdfrefximage2 }\end")?
+    e.run_format_initialization()?
+    assert e.source_map.binary_sources.len() == 1
+    assert e.source_map.binary_sources[0].path == "doc/a b.png"
+    assert !e.source_map.is_binary_query(0)
+    let page = e.shipped_pages()[0]
+    assert page.counts[1] == 2 && page.counts[2] == 1 && page.counts[3] == 3 && page.counts[4] == 4
+    assert page.items.len() == 2 && page.graphics.len() == 1 && page.images.len() == 2
+    assert page.images[0].before == 3 && page.images[1].before == 3
+    assert page.images[0].source == 2 && page.images[0].size_sp == [8 * UNITY, 4 * UNITY]
+    assert page.images[0].point_sp == [3 * UNITY, 2 * UNITY]
+    assert page.images[1].point_sp == [11 * UNITY, 2 * UNITY]
+    assert page.images[1].origin.span.start > page.images[0].origin.span.start
+    assert e.shipped_pages()[1].images[0].before == 1
+    let form = e.shipped_form(0) ?? fail NotFound {}
+    assert form.images.len() == 1 && form.images[0].source == 2 && form.images[0].before == 0
+    assert form.images[0].point_sp == [0, 0] && form.height_sp == 4 * UNITY
+    let images = e.take_shipped_images()
+    assert images.len() == 1 && images[0].0 == 2 && images[0].1.raster_interpolation() == .Some(true)
+    assert e.take_shipped_images().is_empty()
+}
+
+test "registration and discarded boxes do not emit, immediate forms do" {
+    let e = image_job(r"\pdfximage{a b.png}\setbox0=\hbox{\pdfrefximage1 }\pdfimageresolution=144 \pdfximage{a b.png}\setbox1=\vbox{\kern2pt\pdfrefximage2 }\immediate\pdfxform1 \end")?
+    e.run_format_initialization()?
+    assert e.shipped_pages().is_empty()
+    let forms = e.take_shipped_forms()
+    assert forms.len() == 1 && forms[0].images.len() == 1
+    assert forms[0].images[0].source == 2 && forms[0].images[0].point_sp == [0, 2 * UNITY]
+    assert forms[0].images[0].size_sp == [65782, 32891]
+    let images = e.take_shipped_images()
+    assert images.len() == 1 && images[0].0 == 2 && images[0].1 is .Raster(r) && r.dimensions() == [2, 1]
+}
+
+test "PDF image page selection uses explicit and forced boxes with a shared input" {
+    let e = image_job(r"\pdfximage width8pt page2 cropbox{sample.pdf}\count0=\pdflastximagepages \pdfoptionalwaysusepdfpagebox=1 \pdfximage width8pt page2 cropbox{sample.pdf}\count1=\pdfforcepagebox \count2=\pdfoptionalwaysusepdfpagebox \shipout\hbox{\pdfrefximage2 \pdfrefximage1 }\end")?
+    e.run_format_initialization()?
+    let page = e.shipped_pages()[0]
+    assert page.counts[0] == 2 && page.counts[1] == 1 && page.counts[2] == 0
+    assert page.images[0].size_sp == [8 * UNITY, 4 * UNITY] && page.images[1].size_sp == [8 * UNITY, 8 * UNITY]
+    assert e.source_map.binary_sources.len() == 1 && e.source_map.warnings.len() == 1
+    let images = e.take_shipped_images()
+    assert images.len() == 2 && images[0].0 == 1 && images[1].0 == 2
+    assert images[1].1 is .Pdf(p) && p.version() == .V1_5
+}
+
+test "invalid image syntax, sources, object kinds, bounds and output modes retain source locations" {
+    for (input, message) in [
+        (r"\pdfoutput=0 \pdfximage{a b.png}", "DVI mode"),
+        (r"\immediate\pdfximage{a b.png}", "unsupported"),
+        (r"\pdfximage named{sample.pdf}", "named page"),
+        (r"\pdfximage colorspace 1{sample.pdf}", "colorspace"),
+        (r"\pdfximage page2 {a b.png}", "only page 1"),
+        (r"\pdfximage trimbox{a b.png}", "trimbox"),
+        (r"\pdfximage attr{/Interpolate 1}{a b.png}", "true or false"),
+        (r"\pdfximage width-2pt{a b.png}", "mirrored"),
+        (r"\pdfximage height9000pt depth9000pt{a b.png}", "dimension range"),
+        (r"\pdfximage page3{sample.pdf}", "only 2 pages"),
+        (r"\pdfximage page0{sample.pdf}", "positive page"),
+        (r"\pdfpagebox=9 \pdfximage{sample.pdf}", "pagebox spec"),
+        (r"\pdfmajorversion=1 \pdfminorversion=4 \pdfinclusionerrorlevel=1 \pdfximage{sample.pdf}", "version <1.5>"),
+        (r"\pdfximage{invalid.jpg}", "JPEG"),
+        (r"\pdfximage{}", "nonempty"),
+        (r"\pdfximage{a b.png}\pdfrefxform1 ", "no form"),
+        (r"\pdfobj reserveobjnum \pdfrefximage1 ", "no image"),
+        (r"\pdfximage{a b.png}\pdfrefobj1 ", "cannot find referenced object")
+    ] {
+        let e = image_job(input)?
+        let .Err(err) = try e.run_format_initialization() else { fail NotFound {} }
+        assert err.message.contains(message) && err.span.start >= 27
+    }
+}
+
+test "zero-area images advance the pen but emit no graphics or definitions" {
+    let e = image_job(r"\pdfximage width5pt height0pt{a b.png}\pdfximage width2pt{a b.png}\shipout\hbox{\pdfrefximage1 \pdfrefximage2 }\end")?
+    e.run_format_initialization()?
+    let page = e.shipped_pages()[0]
+    assert page.width_sp == 7 * UNITY && page.images.len() == 1
+    assert page.images[0].source == 2 && page.images[0].before == 0 && page.images[0].point_sp == [5 * UNITY, 0]
+    let images = e.take_shipped_images()
+    assert images.len() == 1 && images[0].0 == 2
+}
+
+test "PDF inclusion checks version levels and preserves separate IDs for a cached page" {
+    let e = image_job(r"\pdfmajorversion=1 \pdfminorversion=4 \pdfximage{sample.pdf}\pdfinclusionerrorlevel=-1 \pdfximage{sample.pdf}\shipout\hbox{\pdfrefximage2 \pdfrefximage1 }\end")?
+    e.run_format_initialization()?
+    assert e.source_map.warnings.len() == 1 && e.source_map.warnings[0].message.contains("version <1.5>")
+    assert e.source_map.binary_sources.len() == 1
+    let images = e.take_shipped_images()
+    assert images.len() == 2 && images[0].0 == 1 && images[1].0 == 2
+    assert e.shipped_pages()[0].images[0].source == 2 && e.shipped_pages()[0].images[1].source == 1
+}

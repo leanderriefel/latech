@@ -126,8 +126,8 @@ priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: 
                 d.text.push(")")
             }
         }
-        .Rule | .Form(_) => {
-            d.text.push(if node.kind is .Rule { "rule" } else { "pdfrefxform" })
+        .Rule | .Form(_) | .Image(_) => {
+            d.text.push(if node.kind is .Rule { "rule" } else if node.kind is .Image(_) { "pdfrefximage" } else { "pdfrefxform" })
             box_dimensions(mut d.text, node.height, node.depth, node.width)
         }
         .MathBoundary(after) => {

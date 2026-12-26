@@ -1,0 +1,193 @@
+namespace latech.core.tex
+
+@derive(Copy)
+priv struct ImageSizes {
+    width: Option<i64> = .None
+    height: Option<i64> = .None
+    depth: Option<i64> = .None
+}
+
+// The declared height excludes the depth. With one dimension specified TeX
+// uses the pixel aspect ratio, even when the file reports unequal DPI.
+priv fn ImageSizes.fit(sizes: ImageSizes, natural: [i64; 2], aspect: [i64; 2]) -> [i64; 3] {
+    let d = sizes.depth ?? 0
+    if sizes.width is .Some(w) {
+        let h = sizes.height ?? (rounded_ratio(w * aspect[1], aspect[0]) - d)
+        return [w, h, d]
+    }
+    if sizes.height.is_none() && sizes.depth.is_none() { return [natural[0], natural[1], 0] }
+    let h = sizes.height ?? (natural[1] - d)
+    [rounded_ratio((h + d) * aspect[0], aspect[1]), h, d]
+}
+
+priv fn image_sizes<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> ImageSizes fails { latech.core.source.CompileError } {
+    let sizes = ImageSizes {}
+    loop {
+        if keyword(mut e, "width")? { sizes.width = .Some(dimension(mut e, at)?) }
+        else if keyword(mut e, "height")? { sizes.height = .Some(dimension(mut e, at)?) }
+        else if keyword(mut e, "depth")? { sizes.depth = .Some(dimension(mut e, at)?) }
+        else { return sizes }
+    }
+}
+
+priv fn image_text<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, label: str) -> str fails { latech.core.source.CompileError } {
+    let previous = e.scanner
+    e.scanner = .Some(.Absorbing(at))
+    defer { e.scanner = previous }
+    let token = next_nonspace_nonrelax(mut e)? ?? fail e.source_map.error(at, "missing braced $label")
+    if !(token.kind is .Character(_, .BeginGroup)) {
+        fail e.source_map.error(token.origin, "\\pdfximage requires a braced $label")
+    }
+    let list = collect_body_limited(mut e, at, true, .None, MAX_IMAGE_STRING_BYTES)?
+    let text = ""
+    for t in list {
+        if t.kind is .Character(ch, .Parameter) { text.push_scalar(ch) }
+        append_token_text(mut text, e, t.kind, true)
+        if text.len() > MAX_IMAGE_STRING_BYTES { fail e.source_map.error(at, "$label exceeds 4096 bytes") }
+    }
+    text
+}
+
+priv fn inclusion_aliases<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let option = slot_value(e, .Count(PDF_OPTION_ALWAYS_USE_PDFPAGEBOX))
+    if option != 0 {
+        transcript(mut e, at, "warning", r"PDF inclusion: Primitive \pdfoptionalwaysusepdfpagebox is obsolete; use \pdfpagebox instead.")?
+        set_number(mut e.state, .Count(PDF_FORCE_PAGEBOX), option, false)
+        set_number(mut e.state, .Count(PDF_OPTION_ALWAYS_USE_PDFPAGEBOX), 0, false)
+        e.pdf.images.warned_pagebox = true
+    }
+    let level = slot_value(e, .Count(PDF_OPTION_PDF_INCLUSION_ERRORLEVEL))
+    if level != 0 {
+        transcript(mut e, at, "warning", r"PDF inclusion: Primitive \pdfoptionpdfinclusionerrorlevel is obsolete; use \pdfinclusionerrorlevel instead.")?
+        set_number(mut e.state, .Count(PDF_INCLUSION_ERRORLEVEL), level, false)
+        set_number(mut e.state, .Count(PDF_OPTION_PDF_INCLUSION_ERRORLEVEL), 0, false)
+    }
+    if slot_value(e, .Count(PDF_FORCE_PAGEBOX)) > 0 && !e.pdf.images.warned_pagebox {
+        transcript(mut e, at, "warning", r"PDF inclusion: Primitive \pdfforcepagebox is obsolete; use \pdfpagebox instead.")?
+        e.pdf.images.warned_pagebox = true
+    }
+}
+
+priv fn image_page_box<P>(e: TexEngine<P>, at: latech.core.source.Origin, selected: Option<(latech.core.pdf_input.PageBox, str)>, fallback: i64) -> latech.core.pdf_input.PageBox fails { latech.core.source.CompileError } {
+    let forced = slot_value(e, .Count(PDF_FORCE_PAGEBOX))
+    if forced <= 0 && selected is .Some((kind, _)) { return kind }
+    let n = if forced > 0 { forced } else { fallback }
+    match n {
+        0 | 2 => .Crop
+        1 => .Media
+        3 => .Bleed
+        4 => .Trim
+        5 => .Art
+        _ => fail e.source_map.error(at, "unknown value of pagebox spec ($n)")
+    }
+}
+
+priv fn check_included_version<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, version: latech.core.pdf_version.PdfVersion) fails { latech.core.source.CompileError } {
+    let limit = e.fixed_pdf_version() ?? .V1_7
+    let level = slot_value(e, .Count(PDF_INCLUSION_ERRORLEVEL))
+    if !e.pdftex || version <= limit || level < 0 { return }
+    let message = "PDF inclusion: found PDF version <$version>, but at most version <$limit> allowed"
+    if level > 0 { fail e.source_map.error(at, message) }
+    transcript(mut e, at, "warning", message)?
+}
+
+priv fn raster_resolution<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, index: u64) -> [i64; 2] fails { latech.core.source.CompileError } {
+    let dpi = std.num.min(MAX_RESOLUTION, slot_value(e, .Count(PDF_IMAGE_RESOLUTION)))
+    if dpi <= 0 { dpi = 72 }
+    let .Some(density) = e.pdf.images.rasters[index].density_dpi() else { return [dpi, dpi] }
+    let dims = e.pdf.images.rasters[index].dimensions()
+    let max_inches = MAX_DIMENSION * 100 / SP_PER_100_INCH
+    let warning = if density[0] > MAX_RESOLUTION || density[1] > MAX_RESOLUTION {
+        "too large image resolution ignored"
+    } else if density == [0, 0] { return [dpi, dpi] }
+    else if dims[0].to_i64() >= density[0] * max_inches || dims[1].to_i64() >= density[1] * max_inches {
+        "too small image resolution ignored"
+    } else { return density }
+    let format = e.pdf.images.rasters[index].format()
+    transcript(mut e, at, "warning", "$format: $warning")?
+    [dpi, dpi]
+}
+
+priv fn image_pdf_page<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, name: str, index: u64,
+                          request: latech.core.pdf_input.PageRequest) -> latech.core.pdf_input.PdfPageImage fails { latech.core.source.CompileError } {
+    // PdfInput caches a parsed plan. Each distinct source ID still needs an
+    // owned copy when handed to the writer, including on a plan cache hit.
+    let key = (index, request)
+    let before = e.pdf_budget.checkpoint()[3]
+    if e.pdf.images.plan_bytes.lookup(key) is .Some(n) {
+        e.pdf_budget.expand(n) catch { latech.core.pdf_input.Error { message } => fail e.source_map.error(at, message) }
+    }
+    let page = e.pdf.images.documents[index].page(request, mut e.pdf_budget) catch {
+        error => fail e.source_map.error(at, "PDF image \"$name\": ${error.message()}")
+    }
+    e.pdf.images.plan_bytes.insert(key, e.pdf_budget.checkpoint()[3] - before)
+    check_included_version(mut e, at, page.version())?
+    page
+}
+
+priv fn register_image<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if selected_output(e) is .Some(mode) && mode <= 0 {
+        fail e.source_map.error(at, r"\pdfximage is unavailable in DVI mode (\pdfoutput <= 0)")
+    }
+    fix_output(mut e, at)?
+    if e.pdf.entries.len() - e.pdf.mark_registrations >= MAX_PDF_REGISTRATIONS {
+        fail e.source_map.error(at, "image registration limit exceeded")
+    }
+    let sizes = image_sizes(mut e, at)?
+    let attr = if keyword(mut e, "attr")? { image_text(mut e, at, "image attributes")? } else { "" }
+    if keyword(mut e, "named")? { fail e.source_map.error(at, r"\pdfximage named page selection is unsupported") }
+    let page = if keyword(mut e, "page")? { integer(mut e, at)? } else { 1 }
+    if keyword(mut e, "colorspace")? { fail e.source_map.error(at, r"\pdfximage colorspace overrides are unsupported") }
+    let selection: Option<(latech.core.pdf_input.PageBox, str)> = .None
+    for (box_kind, word) in latech.core.pdf_input.PageBox.options() {
+        if keyword(mut e, word)? {
+            selection = .Some((box_kind, word.clone()))
+            break
+        }
+    }
+    let fallback = slot_value(e, .Count(PDF_PAGEBOX))
+    let text = image_text(mut e, at, "image filename")?
+    if text.contains("\0") { fail e.source_map.error(at, "image filename must be nonempty and contain no NUL") }
+    let name = metadata_name(e, text, at)?
+    if name.is_empty() { fail e.source_map.error(at, "image filename must be nonempty and contain no NUL") }
+    inclusion_aliases(mut e, at)?
+    let file = load_image(mut e, name, at)?
+    let attributes = if attr.is_empty() { latech.core.pdf_input.ImageAttributes {} } else {
+        latech.core.pdf_input.ImageAttributes.parse(attr, mut e.pdf_budget) catch {
+            error => fail e.source_map.error(at, "image \"$name\": ${error.message()}")
+        }
+    }
+    let (payload, format, pages, size) = match file {
+        .Pdf(index) => {
+            if page < 1 { fail e.source_map.error(at, "PDF image \"$name\" needs a positive page number, got $page") }
+            let page_box = image_page_box(e, at, selection, fallback)?
+            let request = latech.core.pdf_input.PageRequest { number: page.to_u32(), page_box, attributes }
+            let image = image_pdf_page(mut e, at, name, index, request)?
+            let natural = image.geometry().natural_sp()
+            if natural[0] <= 0 || natural[1] <= 0 { fail e.source_map.error(at, "PDF image has no natural extent") }
+            (ImageData.Pdf(move image), "PDF", e.pdf.images.documents[index].page_count(), sizes.fit(natural, natural))
+        }
+        .Raster(index) => {
+            if attributes.transparency { fail e.source_map.error(at, r"\pdfximage attr /Group is unsupported for raster images") }
+            if page != 1 { fail e.source_map.error(at, "raster images have only page 1") }
+            if selection is .Some((_, word)) { fail e.source_map.error(at, "\\pdfximage $word is unsupported for raster images") }
+            let dpi = raster_resolution(mut e, at, index)?
+            let format = e.pdf.images.rasters[index].format()
+            let dims = e.pdf.images.rasters[index].dimensions()
+            let x = dims[0].to_i64()
+            let y = dims[1].to_i64()
+            let natural = [rounded_ratio(SP_PER_100_INCH * x, 100 * dpi[0]), rounded_ratio(SP_PER_100_INCH * y, 100 * dpi[1])]
+            let count: u32 = 1
+            (ImageData.Raster(index, attributes.interpolate), format, count, sizes.fit(natural, [x, y]))
+        }
+    }
+    let extent = size[1] + size[2]
+    if size[0] < 0 || extent < 0 { fail e.source_map.error(at, "mirrored $format placement is unsupported") }
+    for n in [size[0], size[1], size[2], extent] {
+        if n < -MAX_DIMENSION || n > MAX_DIMENSION { fail e.source_map.error(at, "$format image exceeds TeX's dimension range") }
+    }
+    e.pdf.entries.push(.Image(e.pdf.images.slots.len()))
+    e.pdf.images.slots.push(ImageSlot { size, payload: .Some(move payload) })
+    e.pdf.images.last = e.pdf.entries.len().to_u32()
+    e.pdf.images.pages = pages
+}

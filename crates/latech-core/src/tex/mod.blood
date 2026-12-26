@@ -536,6 +536,14 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 register_pdf_object(mut e, at, false)?
                 continue
             }
+            .Primitive(.Image(.Register)) => {
+                register_image(mut e, at)?
+                continue
+            }
+            .Primitive(.Image(.Reference)) => {
+                reference_image(mut e, at)?
+                continue
+            }
             .Primitive(.Image(.ReferenceForm)) => {
                 reference_form(mut e, at)?
                 continue

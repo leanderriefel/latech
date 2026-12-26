@@ -18,7 +18,7 @@ priv struct ObjectBody {
     origin: latech.core.source.Origin
 }
 
-priv enum PdfRegistration { Form(u64), Reserved, Pending(ObjectBody), Shipped, Mark }
+priv enum PdfRegistration { Image(u64), Form(u64), Reserved, Pending(ObjectBody), Shipped, Mark }
 
 priv struct PdfRegistrations {
     links: PdfLinks = PdfLinks {}
@@ -26,6 +26,7 @@ priv struct PdfRegistrations {
     info: Option<latech.core.pdf_input.PdfInfo> = .None
     trailer_seed: Option<Vec<u8>> = .None
     entries: Vec<PdfRegistration> = []
+    images: ImageRegistry = ImageRegistry {}
     forms: Vec<FormSlot> = []
     emitted: Vec<ShippedPdfObject> = []
     object_tokens: u64 = 0
@@ -156,6 +157,16 @@ priv fn pdf_object_file<P: latech.core.project.InputProvider>(mut e: TexEngine<P
     bytes
 }
 
+priv fn record_pdf_input<P>(mut e: TexEngine<P>, path: str, n: u64, kind: str, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    for i in e.source_map.binary_main..e.source_map.binary_sources.len() {
+        let prior: view latech.core.source.BinarySource = e.source_map.binary_sources[i]
+        if prior.path == path && prior.byte_len == n && !e.source_map.is_binary_query(i) { return }
+    }
+    if n > MAX_INPUT_BYTES - e.input_bytes { fail e.source_map.error(at, "$kind binary input byte budget exceeded") }
+    e.input_bytes += n
+    track_binary(mut e, path, n, false, at)?
+}
+
 priv fn pdf_input_bytes<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, name: str, parent: u64, at: latech.core.source.Origin) -> Option<Vec<u8>> fails { latech.core.source.CompileError } {
     let root = e.source_map.sources[parent].path.clone()
     for candidate in latech.core.project.tex_input_candidates(name) {
@@ -169,14 +180,7 @@ priv fn pdf_input_bytes<P: latech.core.project.InputProvider>(mut e: TexEngine<P
             latech.core.project.InputError { message } => fail e.source_map.error(at, message)
         }
         let .Some(binary) = file else { continue }
-        let n = binary.data.len()
-        for i in e.source_map.binary_main..e.source_map.binary_sources.len() {
-            let prior: view latech.core.source.BinarySource = e.source_map.binary_sources[i]
-            if prior.path == binary.path && prior.byte_len == n && !e.source_map.is_binary_query(i) { return .Some(binary.data) }
-        }
-        if n > MAX_INPUT_BYTES - e.input_bytes { fail e.source_map.error(at, "PDF object binary input byte budget exceeded") }
-        e.input_bytes += n
-        track_binary(mut e, binary.path, n, false, at)?
+        record_pdf_input(mut e, binary.path, binary.data.len(), "PDF object", at)?
         return .Some(binary.data)
     }
     .None
@@ -187,7 +191,7 @@ priv fn reference_pdf_object<P: latech.core.project.InputProvider>(mut e: TexEng
         fail e.source_map.error(at, "\\pdfrefobj is unavailable in DVI mode (\\pdfoutput <= 0)")
     }
     let n = integer(mut e, at)?
-    if n <= 0 || n > e.pdf.entries.len().to_i64() || e.pdf.entries[n.to_u64() - 1] is .Form(_) | .Mark {
+    if n <= 0 || n > e.pdf.entries.len().to_i64() || e.pdf.entries[n.to_u64() - 1] is .Form(_) | .Image(_) | .Mark {
         fail e.source_map.error(at, "\\pdfrefobj cannot find referenced object $n")
     }
     append_node(mut e, Node { kind: .Object(n.to_u32()), origin: at })?

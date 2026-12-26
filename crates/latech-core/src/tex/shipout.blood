@@ -73,7 +73,7 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
                     expansion: node.expansion, components: node.components.clone(), origin })
                 left += w
             }
-            .Rule | .Box(_) | .Form(_) => {
+            .Rule | .Box(_) | .Form(_) | .Image(_) => {
                 let x_sp = if vertical { left + shift } else { left }
                 let y_sp = if vertical { top } else { top - h + shift }
                 if node.kind is .Box(child) {
@@ -82,6 +82,11 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
                     if !e.state.packed[child].nodes.is_empty() {
                         walk_box(mut e, child, x_sp, y_sp, level + 1, form, doing_leaders, mut graphics, mut page)?
                     }
+                } else if node.kind is .Image(source) && w > 0 && h + d > 0 {
+                    let before = page.items.len() + page.graphics.len()
+                    if page.initial_color != PdfColor.empty() { before += 1 }
+                    page.images.push(ShippedImagePlacement { origin, source, before, point_sp: [x_sp, y_sp], size_sp: [w, h + d] })
+                    mark_image(mut e, source, origin)?
                 } else if node.kind is .Form(slot) {
                     page.items.push(.Form { slot, x_sp, y_sp, width_sp: w, height_sp: h + d, origin })
                 } else if w > 0 && h + d > 0 {
@@ -225,6 +230,7 @@ pub struct ShippedForm {
     pub pdf_attributes: latech.core.pdf_input.objects.PdfEntries
     pub pdf_resources: latech.core.pdf_input.objects.PdfEntries
     pub graphics: Vec<ShippedGraphics> = []
+    pub images: Vec<ShippedImagePlacement> = []
     priv content: Vec<ShippedItem>
 }
 
@@ -262,7 +268,7 @@ priv fn ship_pdf_form<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
     e.pdf.forms[slot].nesting = nesting
     e.pdf.forms[slot].shipped = .Some(ShippedForm {
         slot, origin, width_sp: page.width_sp, height_sp, pdf_stream_compression: page.pdf_stream_compression,
-        pdf_attributes, pdf_resources, graphics: page.graphics, content: page.items
+        pdf_attributes, pdf_resources, graphics: page.graphics, images: page.images, content: page.items
     })
 }
 
