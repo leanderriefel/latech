@@ -8,6 +8,10 @@ reference engine when requested. It never builds a binary, downloads
 inputs or starts a scheduled or CI job. The matrix is a bounded compatibility
 check, not a complete package ecosystem or journal-template audit.
 
+The [strict Linux replay at `bb2646ee`](#full-replay-after-scaled-font-fixes)
+passed all 135 valid cases and confirmed both expected rejections. Three
+documented comparison exceptions remain.
+
 ## Quick local run
 
 Build the CLI first. Use explicit local paths for the comparison tools.
@@ -487,6 +491,48 @@ text exception still applied. The two PDFs differed in six CMEX10 character
 mappings, including delimiters and accents. The
 [four gallery projects](BLOOD-SCRIPTS.md#gallery-reference-verification)
 also ran in fresh workspaces at 144 dpi.
+
+### Full replay after scaled font fixes
+
+The Linux release CLI at `bb2646ee` completed all 137 cases in strict mode
+with exit 0. **135 passed, two rejected input as expected, none failed and
+none were skipped.** All 15 real documents, 21 class cases, 94 package
+cases and five native documents passed. The compiler produced 193 pages,
+matched all 434 expected text fragments and preserved all five pinned
+native article PDFs byte for byte.
+
+All three releases used the same `cc88bb9d` verifier, manifest,
+[saved format and reference tools](#images-and-table-alignment).
+The 130 reference PDFs were byte-identical across the three runs.
+
+| Release CLI | Passed | Expected rejections | Failed | Skipped | Exact RGB pages at 72 dpi |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `736b5885` | 58 | 2 | 77 | 0 | 85 / 186 |
+| `0dcda905` | 130 | 2 | 5 | 0 | 175 / 186 |
+| `bb2646ee` | 135 | 2 | 0 | 0 | 181 / 186 |
+
+Every earlier pass and RGB match held. Of 131 reference checks, 127
+matched every comparison, three matched with [existing exceptions](#what-a-result-proves)
+and one confirmed a rejection. Independent renders found differences
+only on the three `source-color` pages and the first two `source-xcolor`
+pages. Latech paints the dvips color specials that pdfLaTeX ignores.
+Independent text extraction matched 129 of 130 reference PDFs in both
+content order and normalized page layout. The six REVTeX character
+mappings still differed. All 11 links and the renders of both pages matched.
+
+The width and text-run fixes at `9c43491c` resolved the five
+[previous failures](#full-replay-after-pdf-text-positioning). The generated
+PDFs matched pdfLaTeX on all 19 pages at both 72 and 144 dpi. The six
+previously differing pages also matched the earlier diagnostic copies.
+The three CMBX12 and 11 CMR7 widths matched the reference. The rain-gauge
+paper used 26 and 18 horizontally scaled text runs on its two pages.
+The ACM paper used 39. All of their starting positions matched pdfLaTeX.
+The [fresh gallery run](BLOOD-SCRIPTS.md#gallery-reference-verification)
+matched all nine pages at both resolutions.
+
+The tested source tree was `c363d443552b813981c56b75125fb819f418f5e2`.
+The SHA-256 of the release CLI was
+`c8d1f00e378478e7ef86166b132fd3ab0d724a13c5b642c6a14704351a430006`.
 
 ## Current coverage and limits
 

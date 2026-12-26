@@ -122,6 +122,15 @@ Seven of nine pages matched in RGB. Rendering those PDFs at 72 dpi
 reproduced every native and reference page hash from the full run.
 Only the ACM PDF changed bytes between builds, in its XMP metadata.
 
+At [`bb2646ee`](DOCUMENT-MATRIX.md#full-replay-after-scaled-font-fixes),
+**all four projects passed** in the full 72 dpi run and a fresh strict
+144 dpi run. All six source input hashes matched the published gallery.
+The four projects kept their page and pass counts. Independent renders
+matched pdfLaTeX on all nine pages at both resolutions, including the ACM
+and REVTeX pages that previously differed. All 11 REVTeX links matched.
+The only remaining gallery exception covers REVTeX text extraction.
+The ACM PDF again varied only in XMP metadata between builds.
+
 These are local compatibility checks. The published four-engine gallery
 and its timings remain unchanged.
 

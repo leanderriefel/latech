@@ -24,12 +24,13 @@ the [remaining Python tools](BLOOD-SCRIPTS.md#checks-still-in-transition).
 - **PDF output.** Latech captured the full stock `pdflatex.ini` format as
   `glyph.ltf`. Replaying it on [hello.tex](../examples/hello.tex) produced a
   one-page, 16,527-byte PDF with embedded CMR10.
-  The [saved-format matrix](DOCUMENT-MATRIX.md#full-replay-after-pdf-text-positioning)
-  with the `0dcda905` release CLI and `cc88bb9d` verifier produced 135 native
-  PDFs (193 pages) and ran 131 reference checks. Of 137 cases, 130 passed,
-  two rejected input as expected, five failed and none were skipped. All
-  11 REVTeX links matched. The five failures involved only rendered pixels.
-  At 72 dpi, 175 of 186 pages matched in RGB.
+  The [saved-format matrix](DOCUMENT-MATRIX.md#full-replay-after-scaled-font-fixes)
+  with the `bb2646ee` release CLI and `cc88bb9d` verifier exited 0 in strict
+  mode. All 135 valid cases passed (193 pages), both expected rejections
+  held and none were skipped. Of 131 reference checks, 127 matched every
+  comparison, three matched with existing exceptions and one confirmed a
+  rejection. At 72 dpi, 181 of 186 pages matched in RGB. All nine gallery
+  pages matched at both 72 and 144 dpi.
 - **[Blood CLI benchmarks](../README.md#verified-benchmarks).** pdfLaTeX
   finished first in all 24 one-pass pairs at `5279b3ac`. The median paired
   ratios of pdfLaTeX time to Blood time were 0.297x for `hello.tex` and
