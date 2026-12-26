@@ -1,0 +1,40 @@
+namespace latech.core.tex
+
+/// Drain this job's explicit PDF glyph inclusions. Each font ID maps to
+/// (size in scaled points, ascending unique font-local byte codes).
+/// TFM codes identify font slots independently of Unicode mappings.
+pub fn TexEngine.take_pdf_included_chars<P>(mut e: TexEngine<P>) -> Map<u16, (i64, Vec<u32>)> {
+    std.mem.take(mut e.pdf.included_chars)
+}
+
+// Zero denotes the fallback space font. A first use is job-local even
+// when it occurs inside a group or the included character list is empty.
+priv fn mark_pdf_font_used<P>(mut e: TexEngine<P>, font: u16, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if !e.pdftex || e.fixed_output_mode() is .Some((.Dvi, _)) || !e.pdf.used_fonts.insert(font) { return }
+    let key = Slot.Count(PDF_MOVE_CHARS)
+    if slot_value(e, key) <= 0 { return }
+    let message = r"Primitive \pdfmovechars is obsolete."
+    e.notice_bytes += message.len()
+    if e.notice_bytes > 16 * 1024 * 1024 { fail e.source_map.error(at, "TeX diagnostic byte budget exceeded") }
+    let notice = e.source_map.error(at, message)
+    e.source_map.warnings.push(move notice)
+    replace_live_number(mut e.state, key, 0)
+}
+
+priv fn execute_pdf_include_chars<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let font = pdf_font_identity(mut e, at, "pdfincludechars")?
+    mark_pdf_font_used(mut e, font, at)?
+    let bytes = pdf_attribute_text(mut e, at)?
+    let present: [bool; 256] = [false; 256]
+    if e.pdf.included_chars.get_view(font) is .Some(previous) {
+        for code in previous.1 { present[code.to_u64()] = true }
+    }
+    for byte in bytes { present[byte.to_u64()] = true }
+    let codes: Vec<u32> = []
+    for i in 0..256 {
+        if present[i] && e.font_character_present(font, i.to_u32(), at)? { codes.push(i.to_u32()) }
+    }
+    if codes.is_empty() { return }
+    let size = e.font_size_sp(font) ?? fail e.source_map.error(at, r"\pdfincludechars: invalid font identifier")
+    e.pdf.included_chars.insert(font, (size, move codes))
+}

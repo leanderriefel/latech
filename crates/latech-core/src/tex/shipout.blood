@@ -71,6 +71,7 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
                 let size_sp = e.font_size_sp(font) ?? fail e.source_map.error(origin, "unknown font in shipped box")
                 page.items.push(.Glyph { font, character, x_sp: left, baseline_sp: top, advance_sp: w, size_sp,
                     expansion: node.expansion, components: node.components.clone(), origin })
+                mark_pdf_font_used(mut e, font, origin)?
                 left += w
             }
             .Rule | .Box(_) | .Form(_) | .Image(_) => {

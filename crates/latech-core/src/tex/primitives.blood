@@ -84,6 +84,7 @@ pub enum Command {
     PdfNoBuiltinToUnicode
     PdfFontAttr
     PdfFontSize
+    PdfIncludeChars
     Etexversion
     Etexrevision
 }
@@ -504,6 +505,8 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "pdfnobuiltintounicode" => .Runtime(.PdfNoBuiltinToUnicode)
         "pdffontattr" => .Runtime(.PdfFontAttr)
         "pdffontsize" => .Runtime(.PdfFontSize)
+        "pdfincludechars" => .Runtime(.PdfIncludeChars)
+        "pdfmovechars" => .Parameter(.Count(PDF_MOVE_CHARS))
         "eTeXversion" => .Runtime(.Etexversion)
         "eTeXrevision" => .Runtime(.Etexrevision)
         "immediate" => .Stream(.Immediate)

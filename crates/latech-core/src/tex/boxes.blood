@@ -109,15 +109,7 @@ priv fn box_id(state: State, index: u32) -> Option<u64> {
 // inherited from an outer group must stay consumed after the current unsave.
 priv fn replace_box(mut state: State, index: u32, id: Option<u64>) {
     let value = if id is .Some(i) { i.to_i64() + 1 } else { 0 }
-    let key = Slot.BoxIndex(index)
-    for i in 0..state.groups.len() {
-        let n = state.groups.len() - 1 - i
-        if state.groups[n].saved.numbers.contains(key) {
-            state.groups[n].saved.numbers.insert(key, value)
-            return
-        }
-    }
-    state.base.numbers.insert(key, value)
+    replace_live_number(mut state, .BoxIndex(index), value)
 }
 
 priv fn take_box(mut state: State, index: u32, copy: bool) -> Option<u64> {

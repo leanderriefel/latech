@@ -209,6 +209,7 @@ priv fn ship_graphics<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
         .InterwordSpace(_) | .FakeSpace => {
             if e.fixed_output_mode() is .Some((.Dvi, _)) { fail e.source_map.error(origin, "PDF space command reached DVI shipout") }
             if operation is .InterwordSpace(enabled) { e.page.interword = enabled }
+            else { mark_pdf_font_used(mut e, 0, origin)? }
         }
         .Color(_) => ()
     }

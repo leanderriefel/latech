@@ -38,6 +38,8 @@ priv struct PdfRegistrations {
     last_form: u32 = 0
     last_position: [i64; 2] = [0, 0]
     no_builtin: Set<u16> = []
+    used_fonts: Set<u16> = []
+    included_chars: Map<u16, (i64, Vec<u32>)> = []
     font_attributes: Map<u16, latech.core.pdf_input.objects.PdfEntries> = []
 }
 

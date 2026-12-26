@@ -1,0 +1,73 @@
+namespace latech.core.tex
+
+priv fn pdf_font_job(body: str) -> TexEngine<latech.core.project.MemoryFiles> fails { latech.core.project.InputError, latech.core.source.CompileError } {
+    let source = r"\catcode123=1 \catcode125=2 \font\f=lig \font\g=lig at 12pt "
+    source.push(body)
+    let e = TexEngine.initialization_with_provider(source, "fonts.tex", ligature_files(0x80410042)?)
+    e.set_input_mode(.ClassicBytes)?
+    e.enable_pdftex_compatibility()?
+    e
+}
+
+test "pdfincludechars unions expanded present bytes by font instance in ascending slot order and drains once" {
+    let job = pdf_font_job(r"\pdfoutput=1 \def\codes{ZCAAC}\pdfincludechars\f{\codes}{\pdfincludechars\f{BA}\pdfincludechars\g{CA}}\end")?
+    job.run_format_initialization()?
+    let map = job.take_pdf_included_chars()
+    assert map.len() == 2 && job.take_pdf_included_chars().is_empty()
+    let small = map.get_view(1) ?? fail NotFound {}
+    let large = map.get_view(2) ?? fail NotFound {}
+    assert small.0 == 10 * UNITY && small.1.len() == 3 && small.1[0] == 65 && small.1[1] == 66 && small.1[2] == 67
+    assert large.0 == 12 * UNITY && large.1.len() == 2 && large.1[0] == 65 && large.1[1] == 67
+}
+
+test "first PDF use clears the current movechars value once per font without creating a save" {
+    let job = pdf_font_job(r"\pdfoutput=1 \pdfmovechars=6 {\pdfmovechars=2 \shipout\hbox{\f A}\message{IN=\the\pdfmovechars}}\message{GROUP=\the\pdfmovechars}\pdfmovechars=3 \shipout\hbox{\f B}\pdfincludechars\f{AB}\message{OUT=\the\pdfmovechars}{\pdfincludechars\g{}}\message{AFTER=\the\pdfmovechars}\end")?
+    job.run_format_initialization()?
+    assert job.source_map.warnings.len() == 6
+    for i in [0u64, 4] { assert job.source_map.warnings[i].message == r"Primitive \pdfmovechars is obsolete." }
+    assert job.source_map.warnings[1].message == "TeX message: IN=0"
+    assert job.source_map.warnings[2].message == "TeX message: GROUP=6"
+    assert job.source_map.warnings[3].message == "TeX message: OUT=3"
+    assert job.source_map.warnings[5].message == "TeX message: AFTER=0"
+    assert job.take_pdf_included_chars().len() == 1
+}
+
+test "pdfmovechars is scoped in the format while font use and explicit inclusions belong to one job" {
+    let init = pdf_font_job(r"\pdfmovechars=1 \advance\pdfmovechars by 4 \let\inc=\pdfincludechars \dump")?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    for _ in 0..2 {
+        let job = fmt.start_job(r"\pdfoutput=1 \message{A=\the\pdfmovechars,\pdffontsize\f}\inc\f{A}\message{B=\the\pdfmovechars}\end", "job.tex")?
+        job.run_format_initialization()?
+        assert job.source_map.warnings[0].message == "TeX message: A=5,10.0pt"
+        assert job.source_map.warnings[1].message == r"Primitive \pdfmovechars is obsolete."
+        assert job.source_map.warnings[2].message == "TeX message: B=0"
+        assert job.take_pdf_included_chars().len() == 1
+    }
+    assert fmt.to_bytes()? == bytes
+    let dirty = pdf_font_job(r"\pdfoutput=1 \pdfincludechars\f{Z}\dump")?
+    dirty.enable_format_capture()?
+    assert (try dirty.run_format_initialization()) is .Err(err) && err.message.contains("after PDF font use or character inclusion")
+}
+
+test "the PDF fallback space face warns only on its first fake space, and DVI glyphs never warn" {
+    let pdf = pdf_font_job(r"\pdfoutput=1 \pdfmovechars=4 \shipout\hbox{\pdffakespace}\pdfmovechars=6 \shipout\hbox{\pdffakespace}\message{\the\pdfmovechars}\end")?
+    pdf.run_format_initialization()?
+    assert pdf.source_map.warnings.len() == 2 && pdf.source_map.warnings[1].message == "TeX message: 6"
+    let dvi = pdf_font_job(r"\pdfoutput=0 \pdfmovechars=4 \shipout\hbox{\f A}\message{\the\pdfmovechars}\end")?
+    dvi.run_format_initialization()?
+    assert dvi.source_map.warnings.len() == 1 && dvi.source_map.warnings[0].message == "TeX message: 4"
+}
+
+test "font inclusion requires pdfTeX compatibility, PDF output and a real font identifier" {
+    let plain = TexEngine.new_initialization(r"\ifdefined\pdfincludechars A\fi\ifdefined\pdfmovechars B\fi\end")
+    plain.set_input_mode(.ClassicBytes)?
+    assert drain(mut plain)? == ""
+    for (body, message) in [(r"\pdfoutput=0 \pdfincludechars\f{A}", r"\pdfincludechars is unavailable in DVI mode"),
+                            (r"\pdfoutput=1 \pdfincludechars\nullfont{A}", r"\pdfincludechars: invalid font identifier")] {
+        let e = pdf_font_job(body)?
+        assert (try e.next()) is .Err(err) && err.message.contains(message)
+    }
+}
