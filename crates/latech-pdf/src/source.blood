@@ -518,7 +518,7 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     for page in pages { check_image_capture(page.images)? }
     for form in forms { check_image_capture(form.images)? }
     let bank = inputs.allocate_shipped(definitions, .Some(emitted.images), mut first_font, settings.final_compression)?
-    let fields = font_attributes(data, definitions, mut notices)?
+    let fields = font_attributes(data, definitions, emitted, mut notices)?
     let first_page = first_page_id(data, fields)?.checked_add(first_font - 3) ?? fail Error { message: "too many PDF font objects" }
     let space_font: Option<u32> = if definitions.needs_space_font() || needs_space_font(pages, forms) { .Some(first_page) } else { .None }
     if space_font.is_some() {
@@ -543,7 +543,7 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     let doc = Pdf.new(settings)?
     doc.page_tree(plan.page_ids, objects.document.page_tree_entries(objects.ids())?)?
     bank.write(mut doc, pdftex_compatibility)?
-    encode_font_attributes(mut fields, definitions, objects.ids())?
+    encode_font_attributes(mut fields, definitions, emitted, objects.ids())?
     let fonts = embed_source_fonts(mut doc, plan, pages, forms, data, fields, false)?
     if space_font is .Some(id) { embed_space_font(mut doc, id, settings.final_compression)? }
     if doc.next_id()? != first_page { fail Error { message: "inconsistent PDF font object count" } }

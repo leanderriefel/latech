@@ -117,3 +117,84 @@ test "unused source font attributes cannot leak into a virtual font's local name
     objects.font_attributes.insert(local, latech.core.pdf_input.objects.PdfEntries.parse("/Inactive /Unused")?)
     assert job.pages.paint_with_objects(.{}, objects)?.pdf == job.pages.render(.{})?
 }
+
+test "capture validates unpainted TeX font dictionaries before caller objects can supply missing references" {
+    let origin = latech.core.source.Origin { span: .{ start: 17, end: 29 } }
+    for (fields, reason) in [("/Subtype /Type1", "conflicts"), ("/BaseFont /Other", "conflicts"),
+        ("/ToUnicode /Identity", "must reference a PDF stream"), ("/ToUnicode 8 0 R", "must reference a PDF stream"),
+        ("/ToUnicode 9 0 R", "no emitted source object"), ("/Related [8 0 R 9 0 R]", "no emitted source object")] {
+        let pages: Vec<latech.core.tex.ShippedPage> = []
+        let budget = latech.core.pdf_input.Budget.new()
+        let attributes: Map<u16, latech.core.pdf_input.objects.PdfEntries> = []
+        attributes.insert(50, latech.core.pdf_input.objects.PdfEntries.parse_with_budget(fields, mut budget, .Some(origin))?)
+        let .Err(error) = try latech.pdf.source_objects.ShippedObjects.capture_document(
+            [shipped_object(8, "<< /Length 0 >>")?], [], [], mut pages, .None,
+            latech.pdf.source_images.ShippedImages.new(), move attributes) else { fail NotFound {} }
+        assert error.origin == .Some(origin) && error.message.contains(reason)
+    }
+}
+
+priv fn attributes_engine(body: str) -> latech.core.tex.TexEngine<latech.core.project.MemoryFiles>
+    fails { latech.core.project.InputError, latech.core.source.CompileError } {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file())?
+    files.insert_binary("letters.cmap", simple_cmap([GlyphKey { glyph_id: 65, text: .Char(0x1d434) },
+        GlyphKey { glyph_id: 66, text: .Char(0x1d435) }]))?
+    let source = r"\catcode123=1 \catcode125=2 \pdfcompresslevel=0 \pdfobjcompresslevel=0 \font\a=single at 10pt \font\b=single at 12pt "
+    source.push(body)
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(source, "doc.tex", move files)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    engine
+}
+
+test "TeX font attributes relocate a file CMap and a form used only by the font across two sizes" {
+    let bytes = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let source = r"\pdfobj reserveobjnum \setbox0=\hbox{\vrule width1pt height2pt}\immediate\pdfxform0 "
+    source.push(r"\immediate\pdfobj stream file {letters.cmap}\pdfnobuiltintounicode\b ")
+    source.push(r"\pdffontattr\b{/ToUnicode 3 0 R /Shape 2 0 R}\shipout\hbox{\a A\b B}\end")
+    let engine = attributes_engine(source)?
+    let job = execute_source(mut engine)?
+    assert engine.take_pdf_font_attributes().is_empty()
+    let .Glyph { font: a, .. } = job.pages.display_list(0)[0] else { fail NotFound {} }
+    let .Glyph { font: b, .. } = job.pages.display_list(0)[1] else { fail NotFound {} }
+    job.pages.bind_type1([a, b], latech.core.type1.Type1Font.parse_pfb(bytes)?, .{})?
+    let plain = job.pages.render(.{})?
+    let d = plain.view_of()
+    verify_xref(d, 11)
+    let marker = "/Shape 9 0 R /ToUnicode 10 0 R"
+    let pos = d.find(0, d.len(), marker)
+    assert pos < d.len() && d.find(pos + 1, d.len(), marker) < d.len()
+    assert d.find(0, d.len(), "/Subtype /Form") < d.len()
+    assert d.find(0, d.len(), "<41> <D835DC34>") < d.len()
+    assert d.find(0, d.len(), "<41> <0041>") == d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 1
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.font_attributes.insert(b, latech.core.pdf_input.objects.PdfEntries.parse("/ToUnicode 3 0 R /Shape 2 0 R")?)
+    assert job.pages.paint_with_objects(.{}, objects)?.pdf == plain
+    objects.font_attributes.insert(b, latech.core.pdf_input.objects.PdfEntries.parse("/ToUnicode 33 0 R")?)
+    let .Err(conflict) = try job.pages.paint_with_objects(.{}, objects) else { fail NotFound {} }
+    let origin = conflict.origin ?? fail NotFound {}
+    assert job.map.source_slice(origin.span) == .Some(r"\pdffontattr") && conflict.message.contains("conflicting PDF font attributes")
+    assert job.pages.render(.{})? == plain
+}
+
+test "a TeX font CMap must reference an emitted stream even on an unused font" {
+    for (fields, reason) in [(r"\pdfobj stream {future}", "no emitted source object"),
+        (r"\immediate\pdfobj{<< /Length 0 >>}", "must reference a PDF stream object")] {
+        let engine = attributes_engine("$fields\\pdffontattr\\a{/ToUnicode 1 0 R}\\shipout\\hbox{}\\end")?
+        let .Err(failure) = try execute_source(mut engine) else { fail NotFound {} }
+        assert failure.error.message.contains(reason)
+        assert failure.source_map.view().source_slice(failure.error.span) == .Some(r"\pdffontattr")
+    }
+}
+
+test "font attributes alone reject classic DVI and dvips at the dictionary's source" {
+    let engine = attributes_engine(r"\pdffontattr\a{/Private true}\shipout\hbox{\a A}\end")?
+    let job = execute_source(mut engine)?
+    let .Err(dvi) = try job.render_dvi() else { fail NotFound {} }
+    assert dvi.message.contains("cannot encode PDF objects") && job.map.source_slice(dvi.span) == .Some(r"\pdffontattr")
+    let .Err(ps) = try job.check_backend(.Dvips { headers: [], eps: [] }) else { fail NotFound {} }
+    assert ps.message.contains("pdfTeX objects require the native PDF backend") && ps.span == dvi.span
+}

@@ -67,6 +67,7 @@ priv struct Definition {
 /// Only materialized TeX objects reach the writer. IDs in these bodies still
 /// belong to the source job, including forward references to other bodies.
 pub struct ShippedObjects {
+    pub font_attributes: Map<u16, latech.core.pdf_input.objects.PdfEntries> = []
     pub images: latech.pdf.source_images.ShippedImages = latech.pdf.source_images.ShippedImages.new()
     pub outlines: Vec<latech.core.pdf_input.links.PdfOutline> = []
     priv marks: Map<u64, Vec<latech.core.tex.ShippedPdfMark>> = []
@@ -124,18 +125,33 @@ priv fn check_tree(entries: latech.core.pdf_input.objects.PdfEntries) fails { la
     }
 }
 
+priv fn check_font_keys(entries: latech.core.pdf_input.objects.PdfEntries) fails { latech.pdf.Error } {
+    for key in entries.keys() {
+        match std.text.from_utf8_lossy(key) {
+            "Type" | "Subtype" | "BaseFont" | "FirstChar" | "LastChar" | "Widths" |
+                "FontDescriptor" | "Encoding" => fail conflict(key).with_origin(entries.origin())
+            _ => ()
+        }
+    }
+}
+
+priv fn check_font_stream(entries: latech.core.pdf_input.objects.PdfEntries, is_stream: (u32) -> bool)
+    fails { latech.pdf.Error } {
+    if !entries.contains("ToUnicode") { return }
+    if entries.indirect_reference("ToUnicode") is .Some(source) && is_stream(source) { return }
+    fail latech.pdf.Error { message: "\\pdffontattr /ToUnicode must reference a PDF stream object", origin: entries.origin() }
+}
+
 /// The final page-tree register can reference an object written after the last page.
 pub fn ShippedObjects.capture_with_tree(move emitted: Vec<latech.core.tex.ShippedPdfObject>,
     form_ids: [(u32, u64)], forms: [latech.core.tex.ShippedForm], pages: [latech.core.tex.ShippedPage],
     move pages_attributes: Option<latech.core.pdf_input.objects.PdfEntries>) -> ShippedObjects fails { latech.pdf.Error } {
-    capture_resources(move emitted, form_ids, forms, pages, move pages_attributes, latech.pdf.source_images.ShippedImages.new())?
+    capture_resources(move emitted, form_ids, forms, pages, ShippedObjects { pages_attributes })?
 }
 
 priv fn capture_resources(move emitted: Vec<latech.core.tex.ShippedPdfObject>,
     form_ids: [(u32, u64)], forms: [latech.core.tex.ShippedForm], pages: [latech.core.tex.ShippedPage],
-    move pages_attributes: Option<latech.core.pdf_input.objects.PdfEntries>, move images: latech.pdf.source_images.ShippedImages)
-    -> ShippedObjects fails { latech.pdf.Error } {
-    let objects = ShippedObjects { pages_attributes, images }
+    move objects: ShippedObjects) -> ShippedObjects fails { latech.pdf.Error } {
     // Raw objects, images and forms share registration slots.
     if form_ids.len() + emitted.len() + objects.images.definitions().image_references().len() > 4096 {
         let origin: Option<latech.core.source.Origin> = if emitted.is_empty() { .None } else { .Some(emitted[0].origin) }
@@ -185,8 +201,18 @@ priv fn capture_resources(move emitted: Vec<latech.core.tex.ShippedPdfObject>,
     // A reference does not ship a pending object. Only the complete set of
     // emitted IDs is visible, independently of the order of definitions.
     let used: Set<u32> = []
+    let streams: Set<u32> = []
     for object in objects.bodies {
         check_references(object.body.references(), object.origin, ids, available, mut used)?
+        if !objects.font_attributes.is_empty() && object.body.is_stream() { streams.insert(object.source) }
+    }
+    // Even an unused font must refer only to objects materialized by TeX.
+    // Font entries may be the sole references to forms or annotations.
+    for font in objects.font_attributes.keys_view() {
+        let entries = objects.font_attributes.get_view(font) ?? continue
+        check_font_keys(entries)?
+        check_references(entries.references(), entries.origin(), ids, available, mut used)?
+        check_font_stream(entries, { id => streams.contains(id) })?
     }
     for page in pages {
         for mark in page.pdf_marks {
@@ -246,7 +272,14 @@ pub fn ShippedObjects.capture_with_images(move emitted: Vec<latech.core.tex.Ship
     form_ids: [(u32, u64)], forms: [latech.core.tex.ShippedForm], mut pages: Vec<latech.core.tex.ShippedPage>,
     move pages_attributes: Option<latech.core.pdf_input.objects.PdfEntries>, move images: latech.pdf.source_images.ShippedImages)
     -> ShippedObjects fails { latech.pdf.Error } {
-    let objects = capture_resources(move emitted, form_ids, forms, pages, move pages_attributes, move images)?
+    ShippedObjects.capture_document(move emitted, form_ids, forms, mut pages, move pages_attributes, move images, [])?
+}
+
+pub fn ShippedObjects.capture_document(move emitted: Vec<latech.core.tex.ShippedPdfObject>,
+    form_ids: [(u32, u64)], forms: [latech.core.tex.ShippedForm], mut pages: Vec<latech.core.tex.ShippedPage>,
+    move pages_attributes: Option<latech.core.pdf_input.objects.PdfEntries>, move images: latech.pdf.source_images.ShippedImages,
+    move font_attributes: Map<u16, latech.core.pdf_input.objects.PdfEntries>) -> ShippedObjects fails { latech.pdf.Error } {
+    let objects = capture_resources(move emitted, form_ids, forms, pages, ShippedObjects { pages_attributes, images, font_attributes })?
     let source = SourceObjects.new()
     for i in 0..pages.len() {
         if pages[i].pdf_marks.is_empty() { continue }
@@ -271,8 +304,11 @@ pub fn ShippedObjects.page_tree(objects: ShippedObjects) -> Option<view latech.c
 }
 
 pub fn ShippedObjects.first_origin(objects: ShippedObjects) -> Option<latech.core.source.Origin> {
-    if objects.bodies.is_empty() { return .None }
-    objects.bodies[0].origin
+    if !objects.bodies.is_empty() { return objects.bodies[0].origin }
+    for id in objects.font_attributes.keys_view() {
+        if objects.font_attributes.get_view(id) is .Some(fields) && fields.origin() is .Some(origin) { return .Some(origin) }
+    }
+    .None
 }
 
 pub fn ShippedObjects.graphics(objects: ShippedObjects) -> [(u32, u64)] { objects.graphics.view_of() }
@@ -476,21 +512,11 @@ priv fn SourceObjects.number(objects: SourceObjects, mut output: NumberedObjects
     }
     for id in objects.font_attributes.keys_view() {
         let entries = objects.font_attributes.get_view(id) ?? continue
-        for key in entries.keys() {
-            match std.text.from_utf8_lossy(key) {
-                "Type" | "Subtype" | "BaseFont" | "FirstChar" | "LastChar" | "Widths" |
-                    "FontDescriptor" | "Encoding" => fail conflict(key).with_origin(entries.origin())
-                _ => ()
-            }
-        }
+        check_font_keys(entries)?
         for reference in entries.references() {
             let _ = output.ids.resolve(reference) catch { error => fail error.with_origin(entries.origin()) }
         }
-        if entries.contains("ToUnicode") {
-            if entries.indirect_reference("ToUnicode") is .Some(source) &&
-                output.source_object(source) is .Some(body) && body.is_stream() { continue }
-            fail latech.pdf.Error { message: "\\pdffontattr /ToUnicode must reference a PDF stream object", origin: entries.origin() }
-        }
+        check_font_stream(entries, { source => output.source_object(source) is .Some(body) && body.is_stream() })?
     }
     next_id = next
 }

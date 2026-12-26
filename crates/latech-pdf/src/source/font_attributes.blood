@@ -41,20 +41,32 @@ priv fn cmap_policy(mut fields: FontAttributes, data: SourceRenderData) {
     }
 }
 
+priv fn font_entries(id: u16, definitions: latech.pdf.source_objects.SourceObjects, shipped: latech.pdf.source_objects.ShippedObjects)
+    -> Option<view latech.core.pdf_input.objects.PdfEntries> from { definitions, shipped } {
+    if shipped.font_attributes.get_view(id) is .Some(entries) { return .Some(entries) }
+    definitions.font_attributes.get_view(id)
+}
+
 // Decide which CMaps need objects before assigning page and object IDs.
 priv fn font_attributes(data: SourceRenderData, definitions: latech.pdf.source_objects.SourceObjects,
-    mut notices: Vec<(latech.core.source.Origin, str)>) -> FontAttributes fails { Error } {
+    shipped: latech.pdf.source_objects.ShippedObjects, mut notices: Vec<(latech.core.source.Origin, str)>) -> FontAttributes fails { Error } {
     let fields = FontAttributes {}
     cmap_policy(mut fields, data)
-    if definitions.font_attributes.is_empty() { return fields }
+    if definitions.font_attributes.is_empty() && shipped.font_attributes.is_empty() { return fields }
+    for id in definitions.font_attributes.keys_view() {
+        let .Some(native) = shipped.font_attributes.get_view(id) else { continue }
+        if definitions.font_attributes.get_view(id) is .Some(extra) && !native.same_fields(extra) {
+            fail Error { message: "conflicting PDF font attributes for font $id", origin: native.origin() }
+        }
+    }
     let groups: Map<FontIdentity, u16> = []
     for face in data.faces {
         if face.local || face.embedded.is_empty() { continue }
         let id = face.snapshot.id
-        let .Some(entries) = definitions.font_attributes.get_view(id) else { continue }
+        let .Some(entries) = font_entries(id, definitions, shipped) else { continue }
         if font_identity(face) is .Some(key) {
             if groups.get_cloned(key) is .Some(owner) {
-                if definitions.font_attributes.get_view(owner) is .Some(first) &&
+                if font_entries(owner, definitions, shipped) is .Some(first) &&
                     !first.same_fields(entries) && entries.origin() is .Some(origin) {
                     notices.push((origin, "\\pdffontattr: conflicting attributes for font $id, keeping the first set"))
                 }
@@ -76,7 +88,7 @@ priv fn font_attributes(data: SourceRenderData, definitions: latech.pdf.source_o
         let owner = if font_identity(face) is .Some(key) { groups.get_cloned(key) ?? id } else { id }
         // A VF local can reuse the ID of an unused TeX font.
         if face.local && owner == id { continue }
-        let .Some(entries) = definitions.font_attributes.get_view(owner) else { continue }
+        let .Some(entries) = font_entries(owner, definitions, shipped) else { continue }
         fields.size += entries.encoded_size_bound()
         if fields.size > 16777216 { fail Error { message: "source PDF font mappings and attributes exceed 16 MiB", origin: entries.origin() } }
         fields.owners.insert(id, owner)
@@ -86,11 +98,11 @@ priv fn font_attributes(data: SourceRenderData, definitions: latech.pdf.source_o
 }
 
 priv fn encode_font_attributes(mut fields: FontAttributes, definitions: latech.pdf.source_objects.SourceObjects,
-    ids: latech.pdf.source_objects.ObjectIds) fails { Error } {
+    shipped: latech.pdf.source_objects.ShippedObjects, ids: latech.pdf.source_objects.ObjectIds) fails { Error } {
     for id in fields.owners.keys_view() {
         let .Some(owner) = fields.owners.get_cloned(id) else { continue }
         if fields.encoded.contains(owner) { continue }
-        let entries = definitions.font_attributes.get_view(owner) ?? fail Error { message: "missing PDF font attributes" }
+        let entries = font_entries(owner, definitions, shipped) ?? fail Error { message: "missing PDF font attributes" }
         let bytes = std.bytes.Bytes.new()
         ids.append(mut bytes, entries)?
         fields.encoded.insert(owner, move bytes)

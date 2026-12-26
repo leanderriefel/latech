@@ -104,8 +104,9 @@ pub fn execute_source<P: latech.core.project.InputProvider>(mut engine: latech.c
     pages.pdf_unicode = pdf_unicode_policy(setting, move mappings, engine.take_pdf_no_builtin_to_unicode())
     pages.pdf_objects = try {
         let images = latech.pdf.source_images.ShippedImages.capture(engine.take_shipped_images(), mut pages.shipped, mut pages.forms)?
-        latech.pdf.source_objects.ShippedObjects.capture_with_images(
-            engine.take_pdf_objects(), form_ids, pages.forms, mut pages.shipped, move tree, move images)?
+        latech.pdf.source_objects.ShippedObjects.capture_document(
+            engine.take_pdf_objects(), form_ids, pages.forms, mut pages.shipped, move tree, move images,
+            engine.take_pdf_font_attributes())?
     } catch {
         e => {
             let map = engine.take_source_map()
