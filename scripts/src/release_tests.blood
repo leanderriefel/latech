@@ -118,6 +118,45 @@ test "unsafe links, duplicate entries and redirected paths fail before extractio
     assert (try latech.scripts.archive.unpack_zip(zip_file.to_bytes())).is_err()
 }
 
+test "release output honors Windows drives and separators and preserves POSIX names" {
+    let relative = archive_location(.Windows, "C:\\project", "dist\\release build\\out.zip")?
+    assert relative.0 == "C:\\project\\dist\\release build\\out.zip"
+    assert relative.1 == "C:\\project\\dist\\release build"
+    let absolute = archive_location(.Windows, "C:\\project", "D:\\releases\\temp\\..\\out.zip")?
+    assert absolute.0 == "D:\\releases\\out.zip" && absolute.1 == "D:\\releases"
+    assert (try archive_location(.Windows, "C:\\project", "D:out.zip")).is_err()
+    let posix = archive_location(.Posix, "/project", "dist/out\\name.tar.gz")?
+    assert posix.0 == "/project/dist/out\\name.tar.gz" && posix.1 == "/project/dist"
+}
+
+test "release output cannot replace a hard link to either input" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("latech-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let binary = temp.join("latech")?
+        let source = temp.join("main.tex")?
+        let output = temp.join("archive")?
+        std.sys.write_text(binary, "binary")?
+        std.sys.write_text(source, "source")?
+        validate_output(output, binary, source)?
+        for path in [binary.clone(), source.clone()] {
+            std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str(output))?
+            let reason = try {
+                validate_output(output, binary, source)?
+                ""
+            } catch {
+                Error { reason } => reason.clone()
+                e => fail e
+            }
+            assert reason == if path == binary { "output path must not overwrite the input binary" }
+                else { "output path must not overwrite the fixture" }
+            std.sys.Fs.remove(output)?
+        }
+        std.sys.write_text(output, "previous archive")?
+        validate_output(output, binary, source)?
+    }
+}
+
 test "input alias, missing fixture and missing binary leave prior files untouched" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("latech-release-")?

@@ -196,7 +196,8 @@ priv fn execute(binary: str, move args: Vec<str>, cwd: str, label: str) -> str
 
 priv fn check_version(binary: str, version: str, label: str)
     needs { std.sys.Process } fails { Error, std.sys.IoError } {
-    let value = execute(binary, ["--version"], std.path.parent(binary) ?? ".", "$label --version")?.trim()
+    let dir = std.path.parent_in(std.path.host_flavor(), binary) ?? "."
+    let value = execute(binary, ["--version"], dir, "$label --version")?.trim()
     if value != "latech $version" { fail Error { reason: "$label reports '$value', expected 'latech $version'" } }
 }
 
@@ -204,7 +205,7 @@ priv struct CompileJob { source: str, dir: str }
 
 priv fn compile_hash(binary: str, job: CompileJob, stem: str) -> str
     needs { std.sys.Process, std.sys.Fs } fails { Error, std.sys.IoError } {
-    let path = std.path.join(job.dir, "$stem.pdf")
+    let path = std.path.join_in(std.path.host_flavor(), job.dir, "$stem.pdf")
     let _ = execute(binary, ["compile", job.source.clone(), "-o", path.clone()], job.dir, "$stem compile verification")?
     if !(std.sys.Fs.lstat(path)?.kind is .File) { fail Error { reason: "missing $stem PDF" } }
     let bytes = std.sys.Fs.read(path)?
@@ -216,7 +217,7 @@ priv fn extract(files: Map<str, Vec<u8>>, dir: str, exe: str)
     needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     std.sys.Fs.create_dir_mode(dir, 448)?
     for name in [exe.clone(), "manifest.json", "SHA256SUMS"] {
-        let path = std.path.join(dir, name)
+        let path = std.path.join_in(std.path.host_flavor(), dir, name)
         let .Some(content) = files.get_view(name) else { fail Error { reason: "missing entry $name" } }
         let fd = std.sys.Fs.open(path, .CreateNew)?
         defer std.sys.Fs.close_quiet(move fd)
@@ -240,9 +241,9 @@ priv fn verify_archive(bytes: [u8], spec: Target, expected: Manifest, input: str
     let tmp = std.r#test.TempDir.with_prefix("latech-release-verify-")?
     defer std.r#test.TempDir.close_quiet(move tmp)
     let work = std.path.resolve(tmp.path())?
-    let dir = std.path.join(work, "extracted")
+    let dir = std.path.join_in(std.path.host_flavor(), work, "extracted")
     extract(files, dir, spec.executable)?
-    let exe = std.path.join(dir, spec.executable)
+    let exe = std.path.join_in(std.path.host_flavor(), dir, spec.executable)
     let help = execute(exe, ["--help"], dir, "packaged binary --help")?
     if !help.contains("Latech:") || !help.contains("Usage:") {
         fail Error { reason: "packaged binary --help output is missing expected usage text" }
@@ -272,6 +273,31 @@ priv struct Report {
     manifest: Manifest
 }
 
+priv fn archive_location(flavor: std.path.PathFlavor, cwd: str, name: str) -> (str, str) fails { Error } {
+    let path = std.path.normalize_in(flavor, std.path.join_in(flavor, cwd, name))
+    if !std.path.is_abs_in(flavor, path) { fail Error { reason: "ambiguous drive-relative output: $name" } }
+    let dir = std.path.parent_in(flavor, path) catch {
+        std.NotFound => fail Error { reason: "output must be a regular file" }
+    }
+    (path, dir)
+}
+
+priv fn validate_output(output: str, input: str, source: str) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let existing = match try std.sys.Fs.lstat(output) {
+        .Ok(stat) => stat,
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => return,
+        .Err(e) => fail e,
+    }
+    if !(existing.kind is .File) { fail Error { reason: "output must be a regular file" } }
+    let id = existing.file_id()
+    if output == input || (id.is_some() && id == std.sys.Fs.stat(input)?.file_id()) {
+        fail Error { reason: "output path must not overwrite the input binary" }
+    }
+    if output == source || (id.is_some() && id == std.sys.Fs.stat(source)?.file_id()) {
+        fail Error { reason: "output path must not overwrite the fixture" }
+    }
+}
+
 priv fn package(args: Args, fixture: str) -> Report
     needs { std.sys.Fs, std.sys.Env, std.sys.Process }
     fails { Error, std.sys.IoError, latech.scripts.archive.Invalid } {
@@ -286,24 +312,18 @@ priv fn package(args: Args, fixture: str) -> Report
         .Linux => "linux", .MacOs => "macos", .Windows => "windows", .Wasm => "wasm"
     }
     if host != spec.os { fail Error { reason: "cannot execution-verify ${spec.name} on $host" } }
-    let output = std.path.normalize(std.path.join(std.path.resolve(".")?, args.output))
-    if output == input || (std.sys.Fs.exists(output)? && std.path.resolve(output)? == input) {
-        fail Error { reason: "output path must not overwrite the input binary" }
-    }
-    if std.sys.Fs.exists(output)? && !(std.sys.Fs.lstat(output)?.kind is .File) {
-        fail Error { reason: "output must be a regular file" }
-    }
+    let (output, dir) = archive_location(std.path.host_flavor(), std.path.resolve(".")?, args.output)?
     if !std.sys.Fs.exists(fixture)? || !(std.sys.Fs.stat(fixture)?.kind is .File) {
         fail Error { reason: "verification fixture does not exist: $fixture" }
     }
     let source = std.path.resolve(fixture)?
-    if output == source { fail Error { reason: "output path must not overwrite the fixture" } }
+    validate_output(output, input, source)?
     check_version(input, args.version, "input binary")?
     let meta = manifest(spec, args.version, binary)
     let bytes = build_archive(meta, move binary)?
     let compile_sha256 = verify_archive(bytes, spec, meta, input, source)?
     let archive_sha256 = latech.scripts.archive.digest(bytes)
-    std.sys.Fs.make_dir_all(std.path.parent(output) ?? ".")?
+    std.sys.Fs.make_dir_all(dir)?
     std.sys.Fs.write_durable(output, bytes, .Stable)?
     Report { archive: output, archive_sha256, compile_sha256, manifest: meta }
 }
