@@ -67,6 +67,10 @@ priv struct Definition {
 /// Only materialized TeX objects reach the writer. IDs in these bodies still
 /// belong to the source job, including forward references to other bodies.
 pub struct ShippedObjects {
+    pub catalog: Option<latech.core.pdf_input.catalog.PdfCatalog> = .None
+    pub info: Option<latech.core.pdf_input.PdfInfo> = .None
+    pub suppress_ptex_info: i64 = 0
+    priv pages_attributes: Option<latech.core.pdf_input.objects.PdfEntries> = .None
     priv bodies: Vec<Definition> = []
     priv graphics: Vec<(u32, u64)> = []
 }
@@ -97,7 +101,22 @@ priv fn check_references(refs: [u32], origin: Option<latech.core.source.Origin>,
 pub fn ShippedObjects.capture_with_pages(move emitted: Vec<latech.core.tex.ShippedPdfObject>,
     form_ids: [(u32, u64)], forms: [latech.core.tex.ShippedForm], pages: [latech.core.tex.ShippedPage])
     -> ShippedObjects fails { latech.pdf.Error } {
-    let objects = ShippedObjects.new()
+    ShippedObjects.capture_with_tree(move emitted, form_ids, forms, pages, .None)?
+}
+
+priv fn check_tree(entries: latech.core.pdf_input.objects.PdfEntries) fails { latech.pdf.Error } {
+    for key in entries.keys() {
+        if std.text.from_utf8_lossy(key) is "Type" | "Count" | "Kids" | "Parent" {
+            fail conflict(key).with_origin(entries.origin())
+        }
+    }
+}
+
+/// The final page-tree register can reference an object written after the last page.
+pub fn ShippedObjects.capture_with_tree(move emitted: Vec<latech.core.tex.ShippedPdfObject>,
+    form_ids: [(u32, u64)], forms: [latech.core.tex.ShippedForm], pages: [latech.core.tex.ShippedPage],
+    move pages_attributes: Option<latech.core.pdf_input.objects.PdfEntries>) -> ShippedObjects fails { latech.pdf.Error } {
+    let objects = ShippedObjects { pages_attributes }
     // TeX shares the 4096 registration slots between raw objects and forms.
     if form_ids.len() + emitted.len() > 4096 {
         let origin: Option<latech.core.source.Origin> = if emitted.is_empty() { .None } else { .Some(emitted[0].origin) }
@@ -146,9 +165,18 @@ pub fn ShippedObjects.capture_with_pages(move emitted: Vec<latech.core.tex.Shipp
             }
         }
     }
+    if objects.pages_attributes is .Some(entries) {
+        check_tree(entries)?
+        check_references(entries.references(), entries.origin(), ids, available, mut used)?
+    }
     for pair in form_ids { if used.contains(pair.0) { objects.graphics.push(pair) } }
     objects.graphics.sort_by { a, b => a.0.cmp(b.0) }
     objects
+}
+
+pub fn ShippedObjects.page_tree(objects: ShippedObjects) -> Option<view latech.core.pdf_input.objects.PdfEntries> {
+    if objects.pages_attributes is .Some(entries) { return .Some(entries) }
+    .None
 }
 
 pub fn ShippedObjects.first_origin(objects: ShippedObjects) -> Option<latech.core.source.Origin> {
@@ -218,7 +246,46 @@ pub fn SourceObjects.reserve_link(mut objects: SourceObjects, source: u32) fails
     objects.links.push(source)
 }
 
+// Keep one borrowed set of document dictionaries for the entire write.
+@derive(Copy)
+pub struct DocumentEntries {
+    pub catalog: Option<view latech.core.pdf_input.catalog.PdfCatalog> = .None
+    priv info: Option<view latech.core.pdf_input.PdfInfo> = .None
+    priv pages_attributes: Option<view latech.core.pdf_input.objects.PdfEntries> = .None
+    priv suppress_ptex_info: i64 = 0
+}
+
+priv fn supplied(objects: SourceObjects) -> DocumentEntries {
+    let result = DocumentEntries { suppress_ptex_info: objects.suppress_ptex_info }
+    if objects.catalog is .Some(catalog) { result.catalog = .Some(catalog) }
+    if objects.info is .Some(info) { result.info = .Some(info) }
+    if objects.pages_attributes is .Some(entries) { result.pages_attributes = .Some(entries) }
+    result
+}
+
+pub fn SourceObjects.document(objects: SourceObjects, shipped: ShippedObjects)
+    -> DocumentEntries from { objects, shipped } fails { latech.pdf.Error } {
+    let result = supplied(objects)
+    if shipped.catalog is .Some(catalog) {
+        if result.catalog.is_some() { fail latech.pdf.Error { message: "duplicate source PDF catalog" } }
+        result.catalog = .Some(catalog)
+    }
+    if shipped.info is .Some(info) {
+        if result.info.is_some() { fail latech.pdf.Error { message: "duplicate source PDF document information" } }
+        result.info = .Some(info)
+    }
+    if shipped.pages_attributes is .Some(entries) {
+        if result.pages_attributes is .Some(other) && !entries.same_fields(other) {
+            fail latech.pdf.Error { message: "conflicting source PDF page tree attributes", origin: entries.origin() }
+        }
+        result.pages_attributes = .Some(entries)
+    }
+    result.suppress_ptex_info = result.suppress_ptex_info | shipped.suppress_ptex_info
+    result
+}
+
 pub struct NumberedObjects {
+    pub document: DocumentEntries
     priv ids: ObjectIds
     // Borrow both lists so replaying a job never copies embedded file streams.
     priv bodies: [[Definition]; 2]
@@ -231,7 +298,8 @@ pub struct NumberedObjects {
 /// byte. Source order may include forward references and indirect cycles.
 pub fn SourceObjects.allocate(objects: SourceObjects, mut next_id: u32, page_ids: [u32],
     graphics: Map<u64, u32>) -> NumberedObjects from { objects } fails { latech.pdf.Error } {
-    let output = NumberedObjects { ids: ObjectIds.new(), bodies: [objects.bodies[..0], objects.bodies.view_of()] }
+    let output = NumberedObjects { document: supplied(objects), ids: ObjectIds.new(),
+        bodies: [objects.bodies[..0], objects.bodies.view_of()] }
     objects.number(mut output, mut next_id, page_ids, graphics, [], .None)?
     output
 }
@@ -239,7 +307,8 @@ pub fn SourceObjects.allocate(objects: SourceObjects, mut next_id: u32, page_ids
 pub fn SourceObjects.allocate_with_images(objects: SourceObjects, mut next_id: u32, page_ids: [u32],
     graphics: Map<u64, u32>, images: latech.pdf.source_images.NumberedImages)
     -> NumberedObjects from { objects } fails { latech.pdf.Error } {
-    let output = NumberedObjects { ids: ObjectIds.new(), bodies: [objects.bodies[..0], objects.bodies.view_of()] }
+    let output = NumberedObjects { document: supplied(objects), ids: ObjectIds.new(),
+        bodies: [objects.bodies[..0], objects.bodies.view_of()] }
     objects.number(mut output, mut next_id, page_ids, graphics, [], .Some(images))?
     output
 }
@@ -247,7 +316,8 @@ pub fn SourceObjects.allocate_with_images(objects: SourceObjects, mut next_id: u
 pub fn SourceObjects.allocate_shipped(objects: SourceObjects, shipped: ShippedObjects, mut next_id: u32,
     page_ids: [u32], graphics: Map<u64, u32>, images: latech.pdf.source_images.NumberedImages)
     -> NumberedObjects from { objects, shipped } fails { latech.pdf.Error } {
-    let output = NumberedObjects { ids: ObjectIds.new(), bodies: [shipped.bodies.view_of(), objects.bodies.view_of()] }
+    let output = NumberedObjects { document: objects.document(shipped)?, ids: ObjectIds.new(),
+        bodies: [shipped.bodies.view_of(), objects.bodies.view_of()] }
     objects.number(mut output, mut next_id, page_ids, graphics, shipped.graphics, .Some(images))?
     output
 }
@@ -562,10 +632,12 @@ pub fn SourceObjects.has_marks(objects: SourceObjects) -> bool { !objects.marks.
 pub fn NumberedObjects.reservation_count(objects: NumberedObjects) -> u64 { objects.reserved_links.len() }
 
 pub fn SourceObjects.page_tree_entries(objects: SourceObjects, ids: ObjectIds) -> Vec<u8> fails { latech.pdf.Error } {
-    let .Some(entries) = objects.pages_attributes else { return [] }
-    for key in entries.keys() {
-        if std.text.from_utf8_lossy(key) is "Type" | "Count" | "Kids" | "Parent" { fail conflict(key) }
-    }
+    supplied(objects).page_tree_entries(ids)?
+}
+
+pub fn DocumentEntries.page_tree_entries(fields: DocumentEntries, ids: ObjectIds) -> Vec<u8> fails { latech.pdf.Error } {
+    let .Some(entries) = fields.pages_attributes else { return [] }
+    check_tree(entries)?
     let out = std.bytes.Bytes.new()
     ids.append(mut out, entries)?
     out.into_vec()
@@ -573,13 +645,19 @@ pub fn SourceObjects.page_tree_entries(objects: SourceObjects, ids: ObjectIds) -
 
 pub fn SourceObjects.write_info(objects: SourceObjects, mut doc: latech.pdf.Pdf, compression: i64)
     -> Option<u32> fails { latech.pdf.Error } {
-    let .Some(info) = objects.info else { return .None }
+    supplied(objects).write_info(mut doc, compression, .None, .{})?
+}
+
+pub fn DocumentEntries.write_info(fields: DocumentEntries, mut doc: latech.pdf.Pdf, compression: i64,
+    prior: Option<u32>, marks: latech.pdf.pdfmark.Fields) -> Option<u32> fails { latech.pdf.Error } {
+    let .Some(info) = fields.info else { return prior }
     let defaults = info.defaults(doc.version())
     let body = std.bytes.Bytes.new()
-    body.push_str("<<")
-    let count = info.strings().len() + 1
+    if prior.is_none() { body.push_str("<<") }
+    let count = marks.pairs.len() + info.strings().len() + 1
     for (key, value) in info.strings() {
         let name = latech.pdf.pdf_name(key)
+        if marks.has(name) { fail latech.pdf.Error { message: "duplicate PDF document information /$name" } }
         let field = "\\pdfinfo /$name"
         body.push_str(" /$name ")
         if name is "CreationDate" | "ModDate" {
@@ -591,12 +669,18 @@ pub fn SourceObjects.write_info(objects: SourceObjects, mut doc: latech.pdf.Pdf,
         }
     }
     for (key, value) in defaults {
-        if (key is "PTEX.Fullbanner" | "PTEX_Fullbanner") && objects.suppress_ptex_info & 1 != 0 { continue }
+        if marks.has(key) { continue }
+        if (key is "PTEX.Fullbanner" | "PTEX_Fullbanner") && fields.suppress_ptex_info & 1 != 0 { continue }
         body.push_str(" /$key ${latech.pdf.pdfmark.hex(value)}")
         count += 1
     }
     if count > 4095 { fail latech.pdf.Error { message: "PDF information dictionary exceeds 4095 entries" } }
-    body.push_str(" /Trapped /${info.trapped()} >>\n")
+    body.push_str(" /Trapped /${info.trapped()}")
+    if prior is .Some(id) {
+        doc.extend_object(id, body)?
+        return prior
+    }
+    body.push_str(" >>\n")
     let id = doc.next_id()?
     doc.write_object(id, body, 3, compression)?
     .Some(id)

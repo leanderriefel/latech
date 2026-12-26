@@ -176,3 +176,104 @@ test "indirect AcroForm validation catches cyclic fields, missing parents and no
         }
     }
 }
+
+test "execute_source captures late document dictionaries and relocates metadata with the viewer action" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfobj reserveobjnum \pdftrailerid{a}"
+    source.push(r"\pdfcatalog{/PageMode /UseOutlines /Metadata 1 0 R}\pdfinfo{/Author (abc) /Title (Old)}")
+    source.push(r"\pdfpagesattr{/Rotate 90}\shipout\hbox{}\shipout\hbox{}\pdfpagesattr{/Latech 1 0 R /Rotate 180}")
+    source.push(r"\pdfcatalog{/Lang (en-US)} openaction goto page 2 {/FitH 29}")
+    source.push(r"\immediate\pdfobj useobjnum1 stream attr{/Type /Metadata /Subtype /XML}{<x/>}")
+    source.push(r"\pdfsuppressptexinfo=1 \pdftrailerid{bc}\pdfinfo{/Title (Late) /Trapped /True}\end")
+    let engine = latech.core.tex.TexEngine.new_initialization(source)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let job = execute_source(mut engine)?
+    assert engine.pdf_catalog().is_none() && engine.take_pdf_info().is_none()
+    let .Seeded(seed) = engine.pdf_trailer_id() else { fail NotFound {} }
+    assert job.pages.settings().trailer_id == .Some(seed)
+    let id = std.enc.hex_str_in(seed, .Upper)
+    let output = job.pages.render(square_page())?
+    let d = output.view_of()
+    verify_xref(d, 10)
+    assert d.find(0, d.len(), "/Latech 7 0 R /Rotate 180") < d.len()
+    assert d.find(0, d.len(), "/Metadata 7 0 R") < d.len()
+    assert d.find(0, d.len(), "/Lang <656E2D5553>") < d.len()
+    assert d.find(0, d.len(), "/PageMode /UseOutlines") < d.len()
+    assert d.find(0, d.len(), "/OpenAction 8 0 R") < d.len()
+    assert d.find(0, d.len(), "8 0 obj\n<< /S /GoTo /D [5 0 R /FitH 29] >>") < d.len()
+    assert d.find(0, d.len(), "/Author <616263>") < d.len() && d.find(0, d.len(), "/Title <4C617465>") < d.len()
+    assert d.find(0, d.len(), "/Trapped /True") < d.len() && d.find(0, d.len(), "/PTEX") == d.len()
+    assert d.find(0, d.len(), "/Info 9 0 R /ID [<$id><$id>]") < d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 2
+    assert job.pages.render(square_page())? == output
+}
+
+test "packed PDF 2.0 trailers honor explicit ID suppression and retain the generated default" {
+    for suppress in [true, false] {
+        let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfmajorversion=2 \pdfminorversion=0 \pdfobjcompresslevel=3 "
+        if suppress { source.push(r"\pdftrailerid{}") }
+        source.push(r"\pdfcatalog{/Lang (en)}\pdfinfo{/Author (abc)}\shipout\hbox{}\end")
+        let job = form_job(source)?
+        let output = job.pages.render(square_page())?
+        let d = output.view_of()
+        assert d[..8].eq("%PDF-2.0") && (d.find(0, d.len(), "/ID [<") == d.len()) == suppress
+        assert d.find(0, d.len(), "/Info 5 0 R") < d.len()
+        let reader = pdf.parse_doc(d)?
+        let summary = pdf.check_doc(d, mut reader)?
+        assert summary.pages == 1 && summary.compressed_objects == 4
+    }
+}
+
+test "the page tree alone can keep an immediate form reachable and rejects incompatible backends" {
+    let source = r"\catcode123=1 \catcode125=2 \setbox0=\hbox{\vrule width3bp height2bp}\immediate\pdfxform0 "
+    source.push(r"\shipout\hbox{}\pdfpagesattr{/Resource 1 0 R}\end")
+    let job = form_job(source)?
+    let output = job.pages.render(square_page())?
+    let d = output.view_of()
+    verify_xref(d, 6)
+    assert d.find(0, d.len(), "/Kids [ 3 0 R ] /Resource 5 0 R") < d.len()
+    assert d.find(0, d.len(), "/Subtype /Form") < d.len()
+    let .Err(dvi) = try job.render_dvi() else { fail NotFound {} }
+    assert dvi.message.contains("page attributes or resources") && job.map.source_slice(dvi.span) == .Some("/")
+    let .Err(ps) = try job.check_backend(.Dvips { headers: [], eps: [] }) else { fail NotFound {} }
+    assert ps.message.contains("page attributes require the native PDF backend") && ps.span == dvi.span
+}
+
+test "invalid final page-tree keys and references fail at the token register source" {
+    for (field, message) in [("/Kids []", "/Kids conflicts"), ("/Type /Pages", "/Type conflicts"),
+        ("/Latech 8 0 R", "8 0 R has no emitted source object"), ("bad", "\\pdfpagesattr:")] {
+        let engine = latech.core.tex.TexEngine.new_initialization("\\catcode123=1 \\catcode125=2 \\pdfoutput=1 \\shipout\\hbox{}\\pdfpagesattr{$field}\\end")
+        engine.set_input_mode(.ClassicBytes)?
+        engine.enable_pdftex_compatibility()?
+        let .Err(failure) = try execute_source(mut engine) else { fail NotFound {} }
+        assert failure.error.message.contains(message)
+        assert failure.source_map.view().source_slice(failure.error.span) == .Some(if field == "bad" { "b" } else { "/" })
+    }
+}
+
+test "missing metadata and unresolved catalog actions retain the originating control sequence" {
+    for (command, message) in [(r"\pdfcatalog{/Metadata 2 0 R}", "2 0 R has no emitted source object"),
+        (r"\pdfcatalog{} openaction goto name {absent}", "undefined"),
+        (r"\pdfcatalog{} openaction goto num 3 ", "numeric destination")] {
+        let job = form_job("\\catcode123=1 \\catcode125=2 \\pdfoutput=1 $command\\shipout\\hbox{}\\end")?
+        let .Err(failure) = try job.pages.render(square_page()) else { fail NotFound {} }
+        let origin = failure.origin ?? fail NotFound {}
+        assert failure.message.contains(message) && job.map.source_slice(origin.span) == .Some(r"\pdfcatalog")
+    }
+}
+
+test "caller dictionaries cannot silently overwrite a captured catalog, document info or page tree" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \pdfcatalog{/Lang (en)}\pdfinfo{/Title (T)}\pdfpagesattr{/Rotate 90}\shipout\hbox{}\end")?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.catalog = .Some(native_catalog(job, "/Lang (fr)")?)
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.message.contains("duplicate source PDF catalog")
+    objects.catalog = .None
+    objects.info = .Some(latech.core.pdf_input.PdfInfo.new())
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.message.contains("duplicate source PDF document information")
+    objects.info = .None
+    objects.pages_attributes = .Some(latech.core.pdf_input.objects.PdfEntries.parse("/Rotate 180")?)
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.message.contains("conflicting source PDF page tree")
+    objects.pages_attributes = .Some(latech.core.pdf_input.objects.PdfEntries.parse("/Rotate 90")?)
+    let _ = job.pages.paint_with_objects(square_page(), objects)?
+}

@@ -89,6 +89,9 @@ pub fn execute_source<P: latech.core.project.InputProvider>(mut engine: latech.c
     drain_source(mut engine) catch {
         error => fail latech.core.project.ProjectError { error, source_map: Box.new(engine.take_source_map()) }
     }
+    let tree = engine.parse_pdf_pages_attr() catch {
+        error => fail latech.core.project.ProjectError { error, source_map: Box.new(engine.take_source_map()) }
+    }
     let diagnostics = engine.diagnostic_count()
     let pages = SourcePdfPages.new(engine.take_shipped_pages())
     let output_mode = engine.fixed_output_mode()
@@ -99,13 +102,21 @@ pub fn execute_source<P: latech.core.project.InputProvider>(mut engine: latech.c
     let setting = engine.pdf_gen_to_unicode()
     let mappings = engine.take_pdf_glyph_to_unicode()
     pages.pdf_unicode = pdf_unicode_policy(setting, move mappings, engine.take_pdf_no_builtin_to_unicode())
-    pages.pdf_objects = latech.pdf.source_objects.ShippedObjects.capture_with_pages(
-        engine.take_pdf_objects(), form_ids, pages.forms, pages.shipped) catch {
+    pages.pdf_objects = latech.pdf.source_objects.ShippedObjects.capture_with_tree(
+        engine.take_pdf_objects(), form_ids, pages.forms, pages.shipped, move tree) catch {
         e => {
             let map = engine.take_source_map()
             let error = map.error(e.origin ?? map.main_origin(), e.message)
             fail latech.core.project.ProjectError { error, source_map: Box.new(move map) }
         }
+    }
+    pages.pdf_objects.catalog = engine.take_pdf_catalog()
+    pages.pdf_objects.info = engine.take_pdf_info()
+    pages.pdf_objects.suppress_ptex_info = engine.pdf_suppress_ptex_info()
+    match engine.pdf_trailer_id() {
+        .Default => ()
+        .Suppressed => pages.settings.suppress_id = true
+        .Seeded(seed) => pages.settings.trailer_id = .Some(seed)
     }
     pages.data = prepare_render_data(pages, engine) catch {
         error => fail latech.core.project.ProjectError { error, source_map: Box.new(engine.take_source_map()) }
@@ -271,11 +282,18 @@ pub fn SourceExecution.render_dvi(job: SourceExecution) -> Vec<u8> fails { latec
     if job.pages.pdf_objects.first_origin() is .Some(origin) {
         fail job.map.error(origin, "classic DVI cannot encode PDF objects")
     }
+    if job.pages.pdf_objects.page_tree() is .Some(entries) {
+        fail job.map.error(entries.origin() ?? job.map.main_origin(), "classic DVI cannot encode PDF page attributes or resources")
+    }
     if page_dictionary_origin(job.pages.pages()) is .Some(origin) {
         fail job.map.error(origin, "classic DVI cannot encode PDF page attributes or resources")
     }
     for form in job.pages.forms() {
         fail job.map.error(form.origin, "classic DVI cannot encode shipped PDF forms")
+    }
+    for page in job.pages.pages() {
+        if !page.graphics.is_empty() { fail job.map.error(page.graphics[0].origin, "classic DVI cannot encode PDF graphics operations") }
+        if page.initial_color != latech.core.tex.PdfColor.empty() { fail job.map.error(page.origin, "classic DVI cannot encode PDF graphics operations") }
     }
     let data = job.render_data()
     if has_inclusions(data) { fail job.map.error(job.map.main_origin(), "\\pdfincludechars is unavailable in DVI mode") }

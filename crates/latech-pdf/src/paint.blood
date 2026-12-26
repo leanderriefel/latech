@@ -55,6 +55,9 @@ pub fn SourceExecution.check_backend(job: SourceExecution, backend: SourceBacken
             fail job.map.error(mode.1, "positive \\pdfoutput requires the native PDF backend")
         }
     }
+    if backend is .Dvips { .. } && job.pages.pdf_objects.page_tree() is .Some(entries) {
+        fail job.map.error(entries.origin() ?? job.map.main_origin(), "pdfTeX page attributes require the native PDF backend")
+    }
     if backend is .Dvips { .. } && page_dictionary_origin(job.pages.pages()) is .Some(origin) {
         fail job.map.error(origin, "pdfTeX dictionaries require the native PDF backend")
     }
@@ -905,6 +908,8 @@ priv fn dvips_preflight<R: latech.pdf.dvips.SourceBackendResources>(mut backend:
     backend.begin_document(paper)?
     let budget: u64 = 2000000
     for i in 0..pages.len() {
+        if !pages[i].graphics.is_empty() { backend.preflight_pdf_graphics(pages[i].graphics[0].origin)? }
+        if pages[i].initial_color != latech.core.tex.PdfColor.empty() { backend.preflight_pdf_graphics(pages[i].origin)? }
         let raw = pages[i].display_list()
         let expanded = expand_virtual(data, raw, mut budget, false)?
         let items = if data.packets.is_some() { expanded.items.view_of() } else { raw }
@@ -1002,6 +1007,7 @@ pub fn SourceExecution.paint_dvips<R: latech.pdf.dvips.SourceBackendResources>(j
             pages[i].pdf_stream_compression.level)?
         painted[i].content = []
     }
-    let pdf = marks.finish(move doc, plan.page_ids, latech.pdf.source_objects.ObjectIds.new())?
+    let pdf = latech.pdf.source.links.finish_dvips(move doc, move marks, plan.page_ids, source.pdf_objects,
+        source.settings.final_compression)?
     PaintedSourcePages { pdf, notices, first_page_size_bp }
 }

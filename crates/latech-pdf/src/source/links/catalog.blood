@@ -69,8 +69,8 @@ priv fn write_catalog(mut doc: latech.pdf.Pdf, catalog: latech.core.pdf_input.ca
     let checked = catalog.checked_links({ id => objects.source_object(id) }) catch { e => fail error(e.message) }
     for (key, id) in checked { body.push_str(" /${key.name()} ${reference(objects, id)?}") }
     if catalog.metadata is .Some(metadata) {
-        let object = source_object(objects, metadata.object) catch { e => fail error(e.message) }
-        object.check_metadata() catch { e => fail error("\\pdfcatalog: /Metadata ${metadata.object} 0 R ${e.message}") }
+        let object = source_object(objects, metadata.object) catch { e => fail error(e.message).with_origin(.Some(metadata.origin)) }
+        object.check_metadata() catch { e => fail error("\\pdfcatalog: /Metadata ${metadata.object} 0 R ${e.message}").with_origin(.Some(metadata.origin)) }
         body.push_str(" /Metadata ${reference(objects, metadata.object)?}")
     }
     if catalog.page_mode is .Some(mode) { body.push_str(" /PageMode /${mode.name()}") }
@@ -79,7 +79,12 @@ priv fn write_catalog(mut doc: latech.pdf.Pdf, catalog: latech.core.pdf_input.ca
         body.push_str(" /Lang ${latech.pdf.pdfmark.hex(language)}")
     }
     if catalog.page_labels is .Some(labels) { write_labels(mut body, labels, plan.pages.len())? }
-    if catalog.open_action is .Some(action) { body.push_str(" /OpenAction ${open_action(mut doc, action, plan, objects)?}") }
+    if catalog.open_action is .Some(action) {
+        let value = open_action(mut doc, action, plan, objects) catch {
+            e => fail e.with_origin(catalog.open_action_origin)
+        }
+        body.push_str(" /OpenAction $value")
+    }
     if catalog.optional_content is .Some(content) {
         let value = optional_content(content, objects) catch { e => fail error("\\pdfcatalog: /OCProperties ${e.message}") }
         body.push_str(" /OCProperties $value")
@@ -90,4 +95,33 @@ priv fn write_catalog(mut doc: latech.pdf.Pdf, catalog: latech.core.pdf_input.ca
         body.push_bytes(form)
     }
     doc.extend_object(1, body)?
+}
+
+// When the job leaves the backend open, a driver can add pdfmarks to the
+// native document fields. Both sources must share one catalog and /Info.
+pub fn finish_dvips(move doc: latech.pdf.Pdf, move marks: latech.pdf.pdfmark.MarkWriter, pages: [u32],
+    shipped: latech.pdf.source_objects.ShippedObjects, compression: i64) -> Vec<u8> fails { latech.pdf.Error } {
+    if shipped.catalog.is_none() && shipped.info.is_none() {
+        return marks.finish(move doc, pages, latech.pdf.source_objects.ObjectIds.new())?
+    }
+    let source = latech.pdf.source_objects.SourceObjects.new()
+    let document = source.document(shipped)?
+    if document.catalog is .Some(catalog) {
+        for (key, present) in [("PageMode", catalog.page_mode.is_some()), ("Lang", catalog.language.is_some()),
+            ("Metadata", catalog.metadata.is_some()), ("PageLabels", catalog.page_labels.is_some()),
+            ("OpenAction", catalog.open_action.is_some()), ("OCProperties", catalog.optional_content.is_some()),
+            ("AcroForm", catalog.acro_form.is_some())] {
+            if present && marks.catalog.has(key) { fail error("duplicate catalog /$key") }
+        }
+        doc.require_version(catalog.minimum_version(), r"\pdfcatalog")?
+    }
+    let prior = marks.write(mut doc, pages, latech.pdf.source_objects.ObjectIds.new())?
+    let info = document.write_info(mut doc, compression, prior, marks.info)?
+    if document.catalog is .Some(catalog) {
+        let next = doc.next_id()?
+        let objects = source.allocate(mut next, pages, [])?
+        let plan = Plan { pages, next, named: move marks }
+        write_catalog(mut doc, catalog, plan, objects)?
+    }
+    doc.finish_with_info(info)?
 }

@@ -262,3 +262,26 @@ test "invalid shipped graphics report the failing operation, including the final
     ]
     assert (try job.pages.render(square_page())) is .Err(e) && e.origin == .Some(origin) && e.message.contains("display list order")
 }
+
+test "live color stack push, current, page carry and pop preserve rule positions" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfdecimaldigits=3 "
+    source.push(r"\shipout\hbox{\pdfcolorstack0 push{1 0 0 rg}\vrule width30bp height20bp\pdfcolorstack0 current}")
+    source.push(r"\shipout\hbox{\vrule width15bp height20bp\pdfcolorstack0 pop\vrule width15bp height20bp}\end")
+    let job = form_job(source)?
+    let output = job.pages.render(square_page())?
+    let d = output.view_of()
+    verify_xref(d, 7)
+    assert d.find(0, d.len(), "stream\n1 0 0 rg\n0 80 30 20 re f\n1 0 0 rg\n") < d.len()
+    assert d.find(0, d.len(), "stream\n1 0 0 rg\n0 80 15 20 re f\n0 g\n0 G\n15 80 15 20 re f\n") < d.len()
+}
+
+test "color commands report their own location for missing resources and unsupported backends" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \shipout\hbox{\pdfcolorstack0 set{/Missing gs}\vrule width1pt height1pt}\end")?
+    let .Err(failure) = try job.pages.render(square_page()) else { fail NotFound {} }
+    let origin = failure.origin ?? fail NotFound {}
+    assert failure.message.contains("missing PDF literal resources") && job.map.source_slice(origin.span) == .Some(r"\pdfcolorstack")
+    assert (try job.render_dvi()) is .Err(dvi) && dvi.span == origin.span && dvi.message.contains("graphics operations")
+    let backend = latech.pdf.dvips.DvipsBackend.new(driver_resources())
+    assert (try job.paint_dvips(.{}, mut backend)) is .Err(e) && e.message.contains("graphics transforms")
+    assert backend.failure_origin() == .Some(origin)
+}

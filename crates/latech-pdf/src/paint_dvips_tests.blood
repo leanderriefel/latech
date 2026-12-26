@@ -106,3 +106,41 @@ test "resource discovery preserves mode checks and source diagnostics before any
     let .Err(error) = try invalid.dvips_resources() else { fail NotFound {} }
     assert error.message.contains("bounding box") && invalid.map.source_slice(error.span) == .Some(r"\special")
 }
+
+test "dvips combines native document fields and pdfmarks if no output mode was selected" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfcatalog{/Lang (en)}\pdfinfo{/Author (T)}\pdfsuppressptexinfo=1 "
+    source.push(r"\shipout\hbox{\special{ps: [/Title (ABC) /Creator (PS) /DOCINFO pdfmark}}\end")
+    let job = form_job(source)?
+    let backend = latech.pdf.dvips.DvipsBackend.new(driver_resources())
+    let painted = job.paint_dvips(.{}, mut backend)?
+    let d = painted.pdf.view_of()
+    assert d.find(0, d.len(), "/Lang <656E>") < d.len()
+    assert d.find(0, d.len(), "/Author <54>") < d.len()
+    assert d.find(0, d.len(), "/Title <414243>") < d.len()
+    assert d.find(0, d.len(), "/Creator <5053>") < d.len()
+    assert d.find(0, d.len(), "/Creator <546558>") == d.len() && d.find(0, d.len(), "/PTEX") == d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 1
+}
+
+test "dvips rejects repeated catalog and information fields from distinct sources" {
+    for (command, key) in [(r"[/PageMode /UseOutlines /DOCVIEW pdfmark", "/PageMode"),
+        (r"[/Title (ABC) /DOCINFO pdfmark", "/Title")] {
+        let job = form_job("\\catcode123=1 \\catcode125=2 \\pdfcatalog{/PageMode /UseNone}\\pdfinfo{/Title (T)}\\shipout\\hbox{\\special{ps: $command}}\\end")?
+        let backend = latech.pdf.dvips.DvipsBackend.new(driver_resources())
+        let .Err(failure) = try job.paint_dvips(.{}, mut backend) else { fail NotFound {} }
+        assert failure.message.contains("duplicate") && failure.message.contains(key)
+    }
+}
+
+test "explicit DVI ignores catalog information and trailer commands at execution time" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=0 \pdfcatalog{BAD}\pdfinfo{BAD}\pdftrailerid{abc}\pdfpagesattr{BAD}\shipout\hbox{}\end")?
+    assert job.map.warnings.len() == 3 && job.pages.settings().trailer_id.is_none()
+    let data = job.render_dvi()?
+    assert data[0] == 247 && data[1] == 2
+    let backend = latech.pdf.dvips.DvipsBackend.new(driver_resources())
+    let painted = job.paint_dvips(.{}, mut backend)?
+    let d = painted.pdf.view_of()
+    assert d.find(0, d.len(), "/Info ") == d.len()
+    assert d.find(0, d.len(), "/ID [<") == d.len()
+}
