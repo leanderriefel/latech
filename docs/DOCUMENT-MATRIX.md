@@ -270,6 +270,24 @@ Across the full matrix, three jobs still required `\over`
 `package-amsmath`). The `braket` case needed `\mathaccent` and
 `chngcntr` needed `\vadjust`.
 
+### Focused checks after pdfTeX regular expression support
+
+The `f02058a2` release reran 11 cases with the same format, including
+the four that had stopped while reading a number or dimension. All four
+advanced. The `amsproc` class produced a 78,409-byte, one-page PDF in
+two passes and differed from pdfTeX only in rendered pixels. The
+`IEEEtran` example reached `\vadjust` on line 8.
+
+Both projects that had stopped in `microtype.cfg` passed that point.
+`document-lost-sample` reached `\pdfcolorstack` in `xcolor.sty` line 1461.
+`document-rain-gauge` stopped at `\MT@protrudechars` on line 12 of
+`main.tex`. The microtype driver aliases that command to `\pdfprotrudechars`.
+
+The four earlier PDFs remained byte-identical. The focused run passed
+`native-article` and `class-minimal`, failed nine cases and skipped none.
+The strict command exited 1. The most recent complete 137-case run above
+used `ea4d9b18`.
+
 ## Current coverage and limits
 
 The tracked manifest contains 137 cases:

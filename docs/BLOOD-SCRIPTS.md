@@ -79,8 +79,11 @@ at `606a1c1a` replayed a stock format successfully. All six gallery
 input files matched the reference run's SHA-256 hashes. The PGFPlots paper
 and Beamer slides stopped at `\pdfcolorstack` in `xcolor.sty` line 1461.
 The ACM paper stopped at a number or dimension scan in `microtype.cfg`
-line 70 and the REVTeX paper at `\pdfcatalog`. None produced a native
-PDF. The published timings remain unchanged.
+line 70 and the REVTeX paper at `\pdfcatalog`. A focused rerun at
+`f02058a2` moved the ACM paper past `microtype.cfg` to the same
+`\pdfcolorstack` error as the PGFPlots paper and Beamer slides. The
+REVTeX result held. None produced a native PDF. The published timings
+remain unchanged.
 
 The verification used TeX Live 2025, pdfTeX 1.40.28, XeTeX 0.999997,
 xdvipdfmx 20250410, LuaHBTeX 1.22.0, BibTeX 0.99d and Poppler 26.01.0.
