@@ -130,6 +130,10 @@ priv fn render_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id
         depth_sp: e.state.packed[id].depth, nodes: e.state.packed[id].nodes.len(),
         hoffset_sp: slot_value(e, .Dimen(H_OFFSET)), voffset_sp: slot_value(e, .Dimen(V_OFFSET))
     }
+    if !form && (selected_output(e) ?? 1) > 0 {
+        page.pdf_attributes = page_entries(mut e, PDF_PAGE_ATTR, "\\pdfpageattr")?
+        page.pdf_resources = page_entries(mut e, PDF_PAGE_RESOURCES, "\\pdfpageresources")?
+    }
     walk_box(mut e, id, 0, 0, mut page)?
     page
 }

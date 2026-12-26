@@ -52,7 +52,8 @@ priv fn initial_meaning<P>(e: TexEngine<P>, name: str) -> Meaning {
         if e.native_bootstrap && op is .Utility(.ColorStackInit) { return .Undefined }
         if e.native_bootstrap && op is .Parameter(slot) && format_parameter(name).is_some() &&
             !(slot is .Skip(40_010 | 40_011 | 40_014 | 40_015) | .Dimen(40_012)) { return .Undefined }
-        if !e.pdftex && (op is .Image(_) | .Conditional(.Ifpdfabsnum | .Ifpdfabsdim) | .Runtime(.Pdftexversion | .Pdftexrevision | .Pdftexbanner)) {
+        if !e.pdftex && (op is .Parameter(.Toks(PDF_PAGE_RESOURCES | PDF_PAGE_ATTR) | .Count(PDF_GEN_TO_UNICODE) |
+            .Dimen(PDF_LINK_MARGIN | PDF_DEST_MARGIN | PDF_THREAD_MARGIN)) | .Image(_) | .Conditional(.Ifpdfabsnum | .Ifpdfabsdim) | .Runtime(.Pdftexversion | .Pdftexrevision | .Pdftexbanner | .PdfMapFile)) {
             return .Undefined
         }
         return .Primitive(op)

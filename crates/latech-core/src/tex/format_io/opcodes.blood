@@ -43,7 +43,7 @@ priv fn decode_slot(code: u64) -> Slot fails { FormatError } {
         6 if n <= 65535 => .Count(n)
         7 if n <= 65535 => .Dimen(n)
         8 if n <= 65535 => .Skip(n)
-        9 if n <= 32767 || n == EVERY_HBOX || n == EVERY_VBOX || (n >= ERROR_HELP && n <= 45006) => .Toks(n)
+        9 if n <= 32767 || n == EVERY_HBOX || n == EVERY_VBOX || (n >= ERROR_HELP && n <= 45006) || n == PDF_PAGE_RESOURCES || n == PDF_PAGE_ATTR => .Toks(n)
         11 => .SfCode(checked_scalar(n.to_u64())?)
         12 if n <= 32767 || (n >= 44000 && n <= 44002) => .Muskip(n)
         13 if n < 48 => .MathFamily(n.to_u8())
@@ -216,7 +216,7 @@ priv fn decode_bindings(mut r: FormatReader, map: latech.core.source.SourceMap, 
         if !valid || state.base.numbers.contains(key) { fail bad_format("invalid or duplicate numeric register") }
         state.base.numbers.insert(key, n)
     }
-    let lists = read_count(mut r, 32771, 128)?
+    let lists = read_count(mut r, 32780, 128)?
     for _ in 0..lists {
         let key = read_slot(mut r)?
         if !(key is .Toks(_) | .EveryJob | .EveryEof | .Output) || state.base.lists.contains(key) {

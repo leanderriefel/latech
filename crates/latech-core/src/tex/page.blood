@@ -47,6 +47,8 @@ pub struct ShippedPage {
     pub voffset_sp: i64
     pub origin: latech.core.source.Origin
     pub pdf_stream_compression: PdfStreamCompression
+    pub pdf_resources: Option<latech.core.pdf_input.objects.PdfEntries> = .None
+    pub pdf_attributes: Option<latech.core.pdf_input.objects.PdfEntries> = .None
     pub pdf_page_dimensions_sp: Option<[i64; 2]> = .None
     pub pdf_origins_sp: [Option<i64>; 2] = [.None; 2]
     pub magnification: u32 = 1000

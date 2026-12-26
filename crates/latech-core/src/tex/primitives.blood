@@ -74,6 +74,7 @@ pub enum Command {
     Pdftexversion
     Pdftexrevision
     Pdftexbanner
+    PdfMapFile
     Etexversion
     Etexrevision
 }
@@ -373,6 +374,12 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "pdfobjcompresslevel" => .Parameter(.Count(PDF_OBJ_COMPRESS_LEVEL))
         "pdfdecimaldigits" => .Parameter(.Count(PDF_DECIMAL_DIGITS))
         "pdfpkresolution" => .Parameter(.Count(PDF_PK_RESOLUTION))
+        "pdfpageresources" => .Parameter(.Toks(PDF_PAGE_RESOURCES))
+        "pdfpageattr" => .Parameter(.Toks(PDF_PAGE_ATTR))
+        "pdfgentounicode" => .Parameter(.Count(PDF_GEN_TO_UNICODE))
+        "pdflinkmargin" => .Parameter(.Dimen(PDF_LINK_MARGIN))
+        "pdfdestmargin" => .Parameter(.Dimen(PDF_DEST_MARGIN))
+        "pdfthreadmargin" => .Parameter(.Dimen(PDF_THREAD_MARGIN))
         "pdfpagewidth" => .Parameter(.Dimen(PDF_PAGE_WIDTH))
         "pdfpageheight" => .Parameter(.Dimen(PDF_PAGE_HEIGHT))
         "pdfhorigin" => .Parameter(.Dimen(PDF_H_ORIGIN))
@@ -430,6 +437,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "pdftexversion" => .Runtime(.Pdftexversion)
         "pdftexrevision" => .Runtime(.Pdftexrevision)
         "pdftexbanner" => .Runtime(.Pdftexbanner)
+        "pdfmapfile" => .Runtime(.PdfMapFile)
         "eTeXversion" => .Runtime(.Etexversion)
         "eTeXrevision" => .Runtime(.Etexrevision)
         "immediate" => .Stream(.Immediate)

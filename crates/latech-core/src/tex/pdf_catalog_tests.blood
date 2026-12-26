@@ -1,0 +1,55 @@
+namespace latech.core.tex
+
+test "the built-in PDF map is selectable through expanded primitive aliases" {
+    let e = pdf_job(r"\catcode123=1 \catcode125=2 \pdfoutput=1 \let\select=\pdfmapfile \def\name{pdftex}\select\relax{\name.map}\pdfmapfile{pdftex.map}\end")?
+    assert e.source_map.binary_sources.is_empty()
+    assert e.source_map.warnings.is_empty()
+    assert e.fixed_output_mode().is_none()
+}
+
+test "PDF map errors distinguish DVI output from extra relative maps" {
+    assert (try pdf_job(r"\pdfoutput=0 \pdfmapfile")) is .Err(a) && a.message.contains("DVI mode")
+    assert (try pdf_job(r"\catcode123=1 \catcode125=2 \pdfmapfile{+local.map}")) is .Err(b) &&
+        b.message == "\\pdfmapfile{+local.map} is unsupported; supply --dvips-map for additional map files"
+}
+
+test "pdfpageresources and pdfpageattr snapshot scoped token registers at shipout" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfpageattr{/Rotate 90}\begingroup\def\temp{/Pattern << /P 7 0 R >>}\expandafter\global\expandafter\pdfpageresources\expandafter{\temp}\pdfpageattr{/Rotate 180}\shipout\hbox{}\endgroup\shipout\hbox{}\pdfpageresources{}\pdfpageattr{}\shipout\hbox{}\end"
+    let e = pdf_job(source)?
+    let pages = e.shipped_pages()
+    assert pages.len() == 3
+    let first = latech.core.pdf_input.objects.PdfEntries.parse(b"/Rotate 180")?
+    let second = latech.core.pdf_input.objects.PdfEntries.parse(b"/Rotate 90")?
+    assert pages[0].pdf_attributes is .Some(a) && a.same_fields(first)
+    assert pages[1].pdf_attributes is .Some(b) && b.same_fields(second)
+    assert pages[0].pdf_resources is .Some(c) && c.origin().is_some() && c.references()[0] == 7
+    assert pages[1].pdf_resources is .Some(d) && d.references()[0] == 7
+    assert pages[2].pdf_attributes.is_none() && pages[2].pdf_resources.is_none()
+}
+
+test "page dictionaries are unexpanded and ignored only on DVI pages and forms" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfpageattr{\hidden}\def\hidden{/Rotate 180}"
+    assert (try pdf_job("$source\\pdfoutput=1 \\shipout\\hbox{}")) is .Err(a) && a.message.contains("\\pdfpageattr:")
+    let dvi = pdf_job("$source\\pdfoutput=0 \\shipout\\hbox{}\\end")?
+    assert dvi.shipped_pages()[0].pdf_attributes.is_none()
+    let form = pdf_job("$source\\pdfoutput=1 \\setbox0=\\hbox{}\\immediate\\pdfxform0 \\end")?
+    assert form.shipped_form(0).is_some()
+}
+
+test "a saved PDF job carries page dictionaries, explicit ToUnicode policy and margin parameters" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfpageresources{/XObject << >>}\pdfpageattr{/Rotate 90}\pdflinkmargin=1pt \pdfdestmargin=2pt \pdfthreadmargin=3pt \pdfgentounicode=0 \dump")
+    init.set_input_mode(.ClassicBytes)?
+    init.enable_pdftex_compatibility()?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\begingroup\pdfgentounicode=1 \pdflinkmargin=9pt\endgroup\the\pdflinkmargin:\the\pdfdestmargin:\the\pdfthreadmargin\shipout\hbox{}\end", "job.tex")?
+    assert drain(mut job)? == "1.0pt:2.0pt:3.0pt"
+    assert job.pdf_gen_to_unicode() == .Some(0)
+    assert job.shipped_pages()[0].pdf_resources is .Some(links) && links.contains(b"XObject")
+    assert job.shipped_pages()[0].pdf_attributes is .Some(attrs) && attrs.contains(b"Rotate")
+    let fresh = pdf_job(r"\end")?
+    assert fresh.pdf_gen_to_unicode().is_none()
+    assert fresh.take_pdf_glyph_to_unicode().is_empty()
+    assert fresh.take_pdf_no_builtin_to_unicode().is_empty()
+}

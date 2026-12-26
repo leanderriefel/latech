@@ -1,0 +1,14 @@
+namespace latech.core.tex
+
+/// Absent means the writer should keep its default extraction policy.
+pub fn TexEngine.pdf_gen_to_unicode<P>(e: TexEngine<P>) -> Option<i64> {
+    assigned_number(e.state, .Count(PDF_GEN_TO_UNICODE))
+}
+
+pub fn TexEngine.take_pdf_glyph_to_unicode<P>(mut e: TexEngine<P>) -> Map<str, str> {
+    std.mem.take(mut e.pdf.glyphs)
+}
+
+pub fn TexEngine.take_pdf_no_builtin_to_unicode<P>(mut e: TexEngine<P>) -> Set<u16> {
+    std.mem.take(mut e.pdf.no_builtin)
+}

@@ -536,6 +536,10 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 append_node(mut e, Node { kind: .Mark(tokens), mark_class, origin: at })?
                 continue
             }
+            .Primitive(.Runtime(.PdfMapFile)) => {
+                execute_pdf_map_file(mut e, at)?
+                continue
+            }
             .Primitive(.Runtime(.Dump)) => {
                 if !e.initialization || !e.capture_enabled { fail e.source_map.error(at, "format capture requires an enabled initialization job") }
                 trace_input_end_job(mut e)?

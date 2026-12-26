@@ -1,0 +1,31 @@
+namespace latech.core.tex
+
+priv fn execute_pdf_map_file<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if selected_output(e) is .Some(mode) && mode <= 0 {
+        fail e.source_map.error(at, "\\pdfmapfile is unavailable in DVI mode (\\pdfoutput <= 0)")
+    }
+    let tokens = conversion_list(mut e, at, true)?
+    let bytes = special_bytes(e, tokens, at)?
+    // The writer already indexes the default map. An explicit additional
+    // map needs a host-provided path, outside the TeX file search.
+    if bytes.view_of().eq(b"pdftex.map") { return }
+    let name = ""
+    for c in std.text.from_utf8_lossy(bytes).chars() {
+        if name.char_count() == 80 { break }
+        name.push_scalar(c)
+    }
+    fail e.source_map.error(at, "\\pdfmapfile{$name} is unsupported; supply --dvips-map for additional map files")
+}
+
+priv fn page_entries<P>(mut e: TexEngine<P>, key: u32, name: str) -> Option<latech.core.pdf_input.objects.PdfEntries> fails { latech.core.source.CompileError } {
+    // These are token registers. Only the assignment's expansion has taken
+    // place, so control sequences still present here print literally.
+    let tokens = token_list(e.state, .Toks(key))
+    if tokens.is_empty() { return .None }
+    let at = tokens[0].origin
+    let bytes = special_bytes(e, tokens, at)?
+    let entries = latech.core.pdf_input.objects.PdfEntries.parse_with_budget(bytes, mut e.pdf_budget, .Some(at)) catch {
+        latech.core.pdf_input.Error { message } => fail e.source_map.error(at, "$name: $message")
+    }
+    .Some(entries)
+}
