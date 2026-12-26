@@ -1,13 +1,6 @@
 namespace latech.scripts.showcase
 
 @derive(std.Json)
-priv struct RGB {
-    width: u64
-    height: u64
-    sha256: str
-}
-
-@derive(std.Json)
 priv struct Font { name: str, embedded: bool }
 
 @derive(std.Json)
@@ -16,7 +9,7 @@ priv struct ObservedPage {
     rotation: u64
     links: Vec<std.json.Value>
     fonts: Vec<Font>
-    rgb: Map<str, RGB>
+    rgb: Map<str, latech.scripts.conformance.RGB>
 }
 
 @derive(std.Json)
@@ -77,13 +70,64 @@ priv fn check_resources(resources: Map<str, str>) fails { Error } {
     }
 }
 
-priv fn inspect_output(path: str, hash: str, pages: u64)
-    needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-    let data = std.sys.Fs.read(path)?
-    if latech.scripts.archive.digest(data) != hash { fail Error { reason: "changed PDF $path" } }
+priv fn checked_page_count(path: str, data: [u8]) -> u64 fails { Error } {
     let doc = pdf.parse_doc(data) catch { e => fail Error { reason: "cannot parse $path: $e" } }
     let info = pdf.check_doc(data, mut doc) catch { e => fail Error { reason: "invalid $path: $e" } }
-    if info.pages != pages { fail Error { reason: "page count mismatch in $path" } }
+    if info.pages == 0 { fail Error { reason: "no pages in $path" } }
+    info.pages
+}
+
+@derive(std.Json, Eq)
+priv struct Frame {
+    page: u64
+    dpi: u64
+    rgb: latech.scripts.conformance.RGB
+}
+
+priv fn render_frames(renderer: latech.scripts.conformance.FixtureRenderer, data: [u8], pages: u64) -> Vec<Frame>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { std.sys.IoError, latech.scripts.conformance.RenderError } {
+    let result: Vec<Frame> = []
+    for i in 0..pages {
+        for dpi in [72u64, 144] {
+            result.push(Frame { page: i+1, dpi, rgb: renderer.rgb(data, i+1, dpi)? })
+        }
+    }
+    result
+}
+
+priv fn frame_difference(expected: Vec<Frame>, actual: Vec<Frame>) -> Option<str> {
+    if expected.len() != actual.len() { return .Some("page count differs") }
+    for i in 0..actual.len() {
+        if actual[i] != expected[i] { return .Some("RGB pixels differ on page ${actual[i].page} at ${actual[i].dpi} dpi") }
+    }
+    .None
+}
+
+priv struct RasterCheck {
+    renderer: Option<latech.scripts.conformance.FixtureRenderer>
+    layout: Option<latech.scripts.conformance.FixtureLayout>
+    expected: Vec<Frame> = []
+    checked: Set<str> = []
+}
+
+priv fn inspect_output(path: str, hash: str, pages: u64, oracle: std.json.Value, mut check: RasterCheck)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { Error, std.sys.IoError, latech.scripts.conformance.RenderError } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, 134217728)?
+    if latech.scripts.archive.digest(data) != hash { fail Error { reason: "changed PDF $path" } }
+    if checked_page_count(path, data)? != pages { fail Error { reason: "page count mismatch in $path" } }
+    if check.renderer is .Some(renderer) && check.checked.insert(hash.clone()) {
+        if check.layout is .Some(tool) {
+            let layout = tool.extract(data, pages)?
+            if (oracle.get("layout_sha256") ?? std.json.Value.Null) != .Str(layout.sha256) {
+                fail Error { reason: "extracted layout differs from the recorded fingerprint in $path" }
+            }
+        }
+        let actual = render_frames(renderer, data, pages)?
+        if check.expected.is_empty() { check.expected = move actual }
+        else if frame_difference(check.expected, actual) is .Some(reason) { fail Error { reason: "$reason in $path" } }
+    }
 }
 
 // The original oracle ignores serialized object order.

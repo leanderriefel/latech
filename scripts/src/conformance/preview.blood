@@ -10,26 +10,111 @@ pub struct FixtureRenderer {
 
 pub struct RenderError { pub reason: str }
 
+pub struct FixtureLayout {
+    program: str
+    pub version: str
+    pub capability: str = "pdftotext -layout"
+}
+
+pub struct PageLayout {
+    pub sha256: str
+    pub pages: Vec<str>
+}
+
+priv fn layout_result(text: str, expected: u64) -> PageLayout fails { RenderError } {
+    let pages: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) != 12 { continue }
+        if pages.len() == expected { fail RenderError { reason: "too many extracted text pages" } }
+        pages.push(text[start..i].clone())
+        start = i + 1
+    }
+    if expected == 0 || pages.len() != expected || start != text.len() {
+        fail RenderError { reason: "incomplete extracted page layout" }
+    }
+    PageLayout { sha256: std.enc.hex_32(std.crypto.sha256(text)), pages }
+}
+
+pub fn FixtureLayout.extract(tool: FixtureLayout, data: [u8], pages: u64) -> PageLayout
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { RenderError, std.sys.IoError } {
+    if pages == 0 || pages > 100000 || data.len() > 134217728 { fail RenderError { reason: "invalid fixture PDF" } }
+    let scratch = std.r#test.TempDir.with_prefix("latech-layout-")?
+    defer std.r#test.TempDir.close_quiet(move scratch)
+    let dir = std.path.resolve(scratch.path())?
+    std.sys.Fs.write_atomic(std.path.join(dir, "fixture.pdf"), data)?
+    let run = check_process([tool.program.clone(), "-layout", "fixture.pdf", "-"], dir, dir, "layout", 30.0)?
+    if run.timed_out || run.log_limit { fail RenderError { reason: "pdftotext exceeded its resource bound" } }
+    if run.exit != 0 { fail RenderError { reason: "pdftotext failed with exit ${run.exit}" } }
+    let text = read_text(run.stdout_path, LOG_LIMIT) catch { Problem { message } => fail RenderError { reason: message.clone() }, _ => ? }
+    layout_result(text, pages)?
+}
+
+@derive(std.Json, Eq)
+pub struct RGB { pub width: u64, pub height: u64, pub sha256: str }
+
+// The benchmark oracle hashes just the RGB samples in scanline order.
+// The conformance PNG digest separately includes dimensions and channels.
+priv fn rgb_signature(source: view image.Image) -> RGB fails { RenderError } {
+    let width = source.w.to_u64()
+    let height = source.h.to_u64()
+    let pixels = source.pixels.view_of()
+    if width == 0 || height == 0 || width * height > 25000000 || pixels.len() != width * height * 4 {
+        fail RenderError { reason: "invalid RGB page dimensions" }
+    }
+    let hash = std.crypto.Sha256.new()
+    let row = std.bytes.Bytes.with_capacity(width * 3)
+    for y in 0..height {
+        row.clear()
+        for x in 0..width {
+            let at = (y * width + x) * 4
+            if pixels[at + 3] != 255 { fail RenderError { reason: "expected opaque PDF rendering" } }
+            row.push_bytes(pixels[at..at + 3])
+        }
+        hash.update(row)
+    }
+    RGB { width, height, sha256: std.enc.hex_32(hash.finish()) }
+}
+
+pub fn FixtureRenderer.rgb(renderer: FixtureRenderer, data: [u8], page: u64, dpi: u64) -> RGB
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { RenderError, std.sys.IoError } {
+    let image = renderer.page(data, page, dpi)?
+    rgb_signature(image)?
+}
+
 priv fn require_success(result: ProcessLog) fails { RenderError } {
     if result.timed_out || result.log_limit { fail RenderError { reason: "PDF renderer exceeded its resource bound" } }
     if result.exit != 0 { fail RenderError { reason: "PDF renderer failed with exit ${result.exit}" } }
 }
 
-pub fn FixtureRenderer.probe(path: str) -> FixtureRenderer
+priv fn probe_fixture_tool(path: str, name: str) -> Renderer
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { RenderError, std.sys.IoError } {
-    let .Some(program) = baseline_program(.Some(path.clone()), "pdftoppm")? else {
-        fail RenderError { reason: "missing pdftoppm renderer: $path" }
+    let .Some(program) = baseline_program(.Some(path.clone()), name)? else {
+        fail RenderError { reason: "missing $name verification tool: $path" }
     }
     let scratch = std.r#test.TempDir.with_prefix("latech-renderer-")?
     defer std.r#test.TempDir.close_quiet(move scratch)
     let dir = std.path.resolve(scratch.path())?
     let record = check_process([program.clone(), "-v"], dir, dir, "renderer-version", 10.0)?
-    require_success(record)?
+    if record.exit != 0 || record.timed_out || record.log_limit { fail RenderError { reason: "cannot probe $name version" } }
     let identity = renderer_version(record) catch {
         Problem { message } => fail RenderError { reason: message.clone() },
         _ => ?
     }
-    FixtureRenderer { program, version: identity.version, capability: identity.capability }
+    if !identity.version.starts_with("$name version ") { fail RenderError { reason: "unexpected $name version: ${identity.version}" } }
+    identity
+}
+
+pub fn FixtureLayout.probe(path: str) -> FixtureLayout
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { RenderError, std.sys.IoError } {
+    let identity = probe_fixture_tool(path, "pdftotext")?
+    FixtureLayout { program: identity.program, version: identity.version }
+}
+
+pub fn FixtureRenderer.probe(path: str) -> FixtureRenderer
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { RenderError, std.sys.IoError } {
+    let identity = probe_fixture_tool(path, "pdftoppm")?
+    FixtureRenderer { program: identity.program, version: identity.version, capability: identity.capability }
 }
 
 pub fn FixtureRenderer.page(renderer: FixtureRenderer, data: [u8], page: u64, dpi: u64) -> image.Image

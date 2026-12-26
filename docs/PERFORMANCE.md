@@ -81,12 +81,38 @@ Rendering and publication took 8 ms of 2,125 ms. In separate
 22.3% on `research-paper`. The profiles had 1,850 and 994 samples and
 lost none. The larger builds spent most of their time executing TeX.
 
-To repeat the strict comparisons, use the [local setup](#reproduce-the-comparison)
-and the runner from `3d34ac2` or later. These commands assume a split
-installation and a new output directory for each run.
+To check an existing comparison directory, run the Blood verifier. It checks
+the recorded commands, input and PDF hashes, pass schedules, paired timings
+and complete stored fingerprints. Add `--renderer` to independently compare
+the full pages of each distinct PDF at 72 and 144 dpi. The verifier stages
+private fixture copies and reports the Poppler version. It compares all
+new frames to the first run rendered by the same tool. Historical PyMuPDF
+fingerprints remain separate because the two engines can rasterize text
+differently. With `--renderer`, you can add `--pdftotext` to recheck the
+exact `pdftotext -layout` output against the stored layout digests. Both
+programs are explicit, bounded external verification tools. Neither runs in
+the compiler or library.
 
 ```sh
-cargo build --release --locked -p latech-cli
+blood run latech.scripts.compare.main -- --from-run target/standard
+blood run latech.scripts.compare.main -- --from-run target/papers --renderer /usr/bin/pdftoppm
+blood run latech.scripts.compare.main -- --renderer /usr/bin/pdftoppm --pdftotext /usr/bin/pdftotext \
+  --native-pdf docs/showcase/charging-curve/latech.pdf \
+  --reference-pdf docs/showcase/charging-curve/pdflatex.pdf
+```
+
+The two-file command checks RGB equality and optionally layout equality.
+Its JSON lists every page, resolution, width, height and SHA-256 digest of
+the RGB samples. It also reports tool versions and layout hashes when
+requested. This check covers neither link destinations nor fonts. A difference
+or failed verification exits 1. Invalid option combinations exit 2.
+
+To collect new paired timings, the original runner still needs the
+[local setup](#reproduce-the-comparison), a split installation and a new
+output directory for each run.
+
+```sh
+blood build --release latech.cli.main -o target/release/latech
 python scripts/compare-engines.py --cli target/release/latech --pairs 6 \
   --texlive-bin /usr/bin --output target/standard
 python scripts/compare-engines.py --cli target/release/latech --pairs 6 \

@@ -1,7 +1,7 @@
 namespace latech.scripts.showcase
 
-// The comparison archive is evidence from a previous measurement. Replay never
-// executes tools or resolves file names from the report outside the archive.
+// Replay never executes tools named by an archive. Only an explicit renderer
+// argument can run a program, on staged copies of hash-checked fixtures.
 @derive(std.Json)
 priv struct Timing {
     engine: str
@@ -113,8 +113,9 @@ priv fn check_console(p: Project, warmup: bool, log: str) fails { Error } {
     }
 }
 
-priv fn validate_measurement(p: Project, path: str, row: Measurement, tools: Map<str, str>)
-    -> std.json.Value needs { std.sys.Fs } fails { Error, NotFound, std.sys.IoError, std.json.Bad } {
+priv fn validate_measurement(p: Project, path: str, row: Measurement, tools: Map<str, str>, mut check: RasterCheck)
+    -> std.json.Value needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { Error, NotFound, std.sys.IoError, std.json.Bad, latech.scripts.conformance.RenderError } {
     let timing = std.json.decode_bytes<Timing>(std.sys.Fs.read("$path/timing.json")?)?
     if row.exit != 0 || timing.exit != 0 || timing.ms != row.ms || row.ms <= 0.0 || !row.ms.is_finite()
         || row.engine != timing.engine || row.commands != timing.commands
@@ -129,8 +130,9 @@ priv fn validate_measurement(p: Project, path: str, row: Measurement, tools: Map
     } else if row.resources.is_some() {
         fail Error { reason: "unexpected recorded resources in $path" }
     }
-    inspect_output("$path/${main_stem(p)}.pdf", row.pdf_sha256, p.pages)?
-    check_oracle(std.sys.Fs.read("$path/output.json")?, p.pages)?
+    let oracle = check_oracle(std.sys.Fs.read("$path/output.json")?, p.pages)?
+    inspect_output("$path/${main_stem(p)}.pdf", row.pdf_sha256, p.pages, oracle, mut check)?
+    oracle
 }
 
 priv fn paired(native: Vec<f64>, reference: Vec<f64>) -> Paired fails { Error } {
@@ -166,8 +168,9 @@ priv fn check_sources(p: Project, source_dir: str, hashes: Map<str, str>)
     }
 }
 
-priv fn check_recording(p: Project, root: str, record: Comparison, report: Benchmark)
-    needs { std.sys.Fs } fails { Error, NotFound, std.sys.IoError, std.json.Bad } {
+priv fn check_recording(p: Project, root: str, record: Comparison, report: Benchmark, mut check: RasterCheck)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { Error, NotFound, std.sys.IoError, std.json.Bad, latech.scripts.conformance.RenderError } {
     if record.error.is_some() || record.pages != p.pages || record.passes != p.passes
         || record.runs.len() % 2 != 0 || record.runs.len() / 2 != report.pairs + 1 {
         fail Error { reason: "incomplete comparison for ${p.id}" }
@@ -186,7 +189,7 @@ priv fn check_recording(p: Project, root: str, record: Comparison, report: Bench
             fail Error { reason: "unexpected run order at $path" }
         }
         check_sources(p, path, record.sources)?
-        let actual = validate_measurement(p, path, row, report.tools)?
+        let actual = validate_measurement(p, path, row, report.tools, mut check)?
         if expected is .Some(baseline) {
             if !same_output(baseline, actual) { fail Error { reason: "unequal recorded PDF output in $path" } }
         } else {
@@ -204,8 +207,9 @@ priv fn check_recording(p: Project, root: str, record: Comparison, report: Bench
     }
 }
 
-priv fn replay(root: str) needs { std.sys.Fs, std.sys.Stdio }
-    fails { Error, NotFound, std.sys.IoError, std.json.Bad } {
+priv fn replay(root: str, renderer: Option<latech.scripts.conformance.FixtureRenderer>, layout: Option<latech.scripts.conformance.FixtureLayout>)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { Error, NotFound, std.sys.IoError, std.json.Bad, latech.scripts.conformance.RenderError } {
     let report = std.json.decode_bytes<Benchmark>(std.sys.Fs.read("$root/results.json")?)?
     if report.pairs < 2 || report.pairs % 2 != 0 || report.cases.is_empty() {
         fail Error { reason: "expected a positive even pair count and at least one project" }
@@ -217,23 +221,86 @@ priv fn replay(root: str) needs { std.sys.Fs, std.sys.Stdio }
     }
     for name in report.cases.keys_view() {
         let record = report.cases.get(name)?
-        check_recording(project(name)?, root, record, report)?
+        let check = RasterCheck { renderer: renderer.clone(), layout: layout.clone() }
+        check_recording(project(name)?, root, record, report, mut check)?
+        if renderer is .Some(tool) {
+            std.sys.Stdio.write_out("$name ${tool.version} (${tool.capability}) distinct PDFs checked: ${check.checked.len()}\n")?
+        }
+        if layout is .Some(tool) {
+            std.sys.Stdio.write_out("$name ${tool.version} (${tool.capability}) matches recorded layout\n")?
+        }
         std.sys.Stdio.write_out("$name ${std.json.encode(record.summary_ms)}\n")?
     }
 }
 
 @derive(cli.Command)
-@cli.Command(name: "compare-engines", about: "Verify recorded pairs and PDF fingerprints offline. No engines run and no pixels are regenerated.")
+@cli.Command(name: "compare-engines", about: "Verify a recorded comparison or compare full-page RGB pixels in two fixture PDFs.")
 priv struct ReplayArgs {
-    @cli.Command(help: "Comparison directory with results.json and all per-run files") from_run: str
+    @cli.Command(help: "Comparison directory with results.json and all per-run files") from_run: Option<str>
+    @cli.Command(help: "Re-render full pages at 72 and 144 dpi with this pdftoppm executable") renderer: Option<str>
+    @cli.Command(help: "Also compare layout bytes with this pdftotext executable (requires --renderer)") pdftotext: Option<str>
+    @cli.Command(help: "Latech fixture PDF for a fresh RGB comparison") native_pdf: Option<str>
+    @cli.Command(help: "Reference fixture PDF for a fresh RGB comparison") reference_pdf: Option<str>
 }
 
-pub fn compare_main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn valid_replay(args: ReplayArgs) -> bool {
+    if args.pdftotext.is_some() && args.renderer.is_none() { return false }
+    if args.from_run.is_some() { args.native_pdf.is_none() && args.reference_pdf.is_none() }
+    else { args.native_pdf.is_some() && args.reference_pdf.is_some() && args.renderer.is_some() }
+}
+
+priv fn compare_fixtures(renderer: latech.scripts.conformance.FixtureRenderer, native: str, reference: str,
+    layout: Option<latech.scripts.conformance.FixtureLayout>) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio }
+    fails { Error, std.sys.IoError, latech.scripts.conformance.RenderError } {
+    let a = std.sys.Fs.read_regular_bounded_nofollow(native, 134217728)?
+    let b = std.sys.Fs.read_regular_bounded_nofollow(reference, 134217728)?
+    let n = checked_page_count(native, a)?
+    let m = checked_page_count(reference, b)?
+    let actual = render_frames(renderer, a, n)?
+    let expected = render_frames(renderer, b, m)?
+    let difference = frame_difference(expected, actual)
+    let report = std.json.Writer.new()
+    report.begin_object()
+    report.field_str("renderer", renderer.version)
+    report.field_str("capability", renderer.capability)
+    report.field_bool("rgb_equal", difference.is_none())
+    if layout is .Some(tool) {
+        let left = tool.extract(a, n)?
+        let right = tool.extract(b, m)?
+        report.field_str("pdftotext", tool.version)
+        report.field_str("layout_capability", tool.capability)
+        report.field_str("native_layout_sha256", left.sha256)
+        report.field_str("reference_layout_sha256", right.sha256)
+        report.field_bool("layout_equal", left.sha256 == right.sha256)
+        if difference.is_none() && left.sha256 != right.sha256 { difference = .Some("extracted layout differs") }
+    }
+    report.field("difference", difference)
+    report.field("native", actual)
+    report.field("reference", expected)
+    report.end_object()
+    std.sys.Stdio.write_out("${report.finish()}\n")?
+    if difference.is_none() { 0 } else { 1 }
+}
+
+pub fn compare_main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
     let args = cli.parse<ReplayArgs>(std.os.args()) catch { usage => { return cli.report(usage) } }
+    if !valid_replay(args) {
+        std.sys.Stdio.eprintln("compare-engines: use --from-run [--renderer] or --native-pdf, --reference-pdf and --renderer together. --pdftotext requires --renderer")
+        return 2
+    }
     let reason = try {
-        replay(args.from_run)?
+        let renderer: Option<latech.scripts.conformance.FixtureRenderer> = .None
+        let layout: Option<latech.scripts.conformance.FixtureLayout> = .None
+        if args.renderer is .Some(path) { renderer = .Some(latech.scripts.conformance.FixtureRenderer.probe(path)?) }
+        if args.pdftotext is .Some(path) { layout = .Some(latech.scripts.conformance.FixtureLayout.probe(path)?) }
+        if renderer is .Some(tool) && args.native_pdf is .Some(a) && args.reference_pdf is .Some(b) {
+            return compare_fixtures(tool, a, b, layout)?
+        }
+        replay(args.from_run ?? "", renderer, layout)?
         return 0
     } catch {
+        latech.scripts.conformance.RenderError { reason } => reason.clone(),
         Error { reason } => reason.clone(),
         std.sys.IoError { path, kind } => "$path: $kind",
         std.json.Bad { .. } => "invalid or incomplete comparison JSON",
@@ -245,6 +312,6 @@ pub fn compare_main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 
 namespace latech.scripts.compare
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
     latech.scripts.showcase.compare_main()
 }

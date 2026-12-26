@@ -41,7 +41,7 @@ A skipped or unsupported case cannot establish compatibility.
 | `check-document-matrix.py` | `check_document_matrix` | Reference jobs and full-page renderer comparisons. Blood skips cases requiring the reference engine. |
 | `verify_document_matrix.py` | `verify_document_matrix_tests.blood` | Reference execution and image comparison regressions |
 | `compare-engines.py` | `compare` | New paired timing runs. Use `--from-run` for offline replay. |
-| `compare_oracle.py` | `compare` | Fresh layout extraction, font, outline, link and RGB fingerprints |
+| `compare_oracle.py` | `compare` | Fresh font, outline and link fingerprints. Blood can [compare RGB pixels and text layouts](PERFORMANCE.md) with explicit verification tools. |
 | `showcase.py` | `showcase` | New four-engine timing runs. Use `--verify-run` for a stored run. |
 | `showcase_pdf.py` | `showcase` | Live full-page measurement with PyMuPDF. Blood generates previews with an explicit Poppler renderer. |
 | `publish-showcase.py` | `showcase` | Independent PyMuPDF reinspection and publication of runs with changing PDF bytes. Blood checks stable bytes and can stage new previews with `--from-run` and `--renderer`. |

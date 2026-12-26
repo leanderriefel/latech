@@ -1,5 +1,31 @@
 namespace latech.scripts.showcase
 
+test "comparison modes reject missing, mixed and ambiguous input sets" {
+    assert valid_replay(cli.parse<ReplayArgs>(["--from-run", "saved"])?)
+    assert valid_replay(cli.parse<ReplayArgs>(["--from-run", "saved", "--renderer", "local"])?)
+    assert !valid_replay(cli.parse<ReplayArgs>(["--from-run", "saved", "--pdftotext", "text"])?)
+    let args = cli.parse<ReplayArgs>(["--native-pdf", "a.pdf", "--reference-pdf", "b.pdf"])?
+    assert !valid_replay(args)
+    args.renderer = .Some("local")
+    assert valid_replay(args)
+    args.from_run = .Some("saved")
+    assert !valid_replay(args)
+    args.native_pdf = .None
+    assert !valid_replay(args)
+}
+
+test "fresh pixel comparisons require all resolutions and report the first differing page" {
+    let rgb = latech.scripts.conformance.RGB { width: 10, height: 20, sha256: latech.scripts.archive.digest(b"x") }
+    let expected: Vec<Frame> = [Frame { page: 1, dpi: 72, rgb: rgb.clone() }, Frame { page: 1, dpi: 144, rgb }]
+    let actual = expected.clone()
+    assert frame_difference(expected, actual).is_none()
+    actual[1].rgb.sha256 = latech.scripts.archive.digest(b"y")
+    assert frame_difference(expected, actual) == .Some("RGB pixels differ on page 1 at 144 dpi")
+    actual[0].rgb.width += 1
+    assert frame_difference(expected, actual) == .Some("RGB pixels differ on page 1 at 72 dpi")
+    assert frame_difference(expected, []) == .Some("page count differs")
+}
+
 test "paired medians use ratios within rounds, exclude ties from wins and refuse missing pairs" {
     let result = paired([2.0, 4.0], [2.0, 12.0])?
     assert result.median_pdflatex_over_latech == 2.0
