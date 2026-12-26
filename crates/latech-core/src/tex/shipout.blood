@@ -85,6 +85,7 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
             .Glue(_, _) | .Kern | .FontKern => {
                 if vertical { top += w } else { left += w }
             }
+            .Object(object) => ship_pdf_object(mut e, object, origin)?
             .Special(tokens) => {
                 let payload = special_bytes(e, tokens, origin)?
                 page.items.push(.Special { payload, x_sp: left, y_sp: top, origin })

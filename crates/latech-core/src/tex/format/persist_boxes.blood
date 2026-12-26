@@ -53,6 +53,7 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                     put_byte(mut w, 2)?
                     put_word(mut w, index)?
                 }
+                .Object(_) => fail bad_format("cannot store PDF objects in a Blood snapshot")
                 .Form(_) => fail bad_format("cannot store PDF forms in a Blood snapshot")
                 .Glue(plus, minus) => {
                     if node.glue_parameter is .Some(parameter) {

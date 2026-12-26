@@ -172,3 +172,14 @@ priv fn pdf_input_bytes<P: latech.core.project.InputProvider>(mut e: TexEngine<P
     }
     .None
 }
+
+priv fn reference_pdf_object<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if selected_output(e) is .Some(mode) && mode <= 0 {
+        fail e.source_map.error(at, "\\pdfrefobj is unavailable in DVI mode (\\pdfoutput <= 0)")
+    }
+    let n = integer(mut e, at)?
+    if n <= 0 || n > e.pdf.entries.len().to_i64() || e.pdf.entries[n.to_u64() - 1] is .Form(_) {
+        fail e.source_map.error(at, "\\pdfrefobj cannot find referenced object $n")
+    }
+    append_node(mut e, Node { kind: .Object(n.to_u32()), origin: at })?
+}

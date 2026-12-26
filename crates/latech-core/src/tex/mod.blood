@@ -505,6 +505,10 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 execute_box(mut e, op, at)?
                 continue
             }
+            .Primitive(.Image(.ReferenceObject)) => {
+                reference_pdf_object(mut e, at)?
+                continue
+            }
             .Primitive(.Image(.RegisterObject)) => {
                 register_pdf_object(mut e, at, false)?
                 continue

@@ -145,6 +145,24 @@ priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: 
             let r = value.right_min
             d.text.push("setlanguage$code (hyphenmin $l,$r)")
         }
+        .Object(id) => {
+            d.text.push("pdfrefobj")
+            if e.pdf.entries[id.to_u64() - 1] is .Pending(source) {
+                if source.stream is .Some(attributes) {
+                    if !attributes.is_empty() {
+                        d.text.push(" attr")
+                        display_list_tokens(e, mut d, attributes)
+                    }
+                    d.text.push(" stream")
+                }
+                if source.file { d.text.push(" file") }
+                display_list_tokens(e, mut d, source.tokens)
+            } else {
+                d.text.push("{")
+                d.text.push(d.escape)
+                d.text.push("CLOBBERED.}")
+            }
+        }
         .Special(tokens) => { d.text.push("special"); display_list_tokens(e, mut d, tokens) }
         .Deferred(command) => match command {
             .Open(index, name) => d.text.push("openout$index=$name")

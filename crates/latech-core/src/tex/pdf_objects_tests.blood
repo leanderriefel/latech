@@ -50,3 +50,38 @@ test "invalid useobjnum warns and allocates another identity rather than replaci
     assert objects.len() == 2 && objects[0].id == 1 && objects[1].id == 2
     assert e.source_map.warnings[0].message.contains("invalid object number being ignored (1)")
 }
+
+test "pdfrefobj defers stream emission until first shipout with the original definition origin" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfobj reserveobjnum \setbox1=\hbox{\pdfrefobj1}\def\msg{ABC}\pdfobj useobjnum 1 stream attr{/Answer 42}{\msg}\def\msg{XYZ}\pdfcompresslevel=0 \shipout\copy1 \pdfcompresslevel=8 \shipout\copy1 \end"
+    let e = pdf_job(source)?
+    let objects = e.take_pdf_objects()
+    assert objects.len() == 1 && objects[0].id == 1 && objects[0].compression.level == 0
+    assert e.source_map.source_slice(objects[0].origin.span) == .Some("\\pdfobj")
+    assert objects[0].origin.span.start > 90
+    assert objects[0].body.encode({ n => .Ok(n) })?.view_of().eq("<< /Answer 42 /Length 3 >>\nstream\nABC\nendstream")
+    assert e.shipped_pages().len() == 2 && e.shipped_pages()[0].display_list().is_empty()
+}
+
+test "objects on the main page emit before deferred forms and discarded references remain dormant" {
+    let e = pdf_job(r"\catcode123=1 \catcode125=2 \pdfobj{1}\pdfobj{2}\pdfobj{unused}\setbox0=\hbox{\pdfrefobj1}\pdfxform0 \setbox1=\hbox{\pdfrefobj3}\shipout\hbox{\pdfrefxform4\pdfrefobj2\pdfrefobj2}\end")?
+    let objects = e.take_pdf_objects()
+    assert objects.len() == 2 && objects[0].id == 2 && objects[1].id == 1
+    assert e.shipped_pdf_forms() == [(4, 0)]
+    assert e.shipped_pages()[0].display_list().len() == 1
+}
+
+test "referencing missing, undefined and nonobject ids has distinct diagnostics" {
+    assert (try pdf_job(r"\pdfrefobj0")) is .Err(a) && a.message.contains("cannot find referenced object 0")
+    assert (try pdf_job(r"\catcode123=1 \catcode125=2 \pdfobj reserveobjnum \shipout\hbox{\pdfrefobj1}")) is .Err(b) && b.message.contains("no defined PDF object at shipout")
+    assert (try pdf_job(r"\catcode123=1 \catcode125=2 \setbox0=\hbox{}\pdfxform0 \pdfrefobj1")) is .Err(c) && c.message.contains("cannot find referenced object 1")
+}
+
+test "resident box rendering rejects native-only object nodes at their reference origin" {
+    let e = pdf_job(r"\catcode123=1 \catcode125=2 \pdfobj{true}\setbox0=\hbox{\pdfrefobj1}\end")?
+    let id = box_id(e.state, 0) ?? fail NotFound {}
+    let font = latech.core.font.Font.bundled()?
+    let count: u64 = 0
+    assert (try latech.core.tex_box_render.render(id, e, font, 10.0, mut count)) is .Err(a) &&
+        a.message == "pdfTeX object references require the native source PDF backend"
+    assert e.take_pdf_objects().is_empty()
+}
