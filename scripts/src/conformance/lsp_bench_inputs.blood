@@ -1,0 +1,142 @@
+namespace latech.scripts.conformance
+
+// Query the same reference for hover, go-to-definition and completion.
+// The presentation has no shared section or \ref target.
+priv struct LspExample {
+    name: str
+    label: str = ""
+    target: str = "main.tex"
+    hover: str = ""
+    section: str = ""
+    query: str = ""
+}
+
+priv fn lsp_examples() -> Vec<LspExample> {
+    [
+        LspExample { name: "lost-sample", label: "sec:reconstruction", hover: "Section (Reconstruction)",
+            section: "Reconstruction", query: "Reconstruction" },
+        LspExample { name: "thermal-ring", label: "fig:ring", hover: "Eight blocks along a closed path.",
+            section: "A closed thermal path", query: "thermal" },
+        LspExample { name: "charging-curve", label: "fig:charging", hover: "Normalized voltage at one-second intervals.",
+            section: "Charging an RC circuit", query: "Charging" },
+        LspExample { name: "research-paper", label: "fig:lines", target: "sections/results.tex",
+            hover: "Each 12-point segment represents one line.", section: "Reproducing the measurements", query: "Reproducing" },
+        LspExample { name: "charging-slides" }
+    ]
+}
+
+@derive(Copy, std.Json)
+priv struct LspPoint { line: u64 = 0, character: u64 = 0 }
+
+priv fn lsp_point(text: str, prefix: str, key: str) -> LspPoint fails { Problem } {
+    let pattern = "$prefix$key"
+    let offset = text.find(pattern) catch { NotFound {} => fail Problem { message: "missing fixture text: $pattern" } }
+    let before = text[..offset + prefix.len()].clone().split("\n")
+    LspPoint { line: before.len() - 1, character: std.utf16.utf8_to_utf16(before[before.len() - 1]).len() }
+}
+
+priv struct LspProbe {
+    example: LspExample
+    uri: str
+    target: str
+    opened: str
+    line: u64
+    key: LspPoint = .{}
+    definition: LspPoint = .{}
+    section: LspPoint = .{}
+}
+
+priv fn prepare_probe(example: LspExample, workspace: str) -> LspProbe
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let path = std.path.join(workspace, "main.tex")
+    let target = std.path.join(workspace, example.target)
+    let text = read_text(path, FRONTEND_LIMIT)?
+    let end = lsp_point(text, "", "\\end{document}")?
+    if end.character != 0 { fail Problem { message: "expected end of document on its own line" } }
+    let opened = text.replace("\\end{document}", "}\n\\end{document}")
+    let probe = LspProbe { example: example.clone(), uri: file_uri(path), target: file_uri(target), opened, line: end.line }
+    if !example.label.is_empty() {
+        probe.key = lsp_point(text, "\\ref{", example.label)?
+        probe.definition = lsp_point(read_text(target, FRONTEND_LIMIT)?, "\\label{", example.label)?
+        probe.section = lsp_point(text, "\\section{", example.section)?
+    }
+    probe
+}
+
+priv fn point_matches(point: std.json.Value, expected: LspPoint) -> bool {
+    (point.get("line") ?? .Null).as_u64() == .Some(expected.line) &&
+        (point.get("character") ?? .Null).as_u64() == .Some(expected.character)
+}
+
+priv fn exact_span(range: std.json.Value, start: LspPoint, width: u64) -> bool {
+    point_matches(range.get("start") ?? .Null, start) &&
+        point_matches(range.get("end") ?? .Null, LspPoint { line: start.line, character: start.character + width })
+}
+
+// TexLab sends unversioned publications, including duplicates. An older
+// publication for the same URI must never acknowledge the edit.
+priv fn matching_brace(msg: std.json.Value, p: LspProbe, version: u64, latech: bool) -> bool {
+    if str_field(msg, "method") != "textDocument/publishDiagnostics" { return false }
+    let params = msg.get("params") ?? return false
+    if str_field(params, "uri") != p.uri { return false }
+    if latech || params.get_view("version").is_some() {
+        if (params.get("version") ?? .Null).as_u64() != .Some(version) { return false }
+    }
+    let errors = params.get("diagnostics") ?? return false
+    if !errors.is_array() { return false }
+    let at = LspPoint { line: p.line, character: if version == 1 { 0 } else { 2 } }
+    for i in 0..errors.len() {
+        let item = errors.at(i) ?? continue
+        if (item.get("severity") ?? .Null).as_u64() != .Some(1) { continue }
+        if version == 3 { return false }
+        let correct = if latech { str_field(item, "code") == "L0001" && str_field(item, "message").contains("Closing brace") }
+            else { (item.get("code") ?? .Null).as_u64() == .Some(1) && str_field(item, "message") == "Unexpected \"}\"" }
+        if correct && exact_span(item.get("range") ?? .Null, at, 1) { return true }
+    }
+    version == 3
+}
+
+// One server selects the label token and the other its enclosing figure
+// or section. Both ranges must cover the actual label in the right file.
+priv fn covers_key(range: std.json.Value, key: LspPoint, width: u64) -> bool {
+    let first = range.get("start") ?? return false
+    let last = range.get("end") ?? return false
+    let a = (first.get("line") ?? .Null).as_u64() ?? return false
+    let b = (last.get("line") ?? .Null).as_u64() ?? return false
+    let left = (first.get("character") ?? .Null).as_u64() ?? return false
+    let right = (last.get("character") ?? .Null).as_u64() ?? return false
+    (a < key.line || (a == key.line && left <= key.character)) &&
+        (b > key.line || (b == key.line && right >= key.character + width))
+}
+
+priv fn check_query(method: str, result: std.json.Value, p: LspProbe, latech: bool) -> bool {
+    let label = p.example.label.clone()
+    if method == "textDocument/hover" {
+        let text = str_field(result.get("contents") ?? .Null, "value")
+        let refers = if latech { text.contains("`$label`") && text.contains("at line ${p.definition.line + 1}") }
+            else { text.contains(p.example.hover) }
+        return refers && exact_span(result.get("range") ?? .Null, p.key, label.len())
+    }
+    if method == "textDocument/definition" {
+        let location = if result.is_array() && result.len() == 1 { result.at(0) ?? return false } else { result.clone() }
+        return str_field(location, "uri") == p.target &&
+            covers_key(location.get("range") ?? .Null, p.definition, label.len())
+    }
+    let completion = method == "textDocument/completion"
+    let entries = if completion && result.is_object() { result.get("items") ?? return false } else { result.clone() }
+    if !entries.is_array() { return false }
+    for i in 0..entries.len() {
+        let item = entries.at(i) ?? continue
+        if completion {
+            if str_field(item, "label") != label { continue }
+            let edit = item.get("textEdit") ?? return false
+            return str_field(edit, "newText") == label && exact_span(edit.get("range") ?? .Null, p.key, label.len())
+        }
+        if str_field(item, "name") != p.example.section { continue }
+        let workspace = method == "workspace/symbol"
+        let location = if workspace { item.get("location") ?? return false } else { item }
+        if workspace && str_field(location, "uri") != p.uri { return false }
+        return covers_key(location.get("range") ?? .Null, p.section, p.example.section.len())
+    }
+    false
+}

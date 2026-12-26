@@ -1,0 +1,150 @@
+namespace latech.scripts.conformance
+
+@derive(cli.Command)
+priv struct LspBench {
+    latech: str
+    texlab: str
+    output: str
+    revision: str
+    @cli.Command(default: "8") pairs: u64
+    installed_defaults: bool
+}
+
+@derive(std.Json)
+priv struct LspRow {
+    benchmark: str
+    reference_ms: Vec<f64> = []
+    latech_ms: Vec<f64> = []
+}
+
+@derive(std.Json)
+priv struct LspResources {
+    benchmark: str
+    reference: Vec<LspUsage> = []
+    latech: Vec<LspUsage> = []
+}
+
+@derive(std.Json)
+priv struct LspReport {
+    revision: str
+    tree: str
+    competitor: str
+    latech_sha256: str
+    reference_sha256: str
+    profile: str
+    started_utc: str
+    finished_utc: str = ""
+    affinity: str
+    warmup_pairs: u64 = 2
+    measured_pairs: u64
+    first_in_pair: Vec<str> = []
+    load1_before_pair: Map<str, Vec<f64>> = []
+    rows: Vec<LspRow> = []
+    resources: Vec<LspResources> = []
+}
+
+priv fn bench_command(program: str, move args: Vec<str>) -> str
+    needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.timeout_ns = 10000000000
+    let output = std.sys.Process.run_status(cmd)?
+    if output.timed_out || !(output.status is .Code(0)) {
+        fail Problem { message: "failed $program: ${output.stderr}" }
+    }
+    output.stdout.trim()
+}
+
+priv fn bench_operation(i: u64) -> str {
+    match i {
+        0 => "Launch and initialize"
+        1 => "Open diagnostics"
+        2 => "Incremental edit diagnostics"
+        _ => LSP_QUERIES[i - 3].clone()
+    }
+}
+
+priv fn bench_load() -> f64 needs { std.sys.Fs } fails { Problem } {
+    let load = std.sys.Fs.read_text("/proc/loadavg") ?? fail Problem { message: "missing system load" }
+    std.num.parse_f64(load.split(" ")[0]) ?? fail Problem { message: "invalid system load" }
+}
+
+priv fn measure_example(example: LspExample, args: LspBench, mut report: LspReport)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let title = example.name.clone()
+    let programs = [args.latech.clone(), args.texlab.clone()]
+    let metrics = LspResources { benchmark: "$title · editor session" }
+    let rows: Vec<LspRow> = []
+    let load: Vec<f64> = []
+    let count: u64 = if example.label.is_empty() { 3 } else { 3 + LSP_QUERIES.len() }
+    for i in 0..count {
+        rows.push(LspRow { benchmark: "$title · ${bench_operation(i)}" })
+    }
+    for round in 0..report.warmup_pairs + args.pairs {
+        let warmup = round < report.warmup_pairs
+        if !warmup { load.push(bench_load()?) }
+        for side in 0..2 {
+            let latech = (round + side) % 2 == 0
+            let folder = "${args.output}/$title/$round-$side"
+            let sample = bench_session(example, programs[(round + side) % 2], folder, latech, args.installed_defaults)?
+            if sample.times.len() != count { fail Problem { message: "incomplete editor session" } }
+            if warmup { continue }
+            for i in 0..count {
+                let ms = sample.times[i].to_f64() / 1000000.0
+                if ms <= 0.0 { fail Problem { message: "non-positive response time" } }
+                if latech { rows[i].latech_ms.push(ms) } else { rows[i].reference_ms.push(ms) }
+            }
+            if latech { metrics.latech.push(sample.usage) } else { metrics.reference.push(sample.usage) }
+        }
+    }
+    report.load1_before_pair.insert(title, load)
+    for row in move rows { report.rows.push(move row) }
+    report.resources.push(metrics)
+}
+
+priv fn run_lsp_bench(args: LspBench) -> LspReport
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    if !(std.os.target() is .Linux) || args.pairs < 5 || args.pairs > 100 {
+        fail Problem { message: "requires Linux and 5–100 pairs" }
+    }
+    let revision = bench_command("git", ["rev-parse", "--verify", "--end-of-options", "${args.revision}^{commit}"])?
+    let tree = bench_command("git", ["rev-parse", "$revision^{tree}"])?
+    let _ = bench_command("git", ["diff", "--quiet", revision.clone(), "--", "crates", "examples", "package.lock", "workspace.blood"])?
+    let competitor = bench_command(args.texlab, ["--version"])?
+    if competitor != "texlab 5.25.1" { fail Problem { message: "unexpected version: $competitor" } }
+    let status = std.sys.Fs.read_text("/proc/self/status") ?? fail Problem { message: "missing process status" }
+    let affinity = proc_field(status, "Cpus_allowed_list")?
+    if !digits(affinity) { fail Problem { message: "use taskset to pin the client and servers to one CPU" } }
+    std.sys.Fs.create_dir(args.output)?
+    let report = LspReport { revision, tree, competitor, affinity, measured_pairs: args.pairs,
+        latech_sha256: sha(args.latech)?, reference_sha256: sha(args.texlab)?,
+        started_utc: std.time.format_rfc3339(std.sys.Clock.wall()),
+        profile: if args.installed_defaults { "installed-defaults" } else { "isolated-zero-delay" } }
+    for i in 0..args.pairs { report.first_in_pair.push(if i % 2 == 0 { "latech" } else { "reference" }) }
+    for example in lsp_examples() {
+        measure_example(example, args, mut report)?
+    }
+    report.finished_utc = std.time.format_rfc3339(std.sys.Clock.wall())
+    report
+}
+
+pub fn lsp_bench_main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock }
+    fails { std.sys.IoError } {
+    let args = cli.parse<LspBench>(std.os.args()) catch { usage => return cli.report(usage) }
+    args.latech = std.path.resolve(args.latech)?
+    args.texlab = std.path.resolve(args.texlab)?
+    args.output = std.path.resolve(args.output)?
+    let report = run_lsp_bench(args) catch {
+        Problem { message } => { std.sys.Stdio.eprintln(message); return 1 },
+        _ => ?
+    }
+    std.sys.Fs.write_atomic("${args.output}/report.json", "${std.json.encode_pretty(report)}\n")?
+    std.sys.Stdio.write_out("${report.rows.len()} operations verified for ${report.measured_pairs} pairs in ${report.profile}\n")?
+    0
+}
+
+namespace latech.scripts.lsp_bench
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    latech.scripts.conformance.lsp_bench_main()?
+}

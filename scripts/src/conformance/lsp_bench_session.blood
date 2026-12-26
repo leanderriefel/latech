@@ -1,0 +1,168 @@
+namespace latech.scripts.conformance
+
+priv const LSP_QUERIES: [str; 5] = [
+    "textDocument/hover", "textDocument/definition", "textDocument/documentSymbol",
+    "workspace/symbol", "textDocument/completion"
+]
+
+priv fn check_init(response: std.json.Value, latech: bool) fails { Problem } {
+    let result = required_field(response, "result")?
+    if !latech && str_field(required_field(result, "serverInfo")?, "version") != "5.25.1" {
+        fail Problem { message: "expected TexLab 5.25.1" }
+    }
+    let caps = required_field(result, "capabilities")?
+    let sync = required_field(caps, "textDocumentSync")?
+    if (sync.get("change") ?? .Null).as_u64() != .Some(2) || (sync.get("openClose") ?? .Null).as_bool() != .Some(true) {
+        fail Problem { message: "incremental synchronization is not advertised" }
+    }
+    for key in ["hoverProvider", "definitionProvider", "documentSymbolProvider", "workspaceSymbolProvider", "completionProvider"] {
+        let capability = required_field(caps, key)?
+        if !capability.is_object() && capability.as_bool() != .Some(true) { fail Problem { message: "missing $key" } }
+    }
+}
+
+priv fn brace_latency(mut child: std.sys.IoChild, mut stream: LspStream, p: LspProbe, version: u64,
+    latech: bool, frame: str) -> u64 needs { std.sys.Clock, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let start = std.sys.Clock.now()
+    child.write_all(frame)?
+    loop {
+        let msg = receive_frame(mut child, mut stream, start)?
+        let stop = std.sys.Clock.now()
+        if matching_brace(msg, p, version, latech) { return stop - start }
+    }
+}
+
+priv fn bench_conversation(mut child: std.sys.IoChild, mut stream: LspStream, p: LspProbe, latech: bool,
+    defaults: bool, start: u64, init: str) -> Vec<u64> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let response = request_lsp(mut child, mut stream, "initialize", init)?
+    let times: Vec<u64> = [std.sys.Clock.now() - start]
+    check_init(response, latech)?
+    notify_lsp(mut child, "initialized", "{}")?
+    if !defaults {
+        notify_lsp(mut child, "workspace/didChangeConfiguration", r#"{"settings":{"texlab":{"diagnosticsDelay":0}}}"#)?
+    }
+    let uri = std.json.encode(p.uri)
+    let opened = "{\"textDocument\":{\"uri\":$uri,\"languageId\":\"latex\",\"version\":1,\"text\":${std.json.encode(p.opened)}}}"
+    let line = p.line
+    let pos = "{\"line\":$line,\"character\":0}"
+    let after = "{\"line\":${line+1},\"character\":0}"
+    let edit = "{\"textDocument\":{\"uri\":$uri,\"version\":2},\"contentChanges\":[{\"range\":{\"start\":$pos,\"end\":$pos},\"text\":\"  \"}]}"
+    let repair = "{\"textDocument\":{\"uri\":$uri,\"version\":3},\"contentChanges\":[{\"range\":{\"start\":$pos,\"end\":$after},\"text\":\"\"}]}"
+    times.push(brace_latency(mut child, mut stream, p, 1, latech, lsp_frame("textDocument/didOpen", opened, .None)?)?)
+    times.push(brace_latency(mut child, mut stream, p, 2, latech, lsp_frame("textDocument/didChange", edit, .None)?)?)
+    // Restore the exact file and require a clean publication before requests.
+    let _ = brace_latency(mut child, mut stream, p, 3, latech, lsp_frame("textDocument/didChange", repair, .None)?)?
+    if !p.example.label.is_empty() {
+        let cursor = LspPoint { line: p.key.line, character: p.key.character + 3 }
+        let doc = "{\"uri\":$uri}"
+        for method in LSP_QUERIES {
+            let params = match method {
+                "textDocument/documentSymbol" => "{\"textDocument\":$doc}"
+                "workspace/symbol" => "{\"query\":${std.json.encode(p.example.query)}}"
+                _ => "{\"textDocument\":$doc,\"position\":${std.json.encode(cursor)}}"
+            }
+            let before = std.sys.Clock.now()
+            let reply = request_lsp(mut child, mut stream, method, params)?
+            times.push(std.sys.Clock.now() - before)
+            if reply.get_view("error").is_some() || !check_query(method, required_field(reply, "result")?, p, latech) {
+                fail Problem { message: "wrong $method target in ${p.example.name}" }
+            }
+        }
+    }
+    let reply = request_lsp(mut child, mut stream, "shutdown", "null")?
+    if !required_field(reply, "result")?.is_null() { fail Problem { message: "invalid shutdown" } }
+    notify_lsp(mut child, "exit", "null")?
+    child.close_stdin()
+    times
+}
+
+@derive(std.Json, Copy)
+priv struct LspUsage {
+    wall_ms: f64
+    user_ms: f64
+    sys_ms: f64
+    max_rss_kib: u64
+    major_faults: u64
+    minor_faults: u64
+    read_bytes: u64
+    write_bytes: u64
+}
+
+priv struct SessionSample { times: Vec<u64>, usage: LspUsage }
+
+priv fn proc_field(content: str, key: str) -> str fails { Problem } {
+    for line in content.lines() {
+        if line.starts_with("$key:") { return line[key.len() + 1..].trim() }
+    }
+    fail Problem { message: "missing /proc field $key" }
+}
+
+priv fn proc_bytes(content: str, key: str) -> u64 fails { Problem } {
+    std.num.parse_u64(proc_field(content, key)?) ?? fail Problem { message: "invalid /proc field $key" }
+}
+
+// Leave the child waitable until Linux has supplied the final disk counters.
+// Poll only after the timed requests. Keep ownership for abort on timeout.
+priv fn bench_exit(pid: i32, timeout: u64) needs { std.sys.Clock, std.sys.Fs } fails { Problem } {
+    let start = std.sys.Clock.now()
+    loop {
+        let status = std.sys.Fs.read_text("/proc/$pid/status") ?? fail Problem { message: "missing child process status" }
+        if proc_field(status, "State")?.starts_with("Z") { return }
+        if std.sys.Clock.now() - start > timeout { fail Problem { message: "LSP exit timed out" } }
+        std.sys.Clock.sleep(std.time.nanos(100000))
+    }
+}
+
+priv fn bench_session(example: LspExample, executable: str, folder: str, latech: bool, defaults: bool)
+    -> SessionSample needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let workspace = "$folder/project"
+    copy_tree("examples/${example.name}", workspace, [], 0)?
+    let p = prepare_probe(example, workspace)?
+    let path = if defaults { "/usr/bin:/bin" } else { "$folder/empty-bin" }
+    std.sys.Fs.create_dir("$folder/empty-bin")?
+    std.sys.Fs.create_dir("$folder/home")?
+    let cmd = std.sys.command(executable)
+    cmd.cwd = workspace.clone()
+    cmd.env = .Some(["HOME=$folder/home", "PATH=$path", "LC_ALL=C", "TZ=UTC"])
+    cmd.timeout_ns = 60000000000
+    let stream = LspStream { timeout: 5000000000, stderr: "$folder/stderr.log" }
+    let options = std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .File { path: stream.stderr.clone() }, own_group: true, reset_sigpipe: true
+    }
+    let caps = r#"{"textDocument":{"publishDiagnostics":{"versionSupport":true},"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}"#
+    let init = "{\"processId\":null,\"rootUri\":${std.json.encode(file_uri(workspace))},\"capabilities\":$caps}"
+    let start = std.sys.Clock.now()
+    let child = std.sys.spawn_io(cmd, options)?
+    let pid = child.pid().to_i32()
+    let (times, elapsed, io) = try {
+        let times = bench_conversation(mut child, mut stream, p, latech, defaults, start, init)?
+        bench_exit(pid, stream.timeout)?
+        let elapsed = std.sys.Clock.now() - start
+        let io = std.sys.Fs.read_text("/proc/$pid/io") ?? fail Problem { message: "missing process I/O counters" }
+        (times, elapsed, io)
+    } catch {
+        error => {
+            child.abort()
+            std.sys.Fs.write_atomic("$folder/messages.json", std.json.encode(stream.messages))?
+            fail error
+        }
+    }
+    let detached = match std.sys.IoChild.detach(move child) {
+        .Ok(value) => value.to_i32(),
+        .Err { error: std.sys.IoDetachError { child: leftover, error } } => { leftover.abort(); fail error }
+    }
+    let (status, usage) = std.perf.wait4_rusage(detached) catch {
+        std.os.Errno { code } => fail Problem { message: "wait4 failed: $code" }
+    }
+    std.sys.Fs.write_atomic("$folder/messages.json", std.json.encode(stream.messages))?
+    if !(status is .Code(0)) || std.sys.Fs.stat(stream.stderr)?.len != 0 {
+        fail Problem { message: "LSP did not exit cleanly in $folder" }
+    }
+    let rss = usage.peak_rss_bytes ?? fail Problem { message: "missing peak RSS" }
+    SessionSample { times, usage: LspUsage {
+        wall_ms: elapsed.to_f64() / 1000000.0, user_ms: usage.user_ns.to_f64() / 1000000.0,
+        sys_ms: usage.sys_ns.to_f64() / 1000000.0, max_rss_kib: rss / 1024,
+        major_faults: usage.major_faults, minor_faults: usage.minor_faults,
+        read_bytes: proc_bytes(io, "read_bytes")?, write_bytes: proc_bytes(io, "write_bytes")?
+    } }
+}
