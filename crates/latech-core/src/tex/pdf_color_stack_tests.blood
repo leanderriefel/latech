@@ -1,0 +1,60 @@
+namespace latech.core.tex
+
+test "page color whatsits expand before shipping, retain boundaries, and carry the selected paint to the next page" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \def\red{1 0 0 rg}\setbox0=\hbox{\kern2pt\pdfcolorstack0 push{\ifnum\lastnodetype=9 \red\else bogus\fi}\vrule height4pt depth1pt width3pt\pdfcolorstack0 current}"
+    source.push(r"\def\red{0 0 1 rg}\shipout\copy0\shipout\hbox{\pdfcolorstack0 pop}\shipout\hbox{}\end")
+    let job = pdf_job(source)?
+    let pages = job.shipped_pages()
+    let red = PdfColor.parse("1 0 0 rg")?
+    assert pages.len() == 3 && pages[0].initial_color == PdfColor.empty()
+    assert pages[0].graphics.len() == 2 && pages[0].items.len() == 1
+    assert pages[0].graphics[0].before == 0 && pages[0].graphics[0].point_sp == [2 * UNITY, 4 * UNITY]
+    assert pages[0].graphics[1].before == 1 && pages[0].graphics[1].point_sp == [5 * UNITY, 4 * UNITY]
+    assert pages[0].graphics[0].operation == .Color(red.clone()) && pages[0].graphics[1].operation == .Color(red.clone())
+    assert job.source_map.source_slice(pages[0].graphics[0].origin.span) == .Some(r"\pdfcolorstack")
+    assert pages[1].initial_color == red
+    assert pages[1].graphics[0].operation == .Color(PdfColor.parse("0 g 0 G")?)
+    assert pages[2].initial_color == PdfColor.empty()
+}
+
+test "color stacks isolate forms and warn on an empty page stack without aborting" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \count0=\pdfcolorstackinit page direct{.5 g}\setbox0=\hbox{\pdfcolorstack1 set{1 G}\pdfcolorstack1 current}\immediate\pdfxform0 \shipout\hbox{\pdfcolorstack1 pop\pdfrefxform1}\end"
+    let job = pdf_job(source)?
+    assert job.shipped_pages()[0].initial_color == PdfColor.parse(".5 g")?
+    assert job.source_map.warnings[0].message.contains("pop empty color page stack 1")
+    let form = job.shipped_form(0) ?? fail NotFound {}
+    assert form.graphics.len() == 2 && form.graphics[1].operation == .Color(PdfColor.parse("1 G")?)
+}
+
+test "color command syntax and invalid stack numbers recover only in non-stop mode" {
+    assert (try pdf_job(r"\pdfoutput=0 \pdfcolorstack0 current")) is .Err(dvi) && dvi.message.contains("DVI mode")
+    assert (try pdf_job(r"\pdfcolorstack-1 pop")) is .Err(negative) && negative.message.contains("negative color stack")
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \shipout\hbox{\pdfcolorstack17 current\pdfcolorstack0\relax}\end")
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 2 && job.shipped_pages()[0].graphics.len() == 1
+    assert job.source_map.recovered_errors[0].diagnostic.message.contains("Unknown color stack number 17")
+    assert job.source_map.recovered_errors[1].diagnostic.message.contains("Color stack action is missing")
+}
+
+test "an unused invalid color is inert and a stored whatsit preserves the same deferred error after restore" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \setbox1=\hbox{\pdfcolorstack0 set{1 bad}}\dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\shipout\box1\end", "job.tex")?
+    assert (try drain(mut job)) is .Err(err) && err.message.contains("unsupported PDF color stack operand")
+}
+
+test "pdfTeX protrusion and spacing integer parameters retain aliases, scope and snapshot values" {
+    let ordinary = TexEngine.new_initialization(r"\ifdefined\pdfprotrudechars A\fi\ifdefined\pdfadjustspacing B\fi\end")
+    assert drain(mut ordinary)? == ""
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \let\mt\pdfprotrudechars \mt=2 \pdfadjustspacing=1 {\mt=0 \advance\pdfadjustspacing by1 }\dump")
+    init.set_input_mode(.ClassicBytes)?
+    init.enable_pdftex_compatibility()?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\the\mt:\the\pdfprotrudechars:\the\pdfadjustspacing\end", "doc.tex")?
+    assert drain(mut job)? == "2:2:1"
+}

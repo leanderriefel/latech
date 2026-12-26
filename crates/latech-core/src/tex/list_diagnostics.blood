@@ -171,6 +171,16 @@ priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: 
             }
         }
         .Special(tokens) => { d.text.push("special"); display_list_tokens(e, mut d, tokens) }
+        .ColorStack(stack, command) => {
+            d.text.push("pdfcolorstack $stack ")
+            match command {
+                .Set(tokens) => { d.text.push("set "); display_list_tokens(e, mut d, tokens) }
+                .Push(tokens) => { d.text.push("push "); display_list_tokens(e, mut d, tokens) }
+                .Pop => d.text.push("pop")
+                .Current => d.text.push("current")
+                .Scanning => d.text.push("scanning")
+            }
+        }
         .Deferred(command) => match command {
             .Open(index, name) => d.text.push("openout$index=$name")
             .Close(index) => d.text.push("closeout$index")

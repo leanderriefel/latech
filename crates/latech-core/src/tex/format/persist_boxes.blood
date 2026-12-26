@@ -96,6 +96,17 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                     put_byte(mut w, 7)?
                     put_tokens(mut w, tokens)?
                 }
+                .ColorStack(stack, action) => {
+                    put_byte(mut w, 18)?
+                    put_word(mut w, stack.to_u64())?
+                    match action {
+                        .Set(tokens) => { put_byte(mut w, 0)?; put_tokens(mut w, tokens)? }
+                        .Push(tokens) => { put_byte(mut w, 1)?; put_tokens(mut w, tokens)? }
+                        .Pop => put_byte(mut w, 2)?
+                        .Current => put_byte(mut w, 3)?
+                        .Scanning => fail bad_format("unfinished PDF color stack operand")
+                    }
+                }
                 .Deferred(action) => match action {
                     .Open(i, path) => {
                         put_byte(mut w, 8)?
@@ -201,6 +212,22 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
                     .Mark(read_tokens(mut r)?)
                 }
                 7 => .Special(read_tokens(mut r)?)
+                18 => {
+                    let stack = read_word(mut r)?
+                    if stack >= 32_768 { fail bad_format("invalid color stack number") }
+                    let op = read_byte(mut r)?
+                    let command: ColorStackCommand = match op {
+                        0 | 1 => {
+                            let tokens = read_tokens(mut r)?
+                            if tokens.len() > 256 { fail bad_format("invalid color stack operand length") }
+                            if op == 0 { .Set(move tokens) } else { .Push(move tokens) }
+                        }
+                        2 => .Pop
+                        3 => .Current
+                        _ => fail bad_format("invalid color stack action")
+                    }
+                    .ColorStack(stack.to_u16(), move command)
+                }
                 8 => {
                     let stream = read_stream(mut r)?
                     .Deferred(.Open(stream, read_text(mut r)?))

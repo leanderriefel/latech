@@ -47,7 +47,7 @@ priv fn special_bytes<P>(e: TexEngine<P>, tokens: [TexToken], at: latech.core.so
     bytes
 }
 
-priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u64, x: i64, y: i64, mut page: ShippedPage) fails { latech.core.source.CompileError } {
+priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u64, x: i64, y: i64, form: bool, mut page: ShippedPage) fails { latech.core.source.CompileError } {
     let vertical = e.state.packed[id].vertical
     let height = e.state.packed[id].height
     let depth = e.state.packed[id].depth
@@ -74,7 +74,7 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
                 let x_sp = if vertical { left + shift } else { left }
                 let y_sp = if vertical { top } else { top - h + shift }
                 if node.kind is .Box(child) {
-                    walk_box(mut e, child, x_sp, y_sp, mut page)?
+                    walk_box(mut e, child, x_sp, y_sp, form, mut page)?
                 } else if node.kind is .Form(slot) {
                     page.items.push(.Form { slot, x_sp, y_sp, width_sp: w, height_sp: h + d, origin })
                 } else if w > 0 && h + d > 0 {
@@ -86,6 +86,15 @@ priv fn walk_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: 
                 if vertical { top += w } else { left += w }
             }
             .Object(object) => ship_pdf_object(mut e, object, origin)?
+            .ColorStack(stack, command) => {
+                let action = color_stack_action(e, command, origin)?
+                let (paint, warning) = e.page.colors.apply(stack, action, form) catch {
+                    latech.core.pdf_input.Error { message } => fail e.source_map.error(origin, message)
+                }
+                if warning is .Some(message) { transcript(mut e, origin, "warning", message)? }
+                let before = page.items.len()
+                page.graphics.push(ShippedGraphics { origin, before, point_sp: [left, top], operation: .Color(move paint) })
+            }
             .Special(tokens) => {
                 let payload = special_bytes(e, tokens, origin)?
                 page.items.push(.Special { payload, x_sp: left, y_sp: top, origin })
@@ -134,7 +143,7 @@ priv fn render_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id
         page.pdf_attributes = page_entries(mut e, PDF_PAGE_ATTR, "\\pdfpageattr")?
         page.pdf_resources = page_entries(mut e, PDF_PAGE_RESOURCES, "\\pdfpageresources")?
     }
-    walk_box(mut e, id, 0, 0, mut page)?
+    walk_box(mut e, id, 0, 0, form, mut page)?
     page
 }
 

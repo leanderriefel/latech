@@ -74,6 +74,9 @@ pub enum Command {
     Pdftexversion
     Pdftexrevision
     Pdftexbanner
+    PdfCatalog
+    PdfInfo
+    PdfTrailerId
     PdfMapFile
     PdfGlyphToUnicode
     PdfNoBuiltinToUnicode
@@ -322,6 +325,7 @@ priv enum Primitive {
     Page(latech.core.tex.page.Command)
     Mark(latech.core.tex.marks.Command)
     Hyphenation(latech.core.tex.hyphenation.Command)
+    PdfGraphics(latech.core.tex.pdf_graphics.Command)
     Image(latech.core.tex.images.Command)
     Font(latech.core.tex.fonts.Command)
     Latex(latech.core.tex.latex.Command)
@@ -377,7 +381,11 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "pdfdecimaldigits" => .Parameter(.Count(PDF_DECIMAL_DIGITS))
         "pdfpkresolution" => .Parameter(.Count(PDF_PK_RESOLUTION))
         "pdfpageresources" => .Parameter(.Toks(PDF_PAGE_RESOURCES))
+        "pdfpagesattr" => .Parameter(.Toks(PDF_PAGES_ATTR))
+        "pdfsuppressptexinfo" => .Parameter(.Count(PDF_SUPPRESS_PTEX_INFO))
         "pdfpageattr" => .Parameter(.Toks(PDF_PAGE_ATTR))
+        "pdfadjustspacing" => .Parameter(.Count(PDF_ADJUST_SPACING))
+        "pdfprotrudechars" => .Parameter(.Count(PDF_PROTRUDE_CHARS))
         "pdfgentounicode" => .Parameter(.Count(PDF_GEN_TO_UNICODE))
         "pdflinkmargin" => .Parameter(.Dimen(PDF_LINK_MARGIN))
         "pdfdestmargin" => .Parameter(.Dimen(PDF_DEST_MARGIN))
@@ -390,6 +398,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "pdfcompresslevel" => .Pdfcompresslevel
         "pdfmatch" => .Utility(.Match)
         "pdflastmatch" => .Utility(.LastMatch)
+        "pdfcolorstack" => .PdfGraphics(.ColorStack)
         "pdfcolorstackinit" => .Utility(.ColorStackInit)
         "pdffilesize" | "filesize" => .Utility(.Filesize)
         "pdfmdfivesum" | "mdfivesum" => .Utility(.Md5)
@@ -442,6 +451,9 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "pdftexversion" => .Runtime(.Pdftexversion)
         "pdftexrevision" => .Runtime(.Pdftexrevision)
         "pdftexbanner" => .Runtime(.Pdftexbanner)
+        "pdfcatalog" => .Runtime(.PdfCatalog)
+        "pdfinfo" => .Runtime(.PdfInfo)
+        "pdftrailerid" => .Runtime(.PdfTrailerId)
         "pdfmapfile" => .Runtime(.PdfMapFile)
         "pdfglyphtounicode" => .Runtime(.PdfGlyphToUnicode)
         "pdfnobuiltintounicode" => .Runtime(.PdfNoBuiltinToUnicode)

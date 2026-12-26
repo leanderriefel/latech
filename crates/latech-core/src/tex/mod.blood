@@ -507,6 +507,10 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 execute_box(mut e, op, at)?
                 continue
             }
+            .Primitive(.PdfGraphics(.ColorStack)) => {
+                execute_color_stack(mut e, at)?
+                continue
+            }
             .Primitive(.Image(.ReferenceObject)) => {
                 reference_pdf_object(mut e, at)?
                 continue
@@ -544,6 +548,18 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
             }
             .Primitive(.Runtime(.PdfNoBuiltinToUnicode)) => {
                 execute_pdf_no_builtin_to_unicode(mut e, at)?
+                continue
+            }
+            .Primitive(.Runtime(.PdfCatalog)) => {
+                execute_pdf_catalog(mut e, at)?
+                continue
+            }
+            .Primitive(.Runtime(.PdfInfo)) => {
+                execute_pdf_info(mut e, at)?
+                continue
+            }
+            .Primitive(.Runtime(.PdfTrailerId)) => {
+                execute_pdf_trailer_id(mut e, at)?
                 continue
             }
             .Primitive(.Runtime(.PdfMapFile)) => {

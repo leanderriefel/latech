@@ -29,3 +29,124 @@ priv fn page_entries<P>(mut e: TexEngine<P>, key: u32, name: str) -> Option<late
     }
     .Some(entries)
 }
+
+/// Attributes can arrive after the final shipout. The writer takes them once
+/// the job has closed all output routines.
+pub fn TexEngine.pdf_catalog<P>(e: TexEngine<P>) -> Option<view latech.core.pdf_input.catalog.PdfCatalog> {
+    if e.pdf.catalog is .Some(catalog) { return .Some(catalog) }
+    .None
+}
+
+pub fn TexEngine.take_pdf_catalog<P>(mut e: TexEngine<P>) -> Option<latech.core.pdf_input.catalog.PdfCatalog> {
+    std.mem.replace(mut e.pdf.catalog, .None)
+}
+
+pub fn TexEngine.take_pdf_info<P>(mut e: TexEngine<P>) -> Option<latech.core.pdf_input.PdfInfo> {
+    std.mem.replace(mut e.pdf.info, .None)
+}
+
+pub fn TexEngine.pdf_suppress_ptex_info<P>(e: TexEngine<P>) -> i64 {
+    slot_value(e, .Count(PDF_SUPPRESS_PTEX_INFO))
+}
+
+pub fn TexEngine.parse_pdf_pages_attr<P>(mut e: TexEngine<P>) -> Option<latech.core.pdf_input.objects.PdfEntries> fails { latech.core.source.CompileError } {
+    if e.fixed_output_mode() is .Some((.Dvi, _)) { return .None }
+    if e.output_lock.is_none() && (selected_output(e) ?? 1) <= 0 { return .None }
+    page_entries(mut e, PDF_PAGES_ATTR, "\\pdfpagesattr")?
+}
+
+priv fn pdf_attribute_text<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Vec<u8> fails { latech.core.source.CompileError } {
+    let tokens = conversion_list(mut e, at, true)?
+    special_bytes(e, tokens, at)?
+}
+
+priv fn catalog_open_action<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> latech.core.pdf_input.catalog.OpenAction fails { latech.core.source.CompileError } {
+    if keyword(mut e, "goto")? {
+        if keyword(mut e, "page")? {
+            let page = integer(mut e, at)?
+            if page < 1 { fail e.source_map.error(at, r"\pdfcatalog openaction requires a positive page number") }
+            let bytes = pdf_attribute_text(mut e, at)?
+            let start = latech.core.pdf_input.catalog.StartView.parse(bytes, mut e.pdf_budget) catch {
+                latech.core.pdf_input.Error { message } => fail e.source_map.error(at, "\\pdfcatalog openaction: $message")
+            }
+            return .Page { index: page.to_u64() - 1, view: move start }
+        }
+        if keyword(mut e, "name")? {
+            let bytes = pdf_attribute_text(mut e, at)?
+            let name = latech.core.pdf_input.destination_name(bytes, mut e.pdf_budget) catch {
+                latech.core.pdf_input.Error { message } => fail e.source_map.error(at, "\\pdfcatalog openaction: $message")
+            }
+            return .Named(move name)
+        }
+        if keyword(mut e, "num")? {
+            let number = integer(mut e, at)?
+            if number <= 0 { fail e.source_map.error(at, "PDF destination num identifier must be positive") }
+            if number > 2147483647 { fail e.source_map.error(at, "PDF destination num number too big (maximum 2147483647)") }
+            return .Numeric(number.to_u32())
+        }
+    }
+    fail e.source_map.error(at, r"unsupported \pdfcatalog openaction, expected goto page, goto name or goto num")
+}
+
+priv fn execute_pdf_catalog<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let dvi = (selected_output(e) ?? 1) <= 0
+    let bytes = pdf_attribute_text(mut e, at)?
+    let action: Option<latech.core.pdf_input.catalog.OpenAction> = if keyword(mut e, "openaction")? {
+        if e.pdf.catalog is .Some(prior) && prior.open_action.is_some() {
+            fail e.source_map.error(at, r"duplicate \pdfcatalog openaction")
+        }
+        .Some(catalog_open_action(mut e, at)?)
+    } else { .None }
+    if dvi {
+        transcript(mut e, at, "warning", r"\pdfcatalog not allowed in DVI mode (\pdfoutput <= 0), ignoring it")?
+        return
+    }
+    if action.is_some() { fix_output(mut e, at)? }
+    let catalog = e.take_pdf_catalog() ?? latech.core.pdf_input.catalog.PdfCatalog.new()
+    catalog.append(bytes, at, mut e.pdf_budget) catch {
+        latech.core.pdf_input.Error { message } => fail e.source_map.error(at, "\\pdfcatalog: $message")
+    }
+    if action.is_some() {
+        if catalog.open_action.is_some() { fail e.source_map.error(at, r"duplicate \pdfcatalog openaction") }
+        catalog.open_action = move action
+    }
+    if catalog.open_action.is_some() && catalog.open_action_origin.is_none() { catalog.open_action_origin = .Some(at) }
+    if catalog.metadata is .Some(metadata) && metadata.origin.expansion is .Some(trace) {
+        let _ = e.deferred_traces.insert(trace)
+    }
+    e.pdf.catalog = .Some(move catalog)
+}
+
+priv fn execute_pdf_info<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let bytes = pdf_attribute_text(mut e, at)?
+    if (selected_output(e) ?? 1) <= 0 {
+        transcript(mut e, at, "warning", r"\pdfinfo not allowed in DVI mode (\pdfoutput <= 0), ignoring it")?
+        return
+    }
+    let info = e.take_pdf_info() ?? latech.core.pdf_input.PdfInfo.new()
+    info.append(bytes, mut e.pdf_budget) catch {
+        latech.core.pdf_input.Error { message } => fail e.source_map.error(at, "\\pdfinfo: $message")
+    }
+    e.pdf.info = .Some(move info)
+}
+
+@derive(Copy, Eq, Show)
+pub enum PdfTrailerId { Default, Suppressed, Seeded([u8; 16]) }
+
+pub fn TexEngine.pdf_trailer_id<P>(e: TexEngine<P>) -> PdfTrailerId {
+    let .Some(seed) = e.pdf.trailer_seed else { return .Default }
+    if seed.is_empty() { return .Suppressed }
+    .Seeded(std.crypto.md5(seed))
+}
+
+priv fn execute_pdf_trailer_id<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let bytes = pdf_attribute_text(mut e, at)?
+    if (selected_output(e) ?? 1) <= 0 {
+        transcript(mut e, at, "warning", r"\pdftrailerid not allowed in DVI mode (\pdfoutput <= 0), ignoring it")?
+        return
+    }
+    let seed = std.mem.replace(mut e.pdf.trailer_seed, .None) ?? []
+    if seed.len() + bytes.len() > 1024 * 1024 { fail e.source_map.error(at, r"\pdftrailerid seed exceeds the 1 MiB limit") }
+    for byte in bytes { seed.push(byte) }
+    e.pdf.trailer_seed = .Some(move seed)
+}

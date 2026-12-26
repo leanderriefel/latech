@@ -107,12 +107,16 @@ priv fn expand_utility<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
     replay_tokens(mut e, string_tokens(text, at), at, false, false)?
 }
 
-priv fn color_stack_operand<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+priv fn color_stack_tokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Vec<TexToken> fails { latech.core.source.CompileError } {
     let previous = e.scanner
     e.scanner = .Some(.Absorbing(at))
     defer { e.scanner = previous }
     scan_conversion_open(mut e, at)?
-    let tokens = collect_body_limited(mut e, at, true, .None, 256)?
+    collect_body_limited(mut e, at, true, .None, 256)?
+}
+
+priv fn color_stack_operand<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let tokens = color_stack_tokens(mut e, at)?
     graphics_text(tokens, 256, INVALID_COLOR) catch {
         latech.core.pdf_input.Error { message } => fail e.source_map.error(at, message)
     }

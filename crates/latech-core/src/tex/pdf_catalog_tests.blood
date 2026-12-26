@@ -53,3 +53,47 @@ test "a saved PDF job carries page dictionaries, explicit ToUnicode policy and m
     assert fresh.take_pdf_glyph_to_unicode().is_empty()
     assert fresh.take_pdf_no_builtin_to_unicode().is_empty()
 }
+
+test "the PDF writer can take late catalog entries and document information exactly once" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \let\add\pdfcatalog \def\mode{/UseOutlines}\add{/PageMode \mode}\shipout\hbox{}\pdfinfo{/Author (abc)}\pdfcatalog{/Lang (en)} openaction goto page 1 {/Fit}\pdfinfo{/Title (Late) /Trapped /True}\end"
+    let job = pdf_job(source)?
+    assert job.pdf_catalog() is .Some(c) && c.page_mode == .Some(.UseOutlines)
+    let catalog = job.take_pdf_catalog() ?? fail NotFound {}
+    assert catalog.language is .Some(lang) && lang.view_of().eq("en")
+    assert catalog.open_action is .Some(.Page { index, .. }) && index == 0
+    assert catalog.open_action_origin.is_some() && job.take_pdf_catalog().is_none()
+    let info = job.take_pdf_info() ?? fail NotFound {}
+    assert info.strings().len() == 2 && info.trapped() == "True" && job.take_pdf_info().is_none()
+}
+
+test "catalog action syntax distinguishes named, numeric and malformed destinations" {
+    let named = pdf_job(r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcatalog{} openaction goto name {chapter.1}\end")?
+    assert named.fixed_output_mode() is .Some((.Pdf, _))
+    let c = named.take_pdf_catalog() ?? fail NotFound {}
+    assert c.open_action is .Some(.Named(name)) && name.view_of().eq("chapter.1")
+    let numeric = pdf_job(r"\catcode123=1 \catcode125=2 \pdfcatalog{} openaction goto num 3\end")?
+    assert numeric.take_pdf_catalog() is .Some(catalog) && catalog.open_action is .Some(.Numeric(3))
+    assert (try pdf_job(r"\catcode123=1 \catcode125=2 \pdfcatalog{} openaction goto page0{/Fit}")) is .Err(a) && a.message.contains("positive page number")
+    assert (try pdf_job(r"\catcode123=1 \catcode125=2 \pdfcatalog{/Lang (en)}\pdfcatalog{/Lang (fr)}")) is .Err(b) && b.message.contains("duplicate PDF catalog /Lang")
+    assert (try pdf_job(r"\catcode123=1 \catcode125=2 \pdfcatalog{} openaction goto num1\pdfcatalog{} openaction goto num2")) is .Err(d) && d.message.contains("duplicate")
+}
+
+test "trailer identifiers combine seeds and page-tree attributes use the final scoped registers" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfpagesattr{/Rotate 90}\pdfsuppressptexinfo=3 {\pdfsuppressptexinfo=0 \pdfpagesattr{/BAD 1}}\pdftrailerid{a}\pdftrailerid{bc}\end"
+    let job = pdf_job(source)?
+    let pages = job.parse_pdf_pages_attr()? ?? fail NotFound {}
+    assert pages.contains(b"Rotate") && !pages.contains(b"BAD")
+    assert job.pdf_suppress_ptex_info() == 3 && job.pdf_trailer_id() == .Seeded(std.crypto.md5("abc"))
+    let empty = pdf_job(r"\catcode123=1 \catcode125=2 \pdftrailerid{}\end")?
+    assert empty.pdf_trailer_id() == .Suppressed
+}
+
+test "explicit DVI consumes PDF dictionaries and actions but emits warnings without storing them" {
+    let job = pdf_job(r"\catcode123=1 \catcode125=2 \pdfoutput=0 \pdfcatalog{BAD} openaction goto num1\pdfinfo{BAD}\pdftrailerid{abc}\pdfpagesattr{BAD}\end")?
+    assert job.source_map.warnings.len() == 3 && job.take_pdf_catalog().is_none() && job.take_pdf_info().is_none()
+    assert job.pdf_trailer_id() == .Default && job.parse_pdf_pages_attr()?.is_none()
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \pdfcatalog{/Metadata 1 0 R}\dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    assert (try init.capture_format()) is .Err(err) && err.message.contains("Metadata")
+}

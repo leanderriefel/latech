@@ -147,3 +147,84 @@ pub fn PdfColorStacks.apply(mut c: PdfColorStacks, id: u16, action: PdfColorActi
     c.charge(state_bytes(color))?
     (color, .None)
 }
+
+namespace latech.core.tex.pdf_graphics
+
+@derive(Copy, Eq)
+pub enum Command { ColorStack }
+
+namespace latech.core.tex
+
+/// Operand tokens have already expanded. Device-color interpretation belongs
+/// to the page or form that actually ships this copy of the node.
+pub enum ColorStackCommand { Scanning, Set(Vec<TexToken>), Push(Vec<TexToken>), Pop, Current }
+
+priv fn color_stack_action<P>(e: TexEngine<P>, command: ColorStackCommand, origin: latech.core.source.Origin) -> PdfColorAction fails { latech.core.source.CompileError } {
+    match command {
+        .Set(tokens) | .Push(tokens) => {
+            let text = graphics_text(tokens, 256, INVALID_COLOR) catch {
+                latech.core.pdf_input.Error { message } => fail e.source_map.error(origin, message)
+            }
+            if command is .Set(_) { .Set(move text) } else { .Push(move text) }
+        }
+        .Pop => .Pop
+        .Current => .Current
+        .Scanning => fail e.source_map.error(origin, "unfinished PDF color stack operand")
+    }
+}
+
+priv fn recover_color_stack_error<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, message: str, help: str) fails { latech.core.source.CompileError } {
+    if !recovery_active(e) { fail e.source_map.error(at, message) }
+    report_diagnostic(mut e, at, message, .None, false, help)?
+}
+
+priv fn execute_color_stack<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if selected_output(e) is .Some(mode) && mode <= 0 {
+        fail e.source_map.error(at, "\\pdfcolorstack is unavailable in DVI mode (\\pdfoutput <= 0)")
+    }
+    let number = integer(mut e, at)?
+    let stack: u16 = if number < 0 {
+        recover_color_stack_error(mut e, at, "Invalid negative color stack number",
+            "I'll use default color stack 0 here.\nProceed, with fingers crossed.")?
+        0
+    } else if number.to_u64() >= std.num.max(1, e.page.colors.stacks.len()) {
+        recover_color_stack_error(mut e, at, "Unknown color stack number $number",
+            "Allocate and initialize a color stack with \\pdfcolorstackinit.\nI'll use default color stack 0 here.\nProceed, with fingers crossed.")?
+        0
+    } else { number.to_u16() }
+    let push = if keyword(mut e, "set")? { false }
+        else if keyword(mut e, "push")? { true }
+        else {
+            let action: ColorStackCommand = if keyword(mut e, "pop")? { .Pop }
+                else if keyword(mut e, "current")? { .Current }
+                else {
+                    recover_color_stack_error(mut e, at, "Color stack action is missing",
+                        "The expected actions for \\pdfcolorstack:\n    set, push, pop, current\nI'll ignore the color stack command.")?
+                    return
+                }
+            append_node(mut e, Node { kind: .ColorStack(stack, move action), origin: at })?
+            return
+        }
+    // \lastnodetype in the operand must see the whatsit being built.
+    append_node(mut e, Node { kind: .ColorStack(stack, .Scanning), origin: at })?
+    let tokens = color_stack_tokens(mut e, at)?
+    if e.initialization {
+        for t in tokens {
+            if t.origin.expansion is .Some(id) { let _ = e.deferred_traces.insert(id) }
+        }
+    }
+    let action: ColorStackCommand = if push { .Push(move tokens) } else { .Set(move tokens) }
+    if !(last_node(e) is .Some(tail) && tail.origin == at && tail.kind is .ColorStack(_, .Scanning)) {
+        fail e.source_map.error(at, "PDF graphics operand changed its construction list")
+    }
+    let kind = NodeKind.ColorStack(stack, move action)
+    if math_tail(e) is .Some(.Material(id)) { e.page.math.material[id].kind = move kind }
+    else if e.builders.is_empty() {
+        let n = e.page.pending.nodes.len()
+        e.page.pending.nodes[n - 1].kind = move kind
+    } else {
+        let i = e.builders.len() - 1
+        let n = e.builders[i].nodes.len()
+        e.builders[i].nodes[n - 1].kind = move kind
+    }
+}

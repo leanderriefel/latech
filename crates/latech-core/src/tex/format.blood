@@ -42,6 +42,9 @@ pub fn TexEngine.capture_format<P>(e: TexEngine<P>) -> TexFormat fails { latech.
     }
     let dump = e.dump ?? fail e.source_map.error(e.source_map.main_origin(), "initialization did not finish with an enabled \\dump")
     if !e.page.colors.checkpoint_ready() { fail e.source_map.error(dump, "cannot capture a format with PDF color stacks") }
+    if e.pdf.catalog is .Some(c) && c.metadata.is_some() {
+        fail e.source_map.error(dump, "cannot capture a format containing a PDF catalog /Metadata reference")
+    }
     if e.pdf.last_object != 0 { fail e.source_map.error(dump, "cannot capture a format with registered PDF objects") }
     if !e.pdf.forms.is_empty() { fail e.source_map.error(dump, "cannot capture a format with registered PDF forms") }
     if !e.page.shipped.is_empty() { fail e.source_map.error(dump, "consume shipped initialization pages before capturing a format") }
