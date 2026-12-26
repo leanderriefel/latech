@@ -9,9 +9,11 @@
 ## Current verified progress
 
 **Milestone 4 remains open.** The [project tracker](../README.md#project-progress)
-counts 3 of 7 migration milestones and 70 of 101 overall. Full LaTeX and PDF
-compatibility still requires math layout refinements and fixes for the
-document matrix and [gallery](BLOOD-SCRIPTS.md#gallery-reference-verification).
+counts 3 of 7 migration milestones and 71 of 101 overall. The saved-format
+[document matrix](DOCUMENT-MATRIX.md#full-replay-after-scaled-font-fixes) and
+[gallery](BLOOD-SCRIPTS.md#gallery-reference-verification) pass on the
+documented inputs, but full LaTeX and PDF compatibility still requires
+remaining TeX, math/layout, font and PDF features beyond that bounded matrix.
 The port also needs verification on Windows and macOS and replacements for
 the [remaining Python tools](BLOOD-SCRIPTS.md#checks-still-in-transition).
 
