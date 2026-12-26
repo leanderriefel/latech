@@ -1,7 +1,7 @@
 namespace latech.core.tex.utilities
 
 @derive(Copy, Eq)
-pub enum Command { Filesize, Strcmp, Md5, ColorStackInit, Match, LastMatch, LeftMarginKern, RightMarginKern, EscapeString, EscapeName, EscapeHex, UnescapeHex }
+pub enum Command { Filesize, Strcmp, Md5, ColorStackInit, PageRef, Match, LastMatch, LeftMarginKern, RightMarginKern, EscapeString, EscapeName, EscapeHex, UnescapeHex }
 
 namespace latech.core.tex
 
@@ -88,6 +88,11 @@ priv fn expand_utility<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
         .LeftMarginKern | .RightMarginKern => {
             let index = register_index(mut e, at)?
             box_margin_kern(e, index, cmd == .LeftMarginKern, at)?
+        }
+        .PageRef => {
+            let page = integer(mut e, at)?
+            let id = pdf_page_ref(mut e, page, at)?
+            "$id"
         }
         .ColorStackInit => {
             let index = initialize_color_stack(mut e, at)?

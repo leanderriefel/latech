@@ -90,6 +90,15 @@ priv fn registered_form(pdf: PdfRegistrations, id: i64) -> Option<u64> {
     .None
 }
 
+// Marks and page references share source numbering with objects, images and
+// forms, but their independent limits do not consume the object budget.
+priv fn reserve_pdf_mark_number<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
+    if e.pdf.entries.len() >= 4_294_967_295 { fail e.source_map.error(at, "PDF object number out of range") }
+    e.pdf.mark_registrations += 1
+    e.pdf.entries.push(.Mark)
+    e.pdf.entries.len().to_u32()
+}
+
 priv fn reserve_pdf_object<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
     if e.pdf.entries.len() - e.pdf.mark_registrations >= MAX_PDF_REGISTRATIONS { fail e.source_map.error(at, "PDF object registration limit exceeded") }
     e.pdf.entries.push(.Reserved)

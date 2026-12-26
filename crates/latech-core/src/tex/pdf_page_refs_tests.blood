@@ -1,0 +1,72 @@
+namespace latech.core.tex
+
+test "page references share source numbers, reuse identities and return in physical page order" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \def\space{ }\pdfobj reserveobjnum \edef\last{\pdfpageref2}"
+    source.push(r"\count0=55 \shipout\hbox{}\setbox0=\hbox{}\immediate\pdfxform0 \edef\first{\pdfpageref1}")
+    source.push(r"\message{\last,\first,\pdfpageref2,\the\pdflastobj,\the\pdflastxform,\the\pdflastannot,\the\pdflastlink}")
+    source.push(r"\immediate\pdfobj{<< /Pg \first\space 0 R >>}\count0=4 \shipout\hbox{}\end")
+    let job = pdf_job(source)?
+    assert job.source_map.warnings.len() == 1 && job.source_map.warnings[0].message == "TeX message: 2,4,2,1,3,0,0"
+    assert job.shipped_pdf_page_references() == [(4, 0), (2, 1)]
+    assert job.shipped_pdf_forms() == [(3, 0)]
+    let objects = job.take_pdf_objects()
+    assert objects.len() == 1 && objects[0].id == 5
+    assert objects[0].body.encode({ n => .Ok(n + 11) })?.view_of().eq("<< /Pg 15 0 R >>")
+    let pages = job.take_shipped_pages()
+    assert pages.len() == 2 && pages[0].counts[0] == 55 && pages[1].counts[0] == 4
+    assert job.shipped_pdf_page_references().is_empty()
+}
+
+test "missing pages warn once per page in numeric order at the first requesting origin" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \def\want{\pdfpageref5}\edef\x{\want,\pdfpageref3,\pdfpageref5,\pdfpageref1}\shipout\hbox{}\end"
+    let job = pdf_job(source)?
+    assert job.shipped_pdf_page_references() == [(3, 0)]
+    let warnings = job.source_map.warnings
+    assert warnings.len() == 2
+    assert warnings[0].message.contains("Page 3 has been referenced but does not exist!")
+    assert warnings[1].message.contains("Page 5 has been referenced but does not exist!")
+    assert warnings[0].notes.is_empty() && warnings[1].notes.len() == 3
+    assert warnings[1].notes[2].message.contains("while expanding macro")
+}
+
+test "page references require compatibility, accept DVI and reject invalid page numbers and object reuse" {
+    let plain = TexEngine.new_initialization(r"\ifdefined\pdfpageref Y\else N\fi\end")
+    assert drain(mut plain)? == "N"
+    let dvi = pdf_job(r"\catcode123=1 \catcode125=2 \pdfoutput=0 \edef\x{\pdfpageref2,\pdfpageref1}\shipout\hbox{}\end")?
+    assert dvi.shipped_pdf_page_references() == [(2, 0)] && dvi.source_map.warnings.is_empty()
+    for n in ["0", "-1"] {
+        let source = "\\count0=\\pdfpageref$n "
+        assert (try pdf_job(source)) is .Err(err) && err.message == r"\pdfpageref: invalid page number"
+    }
+    let source = r"\catcode123=1 \catcode125=2 \edef\x{\pdfpageref1}\pdfrefobj1"
+    assert (try pdf_job(source)) is .Err(e) && e.message.contains("cannot find referenced object 1")
+}
+
+test "page registration has an independent limit and permits lookup when full" {
+    let job = TexEngine.new_initialization("")
+    let at = job.source_map.main_origin()
+    for i in 1..10_001 { assert pdf_page_ref(mut job, i.to_i64(), at)? == i.to_u32() }
+    assert pdf_page_ref(mut job, 1, at)? == 1
+    assert (try pdf_page_ref(mut job, 10_001, at)) is .Err(err) && err.message == "PDF page reference limit exceeded"
+    assert reserve_pdf_object(mut job, at)? == 10_001
+}
+
+test "format aliases retain the expandable command while page identities belong to a single job" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \let\p=\pdfpageref\dump")
+    init.set_input_mode(.ClassicBytes)?
+    init.enable_pdftex_compatibility()?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    for _ in 0..2 {
+        let job = fmt.start_job(r"\pdfoutput=1 \edef\x{\p1}\shipout\hbox{}\end", "job.tex")?
+        job.run_format_initialization()?
+        assert job.shipped_pdf_page_references() == [(1, 0)]
+    }
+    let dirty = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \edef\x{\pdfpageref1}\dump")
+    dirty.set_input_mode(.ClassicBytes)?
+    dirty.enable_pdftex_compatibility()?
+    dirty.enable_format_capture()?
+    dirty.run_format_initialization()?
+    assert (try dirty.capture_format()) is .Err(err) && err.message.contains("registered images, PDF forms or PDF objects")
+}

@@ -1,6 +1,7 @@
 namespace latech.core.tex
 
 pub const DEFAULT_PDF_ORIGIN_SP: i64 = 4_736_287
+priv const MAX_SHIPOUTS: u64 = 10_000
 priv const OUTPUT_PENALTY: u32 = 41_038
 priv const HSIZE: u32 = 40_000
 priv const VSIZE: u32 = 40_001
@@ -20,6 +21,7 @@ priv struct Page {
     interword: bool = false
     special_bytes: u64 = 0
     shipped: Vec<ShippedPage> = []
+    page_refs: Map<u64, (u32, latech.core.source.Origin)> = []
     marks: Map<u32, PageMarks> = []
     split_marks: Map<u32, PageMarks> = []
     split_discards: Vec<Node> = []
@@ -280,4 +282,38 @@ priv fn complete_source_page<P: latech.core.project.InputProvider>(mut e: TexEng
     append_node(mut e, Node { kind: .Box(id), width, origin: at })?
     append_node(mut e, Node { kind: .Glue(Flex { value: UNITY, order: 2 }, Flex {}), origin: at })?
     append_node(mut e, Node { kind: .Penalty(-1_073_741_824), origin: at })?
+}
+
+priv fn pdf_page_ref<P>(mut e: TexEngine<P>, page: i64, at: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
+    if page <= 0 { fail e.source_map.error(at, r"\pdfpageref: invalid page number") }
+    let index = page.to_u64() - 1
+    if e.page.page_refs.get_view(index) is .Some(entry) { return entry.0 }
+    if e.page.page_refs.len() >= MAX_SHIPOUTS { fail e.source_map.error(at, "PDF page reference limit exceeded") }
+    let id = reserve_pdf_mark_number(mut e, at)?
+    if at.expansion is .Some(trace) { let _ = e.deferred_traces.insert(trace) }
+    e.page.page_refs.insert(index, (id, at))
+    id
+}
+
+/// Source object numbers paired with zero-based physical page indices, in
+/// shipout order. Call before take_shipped_pages drains the page list.
+pub fn TexEngine.shipped_pdf_page_references<P>(e: TexEngine<P>) -> Vec<(u32, u64)> {
+    let output: Vec<(u32, u64)> = []
+    if e.page.page_refs.is_empty() { return output }
+    for index in 0..e.page.shipped.len() {
+        if e.page.page_refs.get_view(index) is .Some(entry) { output.push((entry.0, index)) }
+    }
+    output
+}
+
+priv fn finish_pdf_page_refs<P>(mut e: TexEngine<P>) fails { latech.core.source.CompileError } {
+    if e.page.page_refs.is_empty() || (e.fixed_output_mode() is .Some(mode) && mode.0 == .Dvi) { return }
+    let pages = e.page.page_refs.keys_view().to_vec()
+    pages.sort()
+    for index in pages {
+        if index < e.page.shipped.len() { continue }
+        let .Some((_, origin)) = e.page.page_refs.remove(index) else { continue }
+        let page = index + 1
+        transcript(mut e, origin, "warning", "Page $page has been referenced but does not exist!")?
+    }
 }

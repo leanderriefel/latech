@@ -448,6 +448,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "pdflastannot" => .Image(.LastAnnot)
         "pdflastlink" => .Image(.LastLink)
         "pdfcolorstackinit" => .Utility(.ColorStackInit)
+        "pdfpageref" => .Utility(.PageRef)
         "pdffilesize" | "filesize" => .Utility(.Filesize)
         "pdfmdfivesum" | "mdfivesum" => .Utility(.Md5)
         "pdfstrcmp" | "strcmp" => .Utility(.Strcmp)

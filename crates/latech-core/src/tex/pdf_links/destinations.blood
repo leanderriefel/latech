@@ -183,7 +183,7 @@ priv fn reference_pdf_target<P>(mut e: TexEngine<P>, target: latech.core.pdf_inp
         .GoToNumber(n) => reference_destination(mut e, .Numeric(n), false, at)?
         .GoToPage(page) => {
             if !e.pdf.links.pages.contains(page.index) {
-                if e.pdf.links.pages.len() >= 10_000 {
+                if e.pdf.links.pages.len() >= MAX_SHIPOUTS {
                     fail e.source_map.error(at, "PDF page destinations exceed the 10000-page reference limit")
                 }
                 e.pdf.links.pages.insert(page.index, at)
@@ -195,6 +195,7 @@ priv fn reference_pdf_target<P>(mut e: TexEngine<P>, target: latech.core.pdf_inp
 }
 
 priv fn finish_pdf_destinations<P>(mut e: TexEngine<P>) fails { latech.core.source.CompileError } {
+    finish_pdf_page_refs(mut e)?
     if !e.pdf.links.active.is_empty() {
         let start = e.pdf.links.active[e.pdf.links.active.len() - 1].origin
         fail e.source_map.error(start, r"unclosed \pdfstartlink at end of job")
