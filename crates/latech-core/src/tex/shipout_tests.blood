@@ -91,3 +91,21 @@ test "unfinished pages retain their generic diagnostic when no special was execu
     let job = TexEngine.new_initialization(r"\hrule width1pt height2pt")
     assert (try job.next()) is .Err(err) && err.message == "source job ended with pending page material"
 }
+
+test "raw format execution gives a pending special to the end sentinel instead of an ordinary eject" {
+    let source = r"\catcode123=1 \catcode125=2 \output{\ifnum\outputpenalty<-10000 \message{final:\the\outputpenalty}\setbox1=\vbox{\unvbox255}\deadcycles=0 \else \errmessage{ordinary output}\fi}\dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = init.capture_format()?
+    let job = fmt.start_job(r"\special{header}\end", "job.tex")?
+    assert drain(mut job)? == ""
+    assert job.source_map.warnings.len() == 1
+    assert job.source_map.warnings[0].message.contains("final:-1073741824")
+    assert job.shipped_pages().is_empty()
+}
+
+test "raw format execution retries the stop token and enforces maxdeadcycles" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \maxdeadcycles=2 \output{\setbox1=\box255}\hrule\end")
+    assert (try drain(mut job)) is .Err(err) && err.message == "output loop: 2 consecutive dead cycles"
+}

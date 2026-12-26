@@ -505,7 +505,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 break
             }
             .Primitive(.Runtime(.End)) => {
-                if e.typeset && (!e.page.pending.nodes.is_empty() || e.page.deadcycles != 0) {
+                if !e.native_bootstrap && (!e.page.pending.nodes.is_empty() || e.page.deadcycles != 0) {
                     complete_source_page(mut e, t)?
                     continue
                 }
