@@ -1,13 +1,13 @@
 # Latech
 
-> **Blood migration in progress (2026-12-25).** The implementation language is
+> **Blood migration in progress (2026-12-26).** The implementation language is
 > now Blood. Root `workspace.blood` and the packages under `crates/*` replace the
 > Rust crates in place; Rust sources were removed from `main` and preserved in
 > Git history (`3f0caf69`) only as the porting baseline. Read
 > [.agents/skills/blood/SKILL.md](.agents/skills/blood/SKILL.md) and
-> [docs/BLOOD-MIGRATION.md](docs/BLOOD-MIGRATION.md). The tracker retains
-> pre-migration milestones. The Blood migration row tracks the port, and
-> benchmark rows labeled **Blood CLI** measure the new compiler.
+> [current verified progress](docs/BLOOD-MIGRATION.md#current-verified-progress).
+> The tracker retains pre-migration milestones. The Blood migration row tracks
+> the port, and benchmark rows labeled **Blood CLI** measure the new compiler.
 
 A native Blood LaTeX-to-PDF compiler with a recoverable source parser, linter,
 and language server. Compiler and editor features share source spans and symbol

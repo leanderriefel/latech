@@ -1,10 +1,37 @@
 # Blood migration
 
-> Status: **in progress, 2026-12-25.** Blood is the implementation language.
+> Status: **in progress, 2026-12-26.** Blood is the implementation language.
 > The Rust sources were removed from `main` in place; only Blood packages live
 > under the root workspace. The last Rust revision is preserved in Git history
 > (`3f0caf69`) and in the machine-local archive `/root/latech-rust-reference`
 > solely as a behavioral reference for porting and parity tests.
+
+## Current verified progress
+
+**Milestone 4 remains open.** The [project tracker](../README.md#project-progress)
+counts 3 of 7 migration milestones and 70 of 101 overall. Full LaTeX and PDF
+compatibility still requires math layout refinements and fixes for the
+document matrix and [gallery](BLOOD-SCRIPTS.md#gallery-reference-verification).
+The port also needs verification on Windows and macOS and replacements for
+the [remaining Python tools](BLOOD-SCRIPTS.md#checks-still-in-transition).
+
+- **Linux [conformance](CONFORMANCE.md#fetch-the-upstream-corpus).** With
+  fresh formats, the strict run at `c4629545` passed all 140 pinned l3kernel
+  cases, including 92 expected diagnostic exits. Normalized transcripts
+  matched live pdfTeX byte for byte in all 140 cases, both plain TeX cases
+  (`351150fe`) and all three passes of [seven LaTeX2e tools cases](CONFORMANCE.md#running-the-format-suites-in-blood)
+  (`e6eb217b`).
+- **PDF output.** Latech captured the full stock `pdflatex.ini` format as
+  `glyph.ltf`. Replaying it on [hello.tex](../examples/hello.tex) produced a
+  one-page, 16,527-byte PDF with embedded CMR10.
+  The full [saved-format matrix](DOCUMENT-MATRIX.md#source-math)
+  at `ea4d9b18` produced 91 native PDFs and ran 80 reference comparisons.
+  Of 137 cases, 36 passed, two rejected input as expected, 99 failed and
+  none were skipped.
+- **[Blood CLI benchmarks](../README.md#verified-benchmarks).** pdfLaTeX
+  finished first in all 24 one-pass pairs at `5279b3ac`. The median paired
+  ratios of pdfLaTeX time to Blood time were 0.297x for `hello.tex` and
+  0.322x for `article.tex`.
 
 ## Toolchain and skill
 
