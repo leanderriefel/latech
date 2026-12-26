@@ -42,21 +42,37 @@ priv struct TripComparison {
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
+priv struct TripProcess {
+    @std.Json(flatten) child: ProcessLog
+    stdout_artifact: str
+    stderr_artifact: str
+    stdout_sha256: Option<str>
+    stderr_sha256: Option<str>
+}
+
+@derive(std.Json)
+priv struct TripOutput {
+    @std.Json(flatten) file: FileEvidence
+    exists: bool
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
 priv struct TripStage {
     id: str
     status: str
     reason: Option<str> = .None
-    process: Option<ProcessLog> = .None
-    pltotf: Option<ProcessLog> = .None
-    tftopl: Option<ProcessLog> = .None
-    dvitype: Option<ProcessLog> = .None
+    process: Option<TripProcess> = .None
+    pltotf: Option<TripProcess> = .None
+    tftopl: Option<TripProcess> = .None
+    dvitype: Option<TripProcess> = .None
     pl_round_trip_matches: Option<bool> = .None
     tfm: Option<str> = .None
     tfm_sha256: Option<str> = .None
     expected_pl_sha256: Option<str> = .None
     checks: Vec<std.json.Value> = []
     comparisons: Vec<TripComparison> = []
-    generated_files: Map<str, FileEvidence> = []
+    generated_files: Map<str, TripOutput> = []
 }
 
 @derive(std.Json)
@@ -136,15 +152,22 @@ priv struct TripJob {
     env: Vec<str>
 }
 
-priv fn run_trip_job(job: TripJob, label: str, command: Vec<str>) -> ProcessLog
+priv fn run_trip_job(job: TripJob, label: str, command: Vec<str>) -> TripProcess
     needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
     let stdout_path = std.path.join(job.dir, "$label.stdout")
     let stderr_path = std.path.join(job.dir, "$label.stderr")
     let started_utc = std.time.format_rfc3339(std.sys.Clock.wall())
     let run = run_logged(command, job.dir, .Some(job.env.clone()), job.timeout, stdout_path, stderr_path, LOG_LIMIT)?
-    ProcessLog {
+    let child = ProcessLog {
         argv: command.clone(), cwd: job.dir.clone(), started_utc, stdout_path, stderr_path,
         pid: run.pid, exit: run.exit, timed_out: run.timed_out, log_limit: run.log_limit, wall_ms: run.elapsed_ms
+    }
+    TripProcess {
+        stdout_artifact: std.path.relative(job.work, child.stdout_path),
+        stderr_artifact: std.path.relative(job.work, child.stderr_path),
+        stdout_sha256: if run.log_limit { .None } else { .Some(sha(child.stdout_path)?) },
+        stderr_sha256: if run.log_limit { .None } else { .Some(sha(child.stderr_path)?) },
+        child
     }
 }
 
@@ -171,14 +194,14 @@ priv fn trip_fonts(job: TripJob, tools: Option<str>) -> TripStage
     let expected = sha(std.path.join(job.root, "${job.prefix}/$name.pl"))?
     stage.expected_pl_sha256 = .Some(expected.clone())
     let first = run_trip_job(job, "$name-pltotf", [pltotf, "$name.pl", "$name.tfm"])?
-    let ok = successful(first, false)
+    let ok = successful(first.child, false)
     stage.pltotf = .Some(first)
     let evidence = file_evidence(std.path.join(job.dir, "$name.tfm"))?
     if !ok || (evidence.bytes ?? 0) == 0 { return stage }
     stage.tfm_sha256 = evidence.sha256
     let second = run_trip_job(job, "$name-tftopl", [tftopl, "$name.tfm", "$name.roundtrip.pl"])?
     let matches = file_evidence(std.path.join(job.dir, "$name.roundtrip.pl"))?.sha256 == .Some(expected)
-    if successful(second, false) && matches { stage.status = "PASS" }
+    if successful(second.child, false) && matches { stage.status = "PASS" }
     stage.tftopl = .Some(second)
     stage.pl_round_trip_matches = .Some(matches)
     stage
@@ -233,14 +256,14 @@ priv fn trip_engine_stage(job: TripJob, binary: str, action: str, tools: Option<
     if (init || dvi) && std.sys.Fs.exists(artifact)? { std.sys.Fs.remove(artifact)? }
     let run = run_trip_job(job, id, command)?
     let stage = TripStage { id: id.clone(), status: "FAIL" }
-    let status = if successful(run, true) { "PASS" } else { "FAIL" }
-    stage.checks.push(std.json.Value.parse("{\"check\":\"exit\",\"status\":\"$status\",\"expected\":\"nonzero\",\"actual\":${run.exit}}")?)
-    if run.timed_out || run.log_limit {
-        stage.status = if run.timed_out { "TIMEOUT" } else { "LIMIT" }
+    let status = if successful(run.child, true) { "PASS" } else { "FAIL" }
+    stage.checks.push(std.json.Value.parse("{\"check\":\"exit\",\"status\":\"$status\",\"expected\":\"nonzero\",\"actual\":${run.child.exit}}")?)
+    if run.child.timed_out || run.child.log_limit {
+        stage.status = if run.child.timed_out { "TIMEOUT" } else { "LIMIT" }
         stage.process = .Some(run)
         return stage
     }
-    let stderr = std.sys.Fs.read_regular_bounded(run.stderr_path, LOG_LIMIT)?.into_str_lossy()
+    let stderr = std.sys.Fs.read_regular_bounded(run.child.stderr_path, LOG_LIMIT)?.into_str_lossy()
     stage.process = .Some(run)
     let log = transcript(stderr, .Log)
     let logfile = if init { "${name}in.log" } else { "$name.log" }
@@ -261,8 +284,8 @@ priv fn trip_engine_stage(job: TripJob, binary: str, action: str, tools: Option<
     if dvi {
         if trip_tool("dvitype", tools)? is .Some(tool) {
             let result = run_trip_job(job, "$id.typ", [tool, "-output-level=2", "-dpi=72.27", "-page-start=*.*.*.*.*.*.*.*.*.*", "$name.dvi"])?
-            if successful(result, false) {
-                let text = std.sys.Fs.read_regular_bounded(result.stdout_path, LOG_LIMIT)?.into_str_lossy()
+            if successful(result.child, false) {
+                let text = std.sys.Fs.read_regular_bounded(result.child.stdout_path, LOG_LIMIT)?.into_str_lossy()
                 std.sys.Fs.write_atomic(std.path.join(job.dir, "$name.typ"), text)?
                 stage.comparisons.push(trip_compare(job, "$id.typ", "$name.typ", text)?)
             } else { status = "FAIL"; stage.reason = .Some("dvitype failed") }
@@ -280,7 +303,7 @@ priv fn trip_engine_stage(job: TripJob, binary: str, action: str, tools: Option<
                     expected_sha256: expected.sha256, expected_bytes: expected.bytes, actual_sha256: actual.sha256.clone(), actual_bytes: actual.bytes
                 })
             }
-            stage.generated_files.insert(file.clone(), actual)
+            stage.generated_files.insert(file.clone(), TripOutput { exists: actual.bytes.is_some(), file: actual })
         }
     }
     for comparison in stage.comparisons { if comparison.status != "PASS" { status = "FAIL" } }

@@ -258,3 +258,45 @@ test "TRIP sed accepts here-doc append blocks and refuses unsupported commands" 
     }
     assert (try here_doc("cat >filter <<-\\_EOF\n", "filter")).is_err()
 }
+
+test "TRIP keeps raw and normalized evidence and refuses an empty transcript" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("reference/triptrap")?
+        std.sys.Fs.make_dir_all("work/trip")?
+        let path = "reference/triptrap/trip.log"
+        std.sys.write_text(path, "TeX Live 2023\r\nline two\r\n")?
+        let job = TripJob {
+            name: "trip", dir: "work/trip", root: "reference", work: "work", prefix: "triptrap",
+            filter: parse_filter("s/Live [0-9][0-9]*/Live XXXX/\n")?, timeout: 1.0, env: []
+        }
+        let same = trip_compare(job, "trip.replay.log", "trip.log", "TeX Live 2025\nline two\n")?
+        assert same.status == "PASS" && same.normalized_sha256 == same.expected_normalized_sha256
+        assert same.raw_counts is .Some(raw) && raw.replaced_blocks == 1
+        assert same.normalized_counts is .Some(norm) && norm.missing_lines == 0 && norm.extra_lines == 0
+        assert std.sys.Fs.read_text("work/trip/trip.replay.log.raw.diff")?.contains("-TeX Live 2023")
+        assert std.sys.Fs.read_text("work/trip/trip.replay.log.normalized.diff")?.is_empty()
+        let mismatch = trip_compare(job, "trip.dvi.log", "trip.log", "TeX Live 2025\ndifferent\n")?
+        assert mismatch.status == "FAIL" && mismatch.normalized_sha256 != mismatch.expected_normalized_sha256
+        assert std.sys.Fs.read_text("work/trip/trip.dvi.log.normalized.diff")?.contains("+different")
+        std.sys.write_text(path, "")?
+        assert trip_compare(job, "empty", "trip.log", "")?.status == "FAIL"
+    }
+}
+
+test "TRIP requires a real nonzero exit from the engine and zero from reference tools" {
+    let log = ProcessLog {
+        argv: ["latech"], cwd: ".", started_utc: "", stdout_path: "out", stderr_path: "err",
+        pid: 3, exit: 1, timed_out: false, log_limit: false, wall_ms: 10
+    }
+    assert successful(log, true) && !successful(log, false)
+    log.exit = 0
+    assert successful(log, false) && !successful(log, true)
+    log.exit = -9
+    assert !successful(log, true) && !successful(log, false)
+    log.exit = 1
+    log.timed_out = true
+    assert !successful(log, true)
+    log.timed_out = false
+    log.log_limit = true
+    assert !successful(log, true)
+}
