@@ -168,9 +168,9 @@ pub enum Draw {
 
 priv struct Saved {
     global: bool
-    dictionaries: Vec<Composite<Map<str,Value>>>
-    arrays: Vec<Composite<Vec<Value>>>
-    strings: Vec<Composite<Vec<u8>>>
+    dictionaries: Vec<Dictionary>
+    arrays: Vec<Composite<Value>>
+    strings: Vec<Composite<u8>>
     snapshots: u64
     state: latech.pdf.postscript.graphics.State
     stack: Vec<latech.pdf.postscript.graphics.State>

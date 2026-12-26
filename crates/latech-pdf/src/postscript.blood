@@ -24,7 +24,8 @@ pub enum Value {
     Mark
 }
 
-priv struct Composite<T> { global: bool, value: T }
+priv struct Dictionary { global: bool, value: Map<str, Value> }
+priv struct Composite<T> { global: bool, value: Vec<T> }
 priv enum Task {
     Execute(Value)
     Sequence(u64, u64)
@@ -36,9 +37,9 @@ priv enum Task {
 
 pub struct Vm {
     priv stack: Vec<Value> = []
-    priv dictionaries: Vec<Composite<Map<str, Value>>> = []
-    priv arrays: Vec<Composite<Vec<Value>>> = []
-    priv strings: Vec<Composite<Vec<u8>>> = []
+    priv dictionaries: Vec<Dictionary> = []
+    priv arrays: Vec<Composite<Value>> = []
+    priv strings: Vec<Composite<u8>> = []
     priv dicts: Vec<u64> = [0,2,1]
     priv global: bool = false
     priv work: u64 = 0
@@ -753,8 +754,8 @@ priv fn operation(mut vm: Vm, op: str) fails { latech.pdf.Error } {
         "cvrs" => cvrs(mut vm)?
         "currentpagedevice" => current_device(mut vm)?
         "setpagedevice" => set_device(mut vm)?
-        "file" => fail error("unsupported executed PostScript operator \"file\" outside a named pdfmark write")
-        "pdfmark" => fail error("pdfmark requires native document transport")
+        "file" => file_operand(mut vm)?
+        "pdfmark" => pdfmark_operation(mut vm)?
         _ => graphics_operation(mut vm,op)?
     }
 }

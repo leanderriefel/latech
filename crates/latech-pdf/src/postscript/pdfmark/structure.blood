@@ -1,0 +1,174 @@
+namespace latech.pdf.postscript
+
+priv fn define_object(mut vm: Vm, d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    d.check(["_objdef", "type"], "pdfmark")?
+    let n = d.require("_objdef")?.reference()?
+    let kind: latech.pdf.pdfmark.structure.Kind = match d.require("type")?.name()? {
+        "dict" => .Dictionary
+        "array" => .Array
+        "stream" => .Stream
+        _ => fail error("unsupported /OBJ pdfmark type: expected /dict, /array, or /stream")
+    }
+    vm.marks.structure.define(n, kind)?
+}
+
+priv fn update_array(mut vm: Vm, kind: str, args: [latech.pdf.pdfmark.Operand]) fails { latech.pdf.Error } {
+    if kind == "APPEND" {
+        if args.len() != 2 { fail error("/APPEND pdfmark requires a named array reference and a value") }
+        vm.marks.structure.append(args[0].reference()?, args[1].reference()?)?
+        return
+    }
+    if args.len() != 3 { fail error("/PUTINTERVAL pdfmark requires a named reference, an index, and an array") }
+    let n = args[0].reference()?
+    let start = args[1].nonnegative("PUTINTERVAL index")?.to_u64()
+    let items = args[2].array()?
+    if start + items.len() > 65536 { fail error("pdfmark /PUTINTERVAL exceeds 65536 named array entries") }
+    charge(mut vm, (start + items.len()) * std.mem.size_of<latech.pdf.pdfmark.Operand>())?
+    vm.marks.structure.put_interval(n, start, items)?
+}
+
+priv fn dict_value(v: latech.pdf.pdfmark.Operand, label: str) -> view latech.pdf.pdfmark.Fields from { v } fails { latech.pdf.Error } {
+    if v is .Dict(d) { return d }
+    fail error("$label requires a dictionary")
+}
+
+priv fn check_bool(d: latech.pdf.pdfmark.Fields, key: str) fails { latech.pdf.Error } {
+    if d.get(key) is .Some(v) && !(v is .Bool(_)) { fail error("pdfmark /$key requires a boolean") }
+}
+
+priv fn page_put(mut vm: Vm, d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    let i = vm.page ?? fail error("{ThisPage} /PUT must run on an active page")
+    d.check(["StructParents", "Tabs"], "/PUT pdfmark dictionary")?
+    let parent = d.require("StructParents")?.nonnegative("StructParents")?
+    if d.has("Tabs") && !d.is_name("Tabs", "S") { fail error("unsupported /PUT pdfmark /Tabs: expected /S") }
+    vm.marks.page(i)?
+    if vm.marks.pages[i].coverage.parents.is_some() { fail error("duplicate pdfmark page /StructParents") }
+    vm.marks.pages[i].coverage.parents = .Some(parent)
+    vm.marks.pages[i].tabs = d.has("Tabs")
+}
+
+priv fn open_destination(v: latech.pdf.pdfmark.Operand, structure: bool) fails { latech.pdf.Error } {
+    let a = v.array()?
+    if a.len() < 2 { fail error("pdfmark destination requires a target and view") }
+    if structure { let _ = a[0].reference()? }
+    else if !(a[0] is .Page(_)) { fail error("pdfmark destination requires canonical {PageN} in 1..10000") }
+    let _ = latech.pdf.pdfmark.View.parse(a[1..])?
+}
+
+priv fn check_open_action(v: latech.pdf.pdfmark.Operand) fails { latech.pdf.Error } {
+    if v is .Ref(_) { let _ = v.reference()?; return }
+    if v is .Array(_) { open_destination(v, false)?; return }
+    let d = dict_value(v, "pdfmark /OpenAction")?
+    d.check(["Type", "S", "D", "SD"], "/OpenAction")?
+    if !d.is_name("S", "GoTo") { fail error("pdfmark /OpenAction /S requires the literal name /GoTo") }
+    if d.has("Type") && !d.is_name("Type", "Action") { fail error("pdfmark /OpenAction /Type requires the literal name /Action") }
+    let dest = d.require("D")?
+    if dest is .Array(_) { open_destination(dest, false)? } else { let _ = dest.destination()? }
+    if d.get("SD") is .Some(s) { open_destination(s, true)? }
+}
+
+priv fn catalog_put(mut vm: Vm, move d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    d.check(["StructTreeRoot", "MarkInfo", "Metadata", "AF", "Lang", "PageMode", "OpenAction", "PageLabels", "OCProperties", "AcroForm"], "/PUT pdfmark dictionary")?
+    for p in d.pairs {
+        match p.0 {
+            "PageMode" => page_mode(p.1)?
+            "Lang" => { let _ = latech.pdf.pdfmark.catalog.language(p.1.string()?)? }
+            "OpenAction" => check_open_action(p.1)?
+            "AcroForm" | "OCProperties" | "PageLabels" => {
+                if p.1 is .Dict(fields) {
+                    if p.0 == "AcroForm" { check_acro_form(fields)? }
+                    else if p.0 == "OCProperties" { check_oc_properties(fields)? }
+                    else { check_tree(fields)? }
+                } else { let _ = p.1.reference()? }
+            }
+            _ => { let _ = p.1.reference()? }
+        }
+    }
+    for p in move d.pairs { vm.marks.catalog.set(p.0, move p.1) }
+}
+
+priv fn check_structure(d: latech.pdf.pdfmark.Fields, kind: str) fails { latech.pdf.Error } {
+    match kind {
+        "StructTreeRoot" => {
+            d.check(["Type", "K", "ParentTree", "IDTree", "RoleMap", "ClassMap", "Namespaces"], "/PUT pdfmark dictionary")?
+            let _ = d.require("ParentTree")?.reference()?
+            let _ = d.require("K")?
+            for key in ["IDTree", "ClassMap"] { if d.get(key) is .Some(v) { let _ = v.reference()? } }
+        }
+        "StructElem" => {
+            d.check(["Type", "S", "P", "K", "ID", "C", "NS"], "/PUT pdfmark dictionary")?
+            let _ = d.require("S")?.name()?
+            let _ = d.require("P")?.reference()?
+            if d.get("ID") is .Some(v) { let _ = v.string()? }
+            if d.get("NS") is .Some(v) { let _ = v.reference()? }
+        }
+        "OBJR" => {
+            d.check(["Type", "Obj", "Pg"], "/PUT pdfmark dictionary")?
+            let _ = d.require("Obj")?.reference()?
+            if !(d.require("Pg")? is .Page(_)) { fail error("pdfmark /OBJR /Pg requires canonical {PageN} in 1..10000") }
+        }
+        "Namespace" => {
+            d.check(["Type", "NS", "RoleMapNS"], "pdfmark /Namespace")?
+            let _ = latech.pdf.pdfmark.text.PdfTextString.new(d.require("NS")?.string()?, "pdfmark /Namespace /NS")?
+        }
+        "PageLabel" => latech.pdf.pdfmark.structure.number_tree.label(d)?
+        "Bead" => {
+            d.check(["Type", "T", "N", "V", "P", "R"], "pdfmark /Bead")?
+            let _ = d.require("V")?.reference()?
+            let _ = d.require("N")?.reference()?
+            if d.get("T") is .Some(t) { let _ = t.reference()? }
+            if !(d.require("P")? is .Page(_)) { fail error("pdfmark /Bead /P requires canonical {PageN} in 1..10000") }
+            let _ = d.require("R")?.numbers(4)?
+        }
+        _ => fail error("unsupported /PUT pdfmark dictionary /Type /$kind")
+    }
+}
+
+priv fn named_dictionary(mut fields: latech.pdf.pdfmark.Fields, stream: bool) fails { latech.pdf.Error } {
+    if stream {
+        if fields.is_name("Type", "EmbeddedFile") { embedded_file(fields)? }
+        else if fields.is_name("Type", "XObject") { check_form_stream(fields)? }
+        latech.pdf.pdfmark.structure.associated_files.check_stream(fields)?
+        return
+    }
+    let kind = if fields.get("Type") is .Some(v) { v.name()? } else { "" }
+    match kind {
+        "Action" => check_action(mut fields, 0)?
+        "OCG" | "OCMD" => check_oc_property(fields, "pdfmark /OCG")?
+        "Filespec" => file_spec(fields)?
+        "AcroForm" => check_acro_form(fields)?
+        "Font" => check_font(fields)?
+        "" => {
+            if fields.has("OCGs") && fields.has("D") { check_oc_properties(fields)? }
+            else if fields.has("Fields") && !fields.has("S") { check_acro_form(fields)? }
+            else if fields.has("FT") || fields.has("T") { check_field(fields)? }
+            else if fields.has("Nums") || fields.has("Names") || fields.has("Kids") { check_tree(fields)? }
+            else if fields.has("Marked") {
+                fields.check(["Marked"], "pdfmark /MarkInfo")?
+                check_bool(fields, "Marked")?
+            } else if fields.has("NS") { check_structure(fields, "Namespace")? }
+            else if fields.has("FS") { file_spec(fields)? }
+            else if fields.has("Subtype") || latech.pdf.pdfmark.is_action(fields) { check_action(mut fields, 0)? }
+            else if fields.has("St") || fields.has("P") || fields.has("S") { check_structure(fields, "PageLabel")? }
+            else { check_mapping(fields)? }
+        }
+        _ => check_structure(fields, kind)?
+    }
+}
+
+priv fn put_object(mut vm: Vm, move args: Vec<latech.pdf.pdfmark.Operand>) fails { latech.pdf.Error } {
+    if args.len() != 2 { fail error("/PUT pdfmark requires a named reference and a dictionary, byte string or checked file") }
+    let data = args.pop() ?? fail error("/PUT pdfmark requires a value")
+    if args[0] is .Ref("Catalog") {
+        let .Dict(d) = data else { fail error("pdfmark catalog /PUT requires a dictionary") }
+        catalog_put(mut vm, move d)?
+        return
+    }
+    if args[0] is .Ref("ThisPage") { page_put(mut vm, dict_value(data, "{ThisPage} /PUT")?)?; return }
+    let n = args[0].reference()?
+    if data is .String(bytes) { vm.marks.structure.data(n, bytes)?; return }
+    let .Dict(d) = data else { fail error("/PUT pdfmark requires a dictionary, byte string or checked file") }
+    let stream = vm.marks.structure.object(n)?.kind == .Stream
+    named_dictionary(mut d, stream)?
+    vm.marks.structure.put(n, move d)?
+}

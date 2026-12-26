@@ -1,0 +1,102 @@
+namespace latech.pdf.postscript
+
+priv fn check_refs(v: latech.pdf.pdfmark.Operand, max: u64) fails { latech.pdf.Error } {
+    let a = v.array()?
+    if a.is_empty() || a.len() > max { fail error("pdfmark requires 1..=$max object references") }
+    for item in a { let _ = item.reference()? }
+}
+
+priv fn check_resources(v: latech.pdf.pdfmark.Operand) fails { latech.pdf.Error } {
+    let d = dict_value(v, "pdfmark resources")?
+    for p in d.pairs {
+        if p.0 == "ProcSet" {
+            let names = p.1.array()?
+            if names.is_empty() || names.len() > 64 { fail error("pdfmark /ProcSet requires 1..=64 names") }
+            for n in names { if n.name()?.is_empty() { fail error("empty pdfmark /ProcSet name") } }
+        } else {
+            let entries = dict_value(p.1, "pdfmark resources /${p.0}")?
+            for e in entries.pairs {
+                if e.0.is_empty() || e.0.len() > 127 { fail error("invalid pdfmark resource name") }
+                if p.0 == "Font" { let _ = e.1.reference()? }
+            }
+        }
+    }
+}
+
+priv fn check_acro_form(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    d.check(["Type", "Fields", "CO", "DR", "DA", "NeedAppearances", "SigFlags", "Q"], "pdfmark /AcroForm")?
+    if d.has("Type") && !d.is_name("Type", "AcroForm") { fail error("pdfmark /AcroForm /Type requires /AcroForm") }
+    let _ = d.require("Fields")?
+    for k in ["Fields", "CO"] {
+        if d.get(k) is .Some(v) {
+            if v is .Ref(_) { let _ = v.reference()? }
+            else { check_refs(v, latech.pdf.pdfmark.forms.MAX_ACRO_FORM_FIELDS)? }
+        }
+    }
+    check_bool(d, "NeedAppearances")?
+    if d.get("DR") is .Some(v) { check_resources(v)? }
+    if d.get("DA") is .Some(v) { let _ = v.string()? }
+    if d.get("Q") is .Some(v) && v.nonnegative("Q")? > 2 { fail error("pdfmark /AcroForm /Q requires 0, 1 or 2") }
+    if d.get("SigFlags") is .Some(v) && v.nonnegative("SigFlags")? > 3 { fail error("pdfmark /AcroForm /SigFlags requires an integer 0..=3") }
+}
+
+priv fn check_form_stream(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    if !d.is_name("Subtype", "Form") { fail error("pdfmark form XObject requires /Subtype /Form") }
+    let bbox = d.require("BBox")?.numbers(4)?
+    if bbox[2] <= bbox[0] || bbox[3] <= bbox[1] { fail error("pdfmark form XObject /BBox requires four numbers with positive extents") }
+    if d.get("FormType") is .Some(v) && !(v is .Int(1)) { fail error("pdfmark form XObject /FormType requires 1") }
+    if d.get("Resources") is .Some(v) { check_resources(v)? }
+}
+
+priv fn check_font(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    d.check(["Type", "Subtype", "Name", "BaseFont", "Encoding"], "pdfmark font")?
+    if !d.is_name("Subtype", "Type1") { fail error("pdfmark font requires /Subtype /Type1") }
+    let _ = d.require("BaseFont")?
+    for p in d.pairs {
+        let n = p.1.name()?
+        if n.is_empty() || n.len() > 127 || n.contains("\x00") { fail error("invalid pdfmark font /${p.0} name") }
+    }
+}
+
+priv fn field_attributes(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    if d.get("FT") is .Some(v) && !(v.name()? is "Btn" | "Tx" | "Ch" | "Sig") {
+        fail error("pdfmark /FT requires /Btn, /Tx, /Ch or /Sig")
+    }
+    for k in ["Ff", "MaxLen", "F"] { if d.get(k) is .Some(v) { let _ = v.nonnegative(k)? } }
+    if d.get("Q") is .Some(v) && v.nonnegative("Q")? > 2 { fail error("pdfmark /Q requires 0, 1 or 2") }
+    if d.get("T") is .Some(v) && v.string()?.is_empty() { fail error("pdfmark /T requires a nonempty string") }
+    for k in ["TU", "TM", "DA"] { if d.get(k) is .Some(v) { let _ = v.string()? } }
+    for k in ["V", "DV"] {
+        if d.get(k) is .Some(v) && !(v is .String(_) | .Name(_)) { fail error("pdfmark /$k requires a string or name") }
+    }
+}
+
+priv fn check_field(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    d.check(["T", "FT", "Ff", "V", "DV", "DA", "Q", "MaxLen"], "pdfmark form field")?
+    field_attributes(d)?
+}
+
+priv fn widget(mut d: latech.pdf.pdfmark.Fields, page: u64) fails { latech.pdf.Error } {
+    field_attributes(d)?
+    if d.get("P") is .Some(v) {
+        if !(v is .Ref("ThisPage")) && !(v is .Page(i) && i == page) { fail error("pdfmark /ANN /Widget /P requires the active page") }
+        d.set("P", .Page(page))
+    }
+    if d.get("AS") is .Some(state) { let _ = state.name()? }
+    if d.get("AP") is .Some(v) {
+        let ap = dict_value(v, "pdfmark /ANN /Widget /AP")?
+        ap.check(["N", "R", "D"], "pdfmark /AP")?
+        if ap.pairs.is_empty() { fail error("pdfmark /AP requires /N, /R or /D") }
+        for p in ap.pairs {
+            if p.1 is .Dict(states) {
+                if states.pairs.is_empty() || states.pairs.len() > latech.pdf.pdfmark.forms.MAX_FORM_APPEARANCE_STATES {
+                    fail error("pdfmark /AP requires 1..=256 appearance states")
+                }
+                for entry in states.pairs { let _ = entry.1.reference()? }
+                if p.0 == "N" && d.get("AS") is .Some(state) && !states.has(state.name()?) {
+                    fail error("pdfmark /ANN /Widget /AS state is missing from /AP /N")
+                }
+            } else { let _ = p.1.reference()? }
+        }
+    }
+}

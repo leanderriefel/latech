@@ -1,0 +1,137 @@
+namespace latech.pdf.postscript
+
+priv fn action_value(move v: latech.pdf.pdfmark.Operand, depth: u64) -> latech.pdf.pdfmark.Operand fails { latech.pdf.Error } {
+    if v is .Ref(_) { let _ = v.reference()?; return v }
+    let .Dict(d) = v else { fail error("pdfmark action requires a dictionary or an action reference") }
+    check_action(mut d, depth)?
+    .Dict(d)
+}
+
+priv fn action_view(value: latech.pdf.pdfmark.Operand, kind: str) fails { latech.pdf.Error } {
+    let a = value.array()?
+    if a.len() < 2 { fail error("pdfmark $kind requires a destination and view") }
+    match kind {
+        "remote" => { let _ = a[0].nonnegative("D page index")? }
+        "identifier" => { if a[0].string()?.is_empty() { fail error("pdfmark /SD identifier must not be empty") } }
+        _ => { let _ = a[0].reference()? }
+    }
+    let coordinates: Vec<Option<f64>> = []
+    for operand in a[2..] {
+        if operand is .Null { coordinates.push(.None) } else { coordinates.push(.Some(operand.number()?)) }
+    }
+    let view = a[1].name()?
+    let _ = latech.core.pdf_input.catalog.StartView.from_pdf_view(view, coordinates) catch { e => fail error(e.message.clone()) }
+}
+
+priv fn uri(bytes: [u8]) fails { latech.pdf.Error } {
+    let reason = "pdfmark URI must be an ASCII http, https, or mailto URI"
+    for b in bytes { if b < 33 || b > 126 { fail error(reason.clone()) } }
+    let colon = bytes.find_byte(0, bytes.len(), ':')
+    if colon + 1 >= bytes.len() || !(std.text.ascii_lower_str(std.text.from_utf8_lossy(bytes[..colon])) is "http" | "https" | "mailto") {
+        fail error(reason.clone())
+    }
+}
+
+priv fn action_file(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    if d.require("F")?.string()?.is_empty() { fail error("pdfmark action requires a nonempty file string") }
+}
+
+priv fn thread_action(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    d.check(["Type", "S", "D", "F", "B", "Next"], "pdfmark /Thread action")?
+    let dest = d.require("D")?
+    if dest is .String(bytes) { article_title(bytes)? }
+    else { let _ = dest.nonnegative("Thread destination")? }
+    if d.has("F") { action_file(d)? }
+    if d.get("B") is .Some(b) {
+        if b is .Ref(_) { let _ = b.reference()? } else { let _ = b.nonnegative("B")? }
+    }
+}
+
+priv fn check_action(mut d: latech.pdf.pdfmark.Fields, depth: u64) fails { latech.pdf.Error } {
+    if depth >= 16 { fail error("pdfmark /Next action chain depth exceeds 16 actions") }
+    if d.has("S") && d.has("Subtype") { fail error("pdfmark /Action dictionary must not contain both /Subtype and /S") }
+    if d.take("Subtype") is .Some(v) { d.set("S", v.clone()) }
+    let kind = d.require("S")?.name()?
+    if d.has("Type") && !d.is_name("Type", "Action") { fail error("pdfmark /$kind action /Type requires /Action") }
+    let label = "pdfmark /$kind action"
+    match kind {
+        "Thread" => thread_action(d)?
+        "GoTo" | "GoToR" => {
+            if kind == "GoToR" {
+                d.check(["Type", "S", "F", "D", "SD", "NewWindow", "Next"], label)?
+                action_file(d)?
+                check_bool(d, "NewWindow")?
+            } else { d.check(["Type", "S", "D", "SD", "Next"], label)? }
+            let dest = d.require("D")?
+            if kind == "GoToR" && dest is .Array(_) { action_view(dest, "remote")? }
+            else {
+                let name = dest.destination()?
+                d.set("D", .String(name))
+            }
+            if d.get("SD") is .Some(v) { action_view(v, if kind == "GoToR" { "identifier" } else { "structure" })? }
+        }
+        "URI" => {
+            d.check(["Type", "S", "URI", "IsMap", "Next"], label)?
+            uri(d.require("URI")?.string()?)?
+            check_bool(d, "IsMap")?
+        }
+        "Named" => {
+            d.check(["Type", "S", "N", "Next"], label)?
+            let name = d.require("N")?.name()?
+            if !(name is "GoToPage" | "GoBack" | "Find" | "GoForward") { fail error("unsupported pdfmark /Named action /$name") }
+        }
+        "Launch" => {
+            d.check(["Type", "S", "F", "NewWindow", "Win", "Next"], label)?
+            action_file(d)?
+            check_bool(d, "NewWindow")?
+            if d.get("Win") is .Some(v) {
+                let win = dict_value(v, "pdfmark /Launch action /Win")?
+                win.check(["F", "P", "O"], "pdfmark /Launch action /Win")?
+                if win.pairs.is_empty() { fail error("pdfmark /Launch action /Win dictionary must not be empty") }
+                if win.has("F") { action_file(win)? }
+                if win.get("P") is .Some(p) { let _ = p.string()? }
+                if win.get("O") is .Some(o) && !(o.name()? is "Open" | "Print") { fail error("unsupported pdfmark /Launch action /Win /O") }
+            }
+        }
+        "JavaScript" => {
+            d.check(["Type", "S", "JS", "Next"], label)?
+            let _ = d.require("JS")?.string()?
+        }
+        "SetOCGState" => {
+            d.check(["Type", "S", "State", "PreserveRB", "Next"], label)?
+            state_changes(d.require("State")?)?
+            check_bool(d, "PreserveRB")?
+        }
+        "ResetForm" | "SubmitForm" => {
+            if kind == "ResetForm" { d.check(["Type", "S", "Fields", "Flags", "Next"], label)? }
+            else {
+                d.check(["Type", "S", "F", "Fields", "Flags", "Next"], label)?
+                let f = d.require("F")?
+                if f is .Dict(spec) && spec.has("FS") { file_spec(spec)? } else { let _ = f.reference()? }
+            }
+            if d.get("Fields") is .Some(fields) { check_refs(fields, 4096)? }
+            if d.get("Flags") is .Some(v) {
+                let flags = v.nonnegative("Flags")?
+                if kind == "ResetForm" && flags > 1 { fail error("pdfmark /ResetForm action /Flags requires 0 or 1") }
+            }
+        }
+        _ => fail error("unsupported pdfmark /Action subtype /$kind")
+    }
+    let next = d.take("Next") ?? return
+    if next is .Array(items) {
+        if items.is_empty() || items.len() > 64 { fail error("pdfmark /Next array requires 1..=64 actions") }
+        let actions: Vec<latech.pdf.pdfmark.Operand> = []
+        for item in items { actions.push(action_value(item.clone(), depth+1)?) }
+        d.set("Next", .Array(actions))
+    } else { d.set("Next", action_value(move next, depth+1)?) }
+}
+
+priv fn additional_actions(mut d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    let value = d.take("AA") ?? return
+    let .Dict(aa) = value else { fail error("pdfmark /ANN /AA requires a dictionary") }
+    if aa.pairs.is_empty() || aa.pairs.len() > 32 { fail error("pdfmark /ANN /AA requires 1..=32 additional actions") }
+    aa.check(["D", "E", "U", "X", "PO", "PC", "PV", "PI", "K", "F", "V", "C", "Fo", "Bl"], "pdfmark /ANN /AA")?
+    let result = latech.pdf.pdfmark.Fields {}
+    for pair in move aa.pairs { result.set(pair.0, action_value(move pair.1, 0)?) }
+    d.set("AA", .Dict(result))
+}

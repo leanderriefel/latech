@@ -1,0 +1,43 @@
+namespace latech.pdf.postscript
+
+priv fn check_oc_property(d: latech.pdf.pdfmark.Fields, field: str) fails { latech.pdf.Error } {
+    if d.is_name("Type", "OCG") {
+        latech.pdf.pdfmark.oc.validate_group(d, field)?
+    } else if d.is_name("Type", "OCMD") {
+        d.check(["Type", "OCGs", "P", "VE"], "pdfmark /OCMD")?
+        if d.get("P") is .Some(p) && !(p.name()? is "AllOn" | "AnyOn" | "AnyOff" | "AllOff") {
+            fail error("unsupported pdfmark /OCMD policy")
+        }
+        if d.get("VE") is .Some(v) { let _ = v.array()? }
+    } else { fail error("pdfmark /OC property requires an /OCG or /OCMD dictionary") }
+}
+
+priv fn check_oc_properties(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    d.check(["OCGs", "D", "Configs"], "pdfmark /OCProperties")?
+    let groups = d.require("OCGs")?
+    if groups is .Ref(_) { let _ = groups.reference()? } else { check_refs(groups, 65536)? }
+    let config = d.require("D")?
+    if !(config is .Dict(_)) { let _ = config.reference()? }
+    if d.get("Configs") is .Some(v) {
+        for entry in v.array()? { if !(entry is .Dict(_)) { let _ = entry.reference()? } }
+    }
+}
+
+priv fn state_changes(v: latech.pdf.pdfmark.Operand) fails { latech.pdf.Error } {
+    let values = v.array()?
+    let operation = false
+    let has_group = false
+    for item in values {
+        if item is .Name(name) {
+            if operation && !has_group { fail error("pdfmark /State sequence requires an OCG reference") }
+            if !(name is "ON" | "OFF" | "Toggle") { fail error("unsupported pdfmark /State operation /$name") }
+            operation = true
+            has_group = false
+        } else {
+            if !operation { fail error("pdfmark /State sequence requires an operation") }
+            let _ = item.reference()?
+            has_group = true
+        }
+    }
+    if !has_group { fail error("pdfmark /SetOCGState action /State sequence requires at least one OCG reference") }
+}

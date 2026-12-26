@@ -1,0 +1,120 @@
+namespace latech.pdf.postscript
+
+priv fn mark_vm() -> Vm {
+    let vm = Vm.new()
+    vm.enable_pdf_marks(latech.pdf.pdfmark.structure.associated_files.AttachmentInputs.new())
+    vm.set_pdf_mark_page(.Some(0))
+    vm
+}
+
+priv fn marks_pdf(move w: latech.pdf.pdfmark.MarkWriter, content: [u8]) -> Vec<u8> fails { latech.pdf.Error } {
+    let doc = latech.pdf.Pdf.new(.{})?
+    doc.page_tree([3], "")?
+    let g = latech.pdf.Geometry.new([200.0,100.0], [0,0], 1000, .None)?
+    let next: u32 = 5
+    let resources = w.resources(0, mut next)?
+    doc.page(3, g, "", resources, content, 0)?
+    w.finish(move doc, [3], latech.pdf.source_objects.ObjectIds.new())?
+}
+
+test "PostScript pdfmark reaches document info and marked content through the dvips backend" {
+    let r = latech.pdf.dvips.Resources.new()
+    r.headers.insert("tex.pro", std.bytes.of_str("/TeXDict 20 dict def TeXDict begin
+        /@start {6 {pop} repeat} def /bop {pop pop} def /eop {showpage} def /a {moveto} def end"))
+    r.headers.insert("special.pro", b"")
+    let backend = latech.pdf.dvips.DvipsBackend.new(move r)
+    let origin = latech.core.source.Origin { span: .{ start: 5, end: 9 }, expansion: .None }
+    let payload = "ps: [/Title (A title) /DOCINFO pdfmark [/Span << /MCID 0 >> /BDC pdfmark
+        newpath 0 0 moveto 10 5 lineto stroke [ /EMC pdfmark"
+    backend.begin_document(.{})?
+    backend.preflight(0, payload, origin)?
+    backend.end_preflight()?
+    let out = std.bytes.Bytes.new()
+    backend.begin_page(0, 100.0, mut out)?
+    backend.render(0, payload, [72.0,28.0], origin, mut out)?
+    backend.end_page(0, mut out)?
+    backend.end_document()?
+    let w = backend.take_pdf_marks()
+    assert w.info.require("Title")?.string()?.eq("A title")
+    assert w.pages[0].coverage.mcids.contains(0)
+    let bytes = marks_pdf(move w, out)?
+    let doc = pdf.parse_doc(bytes)?
+    assert pdf.check_doc(bytes, mut doc)?.pages == 1
+    let s = std.text.from_utf8_lossy(bytes)
+    assert s.contains("/Title <41207469746C65>") && s.contains("/Info ")
+    assert s.contains("/Span << /MCID 0 >> BDC\n") && s.contains("\nEMC\n")
+}
+
+test "PostScript pdfmark captures strings by value and resolves destination, outline and article targets" {
+    let vm = mark_vm()
+    vm.run("/s (Book) def 7 [/Title s /DOCINFO pdfmark s 0 65 put
+        [/Dest /intro /View [/Fit] /DEST pdfmark
+        [/Page 1 /View [/XYZ null 42 1] /PageMode /UseOutlines /DOCVIEW pdfmark
+        [/Title (Start) /Dest (intro) /Action /GoTo /Count 1 /OUT pdfmark
+        [/Title (Read) /Action /Article /Dest (Paper) /OUT pdfmark
+        [/Title (Paper) /Author (A) /Rect [1 2 3 4] /ARTICLE pdfmark")?
+    assert vm.operands().len() == 1 && vm.operands()[0] == .Int(7)
+    let w = vm.take_pdf_marks()
+    assert w.info.require("Title")?.string()?.eq("Book")
+    assert vm.take_pdf_marks().info.pairs.is_empty()
+    let bytes = marks_pdf(move w, "")?
+    let doc = pdf.parse_doc(bytes)?
+    assert pdf.check_doc(bytes, mut doc)?.pages == 1
+    let s = std.text.from_utf8_lossy(bytes)
+    assert s.contains("/OpenAction [3 0 R /XYZ null 42.0000000000 1.0000000000]")
+    assert s.contains("/PageMode /UseOutlines") && s.contains("/Type /Outlines /Count 2")
+    assert s.contains("/Dest <696E74726F>") && s.contains("/Names [ <696E74726F> [3 0 R /Fit]")
+    assert s.contains("/Threads ") && s.contains("/S /Thread /D <5061706572>")
+}
+
+test "PostScript pdfmark transforms all four rectangle corners and scales unnamed borders" {
+    let vm = mark_vm()
+    vm.run("10 20 translate 2 2 scale
+        [/Subtype /Link /Rect [1 2 4 5] /Border [0 0 1] /Color [1 0 0] /Action << /Subtype /URI /URI (https://example.org) >> /ANN pdfmark
+        [1 1 -1 1 4 0] setmatrix
+        [/Subtype /Text /Rect [1 2 4 5] /Title (Note) /ModDate (D:20240101) /Contents (Body) /ANN pdfmark")?
+    let w = vm.take_pdf_marks()
+    assert w.annotations.len() == 2
+    assert w.annotations[0].fields.require("Rect")?.numbers(4)? == [12.0,24.0,18.0,30.0]
+    assert w.annotations[0].fields.require("Border")?.numbers(3)? == [0.0,0.0,2.0]
+    assert w.annotations[1].fields.require("Rect")?.numbers(4)? == [0.0,3.0,6.0,9.0]
+    let s = std.text.from_utf8_lossy(marks_pdf(move w, "")?)
+    assert s.contains("/Subtype /Link /Rect [ 12.0000000000 24.0000000000 18.0000000000 30.0000000000 ]")
+    assert s.contains("/A << /S /URI /URI <68747470733A2F2F6578616D706C652E6F7267>")
+    assert s.contains("/T <4E6F7465>") && s.contains("/M <443A3230323430313031>")
+}
+
+test "PostScript pdfmark resolves named action chains and rejects cyclic references" {
+    let vm = mark_vm()
+    vm.run("[/_objdef {nav} /type /dict /OBJ pdfmark
+        [{nav} << /S /Named /N /Find /Next [<< /S /URI /URI (mailto:a@example.org) >>] >> /PUT pdfmark
+        [/Subtype /Link /Rect [1 1 2 2] /Action {nav} /ANN pdfmark")?
+    let s = std.text.from_utf8_lossy(marks_pdf(vm.take_pdf_marks(), "")?)
+    assert s.contains("/S /Named /N /Find /Next << /S /URI")
+    vm.run("[/_objdef {a} /type /dict /OBJ pdfmark
+        [{a} << /S /Named /N /Find /Next [{a}] >> /PUT pdfmark
+        [/Title (Cycle) /Action {a} /OUT pdfmark")?
+    let .Err(e) = try marks_pdf(vm.take_pdf_marks(), "") else { fail std.NotFound {} }
+    assert e.message.contains("cycle")
+}
+
+test "PostScript pdfmark rejects malformed marks, unsafe file operands and cyclic composites" {
+    assert rejects("[/Title (A) /DOCINFO pdfmark", "requires native document transport")
+    for code in ["pdfmark", "[ pdfmark", "[ /NoSuchType pdfmark", "[/Title (x) /Title (y) /DOCINFO pdfmark",
+                 "[/Page 1 /DOCVIEW pdfmark", "[/Page 0 /View [/Fit] /Dest (bad) /DEST pdfmark",
+                 "[/Subtype /Link /Rect [1 1 2 2] /ANN pdfmark", "[/Subtype /Text /Rect [0 0 0 2] /ANN pdfmark",
+                 "1 2 scale [/Subtype /Text /Rect [0 0 1 1] /Border [0 0 1] /ANN pdfmark",
+                 "[/Title (x) /Action << /S /URI /URI (file:///tmp/x) >> /OUT pdfmark",
+                 "[/Title (x) /Action << /S /Named /N /Find /Next [] >> /OUT pdfmark",
+                 "[/P << /MCID -1 >> /BDC pdfmark", "[{a} (../file) (r) file", "[{a} (a) (w) file",
+                 "[/_objdef {Page3} /type /dict /OBJ pdfmark", "[{Catalog} << /Lang (x-!) >> /PUT pdfmark",
+                 "/arr 1 array def arr 0 arr put [/Title arr /DOCINFO pdfmark"] {
+        let vm = mark_vm()
+        let .Err(e) = try vm.run(code) else { fail std.NotFound {} }
+        assert e.message.contains("at byte ")
+    }
+    let vm = mark_vm()
+    vm.set_pdf_mark_page(.None)
+    assert (try vm.run("[/Artifact /BMC pdfmark")).is_err()
+    assert (try vm.run("[/Dest (x) /View [/Fit] /DEST pdfmark")).is_err()
+}

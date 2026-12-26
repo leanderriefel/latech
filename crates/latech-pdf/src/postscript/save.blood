@@ -70,7 +70,10 @@ priv fn restore(mut vm: Vm) fails { latech.pdf.Error } {
     }
     let s = vm.saves[id].take() ?? fail error("PostScript invalidrestore")
     vm.global = s.global
-    restore_local(mut vm.dictionaries, move s.dictionaries)
+    while !s.dictionaries.is_empty() {
+        let d = s.dictionaries.pop() ?? break
+        if !d.global { vm.dictionaries[s.dictionaries.len()] = d }
+    }
     restore_local(mut vm.arrays, move s.arrays)
     restore_local(mut vm.strings, move s.strings)
     vm.graphics.state = s.state

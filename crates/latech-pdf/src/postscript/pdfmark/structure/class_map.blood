@@ -1,0 +1,33 @@
+namespace latech.pdf.postscript
+
+priv fn check_class(v: latech.pdf.pdfmark.Operand) fails { latech.pdf.Error } {
+    let d = dict_value(v, "pdfmark /ClassMap attribute")?
+    match d.require("O")?.name()? {
+        "Table" => {
+            d.check(["O", "ColSpan", "Scope"], "pdfmark /ClassMap table")?
+            if d.get("ColSpan") is .Some(n) && n.nonnegative("ColSpan")? == 0 { fail error("pdfmark /ColSpan requires a positive integer") }
+            if d.get("Scope") is .Some(s) && !(s.name()? is "Row" | "Column" | "Both") { fail error("unsupported pdfmark /Scope") }
+        }
+        "Layout" => {
+            d.check(["O", "TextAlign"], "pdfmark /ClassMap layout")?
+            if d.get("TextAlign") is .Some(s) && !(s.name()? is "Start" | "Center" | "End" | "Justify") { fail error("unsupported pdfmark /TextAlign") }
+        }
+        other => fail error("unsupported pdfmark /ClassMap attribute owner /$other")
+    }
+}
+
+priv fn check_mapping(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    let classes = false
+    let roles = false
+    for p in d.pairs {
+        if p.0.is_empty() || p.0.len() > 127 || p.0.contains("\x00") { fail error("pdfmark class names require 1..127 bytes without NUL") }
+        match p.1 {
+            .Name(_) => roles = true
+            .Array(a) if a.len() == 2 && a[0] is .Name(_) => { roles = true; let _ = a[1].reference()? }
+            .Array(a) if !a.is_empty() => { classes = true; for v in a { check_class(v)? } }
+            .Dict(_) => { classes = true; check_class(p.1)? }
+            _ => fail error("unsupported /PUT pdfmark named dictionary")
+        }
+    }
+    if classes && roles { fail error("pdfmark cannot combine role and class mappings") }
+}

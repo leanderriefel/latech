@@ -1,0 +1,183 @@
+namespace latech.pdf.postscript
+
+priv fn pdf_number(n: f64) -> f64 fails { latech.pdf.Error } {
+    if !n.is_finite() || n.abs() > 28800.0 { fail error("pdfmark number exceeds PDF geometry bounds") }
+    n
+}
+
+priv fn pdf_rectangle(vm: Vm, v: latech.pdf.pdfmark.Operand, kind: str) -> [f64; 4] fails { latech.pdf.Error } {
+    let a = v.numbers(4)?
+    let rect: [f64; 4] = [28800.0, 28800.0, -28800.0, -28800.0]
+    for i in 0..4 {
+        let q = latech.pdf.postscript.graphics.point_at(vm.graphics.state.ctm, [a[(i%2)*2], a[(i/2)*2+1]])
+        for j in 0..2 {
+            let x = pdf_number(q[j]*vm.graphics.scale)?
+            rect[j] = std.f64.min(rect[j], x)
+            rect[j+2] = std.f64.max(rect[j+2], x)
+        }
+    }
+    if rect[0] >= rect[2] || rect[1] >= rect[3] { fail error("/$kind pdfmark requires a nonempty /Rect") }
+    rect
+}
+
+priv fn number_array(a: [f64]) -> latech.pdf.pdfmark.Operand {
+    let values: Vec<latech.pdf.pdfmark.Operand> = []
+    for n in a { values.push(.Real(n)) }
+    .Array(values)
+}
+
+priv fn pdf_border(vm: Vm, v: latech.pdf.pdfmark.Operand, named: bool) -> latech.pdf.pdfmark.Operand fails { latech.pdf.Error } {
+    let b = v.numbers(3)?
+    for n in b { if n < 0.0 { fail error("pdfmark /Border must have nonnegative components") } }
+    if !named {
+        let m = vm.graphics.state.ctm
+        let x = std.f64.hypot(m[0], m[1])
+        let y = std.f64.hypot(m[2], m[3])
+        if b[2] != 0.0 && ((x-y).abs() > 1e-10*std.f64.max(x,y) || (m[0]*m[2]+m[1]*m[3]).abs() > 1e-10*x*y) {
+            fail error("pdfmark with a nonzero border width requires uniform user-space scaling")
+        }
+        b[0] *= x*vm.graphics.scale
+        b[1] *= y*vm.graphics.scale
+        b[2] *= x*vm.graphics.scale
+    }
+    for n in b { let _ = pdf_number(n)? }
+    number_array(b)
+}
+
+priv fn rename_key(mut d: latech.pdf.pdfmark.Fields, source: str, key: str) fails { latech.pdf.Error } {
+    let value = d.take(source) ?? return
+    if d.has(key) { fail error("pdfmark cannot combine /$source and /$key") }
+    d.set(key, move value)
+}
+
+priv fn pdf_color(mut d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    rename_key(mut d, "Color", "C")?
+    if d.get("C") is .Some(v) {
+        for n in v.numbers(3)? {
+            if n < 0.0 || n > 1.0 { fail error("pdfmark /Color components must be in 0..1") }
+        }
+    }
+}
+
+priv fn article_title(bytes: [u8]) fails { latech.pdf.Error } {
+    if bytes.is_empty() || bytes.len() > 255 { fail error("pdfmark /ARTICLE /Title requires 1..255 bytes") }
+    let _ = latech.pdf.pdfmark.text.PdfTextString.new(bytes, "pdfmark /ARTICLE /Title")?
+}
+
+priv fn article(mut vm: Vm, move d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    article_title(d.require("Title")?.string()?)?
+    let rect = pdf_rectangle(vm, d.require("Rect")?, "ARTICLE")?
+    let _ = d.take("Rect")
+    let page = if d.take("Page") is .Some(n) { n.page()? } else { active_page(vm, "ARTICLE")? }
+    for p in d.pairs {
+        let key = p.0
+        if key.is_empty() || key.len() > 64 { fail error("unsupported pdfmark /ARTICLE key /$key") }
+        for i in 0..key.len() {
+            let b = key.byte(i)
+            if !(std.text.is_ascii_alpha(b) || std.text.is_ascii_digit(b) || b is '-' | '_' | '.') {
+                fail error("unsupported pdfmark /ARTICLE key /$key")
+            }
+        }
+        match key {
+            "ModDate" | "CreationDate" => { let _ = latech.pdf.pdfmark.date.PdfDate.new(p.1.string()?, "pdfmark /ARTICLE /$key")? }
+            "Trapped" => {
+                if !(p.1.name()? is "True" | "False" | "Unknown") { fail error("pdfmark /ARTICLE /Trapped requires /True, /False or /Unknown") }
+            }
+            _ => { let _ = latech.pdf.pdfmark.text.PdfTextString.new(p.1.string()?, "pdfmark /ARTICLE /$key")? }
+        }
+    }
+    vm.marks.beads.push(.{ page, rect, metadata: d })
+}
+
+priv fn target(mut d: latech.pdf.pdfmark.Fields, outline: bool, link: bool) fails { latech.pdf.Error } {
+    rename_key(mut d, "Action", "A")?
+    let action = d.take("A")
+    if action is .Some(.Name("Article")) {
+        let dest = d.take("Dest") ?? fail error("pdfmark /Action /Article requires /Dest")
+        let fields = latech.pdf.pdfmark.Fields {}
+        fields.set("S", .Name("Thread"))
+        fields.set("D", move dest)
+        if d.take("File") is .Some(file) { fields.set("F", file.clone()) }
+        thread_action(fields)?
+        d.set("A", .Dict(fields))
+        return
+    }
+    if d.has("File") { fail error("pdfmark /File requires /Action /Article") }
+    if action.is_some() && !(outline && action is .Some(.Name("GoTo"))) {
+        if d.has("Dest") { fail error("pdfmark requires exactly one of /Dest and /Action") }
+        let v = action ?? fail error("missing pdfmark action")
+        d.set("A", action_value(move v, 0)?)
+    } else if d.take("Dest") is .Some(dest) {
+        if !outline && !link { fail error("/ANN pdfmark non-Link annotation /Dest requires /Action /Article") }
+        d.set("Dest", .String(dest.destination()?))
+    } else if outline || link { fail error("pdfmark requires a destination or action") }
+}
+
+priv fn outline(mut vm: Vm, move d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    d.check(["Count", "Title", "Dest", "Action", "File", "SE", "C", "Color", "F"], "pdfmark")?
+    let _ = d.require("Title")?.string()?
+    let count: i32 = match d.take("Count") {
+        .None => 0
+        .Some(.Int(n)) => n
+        _ => fail error("pdfmark /OUT /Count requires a 32-bit integer")
+    }
+    if d.get("F") is .Some(v) { let _ = v.nonnegative("F")? }
+    if d.get("SE") is .Some(v) { let _ = v.reference()? }
+    pdf_color(mut d)?
+    target(mut d, true, false)?
+    vm.marks.outlines.push(.{ fields: d, count })
+}
+
+priv fn annotation_value(v: latech.pdf.pdfmark.Operand, depth: u64) fails { latech.pdf.Error } {
+    if depth >= 16 { fail error("pdfmark /ANN annotation value nesting exceeds 16 levels") }
+    match v {
+        .Name(n) if n.is_empty() => fail error("pdfmark /ANN annotation name must not be empty")
+        .Real(n) => { let _ = pdf_number(n)? }
+        .Array(a) => { for item in a { annotation_value(item, depth+1)? } }
+        .Dict(d) => {
+            for p in d.pairs {
+                if p.0.is_empty() || p.0.len() > 127 || p.0.contains("\x00") { fail error("invalid pdfmark /ANN dictionary key") }
+                annotation_value(p.1, depth+1)?
+            }
+        }
+        .Page(_) | .Ref(_) | .Source(_) => fail error("unsupported pdfmark /ANN annotation object reference")
+        _ => ()
+    }
+}
+
+priv fn annotation(mut vm: Vm, move d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    let page = active_page(vm, "ANN")?
+    let subtype = d.require("Subtype")?.name()?
+    let link = subtype == "Link"
+    if subtype.is_empty() || subtype.len() > 127 || subtype.contains("\x00") { fail error("invalid /ANN pdfmark /Subtype") }
+    if link {
+        d.check(["Subtype", "_objdef", "StructParent", "Rect", "Border", "Color", "C", "H", "Action", "Dest", "File"], "pdfmark")?
+    } else {
+        if d.has("Type") { fail error("unsupported pdfmark /ANN annotation key /Type") }
+        rename_key(mut d, "Title", "T")?
+        rename_key(mut d, "ModDate", "M")?
+    }
+    let name: Option<str> = .None
+    if d.take("_objdef") is .Some(obj) { name = .Some(obj.reference()?) }
+    if d.has("StructParent") != name.is_some() && !(subtype == "Widget" && name.is_some()) {
+        fail error("/ANN pdfmark requires /_objdef and /StructParent together")
+    }
+    if d.get("StructParent") is .Some(v) { let _ = v.nonnegative("StructParent")? }
+    let rect = pdf_rectangle(vm, d.require("Rect")?, "ANN")?
+    d.set("Rect", number_array(rect))
+    if d.take("Border") is .Some(v) { d.set("Border", pdf_border(vm, v, name.is_some())?) }
+    pdf_color(mut d)?
+    if subtype == "Widget" { widget(mut d, page)? }
+    if (link || subtype == "Widget") && d.get("H") is .Some(v) && !(v.name()? is "N" | "I" | "O" | "P") {
+        fail error("unsupported pdfmark /ANN highlight mode")
+    }
+    target(mut d, false, link)?
+    additional_actions(mut d)?
+    for p in d.pairs {
+        if p.0 is "A" | "AA" { continue }
+        if subtype == "Widget" && p.0 is "P" | "AP" { continue }
+        if p.0.is_empty() || p.0.len() > 127 || p.0.contains("\x00") { fail error("invalid pdfmark /ANN annotation key") }
+        annotation_value(p.1, 0)?
+    }
+    vm.marks.annotate(.{ page, name, fields: d })?
+}

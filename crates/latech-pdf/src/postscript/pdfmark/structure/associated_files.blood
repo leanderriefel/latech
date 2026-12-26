@@ -1,0 +1,76 @@
+namespace latech.pdf.postscript
+
+priv fn attachment_name(bytes: [u8]) -> str fails { latech.pdf.Error } {
+    let name = std.text.from_utf8_slice(bytes) ?? fail error("pdfmark attachment name requires UTF-8")
+    if name is "" | "." | ".." { fail error("pdfmark attachment name must be a basename") }
+    for c in name.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || c is '/' | '\\' | ':' {
+            fail error("pdfmark attachment name must be a basename")
+        }
+    }
+    name
+}
+
+priv fn file_operand(mut vm: Vm) fails { latech.pdf.Error } {
+    let n = vm.stack.len()
+    if n < 4 || !(vm.stack[n-4] is .Mark) {
+        fail error("unsupported executed PostScript operator \"file\" outside a named pdfmark write")
+    }
+    if !vm.transport { fail error("PostScript file operands require native pdfmark transport") }
+    let _ = pdf_reference(vm, vm.stack[n-3])?.reference()?
+    let .String(i, at, size) = vm.stack[n-1] else { fail error("pdfmark requires a byte string") }
+    if !string_bytes(vm, i, at, size).eq("r") { fail error("pdfmark file operand requires read mode (r)") }
+    let .String(id, start, len) = vm.stack[n-2] else { fail error("pdfmark requires a byte string") }
+    let filename = attachment_name(string_bytes(vm, id, start, len))?
+    charge(mut vm, len)?
+    vm.stack.truncate(n-2)
+    push(mut vm, .PdfmarkFile(filename))?
+}
+
+priv fn attach(mut vm: Vm, target: str, filename: str) fails { latech.pdf.Error } {
+    let size = vm.attachments.get(filename)?.bytes.len()
+    charge(mut vm, size)?
+    vm.marks.structure.attach(target, vm.attachments.get(filename)?)?
+}
+
+priv fn mime_token(part: str) -> bool {
+    if part.is_empty() { return false }
+    for i in 0..part.len() {
+        let c = part.byte(i)
+        if !(std.text.is_ascii_alpha(c) || std.text.is_ascii_digit(c) || c is '!' | '#' | '$' | '&' | '^' | '_' | '.' | '+' | '-') { return false }
+    }
+    true
+}
+
+priv fn embedded_file(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    let mime = d.require("Subtype")?.name()?.split("/")
+    if mime.len() != 2 || !mime_token(mime[0]) || !mime_token(mime[1]) {
+        fail error("pdfmark /EmbeddedFile /Subtype requires a MIME type and subtype")
+    }
+    let p = dict_value(d.require("Params")?, "pdfmark /EmbeddedFile /Params")?
+    p.check(["ModDate", "Size", "CheckSum"], "/PUT pdfmark dictionary")?
+    let _ = latech.pdf.pdfmark.date.PdfDate.new(p.require("ModDate")?.string()?, "pdfmark /EmbeddedFile /ModDate")?
+    if p.require("Size")?.nonnegative("Size")? > 4194304 { fail error("pdfmark /EmbeddedFile /Size exceeds 4 MiB") }
+    if p.require("CheckSum")?.string()?.len() != 16 { fail error("pdfmark /EmbeddedFile /CheckSum requires a 16-byte digest") }
+}
+
+priv fn file_spec(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    if d.has("FS") {
+        d.check(["Type", "FS", "F"], "pdfmark /SubmitForm file specification")?
+        if !d.is_name("FS", "URL") || (d.has("Type") && !d.is_name("Type", "Filespec")) {
+            fail error("pdfmark /SubmitForm /F file specification requires /FS /URL")
+        }
+        if d.require("F")?.string()?.is_empty() { fail error("pdfmark /SubmitForm requires a nonempty /F") }
+        return
+    }
+    d.check(["Type", "AFRelationship", "F", "UF", "EF"], "/PUT pdfmark dictionary")?
+    if !d.is_name("AFRelationship", "Supplement") { fail error("pdfmark /Filespec requires /AFRelationship /Supplement") }
+    let _ = attachment_name(d.require("F")?.string()?)?
+    let text = latech.pdf.pdfmark.text.decode_text_string(d.require("UF")?.string()?, "pdfmark /Filespec /UF")?
+    let _ = attachment_name(text)?
+    let ef = dict_value(d.require("EF")?, "pdfmark /Filespec /EF")?
+    ef.check(["F", "UF"], "/PUT pdfmark dictionary")?
+    if ef.require("F")?.reference()? != ef.require("UF")?.reference()? {
+        fail error("pdfmark /Filespec /EF /F and /UF must reference the same stream")
+    }
+}

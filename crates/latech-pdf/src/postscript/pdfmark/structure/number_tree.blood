@@ -1,0 +1,17 @@
+namespace latech.pdf.postscript
+
+priv fn check_tree(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    if d.has("Nums") { latech.pdf.pdfmark.structure.number_tree.check(d)?; return }
+    d.check(["Kids", "Nums", "Names", "Limits"], "/PUT pdfmark tree")?
+    let count: u64 = 0
+    for key in ["Kids", "Nums", "Names"] {
+        if d.get(key) is .Some(v) {
+            count += 1
+            let a = v.array()?
+            if key == "Kids" { for item in a { let _ = item.reference()? } }
+            else if a.len() % 2 != 0 { fail error("pdfmark /$key requires key/value pairs") }
+        }
+    }
+    if count != 1 { fail error("pdfmark tree requires exactly one of /Kids, /Nums or /Names") }
+    if d.get("Limits") is .Some(v) && v.array()?.len() != 2 { fail error("pdfmark /Limits requires a pair") }
+}

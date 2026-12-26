@@ -1,0 +1,197 @@
+namespace latech.pdf.postscript
+
+priv fn literal(v: Value) -> str fails { latech.pdf.Error } {
+    if v is .Name(n, false) { return n.clone() }
+    fail error("pdfmark requires a literal name")
+}
+
+priv fn reference_name(vm: Vm, v: Value) -> str fails { latech.pdf.Error } {
+    if v is .Array(i, true) && vm.arrays[i].value.len() == 1 &&
+        vm.arrays[i].value[0] is .Name(n, true) && !n.is_empty() && !n.contains("\x00") {
+        return n.clone()
+    }
+    fail error("pdfmark requires a {name} object reference")
+}
+
+priv fn pdf_reference(vm: Vm, v: Value) -> latech.pdf.pdfmark.Operand fails { latech.pdf.Error } {
+    let n = reference_name(vm, v)?
+    if latech.pdf.pdfmark.page_name(n) {
+        let page = std.num.parse_u64(n[4..]) ?? 0
+        if n.byte(4) == '0' || page == 0 || page > 10000 {
+            fail error("pdfmark requires canonical {PageN} in 1..10000")
+        }
+        return .Page(page - 1)
+    }
+    .Ref(n)
+}
+
+// PostScript arrays and dictionaries are mutable graphs. Snapshot only the
+// operands of this mark, charging each visit before copying its contents.
+priv fn snapshot_cost(mut total: u64, n: u64) fails { latech.pdf.Error } {
+    if n > MAX_BYTES - total { fail error("PostScript exceeds 16 MiB cumulative allocation budget") }
+    total += n
+}
+
+priv fn snapshot(vm: Vm, v: Value, mut total: u64, depth: u64) -> latech.pdf.pdfmark.Operand fails { latech.pdf.Error } {
+    if depth >= MAX_DEPTH { fail error("pdfmark operand nesting exceeds 128 or contains a cycle") }
+    snapshot_cost(mut total, 64)?
+    match v {
+        .Null => .Null
+        .Bool(b) => .Bool(b)
+        .Int(i) => .Int(i)
+        .Real(x) => {
+            if !x.is_finite() { fail error("pdfmark requires a finite number") }
+            .Real(x)
+        }
+        .Name(n, false) => { snapshot_cost(mut total, n.len())?; .Name(n.clone()) }
+        .String(id, start, len) => {
+            snapshot_cost(mut total, len)?
+            .String(string_bytes(vm, id, start, len).to_vec())
+        }
+        .Array(_, true) => {
+            let item = pdf_reference(vm, v)?
+            if item is .Ref(n) { snapshot_cost(mut total, n.len())? }
+            item
+        }
+        .Array(id, false) => {
+            let items: Vec<latech.pdf.pdfmark.Operand> = []
+            for item in vm.arrays[id].value {
+                items.push(snapshot(vm, item, mut total, depth + 1)?)
+            }
+            .Array(items)
+        }
+        .Dict(id) => {
+            if id == 0 { fail error("PostScript systemdict enumeration is not implemented") }
+            let d = latech.pdf.pdfmark.Fields {}
+            for k in vm.dictionaries[id].value.keys_view() {
+                snapshot_cost(mut total, k.len() + 24)?
+                let raw = vm.dictionaries[id].value.get_view(k) ?? fail error("missing pdfmark dictionary key")
+                d.pairs.push((k.clone(), snapshot(vm, raw, mut total, depth + 1)?))
+            }
+            d.sort()
+            .Dict(d)
+        }
+        _ => fail error("unsupported pdfmark operand")
+    }
+}
+
+priv fn mark_args(mut vm: Vm, start: u64, end: u64) -> Vec<latech.pdf.pdfmark.Operand> fails { latech.pdf.Error } {
+    let total = vm.bytes
+    let args: Vec<latech.pdf.pdfmark.Operand> = []
+    for i in start..end { args.push(snapshot(vm, vm.stack[i], mut total, 0)?) }
+    vm.bytes = total
+    args
+}
+
+priv fn mark_fields(move args: Vec<latech.pdf.pdfmark.Operand>) -> latech.pdf.pdfmark.Fields fails { latech.pdf.Error } {
+    if args.len() % 2 != 0 { fail error("pdfmark requires key/value pairs") }
+    let fields = latech.pdf.pdfmark.Fields {}
+    let seen: Set<str> = []
+    while !args.is_empty() {
+        let value = args.pop() ?? fail error("pdfmark requires a value")
+        let key = args.pop() ?? fail error("pdfmark requires a key")
+        let name = key.name()?
+        if !seen.insert(name.clone()) { fail error("duplicate pdfmark key /$name") }
+        fields.pairs.push((name, value))
+    }
+    fields.sort()
+    fields
+}
+
+priv fn active_page(vm: Vm, kind: str) -> u64 fails { latech.pdf.Error } {
+    let i = vm.page ?? fail error("/$kind pdfmark must run on an active page")
+    if i >= 10000 { fail error("source PDF exceeds the 10000-page limit") }
+    i
+}
+
+priv fn marked_content(mut vm: Vm, kind: str, move args: Vec<latech.pdf.pdfmark.Operand>) fails { latech.pdf.Error } {
+    let _ = active_page(vm, kind)?
+    if kind == "EMC" && args.is_empty() { draw(mut vm, .EndMarkedContent)?; return }
+    if !((kind == "BMC" && args.len() == 1) || (kind == "BDC" && args.len() == 2)) {
+        fail error("invalid /$kind pdfmark operands")
+    }
+    let tag = args[0].name()?
+    if tag.is_empty() || tag.contains("\x00") { fail error("pdfmark tag name must be nonempty and contain no NUL") }
+    let mcid: Option<u32> = .None
+    let property: Option<latech.pdf.pdfmark.Operand> = .None
+    if kind == "BDC" {
+        let arg = args.pop() ?? fail error("/BDC pdfmark requires properties")
+        if tag == "OC" {
+            if arg is .Dict(d) { check_oc_property(d, "pdfmark /BDC /OC OCG")? }
+            else { let _ = arg.reference()? }
+            property = .Some(arg)
+        } else {
+            let .Dict(d) = arg else { fail error("/BDC pdfmark requires a tag and an /MCID dictionary or /OC {name} reference") }
+            if d.pairs.len() != 1 { fail error("unsupported /BDC pdfmark properties alongside /MCID") }
+            mcid = .Some(d.require("MCID")?.nonnegative("MCID")?)
+        }
+    }
+    draw(mut vm, .BeginMarkedContent { tag, mcid, property })?
+}
+
+priv fn document_info(mut vm: Vm, move fields: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    fields.check(["Author", "CreationDate", "Creator", "Keywords", "ModDate", "Producer", "Subject", "Title"], "/DOCINFO pdfmark")?
+    for p in fields.pairs { let _ = p.1.string()? }
+    for p in move fields.pairs { vm.marks.info.set(p.0, move p.1) }
+}
+
+priv fn page_mode(v: latech.pdf.pdfmark.Operand) fails { latech.pdf.Error } {
+    let name = v.name()?
+    if latech.core.pdf_input.catalog.PageMode.from_name(name).is_none() {
+        fail error("unsupported pdfmark /PageMode /$name")
+    }
+}
+
+priv fn document_view(mut vm: Vm, move fields: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    fields.check(["Page", "View", "PageMode"], "pdfmark")?
+    if fields.has("Page") != fields.has("View") { fail error("/DOCVIEW pdfmark requires /Page and /View together") }
+    if fields.get("PageMode") is .Some(mode) { page_mode(mode)? }
+    if fields.get("Page") is .Some(page) {
+        let i = page.page()?
+        let view = fields.require("View")?.array()?
+        let _ = latech.pdf.pdfmark.View.parse(view)?
+        let dest: Vec<latech.pdf.pdfmark.Operand> = [.Page(i)]
+        for item in view { dest.push(item.clone()) }
+        vm.marks.catalog.set("OpenAction", .Array(dest))
+    }
+    if fields.take("PageMode") is .Some(mode) { vm.marks.catalog.set("PageMode", mode.clone()) }
+}
+
+priv fn destination(mut vm: Vm, fields: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    fields.check(["Dest", "Page", "View"], "pdfmark")?
+    let key = fields.require("Dest")?.destination()?
+    let index = if fields.get("Page") is .Some(page) { page.page()? }
+        else { vm.page ?? fail error("/DEST pdfmark outside a page requires /Page") }
+    let target = latech.pdf.pdfmark.View.parse(fields.require("View")?.array()?)?
+    vm.marks.destination(move key, .{ index, target })?
+}
+
+priv fn pdfmark_operation(mut vm: Vm) fails { latech.pdf.Error } {
+    if !vm.transport { fail error("pdfmark requires native document transport") }
+    let start = open_mark(vm) ?? fail error("pdfmark requires an opening mark")
+    let end = vm.stack.len() - 1
+    if end == start { fail error("pdfmark requires a type") }
+    let kind = literal(vm.stack[end])?
+    charge(mut vm, 256)?
+    if kind == "PUT" && end == start + 3 && vm.stack[end-1] is .PdfmarkFile(filename) {
+        let target = pdf_reference(vm, vm.stack[start+1])?.reference()?
+        let name = filename.clone()
+        attach(mut vm, target, name)?
+    } else {
+        let args = mark_args(mut vm, start + 1, end)?
+        match kind {
+            "BMC" | "BDC" | "EMC" => marked_content(mut vm, kind, move args)?
+            "DOCINFO" => document_info(mut vm, mark_fields(move args)?)?
+            "DOCVIEW" => document_view(mut vm, mark_fields(move args)?)?
+            "DEST" => destination(mut vm, mark_fields(move args)?)?
+            "OBJ" => define_object(mut vm, mark_fields(move args)?)?
+            "PUT" => put_object(mut vm, move args)?
+            "PUTINTERVAL" | "APPEND" => update_array(mut vm, kind, args)?
+            "ARTICLE" => article(mut vm, mark_fields(move args)?)?
+            "OUT" => outline(mut vm, mark_fields(move args)?)?
+            "ANN" => annotation(mut vm, mark_fields(move args)?)?
+            _ => fail error("unsupported pdfmark type /$kind")
+        }
+    }
+    vm.stack.truncate(start)
+}
