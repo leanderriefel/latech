@@ -1,0 +1,91 @@
+namespace latech.pdf.postscript
+
+priv fn last_save(vm: Vm) -> Option<u64> {
+    let i = vm.saves.len()
+    while i > 0 {
+        i -= 1
+        if vm.saves[i].is_some() { return .Some(i) }
+    }
+    .None
+}
+
+priv fn save(mut vm: Vm) fails { latech.pdf.Error } {
+    let depth: u64 = 0
+    for s in vm.saves { if s.is_some() { depth += 1 } }
+    if depth >= MAX_DEPTH { fail error("PostScript save stack exceeds 128") }
+    let bytes = vm.graphics.state.bytes()
+    for d in vm.dictionaries { bytes += d.value.len() * 96 + 64 }
+    for a in vm.arrays { bytes += a.value.len() * 32 + 32 }
+    for s in vm.strings { bytes += s.value.len() + 32 }
+    for state in vm.graphics.stack { bytes += state.bytes() }
+    charge(mut vm, bytes)?
+    let id = vm.saves.len()
+    vm.saves.push(.Some(Saved {
+        global: vm.global, dictionaries: vm.dictionaries.clone(), arrays: vm.arrays.clone(),
+        strings: vm.strings.clone(), snapshots: vm.device.snapshots.len(),
+        state: vm.graphics.state.clone(), stack: vm.graphics.stack.clone()
+    }))
+    push(mut vm, .Save(id))?
+}
+
+priv fn survives(vm: Vm, id: u64, s: Saved, v: Value) -> bool {
+    match v {
+        .Dict(i) => i < s.dictionaries.len() || vm.dictionaries[i].global
+        .Array(i, _) => i < s.arrays.len() || vm.arrays[i].global
+        .String(i, _, _) => i < s.strings.len() || vm.strings[i].global
+        .PageDevice(i) => i < s.snapshots
+        .Save(i) => i < id
+        _ => true
+    }
+}
+
+priv fn valid_restore(vm: Vm, id: u64, s: Saved) -> bool {
+    for v in vm.stack { if !survives(vm, id, s, v) { return false } }
+    for d in vm.dicts { if !survives(vm, id, s, .Dict(d)) { return false } }
+    for t in vm.tasks {
+        let ok = match t {
+            .Execute(v) => survives(vm, id, s, v)
+            .Sequence(i, _) => survives(vm, id, s, .Array(i, true))
+            .ForAll(v, _, p) => survives(vm, id, s, v) && survives(vm, id, s, p)
+            .For(_, _, _, _, p) | .Repeat(_, p) => survives(vm, id, s, p)
+            .ImageMask(_) => true
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn restore_local<T>(mut current: Vec<Composite<T>>, move saved: Vec<Composite<T>>) {
+    while !saved.is_empty() {
+        let v = saved.pop() ?? break
+        if !v.global { current[saved.len()] = v }
+    }
+}
+
+priv fn restore(mut vm: Vm) fails { latech.pdf.Error } {
+    let .Save(id) = pop(mut vm)? else { fail error("PostScript typecheck: save object required") }
+    let .Some(.Some(snapshot)) = vm.saves.get_view(id) else { fail error("PostScript invalidrestore") }
+    if !valid_restore(vm, id, snapshot) {
+        fail error("PostScript invalidrestore: live object created after save")
+    }
+    let s = vm.saves[id].take() ?? fail error("PostScript invalidrestore")
+    vm.global = s.global
+    restore_local(mut vm.dictionaries, move s.dictionaries)
+    restore_local(mut vm.arrays, move s.arrays)
+    restore_local(mut vm.strings, move s.strings)
+    vm.graphics.state = s.state
+    vm.graphics.stack = s.stack
+    vm.device.snapshots.truncate(s.snapshots)
+    for i in id + 1..vm.saves.len() { vm.saves[i] = .None }
+}
+
+priv fn grestore(mut vm: Vm) fails { latech.pdf.Error } {
+    // A save boundary can be restored repeatedly, but grestore may not pop below it.
+    if last_save(vm) is .Some(i) && vm.saves[i] is .Some(s) && vm.graphics.stack.len() <= s.stack.len() {
+        let cost = s.state.bytes()
+        charge(mut vm, cost)?
+        if vm.saves[i] is .Some(saved) { vm.graphics.state = saved.state.clone() }
+        return
+    }
+    if (try vm.graphics.stack.pop()) is .Ok(previous) { vm.graphics.state = previous.clone() }
+}

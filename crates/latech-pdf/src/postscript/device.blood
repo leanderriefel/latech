@@ -1,0 +1,81 @@
+namespace latech.pdf.postscript.device
+
+pub const READ_ONLY: str = "PostScript invalidaccess: currentpagedevice is read-only"
+pub const NO_ENUMERATION: str = "PostScript currentpagedevice enumeration is unsupported"
+
+pub struct PageDevice {
+    pub uuids: [latech.pdf.postscript.Value; 2]
+    pub snapshots: Vec<[latech.pdf.postscript.Value; 2]> = []
+}
+
+pub fn PageDevice.new() -> PageDevice { PageDevice { uuids: [.String(1,0,0), .String(1,0,0)] } }
+
+pub fn PageDevice.get(d: PageDevice, id: u64, name: str) -> latech.pdf.postscript.Value fails { latech.pdf.Error } {
+    let i: u64 = match name {
+        "DocumentUUID" => 0
+        "InstanceUUID" => 1
+        _ => fail latech.pdf.pdfmark.error("unsupported PostScript currentpagedevice key /$name")
+    }
+    d.snapshots[id][i].clone()
+}
+
+pub fn uuid(b: [u8]) -> str fails { latech.pdf.Error } {
+    let ok = !b.is_empty() && b.len() <= 39
+    for c in b { if !std.text.is_ascii_alpha(c) && !std.text.is_ascii_digit(c) && !(c is '-' | '_' | '.') { ok = false } }
+    if !ok { fail latech.pdf.pdfmark.error("unsupported setpagedevice UUID: expected 1..39 ASCII letters, digits, periods, underscores or hyphens") }
+    std.text.from_utf8_lossy(b)
+}
+
+namespace latech.pdf.postscript
+
+priv fn current_device(mut vm: Vm) fails { latech.pdf.Error } {
+    if !vm.transport { fail latech.pdf.pdfmark.error("PostScript currentpagedevice requires native document transport") }
+    charge(mut vm,128)?
+    let i = vm.device.snapshots.len()
+    push(mut vm,.PageDevice(i))?
+    vm.device.snapshots.push(vm.device.uuids.clone())
+}
+
+priv fn set_device(mut vm: Vm) fails { latech.pdf.Error } {
+    if !vm.transport || vm.page.is_some() || vm.showpages() != 0 { fail latech.pdf.pdfmark.error("PostScript setpagedevice requires setup before the first native page") }
+    if vm.graphics.drew || !vm.graphics.stack.is_empty() || vm.graphics.state != (latech.pdf.postscript.graphics.State { ctm: vm.graphics.initial }) || has_save(vm) {
+        fail latech.pdf.pdfmark.error("PostScript setpagedevice requires initial graphics state without save or paint")
+    }
+    let .Dict(i) = pop(mut vm)? else { fail latech.pdf.pdfmark.error("PostScript setpagedevice requires a dictionary") }
+    let keys = vm.dictionaries[i].value.keys()
+    keys.sort()
+    if keys.is_empty() { fail latech.pdf.pdfmark.error("PostScript setpagedevice requires /DocumentUUID or /InstanceUUID") }
+    let uuids = vm.device.uuids.clone()
+    let bytes: u64 = 0
+    let document: Option<str> = .None
+    for k in keys {
+        let j: u64 = match k {
+            "DocumentUUID" => 0
+            "InstanceUUID" => 1
+            _ => fail latech.pdf.pdfmark.error("unsupported PostScript setpagedevice key /$k")
+        }
+        let .Some(.String(id,s,n)) = vm.dictionaries[i].value.get_view(k) else { fail latech.pdf.pdfmark.error("PostScript setpagedevice /$k requires a byte string") }
+        let uuid = latech.pdf.postscript.device.uuid(string_bytes(vm,id,s,n)) catch { e => fail latech.pdf.pdfmark.error("PostScript setpagedevice /$k: ${e.message}") }
+        if j == 0 { document = .Some(uuid) }
+        uuids[j] = .String(id,s,n)
+        bytes += n
+    }
+    charge(mut vm,bytes)?
+    vm.device.uuids = uuids
+    if document.is_some() { vm.marks.document_uuid = document }
+}
+
+pub fn Vm.enable_pdf_marks(mut vm: Vm, move inputs: latech.pdf.pdfmark.structure.associated_files.AttachmentInputs) {
+    vm.transport = true
+    vm.marks = latech.pdf.pdfmark.MarkWriter.new()
+    vm.attachments = inputs
+    vm.page = .None
+}
+
+pub fn Vm.set_pdf_mark_page(mut vm: Vm, index: Option<u64>) { vm.page = index }
+
+pub fn Vm.take_document_uuid(mut vm: Vm) -> Option<str> { vm.marks.document_uuid.take() }
+
+pub fn Vm.take_pdf_marks(mut vm: Vm) -> latech.pdf.pdfmark.MarkWriter {
+    std.mem.replace(mut vm.marks, latech.pdf.pdfmark.MarkWriter.new())
+}

@@ -1,0 +1,161 @@
+namespace latech.pdf.postscript
+
+pub fn Vm.native_glyph(mut vm: Vm, slot: u8, x: f64, y: f64, advance: [f64; 2], base: [f64; 2]) fails { latech.pdf.Error } {
+    vm.graphics.generation += 1
+    vm.graphics.active = .Some(vm.graphics.generation)
+    vm.graphics.state.font = .Some(.{ capability: vm.graphics.generation, slot, advance, base })
+    defer {
+        vm.graphics.state.font = .None
+        vm.graphics.active = .None
+    }
+    vm.call("a", [x, y])?
+    let text = string(mut vm, [slot])?
+    push(mut vm, move text)?
+    vm.call("p", [])?
+}
+
+priv fn show_glyph(mut vm: Vm) fails { latech.pdf.Error } {
+    let .String(id, start, len) = pop(mut vm)? else { fail error("PostScript typecheck: show string required") }
+    let font = vm.graphics.state.font ?? fail error("PostScript show requires an explicitly bound native source glyph; general PostScript font selection is not implemented")
+    if vm.graphics.active != .Some(font.capability) {
+        fail error("PostScript restored a native font outside the current source glyph capability; general font-state transport is not implemented")
+    }
+    for i in 0..len {
+        if vm.strings[id].value[start+i] != font.slot {
+            fail error("PostScript show changed the native glyph string; general font encoding transport is not implemented")
+        }
+        let p = vm.graphics.state.point ?? fail error("PostScript nocurrentpoint")
+        let m = vm.graphics.state.ctm
+        // dvips Type 1 glyphs use the opposite vertical direction to native PDF glyphs.
+        let glyph = [m[0], m[1], -m[2], -m[3],
+            p[0]*vm.graphics.scale - m[0]*font.base[0] + m[2]*font.base[1],
+            p[1]*vm.graphics.scale - m[1]*font.base[0] + m[3]*font.base[1]]
+        latech.pdf.postscript.graphics.finite(glyph)?
+        let prefix = std.bytes.of_str(vm.graphics.prefix()?)
+        draw(mut vm, .Glyph { prefix, matrix: glyph })?
+        let next = [p[0] + m[0]*font.advance[0] + m[2]*font.advance[1],
+            p[1] + m[1]*font.advance[0] + m[3]*font.advance[1]]
+        segment(mut vm, .Move(next))?
+        vm.graphics.state.point = .Some(next)
+        vm.graphics.state.start = .Some(next)
+    }
+}
+
+priv fn image_mask(mut vm: Vm) fails { latech.pdf.Error } {
+    let source = pop(mut vm)?
+    let image = pop_matrix(mut vm)?
+    let polarity = boolean(mut vm)?
+    let h = integer(mut vm)?
+    let w = integer(mut vm)?
+    if w <= 0 || h <= 0 || w > 16384 || h > 16384 || (w+7)/8*h > 1048576 {
+        fail error("PostScript imagemask exceeds bounded dimensions/1 MiB data")
+    }
+    let mask = latech.pdf.postscript.graphics.Mask {
+        width: w.to_u64(), height: h.to_u64(), image, polarity, ctm: vm.graphics.state.ctm,
+        depth: vm.stack.len(), revision: vm.graphics.revision
+    }
+    if source is .String(_, _, _) {
+        push(mut vm, move source)?
+        finish_mask(mut vm, mask)?
+    } else if source is .Array(_, true) {
+        vm.tasks.push(.ImageMask(mask))
+        vm.tasks.push(.Execute(source))
+    } else { fail error("PostScript imagemask supports string/procedure sources only") }
+}
+
+priv fn finish_mask(mut vm: Vm, mask: latech.pdf.postscript.graphics.Mask) fails { latech.pdf.Error } {
+    let w = mask.width
+    let h = mask.height
+    steps(mut vm, w * h)?
+    if vm.graphics.revision != mask.revision {
+        fail error("PostScript imagemask datasource changes graphics state; graphics in image sources are not implemented")
+    }
+    if vm.stack.len() != mask.depth + 1 { fail error("PostScript imagemask datasource must leave one string") }
+    let .String(id, start, len) = pop(mut vm)? else { fail error("PostScript imagemask datasource must return a string") }
+    let stride = (w + 7) / 8
+    if len < stride*h {
+        fail error("PostScript imagemask datasource is shorter than image data; incremental sources are not implemented")
+    }
+    let data = string_bytes(vm, id, start, stride*h)
+    let image = latech.pdf.postscript.graphics.multiply(latech.pdf.postscript.graphics.inverse(mask.image)?,
+        [w.to_f64(), 0.0, 0.0, -h.to_f64(), 0.0, h.to_f64()])
+    let m = latech.pdf.postscript.graphics.multiply(mask.ctm, image)
+    latech.pdf.postscript.graphics.finite(m)?
+    let painted: u64 = 0
+    for row in 0..h {
+        for col in 0..w {
+            let bit = data[row*stride+col/8] & (128u8 >> (col%8).to_u8()) != 0
+            if bit == mask.polarity { painted += 1 }
+        }
+    }
+    if painted == 0 { return }
+    let out = vm.graphics.prefix()?
+    if painted == w*h {
+        let op = "m"
+        for point in [[0.0f64, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]] {
+            let p = latech.pdf.postscript.graphics.point_at(m, point)
+            for x in p { out.push("${latech.pdf.pdfmark.fixed(x*vm.graphics.scale)} ") }
+            out.push("$op\n")
+            op = "l"
+        }
+        out.push("h f\nQ\n")
+    } else {
+        for x in m { out.push("${latech.pdf.pdfmark.fixed(x*vm.graphics.scale)} ") }
+        let decode = if mask.polarity { "1 0" } else { "0 1" }
+        out.push("cm\nBI /W $w /H $h /IM true /BPC 1 /D [$decode] /F /AHx ID\n")
+        out.push(std.enc.hex_str_in(data, .Upper))
+        out.push(">\nEI\nQ\n")
+    }
+    draw(mut vm, .Graphics(std.bytes.of_str(out)))?
+}
+
+// An EPS program inherits the page geometry and restricted special.pro shims.
+// Its definitions, operands, saves and graphics state never enter the document VM.
+pub fn Vm.run_eps(mut vm: Vm, source: [u8]) fails { latech.pdf.Error } {
+    let fig = Vm.new()
+    fig.work = vm.work
+    fig.bytes = vm.bytes
+    steps(mut fig, (source.len() + 63) / 64)?
+    charge(mut fig, vm.graphics.state.bytes())?
+    fig.graphics.initial = vm.graphics.initial
+    fig.graphics.page = vm.graphics.page
+    fig.graphics.state = vm.graphics.state.clone()
+    fig.graphics.scale = vm.graphics.scale
+    fig.graphics.showpages = vm.graphics.showpages
+    fig.graphics.encapsulated = true
+    fig.graphics.state.font = .None
+    if vm.graphics.state.dash is .Array(i, executable) && i != 0 {
+        for v in vm.arrays[i].value {
+            if !(v is .Int(_) | .Real(_)) { fail error("EPS requires a numeric inherited dash array") }
+        }
+        fig.global = vm.arrays[i].global
+        let dash = array(mut fig, vm.arrays[i].value.clone(), executable)?
+        fig.graphics.state.dash = dash
+        fig.global = false
+    }
+    for name in ["showpage", "erasepage", "copypage", "setpagedevice"] {
+        let .Some(.Array(id, true)) = lookup(vm, name) else {
+            fail error("PostScript special.pro must define an EPS $name procedure")
+        }
+        let code = vm.arrays[id].value.view_of()
+        if !code.is_empty() && !(code.len() == 1 && code[0] is .Name("pop", true) | .Operator("pop")) {
+            fail error("unsupported EPS $name procedure in PostScript special.pro")
+        }
+        let proc = array(mut fig, code.to_vec(), true)?
+        store_value(mut fig, 1, name, move proc)?
+    }
+    fig.run(source)?
+    vm.work = fig.work
+    vm.bytes = fig.bytes
+    vm.graphics.drew = vm.graphics.drew || fig.graphics.drew
+    for d in move fig.graphics.draws { vm.graphics.draws.push(d) }
+}
+
+impl latech.pdf.dvips.eps.Interpreter for Vm {
+    fn call(mut vm: Vm, name: str, values: [f64]) fails { latech.pdf.Error } {
+        Vm.call(mut vm, name, values)?
+    }
+    fn run_eps(mut vm: Vm, source: [u8]) fails { latech.pdf.Error } {
+        Vm.run_eps(mut vm, source)?
+    }
+}

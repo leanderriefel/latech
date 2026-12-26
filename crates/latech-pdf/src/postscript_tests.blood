@@ -1,0 +1,118 @@
+namespace latech.pdf.postscript
+
+priv fn rejects(source: [u8], reason: str) -> bool {
+    let vm = Vm.new()
+    let .Err(e) = try vm.run(source) else { return false }
+    e.message.contains(reason) && e.message.contains("at byte ")
+}
+
+priv fn graphics_text(draw: Draw) -> str fails { std.NotFound } {
+    let .Graphics(data) = draw else { fail std.NotFound {} }
+    std.text.from_utf8_lossy(data)
+}
+
+test "PostScript scans binary strings, comments, escaped lines and decimal tokens" {
+    let vm = Vm.new()
+    vm.run("% ignored\r\n(a(b)\\101\\n\\\r\nz) <61 28 62 29 41 0a 7a> eq <f> 0 get +3 -.5 add 1E2")?
+    assert vm.operands().len() == 4
+    assert vm.operands()[0] == .Bool(true)
+    assert vm.operands()[1] == .Int(240)
+    assert vm.operands()[2] == .Real(2.5)
+    assert vm.operands()[3] == .Real(100.0)
+    vm.run(b"clear (\xff) 0 get")?
+    assert vm.operands()[0] == .Int(255)
+}
+
+test "PostScript parser rejects malformed names, broken delimiters and nonfinite numbers" {
+    for s in ["(x", "(x\\", "<AF", "<FG>", "{1 2", "}", ")", ">", "<< /a >>", "]", "//name", "NaN", "1e999"] {
+        assert rejects(s, "PostScript")
+    }
+    assert rejects(b"/\xff", "UTF-8")
+    let nested = ""
+    for _ in 0..129 { nested.push("{") }
+    assert rejects(nested, "nesting")
+    let name = "/"
+    for _ in 0..128 { name.push("x") }
+    assert rejects(name, "127 bytes")
+}
+
+test "PostScript loop continuations, procedure binding and conditional execution" {
+    let vm = Vm.new()
+    vm.run("/sum {add} bind def /add {sub} def 0 5 -1 1 {sum} for [2 3] {sum} forall (AB) {sum} forall")?
+    vm.run("3 {1 sum} repeat true {2 {1 sum exit} repeat} {missing} ifelse false {missing} if")?
+    assert vm.operands().len() == 1
+    assert vm.operands()[0] == .Int(155)
+    vm.run("clear 0 4 {3 {1 sum exit} repeat} repeat")?
+    assert vm.operands()[0] == .Int(4)
+    assert rejects("exit", "invalidexit")
+    assert rejects("true [] if", "executable array")
+}
+
+test "PostScript roll, copy, index, search and interval aliasing" {
+    let vm = Vm.new()
+    vm.run("1 2 3 3 -1 roll 1 index 2 copy")?
+    let expected: Vec<Value> = [.Int(2), .Int(3), .Int(1), .Int(3), .Int(1), .Int(3)]
+    assert vm.operands().to_vec() == expected
+    vm.run("clear /s (abcdef) def s 1 3 getinterval 0 90 put s (cd) search")?
+    vm.run("pop (aZ) eq exch (cd) eq 3 -1 roll (ef) eq")?
+    for v in vm.operands() { assert v == .Bool(true) }
+    vm.run("clear -1 16 8 string cvrs (FFFFFFFF) eq -2147483648 10 11 string cvrs (-2147483648) eq")?
+    assert vm.operands()[0] == .Bool(true) && vm.operands()[1] == .Bool(true)
+}
+
+test "PostScript stack, allocation and work limits fail before indexing or runaway execution" {
+    assert rejects("pop", "stackunderflow (operator pop) at byte 3")
+    assert rejects("1 2 3 roll", "stackunderflow")
+    assert rejects("1 -1 index", "rangecheck")
+    assert rejects("[1] -1 get", "rangecheck")
+    assert rejects("(abc) -1 0 put", "rangecheck")
+    assert rejects("4097 {0} repeat", "operand stack exceeds")
+    assert rejects("/again {again} def again", "execution stack exceeds")
+    assert rejects("126 {userdict begin} repeat", "dictionary stack exceeds")
+    assert rejects("129 {gsave} repeat", "graphics stack exceeds")
+    assert rejects("256 {65535 string pop} repeat", "16 MiB")
+    assert rejects("1024 string 1024 string 0 1 getinterval pop 2048 string exch search", "1000000")
+}
+
+test "PostScript VM recovers after failure and rejects unimplemented execution" {
+    let vm = Vm.new()
+    assert (try vm.run("{1 0 div 5} exec")).is_err()
+    vm.run("6 2 div")?
+    assert vm.operands().len() == 1 && vm.operands()[0] == .Real(3.0)
+    assert rejects("1e300 1e300 mul", "overflow")
+    assert rejects("(x) (r) file", "unsupported executed")
+    assert rejects("(x) run", "unsupported executed")
+    assert rejects("(x) exec", "executable string")
+    assert rejects("product 0 65 put", "read-only")
+    assert rejects("systemdict /x 2 put", "read-only")
+    assert rejects("/x 1 def x unknown", "undefined executable")
+}
+
+test "PostScript incremental global allocation, dictionary shadowing and bootstrap" {
+    let vm = Vm.new()
+    vm.run_generated_file("/TeXDict 8 dict def /x 1 def TeXDict begin /x 2 def /x 3 store end")?
+    vm.protect_bootstrap()?
+    vm.run("x TeXDict /x get true setglobal (g) gcheck {} gcheck false setglobal [] gcheck")?
+    let expected: Vec<Value> = [.Int(1), .Int(3), .Bool(true), .Bool(true), .Bool(false)]
+    assert vm.operands().to_vec() == expected
+    vm.run("clear")?
+    vm.validate_native_paint()?
+    vm.run("userdict /TeXDict undef")?
+    assert (try vm.validate_native_paint()).is_err()
+    assert rejects("globaldict /a [] put", "local composite")
+    assert rejects("true setglobal 1 array false setglobal 0 (x) put", "local composite")
+}
+
+test "PostScript restore rolls back local aliases, keeps global objects and checks pending frames" {
+    let vm = Vm.new()
+    vm.run("/a [1] def /d << /s (xyz) >> def true setglobal /g [2] def false setglobal")?
+    vm.run("save a 0 4 put g 0 5 put d /s get 0 65 put 2 3 translate restore")?
+    vm.run("a 0 get g 0 get d /s get (xyz) eq 0 0 transform")?
+    let expected: Vec<Value> = [.Int(1), .Int(5), .Bool(true), .Real(0.0), .Real(0.0)]
+    assert vm.operands().to_vec() == expected
+    vm.graphics_balanced()?
+    assert rejects("save [] exch restore", "invalidrestore")
+    assert rejects("save {restore} exec", "invalidrestore")
+    assert rejects("save 2 dict begin restore", "invalidrestore")
+    assert rejects("save dup restore", "invalidrestore")
+}

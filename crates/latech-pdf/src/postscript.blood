@@ -1,0 +1,760 @@
+namespace latech.pdf.postscript
+
+priv fn error(move message: str) -> latech.pdf.Error { latech.pdf.Error { message } }
+
+priv const MAX_WORK: u64 = 1000000
+priv const MAX_BYTES: u64 = 16777216
+priv const MAX_STACK: u64 = 4096
+priv const MAX_DEPTH: u64 = 128
+
+@derive(Eq)
+pub enum Value {
+    Null
+    Bool(bool)
+    Int(i32)
+    Real(f64)
+    Name(str, bool)
+    Operator(str)
+    String(u64, u64, u64)
+    PdfmarkFile(str)
+    Array(u64, bool)
+    Dict(u64)
+    PageDevice(u64)
+    Save(u64)
+    Mark
+}
+
+priv struct Composite<T> { global: bool, value: T }
+priv enum Task {
+    Execute(Value)
+    Sequence(u64, u64)
+    ForAll(Value, u64, Value)
+    For(f64, f64, f64, bool, Value)
+    Repeat(u64, Value)
+    ImageMask(latech.pdf.postscript.graphics.Mask)
+}
+
+pub struct Vm {
+    priv stack: Vec<Value> = []
+    priv dictionaries: Vec<Composite<Map<str, Value>>> = []
+    priv arrays: Vec<Composite<Vec<Value>>> = []
+    priv strings: Vec<Composite<Vec<u8>>> = []
+    priv dicts: Vec<u64> = [0,2,1]
+    priv global: bool = false
+    priv work: u64 = 0
+    priv bytes: u64 = 0
+    priv tasks: Vec<Task> = []
+    priv device: latech.pdf.postscript.device.PageDevice
+    priv graphics: latech.pdf.postscript.graphics.Graphics
+    priv saves: Vec<Option<Saved>> = []
+    priv transport: bool = false
+    priv page: Option<u64> = .None
+    priv marks: latech.pdf.pdfmark.MarkWriter
+    priv attachments: latech.pdf.pdfmark.structure.associated_files.AttachmentInputs
+}
+
+pub fn Vm.new() -> Vm {
+    let v = Vm { device: latech.pdf.postscript.device.PageDevice.new(), graphics: latech.pdf.postscript.graphics.Graphics.new(),
+        marks: latech.pdf.pdfmark.MarkWriter.new(), attachments: latech.pdf.pdfmark.structure.associated_files.AttachmentInputs.new() }
+    let product = "LaTeCH bounded native source PDF backend"
+    v.strings.push(.{ global: true, value: std.bytes.of_str(product) })
+    v.strings.push(.{ global: false, value: [] })
+    v.arrays.push(.{ global: true, value: [] })
+    for g in [true,false,true,false] { v.dictionaries.push(.{ global: g, value: [] }) }
+    for (i,n) in [(0u64,"systemdict"),(1,"userdict"),(2,"globaldict"),(3,"statusdict")] {
+        v.dictionaries[0].value.insert(n.clone(), .Dict(i))
+    }
+    v.dictionaries[0].value.insert("true", .Bool(true))
+    v.dictionaries[0].value.insert("false", .Bool(false))
+    v.dictionaries[0].value.insert("null", .Null)
+    v.dictionaries[0].value.insert("product", .String(0,0,product.len()))
+    v
+}
+
+priv fn steps(mut vm: Vm, n: u64) fails { latech.pdf.Error } {
+    vm.work = vm.work.checked_add(n) ?? fail error("PostScript execution step overflow")
+    if vm.work > MAX_WORK { fail error("PostScript exceeds 1000000 execution/parser steps") }
+}
+
+priv fn charge(mut vm: Vm, n: u64) fails { latech.pdf.Error } {
+    let total = vm.bytes.checked_add(n) ?? fail error("PostScript allocation overflow")
+    if total > MAX_BYTES { fail error("PostScript exceeds 16 MiB cumulative allocation budget") }
+    vm.bytes = total
+}
+
+priv fn push(mut vm: Vm, move v: Value) fails { latech.pdf.Error } {
+    if vm.stack.len() >= MAX_STACK { fail error("PostScript operand stack exceeds 4096 entries") }
+    vm.stack.push(v)
+}
+
+pub fn Vm.operands(vm: Vm) -> [Value] { vm.stack.view_of() }
+priv fn pop(mut vm: Vm) -> Value fails { latech.pdf.Error } { vm.stack.pop() ?? fail error("PostScript stackunderflow") }
+priv fn integer(mut vm: Vm) -> i32 fails { latech.pdf.Error } {
+    if pop(mut vm)? is .Int(n) { return n }
+    fail error("PostScript typecheck: integer required")
+}
+priv fn count(mut vm: Vm) -> u64 fails { latech.pdf.Error } {
+    let n = integer(mut vm)?
+    if n < 0 || n > 4096 { fail error("PostScript rangecheck: count must be 0..4096") }
+    n.to_u64()
+}
+priv fn boolean(mut vm: Vm) -> bool fails { latech.pdf.Error } {
+    if pop(mut vm)? is .Bool(b) { return b }
+    fail error("PostScript typecheck: boolean required")
+}
+priv fn number(v: Value) -> f64 fails { latech.pdf.Error } {
+    match v { .Real(n) => n, .Int(i) => i.to_f64(), _ => fail error("PostScript typecheck: number required") }
+}
+priv fn scalar(mut vm: Vm) -> f64 fails { latech.pdf.Error } { number(pop(mut vm)?)? }
+priv fn procedure(mut vm: Vm) -> Value fails { latech.pdf.Error } {
+    let v = pop(mut vm)?
+    if v is .Array(_,true) { return v }
+    fail error("PostScript typecheck: executable array required")
+}
+priv fn string_bytes(vm: Vm, id: u64, at: u64, len: u64) -> [u8] from { vm } {
+    vm.strings[id].value.view_of()[at..at+len]
+}
+priv fn key(vm: Vm, value: Value) -> str fails { latech.pdf.Error } {
+    match value {
+        .Name(n,_) => n.clone()
+        .String(id,at,len) => std.text.from_utf8_slice(string_bytes(vm,id,at,len)) ?? fail error("PostScript dictionary string keys must be UTF-8")
+        _ => fail error("PostScript dictionary key type is unsupported (name/string required)")
+    }
+}
+priv fn has_operator(vm: Vm, n: str) -> bool {
+    if n == "currentpagedevice" { return vm.transport }
+    n is
+        "pop" | "dup" | "exch" | "clear" | "count" | "index" | "roll" |
+        "copy" | "dict" | "begin" | "end" | "currentdict" | "countdictstack" | "def" |
+        "store" | "load" | "where" | "known" | "undef" | "put" | "get" |
+        "setglobal" | "currentglobal" | "gcheck" | "array" | "string" | "[" | "]" |
+        "<<" | ">>" | "mark" | "length" | "getinterval" | "bind" | "exec" |
+        "if" | "ifelse" | "forall" | "exit" | "eq" | "ne" | "add" |
+        "sub" | "mul" | "div" | "lt" | "le" | "gt" | "ge" |
+        "neg" | "abs" | "not" | "or" | "search" | "translate" | "scale" |
+        "rotate" | "concat" | "matrix" | "currentmatrix" | "defaultmatrix" | "setmatrix" | "transform" |
+        "itransform" | "round" | "gsave" | "grestore" | "save" | "restore" | "moveto" |
+        "rmoveto" | "lineto" | "rlineto" | "curveto" | "currentpoint" | "newpath" | "closepath" |
+        "fill" | "stroke" | "clip" | "setcolor" | "setgray" | "setrgbcolor" | "setcmykcolor" |
+        "setfont" | "findfont" | "definefont" | "show" | "showpage" | "setcachedevice" | "imagemask" |
+        "file" | "run" | "deletefile" | "renamefile" | "print" | "==" | "=" |
+        "quit" | "setpagedevice" | "pdfmark" | "type" | "cvx" | "cvlit" | "cvs" |
+        "cvrs" | "cvn" | "for" | "loop" | "repeat" | "readonly" | "noaccess" |
+        "executeonly" | "putinterval" | "invertmatrix" | "concatmatrix" | "dtransform" | "idtransform" | "rcurveto" |
+        "eofill" | "setlinewidth" | "currentlinewidth" | "setlinecap" | "currentlinecap" | "setlinejoin" | "currentlinejoin" |
+        "setmiterlimit" | "currentmiterlimit" | "setdash" | "currentdash" | "eoclip" | "clippath" | "currentgray" |
+        "currentrgbcolor" | "currentcmykcolor"
+}
+priv fn locate(vm: Vm, n: str) -> Option<u64> {
+    let i = vm.dicts.len()
+    while i > 0 {
+        i -= 1
+        let id = vm.dicts[i]
+        if vm.dictionaries[id].value.contains(n) || (id == 0 && has_operator(vm,n)) { return .Some(id) }
+    }
+    .None
+}
+priv fn lookup(vm: Vm, n: str) -> Option<Value> {
+    let id = locate(vm,n)?
+    .Some(vm.dictionaries[id].value.get_cloned(n) ?? .Operator(n.clone()))
+}
+priv fn global_value(vm: Vm, v: Value) -> bool {
+    match v {
+        .Dict(id) => vm.dictionaries[id].global
+        .String(id,_,_) => vm.strings[id].global
+        .Array(id,_) => vm.arrays[id].global
+        .PageDevice(_) => false
+        _ => true
+    }
+}
+priv fn store_value(mut vm: Vm, id: u64, n: str, move v: Value) fails { latech.pdf.Error } {
+    if id == 0 { fail error("PostScript invalidaccess: systemdict is read-only") }
+    if vm.dictionaries[id].global && !global_value(vm,v) { fail error("PostScript invalidaccess: local composite in global dictionary") }
+    if !vm.dictionaries[id].value.contains(n) { charge(mut vm,n.len()+96)? }
+    vm.dictionaries[id].value.insert(n.clone(),v)
+}
+priv fn array(mut vm: Vm, move items: Vec<Value>, executable: bool) -> Value fails { latech.pdf.Error } {
+    charge(mut vm,items.len()*32+32)?
+    if vm.global { for v in items { if !global_value(vm,v) { fail error("PostScript invalidaccess: local composite in global array") } } }
+    let id = vm.arrays.len()
+    vm.arrays.push(.{ global: vm.global, value: items })
+    .Array(id,executable)
+}
+priv fn string(mut vm: Vm, move bytes: Vec<u8>) -> Value fails { latech.pdf.Error } {
+    charge(mut vm,bytes.len()+32)?
+    let id = vm.strings.len()
+    let len = bytes.len()
+    vm.strings.push(.{ global: vm.global, value: bytes })
+    .String(id,0,len)
+}
+priv fn whitespace(c: u8) -> bool { c is 0 | 9 | 10 | 12 | 13 | 32 }
+priv fn delimiter(c: u8) -> bool { whitespace(c) || c is '(' | ')' | '<' | '>' | '[' | ']' | '{' | '}' | '/' | '%' }
+
+priv fn read_string(b: [u8], mut at: u64) -> Vec<u8> fails { latech.pdf.Error } {
+    let nesting: u64 = 1
+    let bytes: Vec<u8> = []
+    while nesting != 0 {
+        if at == b.len() { fail error("PostScript syntaxerror: unclosed string") }
+        let c = b[at]
+        at += 1
+        match c {
+            '(' => { nesting += 1; bytes.push(c) }
+            ')' => { nesting -= 1; if nesting != 0 { bytes.push(c) } }
+            '\\' => {
+                if at == b.len() { fail error("PostScript syntaxerror: trailing string escape") }
+                let e = b[at]
+                at += 1
+                if e == '\r' || e == '\n' {
+                    if e == '\r' && at < b.len() && b[at] == '\n' { at += 1 }
+                } else if e >= '0' && e <= '7' {
+                    let n = (e-'0').to_u16()
+                    for _ in 0..2 {
+                        if at == b.len() || b[at] < '0' || b[at] > '7' { break }
+                        n = n * 8 + (b[at]-'0').to_u16()
+                        at += 1
+                    }
+                    bytes.push(n.to_u8())
+                } else {
+                    bytes.push(match e { 'n' => '\n', 'r' => '\r', 't' => '\t', 'b' => 8, 'f' => 12, _ => e })
+                }
+            }
+            '\r' => { if at < b.len() && b[at] == '\n' { at += 1 }; bytes.push('\n') }
+            _ => bytes.push(c)
+        }
+        if nesting > MAX_DEPTH || bytes.len() > 65535 { fail error("PostScript string exceeds nesting/65535-byte bound") }
+    }
+    bytes
+}
+
+priv fn read_hex(b: [u8], mut at: u64) -> Vec<u8> fails { latech.pdf.Error } {
+    let bytes: Vec<u8> = []
+    let high: Option<u8> = .None
+    while at < b.len() {
+        let c = b[at]
+        at += 1
+        if c == '>' {
+            if high is .Some(h) { bytes.push(h*16) }
+            return bytes
+        }
+        if whitespace(c) { continue }
+        let n = std.enc.HEX_VALUES[c]
+        if n > 15 { fail error("PostScript syntaxerror: invalid hex string") }
+        if bytes.len() == 65535 { fail error("PostScript hex string exceeds 65535 bytes") }
+        if high is .Some(h) { bytes.push(h*16+n); high = .None } else { high = .Some(n) }
+    }
+    fail error("PostScript syntaxerror: unclosed hex string")
+}
+
+priv fn read(mut vm: Vm, b: [u8], mut at: u64, depth: u64) -> Option<Value> fails { latech.pdf.Error } {
+    if depth > MAX_DEPTH { fail error("PostScript syntax nesting exceeds 128") }
+    while at < b.len() {
+        if b[at] == '%' { while at < b.len() && !(b[at] is '\n' | '\r') { at += 1 } }
+        else if whitespace(b[at]) { at += 1 }
+        else { break }
+    }
+    if at == b.len() { return .None }
+    steps(mut vm,1)?
+    let c = b[at]
+    at += 1
+    let value: Value = match c {
+        '{' => {
+            let items: Vec<Value> = []
+            loop {
+                let v = read(mut vm,b,mut at,depth+1)? ?? fail error("PostScript syntaxerror: unclosed procedure")
+                if v is .Name("}",true) { break }
+                if items.len() == MAX_STACK { fail error("PostScript procedure exceeds 4096 elements") }
+                items.push(v)
+                continue
+            }
+            array(mut vm,move items,true)?
+        }
+        '}' if depth > 0 => .Name("}",true)
+        '}' => fail error("PostScript syntaxerror: unexpected }")
+        '(' => string(mut vm,read_string(b,mut at)?)?
+        '<' if at >= b.len() || b[at] != '<' => string(mut vm,read_hex(b,mut at)?)?
+        '<' | '>' if at < b.len() && b[at] == c => { at += 1; .Name(if c == '<' { "<<" } else { ">>" }, true) }
+        '[' | ']' => .Name(if c == '[' { "[" } else { "]" }, true)
+        ')' | '<' | '>' => fail error("PostScript syntaxerror: unmatched delimiter")
+        _ => {
+            let literal = c == '/'
+            let start = if literal { at } else { at-1 }
+            if literal && at < b.len() && b[at] == '/' { fail error("PostScript immediate-name syntax is not implemented") }
+            while at < b.len() && !delimiter(b[at]) { at += 1 }
+            if at - start > 127 { fail error("PostScript name exceeds 127 bytes") }
+            let n = std.text.from_utf8_slice(b[start..at]) ?? fail error("PostScript names must be UTF-8")
+            charge(mut vm,n.len()+24)?
+            if !literal {
+                let raw = if n.starts_with("+") && !n.starts_with("+-") && !n.starts_with("++") { n[1..].clone() } else { n.clone() }
+                let i = std.num.parse_i64(raw) ?? std.i64.MAX
+                if i >= -2147483648 && i <= 2147483647 { return .Some(.Int(i.to_i32())) }
+                if (try std.num.parse_f64(raw)) is .Ok(x) {
+                    if !x.is_finite() { fail error("PostScript nonfinite number") }
+                    return .Some(.Real(x))
+                }
+                if std.text.ascii_lower_str(raw) is "inf" | "-inf" | "nan" | "-nan" | "infinity" | "-infinity" { fail error("PostScript nonfinite number") }
+            }
+            .Name(n,!literal)
+        }
+    }
+    .Some(value)
+}
+
+priv fn numeric(n: f64, int: bool) -> Value {
+    if int && n >= -2147483648.0 && n <= 2147483647.0 { .Int(n.to_i32()) } else { .Real(n) }
+}
+
+priv fn schedule(mut vm: Vm, move v: Value) fails { latech.pdf.Error } {
+    if v is .Name(_,true) | .Operator(_) { vm.tasks.push(.Execute(v)) } else { push(mut vm,move v)? }
+}
+
+priv fn token(mut vm: Vm, move v: Value) fails { latech.pdf.Error } {
+    errdefer vm.tasks.clear()
+    schedule(mut vm,move v)?
+    while !vm.tasks.is_empty() {
+        let t = vm.tasks.pop() ?? break
+        steps(mut vm,1)?
+        match t {
+            .Execute(.Name(n,true)) => {
+                let found = lookup(vm,n) ?? fail error("PostScript undefined executable name \"$n\"")
+                vm.tasks.push(.Execute(found))
+            }
+            .Execute(.Operator(n)) => operation(mut vm,n) catch { e => fail error("${e.message} (operator $n)") }
+            .Execute(.Array(id,true)) => vm.tasks.push(.Sequence(id,0))
+            .Execute(other) => push(mut vm,other.clone())?
+            .Sequence(id,i) => {
+                if vm.arrays[id].value.get_cloned(i) is .Some(next) {
+                    vm.tasks.push(.Sequence(id,i+1))
+                    schedule(mut vm,next.clone())?
+                }
+            }
+            .Repeat(n,p) => {
+                if n != 0 { vm.tasks.push(.Repeat(n-1,p.clone())); vm.tasks.push(.Execute(p.clone())) }
+            }
+            .For(x,step,limit,int,p) => {
+                if (step >= 0.0 && x <= limit) || (step < 0.0 && x >= limit) {
+                    push(mut vm,numeric(x,int))?
+                    if !(x+step).is_finite() { fail error("PostScript for overflow") }
+                    vm.tasks.push(.For(x+step,step,limit,int,p.clone()))
+                    vm.tasks.push(.Execute(p.clone()))
+                }
+            }
+            .ForAll(src,i,p) => {
+                let next: Option<Value> = match src {
+                    .Array(id,_) => vm.arrays[id].value.get_cloned(i)
+                    .String(id,start,len) if i < len => .Some(.Int(vm.strings[id].value[start+i].to_i32()))
+                    _ => .None
+                }
+                if next is .Some(x) {
+                    push(mut vm,x.clone())?
+                    vm.tasks.push(.ForAll(src.clone(),i+1,p.clone()))
+                    vm.tasks.push(.Execute(p.clone()))
+                }
+            }
+            .ImageMask(m) => finish_mask(mut vm,m)?
+        }
+        if vm.tasks.len() > MAX_DEPTH { fail error("PostScript execution stack exceeds 128 frames") }
+    }
+}
+
+pub fn Vm.run(mut vm: Vm, source: [u8]) fails { latech.pdf.Error } {
+    let at: u64 = 0
+    while at < source.len() {
+        let item = read(mut vm,source,mut at,0) catch { e => fail error("${e.message} at byte $at") }
+        let .Some(v) = item else { break }
+        token(mut vm,move v) catch { e => fail error("${e.message} at byte $at") }
+    }
+}
+
+pub fn Vm.run_generated_file(mut vm: Vm, source: [u8]) fails { latech.pdf.Error } {
+    steps(mut vm,(source.len()+63)/64)?
+    vm.run(source)?
+}
+
+pub fn Vm.call(mut vm: Vm, name: str, values: [f64]) fails { latech.pdf.Error } {
+    for v in values { push(mut vm,.Real(v))? }
+    token(mut vm,.Name(name.clone(),true))?
+}
+
+pub fn Vm.balanced(vm: Vm) fails { latech.pdf.Error } {
+    if vm.dicts.len() != 3 || !vm.stack.is_empty() { fail error("PostScript prolog must finish with an empty operand stack and userdict context") }
+    if vm.global { fail error("PostScript prolog must restore local allocation mode") }
+}
+pub fn Vm.protect_bootstrap(vm: Vm) fails { latech.pdf.Error } {
+    vm.balanced()?
+    if !(lookup(vm,"TeXDict") is .Some(.Dict(_))) { fail error("PostScript bootstrap did not define TeXDict") }
+}
+pub fn Vm.validate_native_paint(vm: Vm) fails { latech.pdf.Error } {
+    vm.balanced()?
+    if !(lookup(vm,"TeXDict") is .Some(.Dict(_))) { fail error("PostScript header removed TeXDict") }
+}
+
+priv fn bind(mut vm: Vm, id: u64, depth: u64) fails { latech.pdf.Error } {
+    if depth > MAX_DEPTH { fail error("PostScript bind nesting exceeds 128") }
+    for i in 0..vm.arrays[id].value.len() {
+        steps(mut vm,1)?
+        let v = vm.arrays[id].value[i].clone()
+        if v is .Name(n,true) && lookup(vm,n) is .Some(.Operator(op)) { vm.arrays[id].value[i] = .Operator(op.clone()) }
+        if v is .Array(child,true) { bind(mut vm,child,depth+1)? }
+    }
+}
+
+priv fn open_mark(vm: Vm) -> Option<u64> {
+    let i = vm.stack.len()
+    while i != 0 { i -= 1; if vm.stack[i] is .Mark { return .Some(i) } }
+    .None
+}
+
+priv fn new_dict(mut vm: Vm) -> u64 fails { latech.pdf.Error } {
+    charge(mut vm,64)?
+    let i = vm.dictionaries.len()
+    vm.dictionaries.push(.{ global: vm.global, value: [] })
+    i
+}
+
+priv fn get(mut vm: Vm) fails { latech.pdf.Error } {
+    let k = pop(mut vm)?
+    let obj = pop(mut vm)?
+    let v: Value = match obj {
+        .Dict(id) => {
+            let n = key(vm,k)?
+            vm.dictionaries[id].value.get_cloned(n) ?? {
+                if id == 0 && has_operator(vm,n) { .Operator(n.clone()) } else { fail error("PostScript undefined dictionary key") }
+            }
+        }
+        .PageDevice(id) => vm.device.get(id,key(vm,k)?)?
+        .Array(id,_) => {
+            let .Int(j) = k else { fail error("PostScript typecheck: integer index required") }
+            vm.arrays[id].value.get_cloned(j.to_u64()) ?? fail error("PostScript rangecheck")
+        }
+        .String(id,start,len) => {
+            let .Int(j) = k else { fail error("PostScript typecheck: integer index required") }
+            if j.to_u64() >= len { fail error("PostScript rangecheck") }
+            .Int(vm.strings[id].value[start+j.to_u64()].to_i32())
+        }
+        _ => fail error("PostScript typecheck: get requires composite")
+    }
+    push(mut vm,move v)?
+}
+
+priv fn put(mut vm: Vm) fails { latech.pdf.Error } {
+    let value = pop(mut vm)?
+    let k = pop(mut vm)?
+    let obj = pop(mut vm)?
+    match obj {
+        .Dict(id) => { let n = key(vm,k)?; store_value(mut vm,id,n,move value)? }
+        .PageDevice(_) => fail error(latech.pdf.postscript.device.READ_ONLY.clone())
+        .Array(id,_) => {
+            let .Int(j) = k else { fail error("PostScript typecheck: integer index required") }
+            if vm.arrays[id].global && !global_value(vm,value) { fail error("PostScript invalidaccess: local composite in global array") }
+            if j.to_u64() >= vm.arrays[id].value.len() { fail error("PostScript rangecheck") }
+            vm.arrays[id].value[j.to_u64()] = value
+        }
+        .String(id,start,len) => {
+            if id == 0 { fail error("PostScript invalidaccess: product string is read-only") }
+            let .Int(j) = k else { fail error("PostScript typecheck: string index") }
+            let .Int(b) = value else { fail error("PostScript typecheck: string byte") }
+            if j.to_u64() >= len { fail error("PostScript rangecheck: string index") }
+            if b < 0 || b > 255 { fail error("PostScript rangecheck: string byte") }
+            vm.strings[id].value[start+j.to_u64()] = b.to_u8()
+        }
+        _ => fail error("PostScript typecheck: put requires dictionary, array or string")
+    }
+}
+
+priv fn search(mut vm: Vm) fails { latech.pdf.Error } {
+    let .String(needle,offset,size) = pop(mut vm)? else { fail error("PostScript typecheck: search requires two strings") }
+    let .String(id,start,len) = pop(mut vm)? else { fail error("PostScript typecheck: search requires two strings") }
+    if size <= len { steps(mut vm,(len+1-size)*size)? }
+    let at = if size == 0 { 0u64 } else { string_bytes(vm,id,start,len).find(0,len,string_bytes(vm,needle,offset,size)) }
+    let found = size == 0 || at < len
+    if found {
+        push(mut vm,.String(id,start+at+size,len-at-size))?
+        push(mut vm,.String(id,start+at,size))?
+        push(mut vm,.String(id,start,at))?
+    } else { push(mut vm,.String(id,start,len))? }
+    push(mut vm,.Bool(found))?
+}
+
+priv fn cvrs(mut vm: Vm) fails { latech.pdf.Error } {
+    let .String(id,start,len) = pop(mut vm)? else { fail error("PostScript typecheck: cvrs string") }
+    if id == 0 { fail error("PostScript invalidaccess: product string is read-only") }
+    let radix = integer(mut vm)?.to_u32()
+    let x = integer(mut vm)?
+    if radix < 2 || radix > 36 { fail error("PostScript rangecheck: cvrs radix") }
+    let negative = radix == 10 && x < 0
+    let n = if negative { (-x.to_i64()).to_u32() } else { x.to_u32() }
+    let digits: Vec<u8> = []
+    loop {
+        digits.push("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ".byte((n%radix).to_u64()))
+        n /= radix
+        if n == 0 { break }
+        continue
+    }
+    if negative { digits.push('-') }
+    if digits.len() > len { fail error("PostScript rangecheck: cvrs string capacity") }
+    for i in 0..digits.len() { vm.strings[id].value[start+i] = digits[digits.len()-1-i] }
+    push(mut vm,.String(id,start,digits.len()))?
+}
+
+priv fn equal(vm: Vm, a: Value, b: Value) -> bool {
+    match (a,b) {
+        (.String(x,s,n),.String(y,t,m)) => string_bytes(vm,x,s,n).eq(string_bytes(vm,y,t,m))
+        (.Name(x,_),.Name(y,_)) => x == y
+        (.Name(x,_),.String(y,t,m)) | (.String(y,t,m),.Name(x,_)) => string_bytes(vm,y,t,m).eq(x)
+        (.Int(x),.Real(y)) | (.Real(y),.Int(x)) => x.to_f64() == y
+        _ => a == b
+    }
+}
+
+priv fn arithmetic(mut vm: Vm, op: str) fails { latech.pdf.Error } {
+    let b = pop(mut vm)?
+    let a = pop(mut vm)?
+    if op is "eq" | "ne" {
+        let v = equal(vm,a,b)
+        push(mut vm,.Bool(v == (op == "eq")))?
+        return
+    }
+    if op == "or" {
+        match (a,b) {
+            (.Bool(x),.Bool(y)) => push(mut vm,.Bool(x || y))?
+            (.Int(x),.Int(y)) => push(mut vm,.Int(x | y))?
+            _ => fail error("PostScript typecheck: or")
+        }
+        return
+    }
+    let x = number(a)?
+    let y = number(b)?
+    if op is "lt" | "le" | "gt" | "ge" {
+        push(mut vm,.Bool(match op { "lt" => x < y, "le" => x <= y, "gt" => x > y, _ => x >= y }))?
+        return
+    }
+    if op == "div" && y == 0.0 { fail error("PostScript undefinedresult: division by zero") }
+    let n = match op { "add" => x+y, "sub" => x-y, "mul" => x*y, _ => x/y }
+    if !n.is_finite() { fail error("PostScript undefinedresult: arithmetic overflow") }
+    push(mut vm,numeric(n,op != "div" && a is .Int(_) && b is .Int(_)))?
+}
+
+priv fn type_name(v: Value) -> str {
+    match v {
+        .Null => "nulltype"
+        .Bool(_) => "booleantype"
+        .Int(_) => "integertype"
+        .Real(_) => "realtype"
+        .Name(_,_) => "nametype"
+        .Operator(_) => "operatortype"
+        .String(_,_,_) => "stringtype"
+        .Array(_,_) => "arraytype"
+        .Dict(_) | .PageDevice(_) => "dicttype"
+        .Save(_) => "savetype"
+        .Mark => "marktype"
+        .PdfmarkFile(_) => "filetype"
+    }
+}
+
+priv fn operation(mut vm: Vm, op: str) fails { latech.pdf.Error } {
+    match op {
+        "pop" => { let _ = pop(mut vm)? }
+        "clear" => vm.stack.clear()
+        "count" => { let n = vm.stack.len(); push(mut vm,.Int(n.to_i32()))? }
+        "exch" => {
+            let a = pop(mut vm)?
+            let b = pop(mut vm)?
+            push(mut vm,move a)?
+            push(mut vm,move b)?
+        }
+        "dup" | "index" => {
+            let i = if op == "dup" { 0u64 } else { count(mut vm)? }
+            if i >= vm.stack.len() { fail error("PostScript stackunderflow") }
+            let v = vm.stack[vm.stack.len()-i-1].clone()
+            push(mut vm,move v)?
+        }
+        "roll" | "copy" => {
+            let shift = if op == "roll" { integer(mut vm)?.to_i64() } else { 0 }
+            let n = count(mut vm)?
+            if n > vm.stack.len() { fail error("PostScript stackunderflow") }
+            if n == 0 { return }
+            let start = vm.stack.len()-n
+            let values = vm.stack.slice(start,vm.stack.len())
+            if op == "roll" { vm.stack.truncate(start) }
+            let off = ((shift % n.to_i64()+n.to_i64())%n.to_i64()).to_u64()
+            for i in 0..n { push(mut vm,values[(i+n-off)%n].clone())? }
+        }
+        "dict" => { let _ = count(mut vm)?; let id = new_dict(mut vm)?; push(mut vm,.Dict(id))? }
+        "begin" => {
+            let .Dict(id) = pop(mut vm)? else { fail error("PostScript typecheck: dictionary required") }
+            if vm.dicts.len() == MAX_DEPTH { fail error("PostScript dictionary stack exceeds 128") }
+            vm.dicts.push(id)
+        }
+        "end" => {
+            if vm.dicts.len() <= 3 { fail error("PostScript dictstackunderflow") }
+            vm.dicts.truncate(vm.dicts.len()-1)
+        }
+        "currentdict" => { let id = vm.dicts[vm.dicts.len()-1]; push(mut vm,.Dict(id))? }
+        "countdictstack" => { let n = vm.dicts.len(); push(mut vm,.Int(n.to_i32()))? }
+        "def" | "store" => {
+            let v = pop(mut vm)?
+            let raw = pop(mut vm)?
+            let n = key(vm,raw)?
+            let id = vm.dicts[vm.dicts.len()-1]
+            if op == "store" { id = locate(vm,n) ?? id }
+            store_value(mut vm,id,n,move v)?
+        }
+        "load" | "where" | "known" | "undef" => {
+            let raw = pop(mut vm)?
+            let n = key(vm,raw)?
+            if op == "load" {
+                let v = lookup(vm,n) ?? fail error("PostScript undefined \"$n\"")
+                push(mut vm,move v)?
+            } else if op == "where" {
+                let id = locate(vm,n)
+                if id is .Some(i) { push(mut vm,.Dict(i))? }
+                push(mut vm,.Bool(id.is_some()))?
+            } else {
+                match pop(mut vm)? {
+                    .Dict(i) => {
+                        if op == "known" {
+                            let yes = vm.dictionaries[i].value.contains(n) || (i == 0 && has_operator(vm,n))
+                            push(mut vm,.Bool(yes))?
+                        } else {
+                            if i == 0 { fail error("PostScript invalidaccess: systemdict is read-only") }
+                            let _ = vm.dictionaries[i].value.remove(n)
+                        }
+                    }
+                    .PageDevice(i) => {
+                        if op == "undef" { fail error(latech.pdf.postscript.device.READ_ONLY.clone()) }
+                        let _ = vm.device.get(i,n)?
+                        push(mut vm,.Bool(true))?
+                    }
+                    _ => fail error("PostScript typecheck: dictionary required")
+                }
+            }
+        }
+        "put" => put(mut vm)?
+        "get" => get(mut vm)?
+        "setglobal" => { let g = boolean(mut vm)?; vm.global = g }
+        "currentglobal" => { let g = vm.global; push(mut vm,.Bool(g))? }
+        "gcheck" => { let v = pop(mut vm)?; let g = global_value(vm,v); push(mut vm,.Bool(g))? }
+        "array" => {
+            let n = count(mut vm)?
+            let v = array(mut vm,Vec.filled(n,.Null),false)?
+            push(mut vm,move v)?
+        }
+        "string" => {
+            let n = integer(mut vm)?
+            if n < 0 || n > 65535 { fail error("PostScript string size exceeds 65535") }
+            let v = string(mut vm,Vec.filled(n.to_u64(),0))?
+            push(mut vm,move v)?
+        }
+        "[" | "<<" | "mark" => push(mut vm,.Mark)?
+        "]" | ">>" => {
+            let start = open_mark(vm) ?? fail error("PostScript unmatchedmark")
+            let values = vm.stack.slice(start+1,vm.stack.len())
+            vm.stack.truncate(start)
+            if op == "]" {
+                let v = array(mut vm,move values,false)?
+                push(mut vm,move v)?
+            } else {
+                if values.len()%2 != 0 { fail error("PostScript rangecheck: odd dictionary constructor") }
+                let id = new_dict(mut vm)?
+                for i in 0..(values.len()/2) {
+                    let n = key(vm,values[2*i])?
+                    store_value(mut vm,id,n,values[2*i+1].clone())?
+                }
+                push(mut vm,.Dict(id))?
+            }
+        }
+        "length" => {
+            let v = pop(mut vm)?
+            let n = match v {
+                .Array(id,_) => vm.arrays[id].value.len()
+                .String(_,_,len) => len
+                .Dict(0) => fail error("PostScript systemdict enumeration is not implemented")
+                .Dict(id) => vm.dictionaries[id].value.len()
+                .PageDevice(_) => fail error(latech.pdf.postscript.device.NO_ENUMERATION.clone())
+                .Name(n,_) => n.len()
+                _ => fail error("PostScript typecheck: length")
+            }
+            push(mut vm,.Int(n.to_i32()))?
+        }
+        "getinterval" => {
+            let n = count(mut vm)?
+            let start = count(mut vm)?
+            let .String(id,offset,len) = pop(mut vm)? else { fail error("PostScript getinterval supports strings only") }
+            if start > len || n > len-start { fail error("PostScript rangecheck") }
+            push(mut vm,.String(id,offset+start,n))?
+        }
+        "bind" => {
+            let .Array(id,true) = pop(mut vm)? else { fail error("PostScript typecheck: bind requires procedure") }
+            bind(mut vm,id,0)?
+            push(mut vm,.Array(id,true))?
+        }
+        "exec" => {
+            let v = pop(mut vm)?
+            if v is .String(_,_,_) { fail error("PostScript executable string scanning is not implemented") }
+            vm.tasks.push(.Execute(v))
+        }
+        "if" | "ifelse" => {
+            let no = if op == "ifelse" { procedure(mut vm)? } else { Value.Null }
+            let yes = procedure(mut vm)?
+            if boolean(mut vm)? { vm.tasks.push(.Execute(yes)) } else if op == "ifelse" { vm.tasks.push(.Execute(no)) }
+        }
+        "forall" => {
+            let p = procedure(mut vm)?
+            let src = pop(mut vm)?
+            if src is .PageDevice(_) { fail error(latech.pdf.postscript.device.NO_ENUMERATION.clone()) }
+            if !(src is .Array(_,_) | .String(_,_,_)) { fail error("PostScript forall supports arrays/strings only") }
+            vm.tasks.push(.ForAll(src,0,p))
+        }
+        "for" => {
+            let p = procedure(mut vm)?
+            let end = pop(mut vm)?
+            let step = pop(mut vm)?
+            let start = pop(mut vm)?
+            let int = start is .Int(_) && step is .Int(_) && end is .Int(_)
+            vm.tasks.push(.For(number(start)?,number(step)?,number(end)?,int,p))
+        }
+        "repeat" => {
+            let p = procedure(mut vm)?
+            let n = integer(mut vm)?
+            if n < 0 { fail error("PostScript rangecheck: negative repeat") }
+            vm.tasks.push(.Repeat(n.to_u64(),p))
+        }
+        "exit" => {
+            let i = vm.tasks.len()
+            while i > 0 {
+                i -= 1
+                if vm.tasks[i] is .ForAll(_,_,_) | .For(_,_,_,_,_) | .Repeat(_,_) { vm.tasks.truncate(i); return }
+            }
+            fail error("PostScript invalidexit")
+        }
+        "add" | "sub" | "mul" | "div" | "lt" | "le" | "gt" | "ge" | "eq" | "ne" | "or" => arithmetic(mut vm,op)?
+        "neg" | "abs" | "round" => {
+            let v = pop(mut vm)?
+            let x = number(v)?
+            let n = if op == "neg" { -x } else if op == "abs" { x.abs() } else { (x+0.5).floor() }
+            push(mut vm,numeric(n,v is .Int(_)))?
+        }
+        "not" => {
+            match pop(mut vm)? {
+                .Bool(b) => push(mut vm,.Bool(!b))?
+                .Int(i) => push(mut vm,.Int(~i))?
+                _ => fail error("PostScript typecheck: not")
+            }
+        }
+        "type" => { let n = type_name(pop(mut vm)?); charge(mut vm,n.len()+24)?; push(mut vm,.Name(n,false))? }
+        "search" => search(mut vm)?
+        "cvn" => {
+            let .String(id,start,len) = pop(mut vm)? else { fail error("PostScript typecheck: cvn") }
+            if len > 127 { fail error("PostScript limitcheck: cvn name length") }
+            let n = std.text.from_utf8_slice(string_bytes(vm,id,start,len)) ?? fail error("PostScript cvn requires UTF-8")
+            charge(mut vm,len+24)?
+            push(mut vm,.Name(n,false))?
+        }
+        "cvrs" => cvrs(mut vm)?
+        "currentpagedevice" => current_device(mut vm)?
+        "setpagedevice" => set_device(mut vm)?
+        "file" => fail error("unsupported executed PostScript operator \"file\" outside a named pdfmark write")
+        "pdfmark" => fail error("pdfmark requires native document transport")
+        _ => graphics_operation(mut vm,op)?
+    }
+}

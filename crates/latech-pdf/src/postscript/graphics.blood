@@ -1,0 +1,507 @@
+namespace latech.pdf.postscript.graphics
+
+pub const IDENTITY: [f64; 6] = [1.0,0.0,0.0,1.0,0.0,0.0]
+
+@derive(Copy, Eq)
+pub enum Segment { Move([f64; 2]), Line([f64; 2]), Curve([[f64; 2]; 3]), Close }
+
+@derive(Copy, Eq)
+pub struct NativeGlyph { pub capability: u64, pub slot: u8, pub advance: [f64; 2], pub base: [f64; 2] }
+
+@derive(Eq)
+pub struct State {
+    pub ctm: [f64; 6] = IDENTITY
+    pub point: Option<[f64; 2]> = .None
+    pub start: Option<[f64; 2]> = .None
+    pub path: Vec<Segment> = []
+    pub clips: Vec<(Vec<Segment>,bool)> = []
+    pub color: [f64; 4] = [0.0;4]
+    pub channels: u64 = 1
+    pub font: Option<NativeGlyph> = .None
+    pub linewidth: f64 = 1.0
+    pub linecap: i32 = 0
+    pub linejoin: i32 = 0
+    pub miterlimit: f64 = 10.0
+    pub dash: latech.pdf.postscript.Value = .Array(0,false)
+    pub lengths: Vec<f64> = []
+    pub phase: f64 = 0.0
+}
+
+pub struct Graphics {
+    pub initial: [f64; 6] = IDENTITY
+    pub page: Option<[f64; 2]> = .None
+    pub state: State = .{}
+    pub stack: Vec<State> = []
+    pub scale: f64 = 1.0
+    pub draws: Vec<(u64,latech.pdf.postscript.Draw)> = []
+    pub drew: bool = false
+    pub showpages: u64 = 0
+    pub generation: u64 = 0
+    pub active: Option<u64> = .None
+    pub revision: u64 = 0
+    pub encapsulated: bool = false
+}
+
+pub fn Graphics.new() -> Graphics { Graphics {} }
+
+pub struct Mask {
+    pub width: u64
+    pub height: u64
+    pub polarity: bool
+    pub image: [f64; 6]
+    pub ctm: [f64; 6]
+    pub depth: u64
+    pub revision: u64
+}
+
+pub fn State.bytes(s: State) -> u64 {
+    let size = 320 + s.lengths.len()*8 + s.path.len()*56
+    for c in s.clips { size += c.0.len()*56 }
+    size
+}
+
+pub fn State.clear_path(mut s: State) {
+    s.path.clear()
+    s.point = .None
+    s.start = .None
+}
+
+pub fn finite(m: [f64]) fails { latech.pdf.Error } {
+    for n in m {
+        if !n.is_finite() || n.abs() > 1e15 {
+            if m.len() == 6 { fail latech.pdf.pdfmark.error("PostScript graphics matrix exceeds finite geometry bounds") }
+            fail latech.pdf.pdfmark.error("PostScript point exceeds finite geometry bounds")
+        }
+    }
+}
+
+pub fn point_at(m: [f64;6], p: [f64;2]) -> [f64;2] {
+    [m[0]*p[0]+m[2]*p[1]+m[4],m[1]*p[0]+m[3]*p[1]+m[5]]
+}
+
+pub fn multiply(a: [f64;6], b: [f64;6]) -> [f64;6] {
+    [a[0]*b[0]+a[2]*b[1], a[1]*b[0]+a[3]*b[1], a[0]*b[2]+a[2]*b[3], a[1]*b[2]+a[3]*b[3],
+     a[0]*b[4]+a[2]*b[5]+a[4], a[1]*b[4]+a[3]*b[5]+a[5]]
+}
+
+pub fn inverse(m: [f64;6]) -> [f64;6] fails { latech.pdf.Error } {
+    let d = m[0]*m[3]-m[1]*m[2]
+    if d == 0.0 || !d.is_finite() { fail latech.pdf.pdfmark.error("PostScript undefinedresult: singular matrix") }
+    let inv: [f64;6] = [m[3]/d,-m[1]/d,-m[2]/d,m[0]/d,(m[2]*m[5]-m[3]*m[4])/d,(m[1]*m[4]-m[0]*m[5])/d]
+    finite(inv)?
+    inv
+}
+
+pub fn State.current(s: State) -> [f64;2] fails { latech.pdf.Error } {
+    let p = s.point ?? fail latech.pdf.pdfmark.error("PostScript nocurrentpoint")
+    let result = point_at(inverse(s.ctm)?,p)
+    finite(result)?
+    result
+}
+
+priv fn coords(mut out: str, p: [f64;2], scale: f64, transform: Option<[f64;6]>) fails { latech.pdf.Error } {
+    if transform is .Some(m) {
+        let q = point_at(m,p)
+        finite(q)?
+        for n in q { out.push(latech.pdf.source_graphics.decimal(n)); out.push(" ") }
+    } else {
+        for n in p { out.push(latech.pdf.pdfmark.fixed(n*scale)); out.push(" ") }
+    }
+}
+
+pub fn path(mut out: str, segments: [Segment], scale: f64, transform: Option<[f64;6]>) fails { latech.pdf.Error } {
+    for seg in segments {
+        match seg {
+            .Move(p) => { coords(mut out,p,scale,transform)?; out.push("m\n") }
+            .Line(p) => { coords(mut out,p,scale,transform)?; out.push("l\n") }
+            .Curve(ps) => { for p in ps { coords(mut out,p,scale,transform)? }; out.push("c\n") }
+            .Close => out.push("h\n")
+        }
+        if out.len() > 16777216 {
+            if transform.is_some() { fail latech.pdf.pdfmark.error("PostScript stroke exceeds 16 MiB output budget") }
+            fail latech.pdf.pdfmark.error("PostScript path or clip exceeds 16 MiB output budget")
+        }
+    }
+}
+
+pub fn Graphics.prefix(g: Graphics) -> str fails { latech.pdf.Error } {
+    let out = "q\n"
+    for clip in g.state.clips {
+        path(mut out,clip.0,g.scale,.None)?
+        out.push(if clip.1 { "W* n\n" } else { "W n\n" })
+    }
+    for i in 0..g.state.channels {
+        let n = g.state.color[i]
+        out.push(if n == 0.0 || n == 1.0 { latech.pdf.pdfmark.fixed(n) } else { latech.pdf.source_graphics.decimal(n) })
+        out.push(" ")
+    }
+    out.push(match g.state.channels { 1 => "g\n", 3 => "rg\n", _ => "k\n" })
+    out
+}
+
+pub fn Graphics.stroke(g: Graphics) -> str fails { latech.pdf.Error } {
+    let s = g.state
+    let m = inverse(s.ctm) catch { e => fail latech.pdf.pdfmark.error("${e.message}; stroke requires an invertible stroke-time matrix") }
+    let scaled = s.ctm
+    for i in 0..6 { scaled[i] *= g.scale }
+    finite(scaled)?
+    let out = g.prefix()?
+    for i in 0..s.channels { out.push("${latech.pdf.source_graphics.decimal(s.color[i])} ") }
+    out.push(match s.channels { 1 => "G\n", 3 => "RG\n", _ => "K\n" })
+    for n in scaled { out.push("${latech.pdf.source_graphics.decimal(n)} ") }
+    out.push("cm\n${latech.pdf.source_graphics.decimal(s.linewidth)} w\n${s.linecap} J\n${s.linejoin} j\n${latech.pdf.source_graphics.decimal(s.miterlimit)} M\n[")
+    for n in s.lengths { out.push("${latech.pdf.source_graphics.decimal(n)} ") }
+    out.push("] ${latech.pdf.source_graphics.decimal(s.phase)} d\n")
+    path(mut out,s.path,g.scale,.Some(m))?
+    out.push("S\nQ\n")
+    out
+}
+
+namespace latech.pdf.postscript
+
+pub enum Draw {
+    Graphics(Vec<u8>)
+    Glyph { prefix: Vec<u8>, matrix: [f64;6] }
+    BeginMarkedContent { tag: str, mcid: Option<u32>, property: Option<latech.pdf.pdfmark.Operand> }
+    EndMarkedContent
+}
+
+priv struct Saved {
+    global: bool
+    dictionaries: Vec<Composite<Map<str,Value>>>
+    arrays: Vec<Composite<Vec<Value>>>
+    strings: Vec<Composite<Vec<u8>>>
+    snapshots: u64
+    state: latech.pdf.postscript.graphics.State
+    stack: Vec<latech.pdf.postscript.graphics.State>
+}
+
+pub fn Vm.native_device(mut vm: Vm, scale: f64) {
+    vm.graphics.scale = scale
+    vm.graphics.initial = [1.0/scale,0.0,0.0,1.0/scale,0.0,0.0]
+    vm.graphics.state.ctm = vm.graphics.initial
+}
+
+pub fn Vm.native_page(mut vm: Vm, width: f64, height: f64) fails { latech.pdf.Error } {
+    latech.pdf.postscript.graphics.finite([width,height])?
+    if width <= 0.0 || height <= 0.0 { fail latech.pdf.pdfmark.error("PostScript native page dimensions must be positive") }
+    vm.graphics.page = .Some([width,height])
+}
+
+pub fn Vm.draws(mut vm: Vm) -> Vec<(u64,Draw)> { std.mem.take(mut vm.graphics.draws) }
+pub fn Vm.showpages(vm: Vm) -> u64 { vm.graphics.showpages }
+priv fn has_save(vm: Vm) -> bool { for s in vm.saves { if s.is_some() { return true } }; false }
+pub fn Vm.graphics_balanced(vm: Vm) fails { latech.pdf.Error } {
+    if !vm.graphics.stack.is_empty() || has_save(vm) { fail latech.pdf.pdfmark.error("PostScript page leaves unmatched gsave/save state") }
+}
+
+priv fn draw(mut vm: Vm, move item: Draw) fails { latech.pdf.Error } {
+    let n: u64 = match item {
+        .Graphics(bytes) => bytes.len()
+        .Glyph { prefix, .. } => prefix.len()
+        .BeginMarkedContent { tag, .. } => tag.len()
+        .EndMarkedContent => 0
+    }
+    charge(mut vm,n+88)?
+    vm.graphics.draws.push((vm.graphics.showpages,item))
+    vm.graphics.drew = true
+}
+
+priv fn pair(mut vm: Vm) -> [f64;2] fails { latech.pdf.Error } {
+    let y = scalar(mut vm)?
+    [scalar(mut vm)?,y]
+}
+
+priv fn matrix(vm: Vm, v: Value) -> [f64;6] fails { latech.pdf.Error } {
+    let .Array(id,_) = v else { fail latech.pdf.pdfmark.error("PostScript typecheck: matrix array required") }
+    if vm.arrays[id].value.len() != 6 { fail latech.pdf.pdfmark.error("PostScript rangecheck: matrix length") }
+    let m = latech.pdf.postscript.graphics.IDENTITY
+    for i in 0..6 { m[i] = number(vm.arrays[id].value[i])? }
+    latech.pdf.postscript.graphics.finite(m)?
+    m
+}
+
+priv fn write_matrix(mut vm: Vm, move dest: Value, m: [f64;6]) fails { latech.pdf.Error } {
+    latech.pdf.postscript.graphics.finite(m)?
+    let .Array(id,_) = dest else { fail latech.pdf.pdfmark.error("PostScript typecheck: matrix array required") }
+    if vm.arrays[id].value.len() != 6 { fail latech.pdf.pdfmark.error("PostScript rangecheck: matrix length") }
+    for i in 0..6 { vm.arrays[id].value[i] = .Real(m[i]) }
+    push(mut vm,move dest)?
+}
+
+priv fn segment(mut vm: Vm, seg: latech.pdf.postscript.graphics.Segment) fails { latech.pdf.Error } {
+    match seg {
+        .Move(p) | .Line(p) => latech.pdf.postscript.graphics.finite(p)?
+        .Curve(ps) => { for p in ps { latech.pdf.postscript.graphics.finite(p)? } }
+        .Close => ()
+    }
+    let n = vm.graphics.state.path.len()
+    if n > 0 && seg is .Move(_) && vm.graphics.state.path[n-1] is .Move(_) { vm.graphics.state.path[n-1] = seg; return }
+    if n >= 65536 { fail latech.pdf.pdfmark.error("PostScript path exceeds 65536 segments") }
+    charge(mut vm,56)?
+    vm.graphics.state.path.push(seg)
+}
+
+priv fn top_array(vm: Vm) -> bool {
+    !vm.stack.is_empty() && vm.stack[vm.stack.len()-1] is .Array(_, _)
+}
+
+priv fn pop_matrix(mut vm: Vm) -> [f64; 6] fails { latech.pdf.Error } {
+    let v = pop(mut vm)?
+    matrix(vm, v)?
+}
+
+priv fn transform(mut vm: Vm, op: str) fails { latech.pdf.Error } {
+    let m = if top_array(vm) { pop_matrix(mut vm)? } else { vm.graphics.state.ctm }
+    let p = pair(mut vm)?
+    if op.starts_with("i") { m = latech.pdf.postscript.graphics.inverse(m)? }
+    if op.contains("dtransform") { m[4] = 0.0; m[5] = 0.0 }
+    let q = latech.pdf.postscript.graphics.point_at(m, p)
+    latech.pdf.postscript.graphics.finite(q)?
+    push(mut vm, .Real(q[0]))?
+    push(mut vm, .Real(q[1]))?
+}
+
+priv fn matrix_operation(mut vm: Vm, op: str) fails { latech.pdf.Error } {
+    if op == "matrix" {
+        let values: Vec<Value> = []
+        for n in latech.pdf.postscript.graphics.IDENTITY { values.push(.Real(n)) }
+        let v = array(mut vm, move values, false)?
+        push(mut vm, move v)?
+        return
+    }
+    let output = match op {
+        "setmatrix" | "concat" => false
+        "rotate" | "translate" | "scale" => top_array(vm)
+        _ => true
+    }
+    let dest = if output { pop(mut vm)? } else { Value.Null }
+    let m: [f64; 6] = match op {
+        "currentmatrix" => vm.graphics.state.ctm
+        "defaultmatrix" => vm.graphics.initial
+        "setmatrix" | "concat" => pop_matrix(mut vm)?
+        "invertmatrix" => latech.pdf.postscript.graphics.inverse(pop_matrix(mut vm)?)?
+        "concatmatrix" => {
+            let second = pop_matrix(mut vm)?
+            latech.pdf.postscript.graphics.multiply(second, pop_matrix(mut vm)?)
+        }
+        "rotate" => {
+            let (s, c) = std.f64.sin_cos(scalar(mut vm)? * (std.f64.PI / 180.0))
+            [c, s, -s, c, 0.0, 0.0]
+        }
+        _ => {
+            let p = pair(mut vm)?
+            if op == "translate" { [1.0, 0.0, 0.0, 1.0, p[0], p[1]] }
+            else { [p[0], 0.0, 0.0, p[1], 0.0, 0.0] }
+        }
+    }
+    if output { write_matrix(mut vm, move dest, m)?; return }
+    let ctm = if op == "setmatrix" { m } else { latech.pdf.postscript.graphics.multiply(vm.graphics.state.ctm, m) }
+    latech.pdf.postscript.graphics.finite(ctm)?
+    vm.graphics.state.ctm = ctm
+}
+
+priv fn move_or_line(mut vm: Vm, op: str) fails { latech.pdf.Error } {
+    let p = pair(mut vm)?
+    if op.starts_with("r") {
+        let origin = vm.graphics.state.current()?
+        p[0] += origin[0]
+        p[1] += origin[1]
+    }
+    let q = latech.pdf.postscript.graphics.point_at(vm.graphics.state.ctm, p)
+    if op.ends_with("moveto") {
+        segment(mut vm, .Move(q))?
+        vm.graphics.state.start = .Some(q)
+    } else {
+        if vm.graphics.state.point.is_none() { fail error("PostScript nocurrentpoint") }
+        segment(mut vm, .Line(q))?
+    }
+    vm.graphics.state.point = .Some(q)
+}
+
+priv fn curve(mut vm: Vm, relative: bool) fails { latech.pdf.Error } {
+    let end = pair(mut vm)?
+    let second = pair(mut vm)?
+    let points = [pair(mut vm)?, second, end]
+    let origin = vm.graphics.state.current()?
+    for i in 0..3 {
+        if relative { points[i][0] += origin[0]; points[i][1] += origin[1] }
+        points[i] = latech.pdf.postscript.graphics.point_at(vm.graphics.state.ctm, points[i])
+    }
+    segment(mut vm, .Curve(points))?
+    vm.graphics.state.point = .Some(points[2])
+}
+
+priv fn clip_path(mut vm: Vm) fails { latech.pdf.Error } {
+    let empty = false
+    for c in vm.graphics.state.clips { if c.0.is_empty() { empty = true } }
+    if !empty && !vm.graphics.state.clips.is_empty() {
+        fail error("PostScript clippath reconstruction of nonempty clip intersections is not implemented")
+    }
+    let size = vm.graphics.page ?? fail error("PostScript clippath requires configured native page bounds")
+    vm.graphics.state.clear_path()
+    if empty { return }
+    segment(mut vm, .Move([0.0, 0.0]))?
+    segment(mut vm, .Line([size[0], 0.0]))?
+    segment(mut vm, .Line(size))?
+    segment(mut vm, .Line([0.0, size[1]]))?
+    segment(mut vm, .Close)?
+    vm.graphics.state.point = .Some([0.0, 0.0])
+    vm.graphics.state.start = vm.graphics.state.point
+}
+
+priv fn paint(mut vm: Vm, op: str) fails { latech.pdf.Error } {
+    let n = vm.graphics.state.path.len()
+    if op == "stroke" {
+        steps(mut vm, n)?
+        if n > 0 {
+            let out = vm.graphics.stroke()?
+            draw(mut vm, .Graphics(std.bytes.of_str(out)))?
+        }
+    } else {
+        let out = vm.graphics.prefix()?
+        latech.pdf.postscript.graphics.path(mut out, vm.graphics.state.path, vm.graphics.scale, .None)?
+        out.push(if op == "fill" { "f\nQ\n" } else { "f*\nQ\n" })
+        draw(mut vm, .Graphics(std.bytes.of_str(out)))?
+    }
+    vm.graphics.state.clear_path()
+}
+
+priv fn set_dash(mut vm: Vm) fails { latech.pdf.Error } {
+    let phase = scalar(mut vm)?
+    latech.pdf.postscript.graphics.finite([phase, 0.0])?
+    let source = pop(mut vm)?
+    let .Array(id, _) = source else { fail error("PostScript typecheck: dash array required") }
+    let count = vm.arrays[id].value.len()
+    steps(mut vm, count)?
+    if count > 4096 { fail error("PostScript dash pattern exceeds 4096 entries") }
+    let lengths: Vec<f64> = []
+    let positive = false
+    for v in vm.arrays[id].value {
+        let n = number(v)?
+        latech.pdf.postscript.graphics.finite([n, 0.0])?
+        if n < 0.0 { fail error("PostScript rangecheck: negative dash length") }
+        positive = positive || n > 0.0
+        lengths.push(n)
+    }
+    if !lengths.is_empty() && !positive { fail error("PostScript rangecheck: dash lengths are all zero") }
+    charge(mut vm, count * 8)?
+    vm.graphics.state.dash = source
+    vm.graphics.state.lengths = lengths
+    vm.graphics.state.phase = phase
+}
+
+priv fn color(mut vm: Vm, op: str) fails { latech.pdf.Error } {
+    if op.starts_with("set") {
+        let n: u64 = match op { "setgray" => 1, "setrgbcolor" => 3, _ => 4 }
+        let c: [f64; 4] = [0.0; 4]
+        for i in 0..n { c[n-1-i] = std.num.clamp(scalar(mut vm)?, 0.0, 1.0) }
+        vm.graphics.state.color = c
+        vm.graphics.state.channels = n
+        return
+    }
+    let c = vm.graphics.state.color
+    let n = vm.graphics.state.channels
+    let rgb: [f64; 3] = [c[0]; 3]
+    if n == 3 { rgb = [c[0], c[1], c[2]] }
+    if n == 4 { for i in 0..3 { rgb[i] = 1.0 - std.num.min(c[i] + c[3], 1.0) } }
+    match op {
+        "currentrgbcolor" => { for x in rgb { push(mut vm, .Real(x))? } }
+        "currentgray" => {
+            let gray = if rgb[0] == rgb[1] && rgb[1] == rgb[2] { rgb[0] }
+            else if n == 4 { std.num.clamp(1.0 - (c[0]*0.3 + c[1]*0.59 + c[2]*0.11 + c[3]), 0.0, 1.0) }
+            else { rgb[0]*0.3 + rgb[1]*0.59 + rgb[2]*0.11 }
+            push(mut vm, .Real(gray))?
+        }
+        _ => {
+            let ink: [f64; 4] = match n {
+                1 => [0.0, 0.0, 0.0, 1.0-c[0]]
+                3 => [1.0-rgb[0], 1.0-rgb[1], 1.0-rgb[2], 0.0]
+                _ => c
+            }
+            for x in ink { push(mut vm, .Real(x))? }
+        }
+    }
+}
+
+priv fn graphics_operation(mut vm: Vm, op: str) fails { latech.pdf.Error } {
+    if vm.graphics.encapsulated && op is "imagemask" | "showpage" {
+        fail error("EPS supports vector paint without direct page submission")
+    }
+    if !(op is "matrix" | "currentmatrix" | "defaultmatrix" | "invertmatrix" | "concatmatrix" |
+         "transform" | "itransform" | "dtransform" | "idtransform" | "currentpoint" | "currentlinewidth" |
+         "currentlinecap" | "currentlinejoin" | "currentmiterlimit" | "currentdash" |
+         "currentgray" | "currentrgbcolor" | "currentcmykcolor") { vm.graphics.revision += 1 }
+    match op {
+        "matrix" | "currentmatrix" | "defaultmatrix" | "setmatrix" | "concat" | "invertmatrix" |
+        "concatmatrix" | "translate" | "scale" | "rotate" => matrix_operation(mut vm, op)?
+        "transform" | "itransform" | "dtransform" | "idtransform" => transform(mut vm, op)?
+        "gsave" => {
+            if vm.graphics.stack.len() >= MAX_DEPTH { fail error("PostScript graphics stack exceeds 128") }
+            let bytes = vm.graphics.state.bytes()
+            charge(mut vm, bytes)?
+            vm.graphics.stack.push(vm.graphics.state.clone())
+        }
+        "grestore" => grestore(mut vm)?
+        "save" => save(mut vm)?
+        "restore" => restore(mut vm)?
+        "newpath" => vm.graphics.state.clear_path()
+        "moveto" | "rmoveto" | "lineto" | "rlineto" => move_or_line(mut vm, op)?
+        "curveto" | "rcurveto" => curve(mut vm, op == "rcurveto")?
+        "closepath" => {
+            if vm.graphics.state.start.is_none() { fail error("PostScript nocurrentpoint") }
+            segment(mut vm, .Close)?
+            vm.graphics.state.point = vm.graphics.state.start
+        }
+        "currentpoint" => {
+            let p = vm.graphics.state.current()?
+            push(mut vm, .Real(p[0]))?
+            push(mut vm, .Real(p[1]))?
+        }
+        "fill" | "eofill" | "stroke" => paint(mut vm, op)?
+        "setlinewidth" | "setmiterlimit" => {
+            let n = scalar(mut vm)?
+            latech.pdf.postscript.graphics.finite([n, 0.0])?
+            if op == "setlinewidth" { vm.graphics.state.linewidth = n.abs() }
+            else if n < 1.0 { fail error("PostScript rangecheck: miter limit must be at least 1") }
+            else { vm.graphics.state.miterlimit = n }
+        }
+        "setlinecap" | "setlinejoin" => {
+            let style = integer(mut vm)?
+            if style < 0 || style > 2 { fail error("PostScript rangecheck: $op requires 0..2") }
+            if op == "setlinecap" { vm.graphics.state.linecap = style }
+            else { vm.graphics.state.linejoin = style }
+        }
+        "setdash" => set_dash(mut vm)?
+        "currentlinewidth" | "currentlinecap" | "currentlinejoin" | "currentmiterlimit" | "currentdash" => {
+            let v: Value = match op {
+                "currentlinewidth" => .Real(vm.graphics.state.linewidth)
+                "currentlinecap" => .Int(vm.graphics.state.linecap)
+                "currentlinejoin" => .Int(vm.graphics.state.linejoin)
+                "currentmiterlimit" => .Real(vm.graphics.state.miterlimit)
+                _ => {
+                    let dash = vm.graphics.state.dash.clone()
+                    push(mut vm, move dash)?
+                    .Real(vm.graphics.state.phase)
+                }
+            }
+            push(mut vm, move v)?
+        }
+        "clip" | "eoclip" => {
+            if vm.graphics.state.clips.len() >= MAX_DEPTH { fail error("PostScript clip depth exceeds 128") }
+            let bytes = vm.graphics.state.path.len() * 56
+            charge(mut vm, bytes)?
+            vm.graphics.state.clips.push((vm.graphics.state.path.clone(), op == "eoclip"))
+        }
+        "clippath" => clip_path(mut vm)?
+        "setgray" | "setrgbcolor" | "setcmykcolor" | "currentgray" | "currentrgbcolor" |
+        "currentcmykcolor" => color(mut vm, op)?
+        "show" => show_glyph(mut vm)?
+        "imagemask" => image_mask(mut vm)?
+        "showpage" => {
+            vm.graphics.showpages += 1
+            vm.graphics.state = .{ ctm: vm.graphics.initial }
+        }
+        _ => fail error("unsupported executed PostScript operator \"$op\"; graphics, external IO and unimplemented language operators are not ignored")
+    }
+}

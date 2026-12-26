@@ -1,0 +1,128 @@
+namespace latech.pdf.postscript
+
+test "PostScript matrix operators compose in user order and preserve distances" {
+    let vm = Vm.new()
+    vm.run("2 3 translate 4 5 scale 1 2 transform 6 13 itransform 1 2 dtransform 4 10 idtransform")?
+    vm.run("1 2 2 3 matrix translate 4 5 matrix scale matrix concatmatrix transform")?
+    let expected: Vec<Value> = [.Real(6.0), .Real(13.0), .Real(1.0), .Real(2.0),
+        .Real(4.0), .Real(10.0), .Real(1.0), .Real(2.0), .Real(12.0), .Real(25.0)]
+    assert vm.operands().to_vec() == expected
+    vm.run("clear matrix currentmatrix matrix invertmatrix setmatrix 6 13 transform")?
+    assert vm.operands()[0] == .Real(1.0) && vm.operands()[1] == .Real(2.0)
+    vm.run("clear matrix defaultmatrix setmatrix 90 rotate 1 0 transform round exch round")?
+    assert vm.operands()[0] == .Real(1.0) && vm.operands()[1] == .Real(0.0)
+    assert rejects("0 1 scale 0 0 itransform", "singular")
+    assert rejects("1e16 1 scale", "finite geometry")
+    assert rejects("[1] setmatrix", "matrix length")
+}
+
+test "PostScript fills and clips use device coordinates while strokes use the final matrix" {
+    let vm = Vm.new()
+    vm.run("1 2 moveto 3 4 rlineto 0 1 2 0 4 5 rcurveto closepath eoclip currentpoint")?
+    assert vm.operands()[0] == .Real(1.0) && vm.operands()[1] == .Real(2.0)
+    vm.run("gsave 1 0.5 0 setrgbcolor eofill grestore 2 3 scale [1 2] 3 setdash -2 setlinewidth 2 setlinecap 1 setlinejoin 4 setmiterlimit stroke")?
+    let draws = vm.draws()
+    assert draws.len() == 2 && draws[0].0 == 0
+    let fill = graphics_text(draws[0].1)?
+    assert fill.contains("4.0000000000 6.0000000000 l\n")
+    assert fill.contains("8.0000000000 11.0000000000 c\nh\nW* n\n")
+    assert fill.contains("1.0000000000 0.5 0.0000000000 rg\n")
+    assert fill.ends_with("h\nf*\nQ\n")
+    let stroke = graphics_text(draws[1].1)?
+    assert stroke.contains("2 0 0 3 0 0 cm\n2 w\n2 J\n1 j\n4 M\n[1 2 ] 3 d\n")
+    assert stroke.contains("2 2 l\n")
+    assert stroke.ends_with("h\nS\nQ\n")
+    assert vm.draws().is_empty()
+    assert (try vm.run("currentpoint")).is_err()
+    assert (try vm.run("clippath")).is_err()
+}
+
+test "PostScript graphics boundaries restore state and clear it at page submission" {
+    let vm = Vm.new()
+    vm.native_page(120.0, 60.0)?
+    vm.native_device(0.5)
+    vm.run("gsave 4 setlinewidth save /s exch def 8 setlinewidth grestore currentlinewidth grestore currentlinewidth s restore grestore currentlinewidth")?
+    assert vm.operands().to_vec() == [Value.Real(4.0), Value.Real(4.0), Value.Real(1.0)]
+    vm.run("clear clippath fill 1 setgray showpage 2 2 moveto 4 5 lineto fill")?
+    vm.graphics_balanced()?
+    assert vm.showpages() == 1
+    let draws = vm.draws()
+    assert draws.len() == 2 && draws[1].0 == 1
+    assert graphics_text(draws[0].1)?.contains("60.0000000000 30.0000000000 l")
+    assert graphics_text(draws[1].1)?.starts_with("q\n0.0000000000 g\n2.0000000000 2.0000000000 m")
+    assert rejects("1 0 lineto", "nocurrentpoint")
+    assert rejects("0 0 moveto 1 0 scale stroke", "invertible")
+    assert rejects("[0 0] 2 setdash", "all zero")
+    assert rejects("[-1] 0 setdash", "negative")
+    assert rejects("0.5 setmiterlimit", "at least 1")
+    assert rejects("3 setlinecap", "0..2")
+}
+
+test "PostScript colors clamp and convert while retaining the neutral axis" {
+    let vm = Vm.new()
+    vm.run("1 1 1 setrgbcolor currentgray 1 eq -1 0 2 0 setcmykcolor currentrgbcolor 0.5 setgray currentcmykcolor")?
+    let expected: Vec<Value> = [.Bool(true), .Real(1.0), .Real(1.0), .Real(0.0),
+        .Real(0.0), .Real(0.0), .Real(0.0), .Real(0.5)]
+    assert vm.operands().to_vec() == expected
+}
+
+test "PostScript masks charge work, honor row padding and reject paint in data sources" {
+    let vm = Vm.new()
+    vm.run("2 1 true matrix <00> imagemask 2 1 false matrix <00> imagemask 2 2 true matrix {<8040>} imagemask")?
+    let draws = vm.draws()
+    assert draws.len() == 2
+    assert graphics_text(draws[0].1)?.ends_with("h f\nQ\n")
+    assert graphics_text(draws[1].1)?.contains("BI /W 2 /H 2 /IM true /BPC 1 /D [1 0] /F /AHx ID\n8040>\nEI")
+    assert rejects("1 1 true matrix {1 setgray <80>} imagemask", "changes graphics state")
+    assert rejects("9 1 true matrix <00> imagemask", "shorter")
+    assert rejects("1 1 true matrix {1 <80>} imagemask", "leave one string")
+    assert rejects("1024 1024 true matrix () imagemask", "1000000")
+}
+
+test "PostScript show only transports the bound source glyph and advances the path" {
+    let vm = Vm.new()
+    vm.run("/a {moveto} def /p {show} def")?
+    vm.native_glyph(65, 20.0, 30.0, [5.0, 1.0], [1.0, 2.0])?
+    let draws = vm.draws()
+    let .Glyph { prefix, matrix } = draws[0].1 else { fail std.NotFound {} }
+    assert std.text.from_utf8_lossy(prefix) == "q\n0.0000000000 g\n"
+    assert matrix == [1.0, 0.0, 0.0, -1.0, 19.0, 32.0]
+    vm.run("1 1 rlineto closepath currentpoint")?
+    assert vm.operands()[0] == .Real(25.0) && vm.operands()[1] == .Real(31.0)
+    assert (try vm.run("(A) show")).is_err()
+    vm.run("/p {pop (B) show} def")?
+    assert (try vm.native_glyph(65, 0.0, 0.0, [1.0, 0.0], [0.0, 0.0])).is_err()
+    assert (try vm.run("(A) show")).is_err()
+}
+
+test "PostScript EPS transport uses special procedures and isolates all figure state" {
+    let vm = Vm.new()
+    vm.run("/showpage {} def /erasepage {} def /copypage {} def /setpagedevice {pop} bind def")?
+    vm.run("/@beginspecial {gsave} def /@setspecial {} def /@endspecial {grestore} def /x 42 def [2] 1 setdash")?
+    let .Some(i) = latech.pdf.dvips.eps.Inclusion.parse("PSfile=figure.eps")? else { fail std.NotFound {} }
+    i.render_eps(mut vm, "%!PS-Adobe-3.0 EPSF-3.0\n/x 9 def 1 setgray 1 2 moveto 3 4 lineto stroke showpage 5 6")?
+    vm.run("x currentgray")?
+    assert vm.operands().len() == 2 && vm.operands()[0] == .Int(42) && vm.operands()[1] == .Real(0.0)
+    assert vm.showpages() == 0
+    assert graphics_text(vm.draws()[0].1)?.contains("[2 ] 1 d")
+    assert (try vm.run_eps("systemdict /showpage get exec")).is_err()
+    vm.run("/showpage {1} def")?
+    assert (try vm.run_eps("showpage")).is_err()
+}
+
+test "PostScript page device snapshots preserve string aliases and freeze exported bytes" {
+    let vm = Vm.new()
+    vm.run("systemdict /currentpagedevice known")?
+    assert vm.operands()[0] == .Bool(false)
+    vm.enable_pdf_marks(latech.pdf.pdfmark.structure.associated_files.AttachmentInputs.new())
+    vm.run("clear /u (doc-A) def << /DocumentUUID u /InstanceUUID (i) >> setpagedevice /old currentpagedevice def")?
+    vm.run("u 4 66 put old /DocumentUUID get (doc-B) eq")?
+    assert vm.operands()[0] == .Bool(true)
+    assert vm.take_document_uuid() == .Some("doc-A")
+    assert vm.take_document_uuid().is_none()
+    assert (try vm.run("old /DocumentUUID (x) put")).is_err()
+    assert (try vm.run("old length")).is_err()
+    assert (try vm.run("<< /InstanceUUID (a/b) >> setpagedevice")).is_err()
+    vm.set_pdf_mark_page(.Some(0))
+    assert (try vm.run("<< /DocumentUUID (x) >> setpagedevice")).is_err()
+}
