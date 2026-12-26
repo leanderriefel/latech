@@ -429,6 +429,14 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 if next_nonspace(mut e)? is .Some(next) && !e.raw_noexpand { unread(mut e, next) }
                 continue
             }
+            .Primitive(.Math(op)) => {
+                if op is .Nonscript { fail e.source_map.error(at, "Missing $ inserted") }
+                if !e.native_bootstrap || op is .Eqno(_) {
+                    let name = token_meaning(e, t)?
+                    fail e.source_map.error(at, "TeX primitive $name requires an active source math list")
+                }
+                if op is .Choice { t.kind = .Control(intern(mut e, "mathchoice")) }
+            }
             .Primitive(.Character(.Mathchar)) => t.kind = .MathCharacter(math_character(mut e, at)?)
             .Primitive(.Character(op)) if op is .Mathaccent | .Delimiter | .Radical => {
                 let name = match op { .Mathaccent => "mathaccent", .Delimiter => "delimiter", _ => "radical" }

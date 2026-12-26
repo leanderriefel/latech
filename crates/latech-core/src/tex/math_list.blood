@@ -1,0 +1,13 @@
+namespace latech.core.tex.math_list
+
+@derive(Copy, Eq)
+pub enum MathClass { Ord, Op, Bin, Rel, Open, Close, Punct, Inner }
+
+@derive(Copy, Eq)
+pub enum MathLimits { Normal, Limits, NoLimits }
+
+@derive(Copy, Eq)
+pub enum MathFenceSide { Left, Middle, Right }
+
+@derive(Copy, Eq)
+pub enum MathStyle { Display, Text, Script, ScriptScript }

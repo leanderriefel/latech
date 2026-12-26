@@ -1,0 +1,21 @@
+namespace latech.core.tex.math_execution
+
+@derive(Copy, Eq)
+pub enum FractionKind { Above, Over, Atop }
+
+@derive(Copy, Eq)
+pub enum Command {
+    Class(latech.core.tex.math_list.MathClass)
+    Fence(latech.core.tex.math_list.MathFenceSide)
+    Limits(latech.core.tex.math_list.MathLimits)
+    Style(latech.core.tex.math_list.MathStyle)
+    Fraction { kind: FractionKind, delimited: bool }
+    Mkern
+    Mskip
+    Nonscript
+    Eqno(bool)
+    Choice
+    Vcenter
+    Overline
+    Underline
+}

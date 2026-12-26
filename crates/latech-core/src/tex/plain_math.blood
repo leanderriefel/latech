@@ -24,7 +24,11 @@ priv fn plain_tokens(source: str) -> Option<latech.core.tex.plain_math.PlainMath
         match t.kind {
             .Control(id) => {
                 let name = e.name(id)
-                if name.starts_with("if") || primitive(name).is_some() { return .None }
+                if name.starts_with("if") { return .None }
+                if primitive(name) is .Some(op) {
+                    if op is .Math(.Nonscript | .Eqno(_)) { return .None }
+                    if !(op is .Math(_) | .ExplicitSpace) { return .None }
+                }
             }
             .Character(_, .BeginGroup) => {
                 depth += 1

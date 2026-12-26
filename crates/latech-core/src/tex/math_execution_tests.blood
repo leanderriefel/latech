@@ -1,0 +1,36 @@
+namespace latech.core.tex
+
+test "amsmath can save and compare the seven original fraction and overline primitives" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \def\save#1#2{\begingroup\edef\a{\string#1}\edef\b{\meaning#1}\ifx\a\b\global\let#2#1\else\errmessage{wrong primitive}\fi\endgroup}"
+    for name in ["over", "atop", "above", "overwithdelims", "atopwithdelims", "abovewithdelims", "overline"] {
+        source.push("\\save\\$name\\saved$name")
+    }
+    source.push(r"\def\over{changed}\dump")
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\ifx\over\savedover X\fi\ifx\savedover\savedatop Y\fi\ifx\savedabove\savedabovewithdelims Z\fi\ifx\savedoverline\overline T\fi\meaning\savedover\end", "job.tex")?
+    assert drain(mut job)? == "T\\over"
+}
+
+test "source math primitive meanings preserve their independent command types" {
+    let init = TexEngine.new_initialization(r"\ifdefined\mathchoice A\fi\ifdefined\eqno B\fi\ifx\leqno\eqno W\fi\ifx\mathbin\mathrel X\fi\ifx\textstyle\displaystyle Y\fi\ifx\left\middle Z\fi\end")
+    assert drain(mut init)? == "AB"
+    let no_list = TexEngine.new_initialization(r"\let\divideBy=\over\divideBy")
+    assert (try no_list.next()) is .Err(err) && err.message.contains("requires an active source math list")
+}
+
+test "native article math still passes fences, styles, classes, fractions and control spaces through" {
+    let text = r"\left(\textstyle\mathbin{a}\over b\ \right)"
+    let plain = latech.core.tex.plain_math.tokenize(text) ?? fail NotFound {}
+    let job = TexEngine.new(text)
+    let i: u64 = 0
+    while job.next_with_explicit_groups(true)? is .Some(t) {
+        assert t == plain.tokens[i]
+        i += 1
+    }
+    assert i == plain.tokens.len()
+    assert latech.core.tex.plain_math.tokenize(r"\nonscript").is_none()
+    assert latech.core.tex.plain_math.tokenize(r"\leqno").is_none()
+}
