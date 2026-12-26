@@ -513,6 +513,10 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 execute_box(mut e, op, at)?
                 continue
             }
+            .Primitive(.PdfLink(.Destination)) => {
+                execute_pdf_destination(mut e, at)?
+                continue
+            }
             .Primitive(.PdfGraphics(.ColorStack)) => {
                 execute_color_stack(mut e, at)?
                 continue
@@ -590,6 +594,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                     break_page(mut e, -10000, at, mut returned)?
                     drain_contributions(mut e, mut returned)?
                 }
+                finish_pdf_destinations(mut e)?
                 if e.page.header.is_some() && !e.page.shipped.is_empty() { fix_pdf_header(mut e, at)? }
                 trace_input_end_job(mut e)?
                 finish(mut e)?

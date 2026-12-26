@@ -21,6 +21,7 @@ pub enum NodeKind {
     Form(u64)
     Object(u32)
     ColorStack(u16, ColorStackCommand)
+    PdfLink(u64)
     MathBoundary(bool)
     Language(Language)
     Special(Vec<TexToken>)
@@ -141,7 +142,7 @@ priv fn last_node_type<P>(e: TexEngine<P>) -> i64 {
         .Rule => 3
         .Mark(_) => 5
         .Adjustment(_, _) => 6
-        .Language(_) | .Special(_) | .Deferred(_) | .Form(_) | .Object(_) | .ColorStack(_, _) => 9
+        .Language(_) | .Special(_) | .Deferred(_) | .Form(_) | .Object(_) | .ColorStack(_, _) | .PdfLink(_) => 9
         .Glue(_, _) => 11
         .MathBoundary(_) => 10
         .Kern | .FontKern | .MarginKern(_) => 12

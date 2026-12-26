@@ -15,7 +15,7 @@ priv struct Protrusion {
 priv fn transparent_margin<P>(e: TexEngine<P>, node: Node) -> bool {
     match node.kind {
         .Mark(_) | .Adjustment(_, _) | .Penalty(_) | .Deferred(_) | .Special(_) | .Object(_) |
-        .ColorStack(_, _) | .Language(_) | .FontKern => true
+        .ColorStack(_, _) | .PdfLink(_) | .Language(_) | .FontKern => true
         .Kern | .MathBoundary(_) | .MarginKern(_) => node.width == 0
         .Glue(plus, minus) => node.glue_parameter.is_some() && node.width == 0 && plus.value == 0 && minus.value == 0 && plus.order == 0 && minus.order == 0
         .Box(id) => !e.state.packed[id].vertical && node.width == 0 && node.height == 0 && node.depth == 0 &&

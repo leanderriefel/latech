@@ -21,6 +21,7 @@ priv struct ObjectBody {
 priv enum PdfRegistration { Form(u64), Reserved, Pending(ObjectBody), Shipped }
 
 priv struct PdfRegistrations {
+    links: PdfLinks = PdfLinks {}
     catalog: Option<latech.core.pdf_input.catalog.PdfCatalog> = .None
     info: Option<latech.core.pdf_input.PdfInfo> = .None
     trailer_seed: Option<Vec<u8>> = .None

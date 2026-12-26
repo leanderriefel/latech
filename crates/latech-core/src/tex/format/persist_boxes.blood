@@ -64,6 +64,7 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                     put_word(mut w, id)?
                     put_flag(mut w, pre)?
                 }
+                .PdfLink(_) => fail bad_format("PDF links in saved format boxes are unsupported")
                 .Object(_) => fail bad_format("cannot store PDF objects in a Blood snapshot")
                 .Form(_) => fail bad_format("cannot store PDF forms in a Blood snapshot")
                 .Glue(plus, minus) => {

@@ -71,7 +71,7 @@ test "catalog action syntax distinguishes named, numeric and malformed destinati
     assert named.fixed_output_mode() is .Some((.Pdf, _))
     let c = named.take_pdf_catalog() ?? fail NotFound {}
     assert c.open_action is .Some(.Named(name)) && name.view_of().eq("chapter.1")
-    let numeric = pdf_job(r"\catcode123=1 \catcode125=2 \pdfcatalog{} openaction goto num 3\end")?
+    let numeric = pdf_job(r"\catcode123=1 \catcode125=2 \pdfcatalog{} openaction goto num 3\shipout\hbox{}\end")?
     assert numeric.take_pdf_catalog() is .Some(catalog) && catalog.open_action is .Some(.Numeric(3))
     assert (try pdf_job(r"\catcode123=1 \catcode125=2 \pdfcatalog{} openaction goto page0{/Fit}")) is .Err(a) && a.message.contains("positive page number")
     assert (try pdf_job(r"\catcode123=1 \catcode125=2 \pdfcatalog{/Lang (en)}\pdfcatalog{/Lang (fr)}")) is .Err(b) && b.message.contains("duplicate PDF catalog /Lang")

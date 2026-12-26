@@ -166,6 +166,7 @@ priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: 
             let r = value.right_min
             d.text.push("setlanguage$code (hyphenmin $l,$r)")
         }
+        .PdfLink(_) => d.text.push("pdfdest")
         .Object(id) => {
             d.text.push("pdfrefobj")
             if e.pdf.entries[id.to_u64() - 1] is .Pending(source) {

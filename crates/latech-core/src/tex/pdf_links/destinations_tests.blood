@@ -1,0 +1,59 @@
+namespace latech.core.tex
+
+test "PDF destinations expand in their construction list and use the shipout position" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \let\where=\pdfdest\def\label{target}"
+    source.push(r"\setbox0=\hbox{\kern2pt\where name{\ifnum\lastnodetype=9 \label\else wrong\fi}xyz zoom1250 \vrule width3pt height4pt depth1pt\pdfdest num7 fitbh}")
+    source.push(r"\def\label{new}\shipout\copy0\shipout\box0\end")
+    let job = pdf_job(source)?
+    let pages = job.shipped_pages()
+    assert pages.len() == 2 && pages[0].pdf_marks.len() == 2 && pages[1].pdf_marks.is_empty()
+    let .Destination { name, point_sp, view: target, origin } = pages[0].pdf_marks[0] else { fail NotFound {} }
+    assert name == b"target" && point_sp == [2 * UNITY, 4 * UNITY] && target == .Xyz { zoom: .Some(1250) }
+    assert job.source_map.source_slice(origin.span) == .Some(r"\where")
+    assert pages[0].pdf_marks[1] is .NumericDestination { number, point_sp: p, view: v, .. } &&
+        number == 7 && p == [5 * UNITY, 4 * UNITY] && v == .FitBH
+    assert job.source_map.warnings[0].message.contains("duplicate PDF destination ignored")
+    assert job.source_map.warnings[1].message.contains("duplicate PDF destination num7 ignored")
+}
+
+test "FitR uses remaining horizontal width, running vertical dimensions and the shipout margin" {
+    let source = r"\catcode123=1 \catcode125=2 \setbox1=\hbox{\kern2pt\pdfdest num1 fitr\vrule width3pt height4pt depth1pt}"
+    source.push(r"\shipout\box1\pdfdestmargin=1pt \shipout\vbox{\kern2pt\pdfdest num2 fitr width7pt\kern5pt}\end")
+    let job = pdf_job(source)?
+    let pages = job.shipped_pages()
+    let .NumericDestination { point_sp: p, view: h, .. } = pages[0].pdf_marks[0] else { fail NotFound {} }
+    assert p == [2 * UNITY, 4 * UNITY] && h == .FitR { width: 3 * UNITY, height: 4 * UNITY, depth: UNITY }
+    let .NumericDestination { point_sp: q, view: v, .. } = pages[1].pdf_marks[0] else { fail NotFound {} }
+    assert q == [-UNITY, -UNITY] && v == .FitR { width: 9 * UNITY, height: 0, depth: 9 * UNITY }
+}
+
+test "numeric catalog references resolve at shipout and missing targets fall back to page one" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfcatalog{} openaction goto num7 \shipout\hbox{}\shipout\hbox{\pdfdest num7 fitv}\end"
+    let job = pdf_job(source)?
+    assert job.source_map.warnings.is_empty() && job.shipped_pages()[0].pdf_marks.is_empty()
+    assert job.shipped_pages()[1].pdf_marks[0] is .NumericDestination { number, view: v, .. } && number == 7 && v == .FitV
+    let missing = pdf_job(r"\catcode123=1 \catcode125=2 \pdfcatalog{} openaction goto num7 \shipout\hbox{}\end")?
+    assert missing.source_map.warnings[0].message.contains("num7 has been referenced but does not exist")
+    assert missing.shipped_pages()[0].pdf_marks[0] is .NumericDestination { number: n, view: f, point_sp: p, .. } &&
+        n == 7 && f == .Fit && p == [0, 0]
+}
+
+test "structure and page destinations have independent identifiers" {
+    let job = pdf_job(r"\catcode123=1 \catcode125=2 \shipout\hbox{\pdfdest struct23 num7 fitbv \pdfdest num7 fitb}\end")?
+    let marks = job.shipped_pages()[0].pdf_marks.view_of()
+    assert marks.len() == 2
+    assert marks[0] is .StructureDestination { key: .Numeric(7), target: .Object(23), view: .FitBV, .. }
+    assert marks[1] is .NumericDestination { number: 7, view: .FitB, .. }
+}
+
+test "invalid PDF targets, modes and destination views are explicit" {
+    for (input, message) in [(r"\pdfoutput=0 \pdfdest num1 fit", "DVI mode"), (r"\pdfdest num0 xyz", "positive"),
+        (r"\pdfdest num268435456 fit", "268435455"), (r"\pdfdest name{} xyz", "destination name"),
+        (r"\pdfdest num1 xyz zoom-1", "zoom out of range"), (r"\pdfdest num1 bogus", "unsupported"),
+        (r"\pdfdest struct0 num1 fit", "positive PDF object"), (r"\setbox0=\hbox{\pdfdest num1 fit}\immediate\pdfxform0", "PDF form"),
+        (r"\pdfcatalog{} openaction goto num23\end", "missing first page")] {
+        let source = r"\catcode123=1 \catcode125=2 "
+        source.push(input)
+        assert (try pdf_job(source)) is .Err(err) && err.message.contains(message)
+    }
+}

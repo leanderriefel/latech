@@ -1,0 +1,160 @@
+namespace latech.core.tex.pdf_links
+
+@derive(Copy, Eq, Show)
+pub enum Command { Destination }
+
+namespace latech.core.tex
+
+priv enum PdfLinkOperation {
+    Pending
+    Destination { key: latech.core.pdf_input.links.PdfDestinationKey, structure: Option<u32>, spec: PdfDestinationSpec }
+}
+
+priv struct PdfLinks {
+    operations: Vec<PdfLinkOperation> = []
+    destinations: Set<latech.core.pdf_input.links.PdfDestinationKey> = []
+    structures: Set<latech.core.pdf_input.links.PdfDestinationKey> = []
+    unresolved: Map<u32, latech.core.source.Origin> = []
+    bytes: u64 = 0
+}
+
+priv fn pdf_link_bytes<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Vec<u8> fails { latech.core.source.CompileError } {
+    let previous = e.scanner
+    e.scanner = .Some(.Absorbing(at))
+    defer { e.scanner = previous }
+    scan_conversion_open(mut e, at)?
+    let tokens = collect_body_limited(mut e, at, true, .None, 65_536)?
+    let bytes = special_bytes(e, tokens, at)?
+    if bytes.len() > 65_536 { fail e.source_map.error(at, "PDF link operand exceeds 64 KiB") }
+    bytes
+}
+
+priv fn pdf_rule_dimensions<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> [Option<i64>; 3] fails { latech.core.source.CompileError } {
+    let dimensions: [Option<i64>; 3] = [.None; 3]
+    loop {
+        let i: u64 = if keyword(mut e, "width")? { 0 }
+                     else if keyword(mut e, "height")? { 1 }
+                     else if keyword(mut e, "depth")? { 2 }
+                     else { break }
+        let size = dimension(mut e, at)?
+        dimensions[i] = .Some(size)
+    }
+    dimensions
+}
+
+priv fn scan_destination_view<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> PdfDestinationSpec fails { latech.core.source.CompileError } {
+    if keyword(mut e, "xyz")? {
+        let zoom: Option<i64> = .None
+        if keyword(mut e, "zoom")? {
+            let value = integer(mut e, at)?
+            if value < 0 || value > 268_435_455 { fail e.source_map.error(at, "PDF destination zoom out of range") }
+            zoom = .Some(value)
+        }
+        return .View(.Xyz { zoom })
+    }
+    if keyword(mut e, "fitr")? {
+        let sizes = pdf_rule_dimensions(mut e, at)?
+        return .FitR { width: sizes[0], height: sizes[1], depth: sizes[2] }
+    }
+    for (name, target) in [("fitbh", PdfDestinationView.FitBH), ("fitbv", .FitBV), ("fitb", .FitB),
+                           ("fith", .FitH), ("fitv", .FitV), ("fit", .Fit)] {
+        if keyword(mut e, name)? { return .View(target) }
+    }
+    fail e.source_map.error(at, r"missing or unsupported \pdfdest view")
+}
+
+priv fn scan_destination_target<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, limit: i64, at: latech.core.source.Origin) -> latech.core.pdf_input.links.PdfDestinationKey fails { latech.core.source.CompileError } {
+    if keyword(mut e, "name")? {
+        let bytes = pdf_link_bytes(mut e, at)?
+        let name = latech.core.pdf_input.destination_name(bytes, mut e.pdf_budget) catch {
+            latech.core.pdf_input.Error { message } => fail e.source_map.error(at, message)
+        }
+        return .Named(move name)
+    }
+    if keyword(mut e, "num")? {
+        let number = integer(mut e, at)?
+        if number <= 0 { fail e.source_map.error(at, "PDF destination num identifier must be positive") }
+        if number > limit { fail e.source_map.error(at, "PDF destination num number too big (maximum $limit)") }
+        return .Numeric(number.to_u32())
+    }
+    fail e.source_map.error(at, "expected a named or numeric PDF destination")
+}
+
+priv fn execute_pdf_destination<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if (selected_output(e) ?? 1) <= 0 {
+        fail e.source_map.error(at, r"\pdfdest is unavailable in DVI mode (\pdfoutput <= 0)")
+    }
+    // Construction precedes operand expansion so \lastnodetype sees this whatsit.
+    let slot = e.pdf.links.operations.len()
+    e.pdf.links.operations.push(.Pending)
+    append_node(mut e, Node { kind: .PdfLink(slot), origin: at })?
+    let structure: Option<u32> = .None
+    if keyword(mut e, "struct")? {
+        let n = integer(mut e, at)?
+        if n <= 0 || n > 2_147_483_647 { fail e.source_map.error(at, r"\pdfdest struct requires a positive PDF object number") }
+        structure = .Some(n.to_u32())
+    }
+    let key = scan_destination_target(mut e, 268_435_455, at)?
+    let spec = scan_destination_view(mut e, at)?
+    if !(last_node(e) is .Some(tail) && tail.origin == at && tail.kind is .PdfLink(index) && index == slot) {
+        fail e.source_map.error(at, "PDF link operand changed its construction list")
+    }
+    e.pdf.links.operations[slot] = .Destination { key, structure, spec }
+}
+
+priv fn reference_numeric_destination<P>(mut e: TexEngine<P>, number: u32, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if e.pdf.links.destinations.contains(.Numeric(number)) || e.pdf.links.unresolved.contains(number) { return }
+    if e.pdf.links.destinations.len() + e.pdf.links.unresolved.len() >= 4095 {
+        fail e.source_map.error(at, "PDF destinations exceed the 4095-name limit")
+    }
+    e.pdf.links.unresolved.insert(number, at)
+    if at.expansion is .Some(id) { let _ = e.deferred_traces.insert(id) }
+}
+
+priv fn finish_pdf_destinations<P>(mut e: TexEngine<P>) fails { latech.core.source.CompileError } {
+    if e.pdf.links.unresolved.is_empty() { return }
+    let keys = e.pdf.links.unresolved.keys_view().to_vec()
+    keys.sort()
+    for number in keys {
+        let .Some(origin) = e.pdf.links.unresolved.remove(number) else { continue }
+        transcript(mut e, origin, "warning", "PDF destination num$number has been referenced but does not exist, replaced by a fixed one")?
+        if e.page.shipped.is_empty() { fail e.source_map.error(origin, "missing first page for unresolved PDF destination") }
+        e.page.shipped[0].pdf_marks.push(.NumericDestination { number, point_sp: [0, 0], view: .Fit, origin })
+    }
+}
+
+priv fn ship_pdf_destination<P>(mut e: TexEngine<P>, slot: u64, point: [i64; 2], defaults: [i64; 3],
+                               origin: latech.core.source.Origin, mut page: ShippedPage) fails { latech.core.source.CompileError } {
+    let .Destination { key, structure, spec } = e.pdf.links.operations[slot].clone() else {
+        fail e.source_map.error(origin, "unfinished PDF link operand")
+    }
+    let duplicate = if structure.is_some() { e.pdf.links.structures.contains(key) } else { e.pdf.links.destinations.contains(key) }
+    if duplicate {
+        let warning = if key is .Numeric(number) { "duplicate PDF destination num$number ignored" }
+                      else { "duplicate PDF destination ignored" }
+        transcript(mut e, origin, "warning", warning)?
+        return
+    }
+    let margin = slot_value(e, .Dimen(PDF_DEST_MARGIN))
+    let (point_sp, target) = spec.resolve(defaults).transform(point, .None, margin) catch {
+        latech.core.pdf_input.Error { message } => fail e.source_map.error(origin, message)
+    }
+    let len = match key { .Named(name) => name.len(), .Numeric(n) => "num$n".len() }
+    if len > 16 * 1024 * 1024 - e.pdf.links.bytes { fail e.source_map.error(origin, "PDF link targets exceed the 16 MiB job limit") }
+    e.pdf.links.bytes += len
+    if structure is .Some(id) {
+        if e.pdf.links.structures.len() >= 4095 { fail e.source_map.error(origin, "PDF structure destinations exceed the 4095-name limit") }
+        let _ = e.pdf.links.structures.insert(key.clone())
+        page.pdf_marks.push(.StructureDestination { key, target: .Object(id), point_sp, view: target, origin })
+        return
+    }
+    if key is .Numeric(n) { let _ = e.pdf.links.unresolved.remove(n) }
+    if e.pdf.links.destinations.len() + e.pdf.links.unresolved.len() >= 4095 {
+        fail e.source_map.error(origin, "PDF destinations exceed the 4095-name limit")
+    }
+    let _ = e.pdf.links.destinations.insert(key.clone())
+    match key {
+        .Numeric(number) => page.pdf_marks.push(.NumericDestination { number, point_sp, view: target, origin })
+        .Named(name) => page.pdf_marks.push(.Destination { name: move name, point_sp, view: target, origin })
+    }
+}

@@ -57,6 +57,7 @@ pub struct ShippedPage {
     /// Combined page-start color before processing any graphics or display items.
     pub initial_color: PdfColor = PdfColor {}
     pub graphics: Vec<ShippedGraphics> = []
+    pub pdf_marks: Vec<ShippedPdfMark> = []
     pub items: Vec<ShippedItem> = []
     priv nodes: u64
 }
