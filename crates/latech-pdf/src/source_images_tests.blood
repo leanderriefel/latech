@@ -181,3 +181,146 @@ test "bad image offsets, missing slots, incompatible page resources and invalid 
         assert error.message.contains(messages[option])
     }
 }
+
+priv fn placed_engine(source: str) -> latech.core.tex.TexEngine<latech.core.project.MemoryFiles>
+    fails { latech.core.project.InputError, latech.core.source.CompileError, Error } {
+    let files = latech.core.project.MemoryFiles.new()
+    let png = std.enc.hex_decode_vec("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f8cfc0000003010100c9fe92ef0000000049454e44ae426082") catch {
+        _ => fail Error { message: "invalid test image" }
+    }
+    files.insert_binary("pixel.png", png)?
+    let doc = Pdf.new(.{})?
+    doc.page_tree([3], "")?
+    doc.object(3, "<< /Type /Page /Parent 2 0 R /MediaBox [10 20 110 120] /Resources << >> /Contents 4 0 R >>")?
+    doc.stream(4, "0 0 1 rg 10 20 100 100 re f\n", .None)?
+    files.insert_binary("sample.pdf", doc.finish()?)?
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(
+        "\\catcode123=1 \\catcode125=2 \\pdfdecimaldigits=3 $source", "doc.tex", move files)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    engine
+}
+
+test "a sparse TeX image ID serves raw references, multiple pages and a form on every render" {
+    let source = r"\pdfoutput=1 \pdfximage width5bp{pixel.png}\pdfobj reserveobjnum \pdfobj reserveobjnum "
+    source.push(r"\pdfximage width20bp height10bp attr{/Interpolate true}{pixel.png}")
+    source.push(r"\setbox0=\hbox{\kern5bp\pdfrefximage4 }\pdfxform0 \immediate\pdfobj{<< /Asset 4 0 R >>}")
+    source.push(r"\pdfpageattr{/Thumb 4 0 R}\shipout\hbox{\kern10bp\pdfrefximage4 \vrule width5bp height10bp depth0bp\pdfrefximage4 \pdfrefxform5 }")
+    source.push(r"\shipout\hbox{\pdfrefxform5 }\end")
+    let engine = placed_engine(source)?
+    let job = execute_source(mut engine)?
+    assert engine.take_shipped_images().is_empty()
+    let bytes = job.pages.render(square_page())?
+    let d = bytes.view_of()
+    verify_xref(d, 10)
+    assert d.find(0, d.len(), "/Asset 3 0 R") < d.len()
+    assert d.find(0, d.len(), "/Thumb 3 0 R") < d.len()
+    assert d.find(0, d.len(), "/Interpolate true") < d.len()
+    let first = d.find(0, d.len(), "20 0 0 10 10 90 cm\n/Im3 Do")
+    let rule = d.find(first, d.len(), "30 90 5 10 re f")
+    let last = d.find(rule, d.len(), "20 0 0 10 35 90 cm\n/Im3 Do")
+    let nested = d.find(last, d.len(), "20 0 0 10 5 0 cm\n/Im3 Do")
+    assert first < rule && rule < last && last < nested && nested < d.len()
+    assert d.find(0, d.len(), "/XObject << /Im3 3 0 R /Fm8 8 0 R >>") < d.len()
+    assert d.find(0, d.len(), "/XObject << /Im3 3 0 R >>") < d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 2
+    assert job.pages.render(square_page())? == bytes
+}
+
+test "caller graphics shift native boundaries without mixing the two image slot namespaces" {
+    let source = r"\count0=\pdfcolorstackinit page{.5 g}\pdfximage width10bp height10bp attr{/Interpolate true}{pixel.png}"
+    source.push(r"\shipout\hbox{\pdfliteral direct{0 g}\vrule width5bp height10bp depth0bp\pdfrefximage1 \pdfrefximage1 }\end")
+    let engine = placed_engine(source)?
+    let job = execute_source(mut engine)?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.reference_image(23, blue_at(0).image)?
+    objects.set_graphics(.Page(0), [graphics_at(0, .Literal(latech.core.tex.PdfLiteral.new(.Direct, "1 g")?))])?
+    objects.set_images(.Page(0), [blue_at(3), blue_at(4)])?
+    let supplied = latech.pdf.source_images.SourceImages.new([blue_image()], [])
+    let painted = job.pages.paint_with_images(square_page(), objects, move supplied)?
+    let d = painted.pdf.view_of()
+    assert d.find(0, d.len(), "/Interpolate true") < d.len() && d.find(0, d.len(), "/Interpolate false") < d.len()
+    let extra = d.find(0, d.len(), "25 0 0 25 25 50 cm\n/Im4 Do")
+    let rule = d.find(extra, d.len(), "0 90 5 10 re f")
+    let first = d.find(rule, d.len(), "10 0 0 10 5 90 cm\n/Im5 Do")
+    let next = d.find(first, d.len(), "10 0 0 10 15 90 cm\n/Im5 Do")
+    let last = d.find(next, d.len(), "25 0 0 25 25 50 cm\n/Im4 Do")
+    assert extra < rule && rule < first && first < next && next < last && last < d.len()
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(err) && err.message.contains("image was not registered")
+    let duplicate = latech.pdf.source_objects.SourceObjects.new()
+    duplicate.reference_image(1, blue_at(0).image)?
+    let inputs = latech.pdf.source_images.SourceImages.new([blue_image()], [])
+    assert (try job.pages.paint_with_images(square_page(), duplicate, move inputs)) is .Err(err) && err.message.contains("duplicate source PDF object 1")
+}
+
+test "a captured PDF page keeps its box translation alongside an independent caller PDF slot zero" {
+    let source = r"\pdfximage width50bp height25bp{sample.pdf}\immediate\pdfobj{<< /Imported 1 0 R >>}"
+    source.push(r"\shipout\hbox{\kern25bp\pdfrefximage1 }\end")
+    let engine = placed_engine(source)?
+    let job = execute_source(mut engine)?
+    let simple = job.pages.render(square_page())?
+    assert simple.view_of().find(0, simple.len(), "0.5 0 0 0.25 20 70 cm\n/Im3 Do") < simple.len()
+    let caller = Pdf.new(.{})?
+    caller.page_tree([3], "")?
+    caller.object(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 25 25] /Resources << >> /Contents 4 0 R >>")?
+    caller.stream(4, "0 1 0 rg 0 0 25 25 re f\n", .None)?
+    let budget = latech.core.pdf_input.Budget.new()
+    let doc = latech.core.pdf_input.PdfInput.read(caller.finish()?, mut budget)?
+    let page = doc.page(.{ number: 1 }, mut budget)?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.set_images(.Page(0), [.{ before: 0, image: .Pdf(0), point_sp: [0, 0], size_sp: [1644544, 1644544] }])?
+    let painted = job.pages.paint_with_images(square_page(), objects, latech.pdf.source_images.SourceImages.new([], [move page]))?
+    let d = painted.pdf.view_of()
+    assert d.find(0, d.len(), "0 1 0 rg 0 0 25 25 re f") < d.len()
+    assert d.find(0, d.len(), "0 0 1 rg 10 20 100 100 re f") < d.len()
+    assert d.find(0, d.len(), "1 0 0 1 0 75 cm\n/Im3 Do") < d.len()
+    assert d.find(0, d.len(), "0.5 0 0 0.25 20 70 cm\n/Im4 Do") < d.len()
+    assert d.find(0, d.len(), "/Imported 4 0 R") < d.len()
+    assert job.pages.render(square_page())? == simple
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(err) && err.message.contains("Form was not registered")
+}
+
+test "missing TeX image registrations on pages and in forms fail at the placement" {
+    for body in [r"\shipout\hbox{\pdfrefximage1 }", r"\setbox0=\hbox{\pdfrefximage1 }\pdfxform0 \shipout\hbox{\pdfrefxform2 }"] {
+        let engine = placed_engine("\\pdfximage width15bp{pixel.png}$body\\end")?
+        drain_source(mut engine)?
+        let pages = engine.take_shipped_pages()
+        let forms = engine.take_shipped_forms()
+        if forms.is_empty() {
+            let .Err(raw) = try render_source(pages, square_page(), .{}) else { fail NotFound {} }
+            assert raw.message.contains("missing shipped PDF image 1") && raw.origin == .Some(pages[0].images[0].origin)
+        }
+        let .Err(failure) = try latech.pdf.source_images.ShippedImages.capture([], mut pages, mut forms) else { fail NotFound {} }
+        let origin = failure.origin ?? fail NotFound {}
+        assert failure.message.contains("missing shipped PDF image 1") && engine.source_map().source_slice(origin.span) == .Some(r"\pdfrefximage")
+    }
+    let engine = placed_engine(r"\pdfximage{pixel.png}\immediate\pdfobj{<< /Asset 1 0 R >>}\shipout\hbox{}\end")?
+    let .Err(failure) = try execute_source(mut engine) else { fail NotFound {} }
+    assert failure.error.message.contains("PDF reference 1 0 R has no emitted source object")
+    assert failure.source_map.view().source_slice(failure.error.span) == .Some(r"\pdfobj")
+}
+
+test "native image-only jobs reject DVI and dvips at the original placement" {
+    let engine = placed_engine(r"\pdfximage{pixel.png}\shipout\hbox{\pdfrefximage1 }\end")?
+    let job = execute_source(mut engine)?
+    let .Err(dvi) = try job.render_dvi() else { fail NotFound {} }
+    assert dvi.message.contains("cannot represent PDF images") && job.map.source_slice(dvi.span) == .Some(r"\pdfrefximage")
+    let .Err(ps) = try job.check_backend(.Dvips { headers: [], eps: [] }) else { fail NotFound {} }
+    assert ps.message.contains("pdfTeX images require the native PDF backend") && ps.span == dvi.span
+}
+
+test "overlapping image registrations report the placement of the conflicting ID" {
+    let source = r"\pdfximage{pixel.png}\pdfximage attr{/Interpolate false}{pixel.png}"
+    source.push(r"\shipout\hbox{\pdfrefximage1 \pdfrefximage2 }\end")
+    let engine = placed_engine(source)?
+    let job = execute_source(mut engine)?
+    let output = job.pages.render(square_page())?
+    assert output.view_of().find(0, output.len(), "/Interpolate false") < output.len()
+    let duplicate = latech.pdf.source_objects.SourceObjects.new()
+    duplicate.reference_page(2, 0)?
+    let .Err(failure) = try job.pages.paint_with_objects(square_page(), duplicate) else { fail NotFound {} }
+    assert failure.message.contains("duplicate source PDF object 2")
+    let at = failure.origin ?? fail NotFound {}
+    assert job.map.source_slice(.{ start: at.span.start, end: at.span.end + 1 }) == .Some(r"\pdfrefximage2")
+}

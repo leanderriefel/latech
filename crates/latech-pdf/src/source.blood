@@ -454,7 +454,7 @@ priv fn Geometry.form_scale(g: Geometry, scale: f64, size: i64, natural: i64) ->
     latech.pdf.source_graphics.decimal((size.to_f64() * 1000000.0 / natural.to_f64()).round() / 1000000.0)
 }
 
-priv fn Geometry.paint_image(g: Geometry, item: latech.pdf.source_images.PositionedImage, origin: [f64; 2],
+priv fn Geometry.paint_image(g: Geometry, item: latech.pdf.source_images.PositionedImage, slot: latech.pdf.source_images.ImageSlot, origin: [f64; 2],
     bank: latech.pdf.source_images.NumberedImages, mut images: latech.pdf.source_images.PageImages, mut content: std.bytes.Bytes)
     fails { Error } {
     let bottom = item.point_sp[1].checked_add(item.size_sp[1]) ?? fail Error { message: "source image coordinate overflow" }
@@ -464,12 +464,12 @@ priv fn Geometry.paint_image(g: Geometry, item: latech.pdf.source_images.Positio
     if width <= 0.0 || height <= 0.0 || width > 28800.0 || height > 28800.0 {
         fail Error { message: "invalid source image dimensions" }
     }
-    let resource = bank.resource(item.image)?
-    let placement: [str; 4] = match item.image {
+    let resource = bank.resource(slot)?
+    let placement: [str; 4] = match slot {
         .Raster { .. } => [g.font_size(width), g.font_size(height),
             g.relative(position[0], origin[0])?, g.relative(position[1], origin[1])?]
-        .Pdf(slot) => {
-            let geometry = bank.geometry(slot)?
+        .Pdf(index) => {
+            let geometry = bank.geometry(index)?
             let m = geometry.placement(position, [width, height])
             if g.digits.is_some() && (m[4].abs() / g.sp_to_bp > 2147483647.0 || m[5].abs() / g.sp_to_bp > 2147483647.0) {
                 fail Error { message: "included PDF placement exceeds the scaled-point range" }
@@ -480,6 +480,13 @@ priv fn Geometry.paint_image(g: Geometry, item: latech.pdf.source_images.Positio
         }
     }
     images.paint(resource, placement, mut content)
+}
+
+priv fn check_image_capture(placements: [latech.core.tex.ShippedImagePlacement]) fails { Error } {
+    if !placements.is_empty() {
+        let source = placements[0].source
+        fail Error { message: "missing shipped PDF image $source", origin: .Some(placements[0].origin) }
+    }
 }
 
 priv fn item_origin(item: latech.core.tex.ShippedItem) -> latech.core.source.Origin {
@@ -506,7 +513,11 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     let _ = Geometry.for_page(options, .None, [0; 3], [.None; 2], [0; 2], 1000, .None)?
     let notices: Vec<(latech.core.source.Origin, str)> = []
     let first_font: u32 = 3
-    let bank = inputs.allocate(definitions, mut first_font, settings.final_compression)?
+    // Only execute_source transfers image definitions. A raw display list
+    // cannot resolve a TeX image number by guessing a caller's input slot.
+    for page in pages { check_image_capture(page.images)? }
+    for form in forms { check_image_capture(form.images)? }
+    let bank = inputs.allocate_shipped(definitions, .Some(emitted.images), mut first_font, settings.final_compression)?
     let fields = font_attributes(data, definitions, mut notices)?
     let first_page = first_page_id(data, fields)?.checked_add(first_font - 3) ?? fail Error { message: "too many PDF font objects" }
     let space_font: Option<u32> = if definitions.needs_space_font() || needs_space_font(pages, forms) { .Some(first_page) } else { .None }
@@ -568,6 +579,10 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
         let operation_count = supplied.len() + shipped.len() + initial.len()
         let no_images: Vec<latech.pdf.source_images.PositionedImage> = []
         let placements = definitions.images(key) ?? no_images.view_of()
+        let native = emitted.images.definitions().images(key) ?? no_images.view_of()
+        if !native.is_empty() && native[native.len() - 1].before > raw.len() + initial.len() + shipped.len() {
+            fail Error { message: "PDF image outside the shipped display list", origin: native[native.len() - 1].origin }
+        }
         if !placements.is_empty() && placements[placements.len() - 1].before > raw.len() + operation_count {
             fail Error { message: "PDF image outside the shipped display list", origin: placements[placements.len() - 1].origin }
         }
@@ -576,10 +591,10 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
             .Page(index) => definitions.resources_for_page(index, pages[index])?
         }
         let graphics = latech.pdf.source_graphics.PdfGraphicsState.new()
-        let count = operation_count + placements.len() + (if data.packets.is_none() { raw.len() } else { 0 })
+        let count = operation_count + native.len() + placements.len() + (if data.packets.is_none() { raw.len() } else { 0 })
         if count > remaining { fail Error { message: "source PDF exceeds the 2000000-item limit" } }
         remaining -= count
-        let expanded = expand_virtual(data, raw, mut remaining, operation_count != 0 || !placements.is_empty())?
+        let expanded = expand_virtual(data, raw, mut remaining, operation_count != 0 || !placements.is_empty() || !native.is_empty())?
         let items = if data.packets.is_some() { expanded.items.view_of() } else { raw }
         for (origin, message) in expanded.notices {
             if warned.insert(message.clone()) { notices.push((origin, message.clone())) }
@@ -605,23 +620,33 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
         let next_op = next_graphic(initial, shipped, supplied, cursor, shipped_cursor)
         let last_graphic = owner
         let image_cursor: u64 = 0
+        let native_cursor: u64 = 0
         let interword = false
         let previous_end: Option<[i64; 2]> = .None
         for item_index in 0..(items.len() + 1) {
-            while cursor < operation_count || image_cursor < placements.len() {
-                // Graphics have TeX-list boundaries. Images count both kinds of
-                // preceding entry, so the two ordered lists can be merged once.
+            while cursor < operation_count || image_cursor < placements.len() || native_cursor < native.len() {
+                // A TeX image counts only native commands. Each caller command
+                // already written shifts its boundary in the combined list.
+                let extra = cursor - std.num.min(cursor, initial.len()) - shipped_cursor
+                let first = native_cursor < native.len() && (image_cursor >= placements.len() ||
+                    native[native_cursor].before + extra <= placements[image_cursor].before)
                 let boundary = match next_op { .Some(op) => op.before, .None => raw.len() }
-                let image_next = image_cursor < placements.len() && placements[image_cursor].before <= boundary + cursor
-                let raw_index = if image_next { placements[image_cursor].before - cursor } else { boundary }
+                let position = if first { native[native_cursor].before + extra }
+                    else if image_cursor < placements.len() { placements[image_cursor].before }
+                    else { boundary + cursor + 1 }
+                let image_next = position <= boundary + cursor
+                let raw_index = if image_next { position - cursor } else { boundary }
                 let before = if expanded.boundaries.is_empty() { raw_index } else { expanded.boundaries[raw_index] }
                 if before != item_index { break }
                 if image_next {
-                    location = .Some(placements[image_cursor].origin ?? owner)
+                    let placement: view latech.pdf.source_images.PositionedImage =
+                        if first { native[native_cursor] } else { placements[image_cursor] }
+                    let slot = if first { bank.shipped_slot(placement.image) } else { placement.image }
+                    location = .Some(placement.origin ?? owner)
                     graphics.check_path_end()?
-                    g.paint_image(placements[image_cursor], graphics.origin(), bank, mut images, mut content)?
+                    g.paint_image(placement, slot, graphics.origin(), bank, mut images, mut content)?
                     previous_end = .None
-                    image_cursor += 1
+                    if first { native_cursor += 1 } else { image_cursor += 1 }
                     if content.len() > content_remaining { fail Error { message: "source PDF content exceeds 256 MiB" } }
                     continue
                 }

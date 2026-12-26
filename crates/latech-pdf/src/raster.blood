@@ -21,6 +21,7 @@ priv struct Plan {
 
 pub struct RasterImages {
     priv images: Vec<latech.core.raster.RasterImage>
+    priv shipped: Option<[latech.core.raster.RasterImage]> = .None
     priv by_image: Map<Key, latech.pdf.source_images.ImageResource> = []
     priv objects: Vec<Plan> = []
     priv gray_profile: Option<u32> = .None
@@ -31,6 +32,19 @@ pub struct RasterImages {
 /// A slot identifies one immutable input. Equal pixels in different slots remain distinct resources.
 pub fn RasterImages.new(move images: Vec<latech.core.raster.RasterImage>) -> RasterImages {
     RasterImages { images }
+}
+
+pub fn RasterImages.with_shipped(move images: Vec<latech.core.raster.RasterImage>,
+    move shipped: Option<[latech.core.raster.RasterImage]>) -> RasterImages from { shipped } {
+    RasterImages { images, shipped }
+}
+
+priv fn RasterImages.image(rasters: RasterImages, slot: u64) -> view latech.core.raster.RasterImage
+    fails { latech.pdf.Error } {
+    if slot < rasters.images.len() { return rasters.images[slot] }
+    let i = slot - rasters.images.len()
+    if rasters.shipped is .Some(images) && i < images.len() { return images[i] }
+    fail latech.pdf.Error { message: "source PDF image was not registered" }
 }
 
 priv fn length(width: u32, height: u32, components: u64, bits: u8) -> u64 fails { latech.pdf.Error } {
@@ -120,9 +134,8 @@ pub fn RasterImages.register(mut rasters: RasterImages, image: u64, interpolate:
     mut next_id: u32, compression: i64) -> latech.pdf.source_images.ImageResource fails { latech.pdf.Error } {
     let key = Key { image, interpolate }
     if rasters.by_image.get_cloned(key) is .Some(resource) { return resource }
-    if image >= rasters.images.len() { fail latech.pdf.Error { message: "source PDF image was not registered" } }
     if rasters.objects.len() >= 4096 { fail latech.pdf.Error { message: "source PDF exceeds the 4096-image limit" } }
-    let info = inspect(rasters.images[image])?
+    let info = inspect(rasters.image(image)?)?
     if info.bytes > 268435456 - rasters.embedded_bytes {
         fail latech.pdf.Error { message: "source PDF embedded raster data exceed 256 MiB" }
     }
@@ -262,7 +275,7 @@ priv fn write_encoded(mut doc: latech.pdf.Pdf, plan: Plan, p: latech.core.raster
 
 pub fn RasterImages.write(rasters: RasterImages, mut doc: latech.pdf.Pdf) fails { latech.pdf.Error } {
     for plan in rasters.objects {
-        match rasters.images[plan.key.image] {
+        match rasters.image(plan.key.image)? {
             .Jpeg(image) => {
                 let text = entries(image.dimensions(), 8, plan.key.interpolate)
                 text.push(" /Filter /DCTDecode /ColorSpace ")

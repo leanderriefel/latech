@@ -59,6 +59,7 @@ pub fn PageImages.write_group(page: PageImages, mut body: std.bytes.Bytes) {
 /// share indirect resources when the reader identifies the same source object.
 pub struct FormImports {
     priv pages: Vec<latech.core.pdf_input.PdfPageImage>
+    priv shipped: Option<[latech.core.pdf_input.PdfPageImage]> = .None
     priv order: Vec<u64> = []
     priv indices: Map<u64, u64> = []
 }
@@ -67,8 +68,16 @@ pub fn FormImports.new(move pages: Vec<latech.core.pdf_input.PdfPageImage>) -> F
     FormImports { pages }
 }
 
+priv fn FormImports.page(inputs: FormImports, slot: u64) -> view latech.core.pdf_input.PdfPageImage
+    fails { latech.pdf.Error } {
+    if slot < inputs.pages.len() { return inputs.pages[slot] }
+    let i = slot - inputs.pages.len()
+    if inputs.shipped is .Some(pages) && i < pages.len() { return pages[i] }
+    fail latech.pdf.Error { message: "source PDF Form was not registered" }
+}
+
 pub fn FormImports.register(mut imports: FormImports, slot: u64) fails { latech.pdf.Error } {
-    if slot >= imports.pages.len() { fail latech.pdf.Error { message: "source PDF Form was not registered" } }
+    let _ = imports.page(slot)?
     if imports.indices.get_cloned(slot).is_some() { return }
     imports.indices.insert(slot, imports.order.len())
     imports.order.push(slot)
@@ -91,7 +100,7 @@ pub fn FormImports.allocate(move inputs: FormImports, mut next_id: u32) -> PdfFo
     for slot in inputs.order {
         let first_id = next
         let destinations: Vec<u32> = []
-        for obj in inputs.pages[slot].objects() {
+        for obj in inputs.page(slot)?.objects() {
             let id = if obj.source_identity() is .Some(key) {
                 sources.get_cloned(key) ?? {
                     let fresh = latech.pdf.allocate_id(mut next)?
@@ -111,7 +120,7 @@ pub fn FormImports.allocate(move inputs: FormImports, mut next_id: u32) -> PdfFo
 
 pub fn PdfForms.resource(forms: PdfForms, slot: u64) -> ImageResource fails { latech.pdf.Error } {
     let index = forms.inputs.indices.get_cloned(slot) ?? fail latech.pdf.Error { message: "source PDF Form was not registered" }
-    let page: view latech.core.pdf_input.PdfPageImage = forms.inputs.pages[slot]
+    let page: view latech.core.pdf_input.PdfPageImage = forms.inputs.page(slot)?
     let ids = forms.numbering[index].destinations.view_of()
     let group: Option<ImageGroup> = if page.source_group_slot() is .Some(g) { .Some(.Imported(ids[g.index()])) } else { .None }
     ImageResource { id: ids[page.form_slot().index()], group }
@@ -120,7 +129,7 @@ pub fn PdfForms.resource(forms: PdfForms, slot: u64) -> ImageResource fails { la
 pub fn PdfForms.write(forms: PdfForms, mut doc: latech.pdf.Pdf, pdftex_compatibility: bool) fails { latech.pdf.Error } {
     let body = std.bytes.Bytes.new()
     for i in 0..forms.numbering.len() {
-        let page: view latech.core.pdf_input.PdfPageImage = forms.inputs.pages[forms.inputs.order[i]]
+        let page: view latech.core.pdf_input.PdfPageImage = forms.inputs.page(forms.inputs.order[i])?
         if !pdftex_compatibility || !doc.exact_version() { doc.require_version(page.version(), "included PDF")? }
         let plan: view NumberedForm = forms.numbering[i]
         for obj in page.objects() {
@@ -156,42 +165,157 @@ pub struct PositionedImage {
     pub size_sp: [i64; 2]
 }
 
+/// Owned once by the source execution. Repainting borrows the payloads and
+/// rebuilds only the resource numbering for that render.
+pub struct ShippedImages {
+    priv rasters: Vec<latech.core.raster.RasterImage> = []
+    priv pages: Vec<latech.core.pdf_input.PdfPageImage> = []
+    priv definitions: latech.pdf.source_objects.SourceObjects = latech.pdf.source_objects.SourceObjects.new()
+    priv origins: Map<u32, latech.core.source.Origin> = []
+    priv first: Option<latech.core.source.Origin> = .None
+}
+
+pub fn ShippedImages.new() -> ShippedImages { ShippedImages {} }
+
+pub fn ShippedImages.definitions(images: ShippedImages) -> view latech.pdf.source_objects.SourceObjects {
+    images.definitions
+}
+
+pub fn ShippedImages.first_origin(images: ShippedImages) -> Option<latech.core.source.Origin> { images.first }
+
+pub fn ShippedImages.origin(images: ShippedImages, source: u32) -> Option<latech.core.source.Origin> {
+    images.origins.get_cloned(source)
+}
+
+priv fn ShippedImages.place(mut images: ShippedImages, key: latech.pdf.source_objects.SurfaceKey,
+    slots: Map<u32, ImageSlot>, move placed: Vec<latech.core.tex.ShippedImagePlacement>) fails { latech.pdf.Error } {
+    if placed.is_empty() { return }
+    let origin = placed[0].origin
+    if images.first.is_none() { images.first = .Some(origin) }
+    let items: Vec<PositionedImage> = []
+    for item in move placed {
+        let slot = slots.get_cloned(item.source) ?? fail latech.pdf.Error {
+            message: "missing shipped PDF image ${item.source}", origin: .Some(item.origin) }
+        if !images.origins.contains(item.source) { images.origins.insert(item.source, item.origin) }
+        items.push(.{ origin: .Some(item.origin), before: item.before, image: slot,
+            point_sp: item.point_sp, size_sp: item.size_sp })
+    }
+    images.definitions.set_images(key, move items) catch { error => fail error.with_origin(.Some(origin)) }
+}
+
+pub fn ShippedImages.capture(move emitted: Vec<(u32, latech.core.pdf_input.SourceImage)>,
+    mut pages: Vec<latech.core.tex.ShippedPage>, mut forms: Vec<latech.core.tex.ShippedForm>)
+    -> ShippedImages fails { latech.pdf.Error } {
+    let images = ShippedImages.new()
+    let slots: Map<u32, ImageSlot> = []
+    for (source, asset) in move emitted {
+        let interpolate = asset.raster_interpolation()
+        let slot: ImageSlot = match move asset {
+            .Raster(raster) | .RasterWithInterpolation { image: raster, .. } => {
+                let index = images.rasters.len()
+                images.rasters.push(move raster)
+                .Raster { slot: index, interpolate }
+            }
+            .Pdf(page) => {
+                let index = images.pages.len()
+                images.pages.push(move page)
+                .Pdf(index)
+            }
+            .Form(_) => fail latech.pdf.Error { message: "PDF form $source must be registered as a shipped form" }
+        }
+        images.definitions.reference_image(source, slot)?
+        slots.insert(source, slot)
+    }
+    for i in 0..pages.len() {
+        images.place(.Page(i), slots, std.mem.take(mut pages[i].images))?
+    }
+    for form in mut forms {
+        images.place(.Form(form.slot), slots, std.mem.take(mut form.images))?
+    }
+    images
+}
+
 pub struct SourceImages {
-    priv rasters: latech.pdf.raster.RasterImages
-    priv imports: FormImports
+    priv rasters: Vec<latech.core.raster.RasterImage>
+    priv pages: Vec<latech.core.pdf_input.PdfPageImage>
 }
 
 pub fn SourceImages.new(move rasters: Vec<latech.core.raster.RasterImage>, move pages: Vec<latech.core.pdf_input.PdfPageImage>)
     -> SourceImages {
-    SourceImages { rasters: latech.pdf.raster.RasterImages.new(move rasters), imports: FormImports.new(move pages) }
-}
-
-priv fn SourceImages.register(mut inputs: SourceImages, image: ImageSlot, mut next_id: u32, compression: i64)
-    fails { latech.pdf.Error } {
-    match image {
-        .Raster { slot, interpolate } => { let _ = inputs.rasters.register(slot, interpolate, mut next_id, compression)? }
-        .Pdf(slot) => inputs.imports.register(slot)?
-    }
+    SourceImages { rasters, pages }
 }
 
 pub struct NumberedImages {
+    priv base: [u64; 2]
     priv rasters: latech.pdf.raster.RasterImages
     priv forms: PdfForms
 }
 
+priv fn shifted(image: ImageSlot, base: [u64; 2]) -> ImageSlot {
+    match image {
+        .Raster { slot, interpolate } => .Raster { slot: slot + base[0], interpolate }
+        .Pdf(slot) => .Pdf(slot + base[1])
+    }
+}
+
+priv fn register(mut rasters: latech.pdf.raster.RasterImages, mut forms: FormImports, image: ImageSlot,
+    mut next: u32, compression: i64) fails { latech.pdf.Error } {
+    match image {
+        .Raster { slot, interpolate } => { let _ = rasters.register(slot, interpolate, mut next, compression)? }
+        .Pdf(slot) => forms.register(slot)?
+    }
+}
+
+priv fn check_supplied(image: ImageSlot, base: [u64; 2]) fails { latech.pdf.Error } {
+    match image {
+        .Raster { slot, .. } => if slot >= base[0] { fail latech.pdf.Error { message: "source PDF image was not registered" } }
+        .Pdf(slot) => if slot >= base[1] { fail latech.pdf.Error { message: "source PDF Form was not registered" } }
+    }
+}
+
 pub fn SourceImages.allocate(move inputs: SourceImages, definitions: latech.pdf.source_objects.SourceObjects,
     mut next_id: u32, compression: i64) -> NumberedImages fails { latech.pdf.Error } {
+    inputs.allocate_shipped(definitions, .None, mut next_id, compression)?
+}
+
+/// Both namespaces share raster budgets and imported object identity.
+/// The captured slots follow the caller slots in each render's numbering.
+pub fn SourceImages.allocate_shipped(move inputs: SourceImages, definitions: latech.pdf.source_objects.SourceObjects,
+    move shipped: Option<view ShippedImages>, mut next_id: u32, compression: i64)
+    -> NumberedImages from { shipped } fails { latech.pdf.Error } {
     let next = next_id
-    for (_, image) in definitions.image_references() { inputs.register(image, mut next, compression)? }
+    let base = [inputs.rasters.len(), inputs.pages.len()]
+    let pixels: Option<[latech.core.raster.RasterImage]> = if shipped is .Some(job) { .Some(job.rasters.view_of()) } else { .None }
+    let pages: Option<[latech.core.pdf_input.PdfPageImage]> = if shipped is .Some(job) { .Some(job.pages.view_of()) } else { .None }
+    let rasters = latech.pdf.raster.RasterImages.with_shipped(move inputs.rasters, move pixels)
+    let imports = FormImports { pages: move inputs.pages, shipped: move pages }
+    for (_, image) in definitions.image_references() {
+        check_supplied(image, base)?
+        register(mut rasters, mut imports, image, mut next, compression)?
+    }
     for key in definitions.image_surfaces() {
         let .Some(placements) = definitions.images(key) else { continue }
         for placement in placements {
-            inputs.register(placement.image, mut next, compression) catch { error => fail error.with_origin(placement.origin) }
+            try {
+                check_supplied(placement.image, base)?
+                register(mut rasters, mut imports, placement.image, mut next, compression)?
+            } catch { error => fail error.with_origin(placement.origin) }
         }
     }
-    let forms = inputs.imports.allocate(mut next)?
+    if shipped is .Some(job) {
+        for (source, slot) in job.definitions.image_references() {
+            register(mut rasters, mut imports, shifted(slot, base), mut next, compression) catch {
+                error => fail error.with_origin(job.origin(source))
+            }
+        }
+    }
+    let forms = imports.allocate(mut next)?
     next_id = next
-    NumberedImages { rasters: move inputs.rasters, forms }
+    NumberedImages { rasters, forms, base }
+}
+
+pub fn NumberedImages.shipped_slot(images: NumberedImages, slot: ImageSlot) -> ImageSlot {
+    shifted(slot, images.base)
 }
 
 pub fn NumberedImages.resource(images: NumberedImages, image: ImageSlot) -> ImageResource fails { latech.pdf.Error } {
@@ -202,8 +326,7 @@ pub fn NumberedImages.resource(images: NumberedImages, image: ImageSlot) -> Imag
 }
 
 pub fn NumberedImages.geometry(images: NumberedImages, slot: u64) -> latech.core.pdf_input.PageGeometry fails { latech.pdf.Error } {
-    if slot >= images.forms.inputs.pages.len() { fail latech.pdf.Error { message: "source PDF Form was not registered" } }
-    images.forms.inputs.pages[slot].geometry()
+    images.forms.inputs.page(slot)?.geometry()
 }
 
 pub fn NumberedImages.write(images: NumberedImages, mut doc: latech.pdf.Pdf, pdftex_compatibility: bool) fails { latech.pdf.Error } {
