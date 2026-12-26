@@ -12,9 +12,17 @@ priv struct Article {
     beads: Vec<(u32, u64)> = []
 }
 
-pub fn write(beads: [Bead], mut doc: latech.pdf.Pdf, mut refs: latech.pdf.pdfmark.References) -> Option<u32> fails { latech.pdf.Error } {
-    if beads.is_empty() { return .None }
-    let next = doc.next_id()?
+pub struct Plan {
+    priv articles: Vec<Article>
+    priv slots: Vec<(u64,u64)>
+    priv pages: Map<u64,str>
+    priv array: u32
+}
+
+// Reserve IDs before writing annotations. A local /Thread /D index is an
+// indirect reference, including when its article is declared after the link.
+pub fn prepare(beads: [Bead], first: u32, mut refs: latech.pdf.pdfmark.References) -> Plan fails { latech.pdf.Error } {
+    let next = first
     let indices: Map<str, u64> = []
     let articles: Vec<Article> = []
     let slots: Vec<(u64, u64)> = []
@@ -41,12 +49,18 @@ pub fn write(beads: [Bead], mut doc: latech.pdf.Pdf, mut refs: latech.pdf.pdfmar
         list.push(" $id 0 R")
         pages.insert(b.page, list)
     }
-    for page in pages.keys_view() {
-        let s = pages.get_cloned(page) ?? ""
-        doc.extend_object(refs.page(page)?, "$s ]")?
+    Plan { articles, slots, pages, array: next }
+}
+
+pub fn Plan.write(plan: Plan, beads: [Bead], mut doc: latech.pdf.Pdf, refs: latech.pdf.pdfmark.References) -> Option<u32> fails { latech.pdf.Error } {
+    if plan.articles.is_empty() { return .None }
+    for page in plan.pages.keys_view() {
+        let s = plan.pages.get_cloned(page) ?? ""
+        let id = refs.page(page) ?? fail latech.pdf.pdfmark.error("PDF article thread bead references missing page ${page+1}")
+        doc.extend_object(id, "$s ]")?
     }
-    for (index, j) in slots {
-        let a = articles[index]
+    for (index, j) in plan.slots {
+        let a = plan.articles[index]
         let count = a.beads.len()
         let (id, i) = a.beads[j]
         let s = "<<"
@@ -64,8 +78,56 @@ pub fn write(beads: [Bead], mut doc: latech.pdf.Pdf, mut refs: latech.pdf.pdfmar
         doc.object(id+1, latech.pdf.pdfmark.numbers(beads[i].rect))?
     }
     let array = "["
-    for a in articles { array.push(" ${a.id} 0 R") }
+    for a in plan.articles { array.push(" ${a.id} 0 R") }
     array.push(" ]")
-    doc.object(next, array)?
-    .Some(next)
+    doc.object(plan.array, array)?
+    .Some(plan.array)
+}
+
+pub fn write(beads: [Bead], mut doc: latech.pdf.Pdf, mut refs: latech.pdf.pdfmark.References) -> Option<u32> fails { latech.pdf.Error } {
+    let plan = prepare(beads,doc.next_id()?,mut refs)?
+    plan.write(beads, mut doc, refs)?
+}
+
+pub fn destination(d: latech.pdf.pdfmark.Fields, refs: latech.pdf.pdfmark.References) -> str fails { latech.pdf.Error } {
+    let target = d.require("D")?
+    if d.has("F") {
+        if d.get("B") is .Some(.Ref(_)) { fail latech.pdf.pdfmark.error("pdfmark /Thread action /B bead object reference cannot combine with /F") }
+        return target.encode(refs)?
+    }
+    let index = match target {
+        .String(b) => refs.titles.get_cloned(latech.pdf.pdfmark.hex(b)) ?? fail latech.pdf.pdfmark.error("undefined pdfmark article thread name \"${std.text.from_utf8_lossy(b)}\"")
+        .Int(i) if i >= 0 => i.to_u64()
+        _ => fail latech.pdf.pdfmark.error("pdfmark /Thread action /D requires a title or a nonnegative index")
+    }
+    let (id, count) = refs.articles.get_cloned(index) ?? fail latech.pdf.pdfmark.error("undefined pdfmark article index $index")
+    if d.get("B") is .Some(.Int(i)) && (i < 0 || i.to_u64() >= count) {
+        fail latech.pdf.pdfmark.error("pdfmark /Thread action /B bead index $i exceeds local article thread bead count $count")
+    }
+    if target is .Int(_) { "$id 0 R" } else { target.encode(refs)? }
+}
+
+priv fn bead(t: latech.pdf.pdfmark.structure.StructureTree, n: str, context: str) -> view latech.pdf.pdfmark.Fields from { t } fails { latech.pdf.Error } {
+    let d = t.dictionary(n) catch { e => fail latech.pdf.pdfmark.error("$context $n: ${e.message}") }
+    if !d.is_name("Type","Bead") { fail latech.pdf.pdfmark.error("$context $n must be a /Type /Bead dictionary") }
+    d
+}
+
+pub fn check_beads(t: latech.pdf.pdfmark.structure.StructureTree, name: str, pages: u64, mut seen: Set<str>) fails { latech.pdf.Error } {
+    let pending: Vec<str> = [name.clone()]
+    while !pending.is_empty() {
+        let n = pending.pop() ?? break
+        if !seen.insert(n.clone()) { continue }
+        let d = bead(t,n,"pdfmark /Thread action /B bead reference")?
+        let .Page(i) = d.require("P")? else { fail latech.pdf.pdfmark.error("pdfmark /Bead $n /P requires a page reference") }
+        if i >= pages { fail latech.pdf.pdfmark.error("pdfmark /Bead $n /P page ${i+1} has no shipped page") }
+        for k in ["V","N"] {
+            let neighbor = d.require(k)?.reference()?
+            let _ = bead(t,neighbor,"pdfmark /Bead $n /$k reference")?
+            pending.push(neighbor)
+        }
+        if d.get("T") is .Some(.Ref(thread)) && t.find(thread) is .None {
+            fail latech.pdf.pdfmark.error("pdfmark /Bead $n /T reference $thread: undefined pdfmark structure object $thread")
+        }
+    }
 }

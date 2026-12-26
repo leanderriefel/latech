@@ -335,7 +335,7 @@ priv fn unreachable_object(o: Object) -> str {
     for k in ["BaseState","ON","OFF","Order","RBGroups","Locked","AS","ListMode"] {
         if d.has(k) { return "pdfmark OC configuration object $n is unreachable from catalog /OCProperties /D or /Configs" }
     }
-    if d.has("S") && !d.has("P") && !d.has("St") && !d.is_name("Type","PageLabel") { return "pdfmark action object $n is unreachable from actions" }
+    if latech.pdf.pdfmark.is_action(d) { return "pdfmark action object $n is unreachable from actions" }
     if d.has("Fields") { return "pdfmark AcroForm object $n is unreachable from catalog /AcroForm" }
     if d.has("FT") || d.has("T") { return "pdfmark form field $n is unreachable from form actions" }
     "linked pdfmark structure requires a catalog /StructTreeRoot"

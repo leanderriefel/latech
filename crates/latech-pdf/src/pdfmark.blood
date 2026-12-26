@@ -151,7 +151,11 @@ pub fn References.named(r: References, n: str) -> u32 fails { latech.pdf.Error }
 
 pub fn Fields.entries(d: Fields, r: References) -> str fails { latech.pdf.Error } {
     let s = ""
-    for p in d.pairs { s.push(" /${latech.pdf.pdf_name(p.0)} ${p.1.encode(r)?}") }
+    for p in d.pairs {
+        s.push(" /${latech.pdf.pdf_name(p.0)} ")
+        if p.0 == "D" && d.is_name("S","Thread") { s.push(latech.pdf.pdfmark.threads.destination(d,r)?) }
+        else { s.push(p.1.encode(r)?) }
+    }
     s
 }
 
@@ -348,10 +352,14 @@ pub fn MarkWriter.write(mut w: MarkWriter, mut doc: latech.pdf.Pdf, pages: [u32]
         latech.pdf.pdfmark.structure.collect(outline.fields, mut roots)
     }
     for a in w.annotations { latech.pdf.pdfmark.structure.collect(a.fields, mut roots) }
+    w.check_actions(hierarchy,mut doc)?
     w.allocate_annotations(mut refs, mut next, mut doc)?
     w.structure.allocate(mut roots, mut refs, mut next)?
     if w.catalog.get("OCProperties") is .Some(v) { latech.pdf.pdfmark.oc.validate(w.structure, v, refs, mut doc)? }
     latech.pdf.pdfmark.catalog.check_marked(w.catalog, w.structure, coverage)?
+    if w.document_uuid.is_some() && !w.catalog.has("Metadata") { let _ = latech.pdf.allocate_id(mut next)? }
+    if !w.destinations.is_empty() { let _ = latech.pdf.allocate_id(mut next)? }
+    let articles = latech.pdf.pdfmark.threads.prepare(w.beads,next,mut refs)?
     for p in w.pages {
         if p.properties.pairs.is_empty() { continue }
         for item in p.properties.pairs { latech.pdf.pdfmark.oc.property(w.structure, item.1, refs, mut doc)? }
@@ -374,9 +382,7 @@ pub fn MarkWriter.write(mut w: MarkWriter, mut doc: latech.pdf.Pdf, pages: [u32]
         catalog.push(" /Metadata $id 0 R")
     }
     w.write_destinations(mut doc, refs, mut catalog)?
-    if !w.beads.is_empty() {
-        if latech.pdf.pdfmark.threads.write(w.beads, mut doc, mut refs)? is .Some(id) { catalog.push(" /Threads $id 0 R") }
-    }
+    if articles.write(w.beads,mut doc,refs)? is .Some(id) { catalog.push(" /Threads $id 0 R") }
     if !w.outlines.is_empty() {
         let root = latech.pdf.pdfmark.outline.write(w.outlines, mut doc, refs)?
         catalog.push(" /Outlines $root 0 R")
@@ -394,4 +400,105 @@ pub fn MarkWriter.finish(move w: MarkWriter, move doc: latech.pdf.Pdf, pages: [u
     source: latech.pdf.source_objects.ObjectIds) -> Vec<u8> fails { latech.pdf.Error } {
     let info = w.write(mut doc, pages, source)?
     doc.finish_with_info(info)?
+}
+
+priv struct ActionGraph {
+    visiting: Set<str> = []
+    visited: Set<str> = []
+    beads: Set<str> = []
+    needs_structure: bool = false
+    needs_ocg: bool = false
+}
+
+priv fn MarkWriter.check_actions(w: MarkWriter, hierarchy: Set<str>, mut doc: latech.pdf.Pdf) fails { latech.pdf.Error } {
+    let graph = ActionGraph {}
+    if w.catalog.get("OpenAction") is .Some(v) && v is .Ref(_) | .Dict(_) {
+        graph.visit(w,hierarchy,v,0,true)?
+    }
+    for outline in w.outlines {
+        if outline.fields.get("A") is .Some(v) { graph.visit(w,hierarchy,v,0,false)? }
+    }
+    for a in w.annotations {
+        if a.fields.get("A") is .Some(v) { graph.visit(w,hierarchy,v,0,false)? }
+    }
+    if graph.needs_structure { doc.require_version(.V2_0,"pdfmark structure")? }
+    if graph.needs_ocg { doc.require_version(.V1_5,"pdfmark /SetOCGState")? }
+}
+
+priv fn ActionGraph.visit(mut graph: ActionGraph, w: MarkWriter, hierarchy: Set<str>, value: Operand, depth: u64, open: bool) fails { latech.pdf.Error } {
+    if value is .Source(_) { return }
+    if value is .Ref(n) && graph.visiting.contains(n) { fail error("pdfmark action object reference $n forms a chain cycle") }
+    if depth >= 16 { fail error("pdfmark action chain depth exceeds 16 actions") }
+    if value is .Ref(n) {
+        if graph.visited.contains(n) { return }
+        let d = w.structure.dictionary(n) catch { e => fail error("pdfmark action object reference $n: ${e.message}") }
+        if !is_action(d) { fail error("pdfmark action object reference $n must be an action dictionary") }
+        let _ = graph.visiting.insert(n.clone())
+        graph.action(w,hierarchy,d,depth,false)?
+        let _ = graph.visiting.remove(n)
+        let _ = graph.visited.insert(n.clone())
+    } else if value is .Dict(d) {
+        graph.action(w,hierarchy,d,depth,open)?
+    } else { fail error("pdfmark action requires a dictionary or an action reference") }
+}
+
+pub fn is_action(d: Fields) -> bool {
+    let .Some(.Name(name)) = d.get("S") else { return false }
+    name is "GoTo" | "URI" | "Named" | "GoToR" | "Launch" | "JavaScript" | "SetOCGState" | "SubmitForm" | "ResetForm" | "Thread"
+}
+
+priv fn check_field_refs(w: MarkWriter, d: Fields) fails { latech.pdf.Error } {
+    if d.is_name("S","SubmitForm") && d.get("F") is .Some(.Ref(n)) {
+        let f = w.structure.dictionary(n) catch { e => fail error("pdfmark /SubmitForm URL file specification reference $n: ${e.message}") }
+        if !f.is_name("FS","URL") || !f.has("F") { fail error("pdfmark /SubmitForm URL file specification reference $n must be a URL file specification dictionary") }
+    }
+    if d.get("Fields") is .Some(.Array(fields)) {
+        for v in fields {
+            if v is .Ref(n) {
+                let f = w.structure.dictionary(n) catch { e => fail error("pdfmark form field reference $n: ${e.message}") }
+                if (!f.has("T") && !f.has("FT")) || f.has("Type") || f.has("S") { fail error("pdfmark form field reference $n must be a field dictionary") }
+            }
+        }
+    }
+}
+
+priv fn ActionGraph.action(mut graph: ActionGraph, w: MarkWriter, hierarchy: Set<str>, d: Fields, depth: u64, open: bool) fails { latech.pdf.Error } {
+    let .Some(.Name(kind)) = d.get("S") else { fail error("pdfmark /Action dictionary requires /S or /Subtype") }
+    if d.get("SD") is .Some(.Array(items)) && !items.is_empty() && items[0] is .Ref(target) {
+        if kind != "GoTo" { fail error("PDF structure destination requires a /GoTo link target") }
+        let label = if open { "pdfmark /OpenAction /SD" } else { "pdfmark action /SD" }
+        if !w.catalog.has("StructTreeRoot") { fail error("$label requires a catalog /StructTreeRoot") }
+        w.structure.check_target(target,hierarchy,"$label target")?
+        graph.needs_structure = true
+    }
+    match kind {
+        "GoTo" => {
+            if d.get("D") is .Some(.String(b)) && !w.destinations.contains(b) {
+                fail error("undefined /GoTo destination \"${std.text.from_utf8_lossy(b)}\"")
+            }
+        }
+        "Thread" => {
+            if d.get("B") is .Some(v) && v is .Ref(_) {
+                if d.has("F") { fail error("pdfmark /Thread action /B bead object reference cannot combine with /F") }
+                latech.pdf.pdfmark.threads.check_beads(w.structure,v.reference()?,w.pages.len(),mut graph.beads)?
+            }
+        }
+        "SetOCGState" => {
+            graph.needs_ocg = true
+            for item in d.require("State")?.array()? {
+                if item is .Ref(n) {
+                    let group = w.structure.dictionary(n) catch { e => fail error("pdfmark /SetOCGState OCG reference $n: ${e.message}") }
+                    if !group.is_name("Type","OCG") { fail error("pdfmark /SetOCGState OCG reference $n must be a /Type /OCG dictionary") }
+                }
+            }
+        }
+        "SubmitForm" | "ResetForm" => check_field_refs(w,d)?
+        "Named" | "URI" | "GoToR" | "Launch" | "JavaScript" => ()
+        _ => fail error("unsupported pdfmark /Action subtype /$kind")
+    }
+    if d.get("Next") is .Some(next) {
+        if next is .Array(actions) {
+            for item in actions { graph.visit(w,hierarchy,item,depth+1,false)? }
+        } else { graph.visit(w,hierarchy,next,depth+1,false)? }
+    }
 }

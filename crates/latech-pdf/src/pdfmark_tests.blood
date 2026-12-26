@@ -169,3 +169,90 @@ test "checked attachment names and stream attribute transitions are explicit" {
     assert (try inputs.get("figure.pdf")).is_err()
     assert (try inputs.get("unknown.pdf")).is_err()
 }
+
+priv fn action_link(mut w: MarkWriter, move action: Operand) fails { latech.pdf.Error } {
+    let fields = Fields { pairs: [("Subtype",.Name("Link")),("Rect",.Array([.Int(1),.Int(1),.Int(10),.Int(10)])),("A",action)] }
+    w.annotate(.{ page: 0, fields })?
+}
+
+test "named actions share a successor across open action, annotation and outline" {
+    let w = MarkWriter.new()
+    w.destination(b"here",.{ index: 0, target: .Fit })?
+    w.catalog.set("OpenAction",.Ref("gotoAction"))
+    action_link(mut w,.Ref("resetAction"))?
+    w.outlines.push(.{fields: .{pairs:[("Title",.String(b"Bookmark")),("A",.Ref("gotoAction"))]}})
+    add_dict(mut w,"gotoAction",[("S",.Name("GoTo")),("D",.String(b"here")),("Next",.Ref("nextAction"))])?
+    let back = Fields {pairs:[("S",.Name("Named")),("N",.Name("GoBack"))]}
+    add_dict(mut w,"resetAction",[("S",.Name("ResetForm")),("Fields",.Array([.Ref("fieldA")])),
+        ("Flags",.Int(1)),("Next",.Array([.Ref("nextAction"),.Dict(back)]))])?
+    add_dict(mut w,"nextAction",[("S",.Name("Named")),("N",.Name("Find"))])?
+    add_dict(mut w,"fieldA",[("T",.String(b"First Name")),("FT",.Name("Tx"))])?
+    let bytes = finish_marks(move w)?
+    let parsed = pdf.parse_doc(bytes)?
+    assert pdf.check_doc(bytes,mut parsed)?.pages == 2
+    let s = std.text.from_utf8_lossy(bytes)
+    assert s.contains("/OpenAction 8 0 R")
+    assert s.contains("/A 9 0 R") && s.contains("/A 8 0 R")
+    assert s.contains("/Next [ 10 0 R << /S /Named /N /GoBack >> ]")
+    assert s.contains("/Fields [ 11 0 R ]")
+}
+
+test "malformed action references preserve diagnostics and reject cycles" {
+    let w = MarkWriter.new()
+    action_link(mut w,.Ref("missing"))?
+    let .Err(e) = try finish_marks(move w) else { fail std.NotFound {} }
+    assert e.message == "pdfmark action object reference missing: undefined pdfmark structure object missing"
+    let x = MarkWriter.new()
+    x.catalog.set("OpenAction",.Ref("layer"))
+    add_dict(mut x,"layer",[("Type",.Name("OCG")),("Name",.String(b"Layer"))])?
+    let .Err(e2) = try finish_marks(move x) else { fail std.NotFound {} }
+    assert e2.message == "pdfmark action object reference layer must be an action dictionary"
+    let y = MarkWriter.new()
+    action_link(mut y,.Ref("a"))?
+    add_dict(mut y,"a",[("S",.Name("URI")),("URI",.String(b"https://example.test/")),("Next",.Ref("b"))])?
+    add_dict(mut y,"b",[("S",.Name("Named")),("N",.Name("Find")),("Next",.Ref("a"))])?
+    let .Err(e3) = try finish_marks(move y) else { fail std.NotFound {} }
+    assert e3.message == "pdfmark action object reference a forms a chain cycle"
+    let z = MarkWriter.new()
+    action_link(mut z,.Dict(.{pairs:[("S",.Name("GoTo")),("D",.String(b"missing"))]}))?
+    let .Err(e4) = try finish_marks(move z) else { fail std.NotFound {} }
+    assert e4.message == "undefined /GoTo destination \"missing\""
+}
+
+priv fn story(move bead: Operand) -> MarkWriter fails { latech.pdf.Error } {
+    let w = MarkWriter.new()
+    action_link(mut w,.Dict(.{pairs:[("S",.Name("Thread")),("D",.Int(0)),("B",bead)]}))?
+    action_link(mut w,.Dict(.{pairs:[("F",.String(b"remote.pdf")),("S",.Name("Thread")),("D",.Int(3)),("B",.Int(7))]}))?
+    w.beads.push(.{ page:1, rect:[10.0,10.0,100.0,80.0], metadata:.{pairs:[("Title",.String(b"Story"))]} })
+    w
+}
+
+test "article links resolve local indexes without converting remote indexes" {
+    let w = story(.Int(0))?
+    let bytes = finish_marks(move w)?
+    let parsed = pdf.parse_doc(bytes)?
+    assert pdf.check_doc(bytes,mut parsed)?.pages == 2
+    let s = std.text.from_utf8_lossy(bytes)
+    assert s.contains("/S /Thread /D 9 0 R /B 0")
+    assert s.contains("/S /Thread /D 3 /B 7")
+    assert s.contains("/B [ 10 0 R ]")
+    assert s.contains("/T 9 0 R /V 10 0 R /N 10 0 R /P 5 0 R /R 11 0 R")
+    let .Err(e) = try finish_marks(story(.Int(1))?) else { fail std.NotFound {} }
+    assert e.message == "pdfmark /Thread action /B bead index 1 exceeds local article thread bead count 1"
+}
+
+test "explicit beads allow circular links but reject wrong types and missing pages" {
+    let w = story(.Ref("manual"))?
+    add_dict(mut w,"manual",[("Type",.Name("Bead")),("V",.Ref("manual")),("N",.Ref("manual")),
+        ("P",.Page(0)),("R",.Array([.Int(5),.Int(10),.Int(45),.Int(40)]))])?
+    let bytes = finish_marks(w.clone())?
+    let s = std.text.from_utf8_lossy(bytes)
+    assert s.contains("/S /Thread /D 10 0 R /B 9 0 R")
+    w.structure.objects[0].fields.set("P",.Page(2))
+    let .Err(e) = try finish_marks(move w) else { fail std.NotFound {} }
+    assert e.message == "pdfmark /Bead manual /P page 3 has no shipped page"
+    let wrong = story(.Ref("notBead"))?
+    add_dict(mut wrong,"notBead",[("Type",.Name("OCG")),("Name",.String(b"Layer"))])?
+    let .Err(e2) = try finish_marks(move wrong) else { fail std.NotFound {} }
+    assert e2.message == "pdfmark /Thread action /B bead reference notBead must be a /Type /Bead dictionary"
+}
