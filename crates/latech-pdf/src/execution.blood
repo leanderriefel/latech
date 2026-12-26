@@ -93,10 +93,12 @@ pub fn execute_source<P: latech.core.project.InputProvider>(mut engine: latech.c
         error => fail latech.core.project.ProjectError { error, source_map: Box.new(engine.take_source_map()) }
     }
     let diagnostics = engine.diagnostic_count()
-    let pages = SourcePdfPages.new(engine.take_shipped_pages())
     let output_mode = engine.fixed_output_mode()
+    let dvi = output_mode is .Some(lock) && lock.0 == .Dvi
+    let page_refs = if dvi { [] } else { engine.shipped_pdf_page_references() }
+    let pages = SourcePdfPages.new(engine.take_shipped_pages())
     pages.pdftex_compatibility = engine.pdftex_compatibility_enabled()
-    pages.dvi = output_mode is .Some(lock) && lock.0 == .Dvi
+    pages.dvi = dvi
     let form_ids = engine.shipped_pdf_forms()
     pages.forms = engine.take_shipped_forms()
     let setting = engine.pdf_gen_to_unicode()
@@ -104,9 +106,9 @@ pub fn execute_source<P: latech.core.project.InputProvider>(mut engine: latech.c
     pages.pdf_unicode = pdf_unicode_policy(setting, move mappings, engine.take_pdf_no_builtin_to_unicode())
     pages.pdf_objects = try {
         let images = latech.pdf.source_images.ShippedImages.capture(engine.take_shipped_images(), mut pages.shipped, mut pages.forms)?
-        latech.pdf.source_objects.ShippedObjects.capture_document(
+        latech.pdf.source_objects.ShippedObjects.capture_referenced_document(
             engine.take_pdf_objects(), form_ids, pages.forms, mut pages.shipped, move tree, move images,
-            engine.take_pdf_font_attributes())?
+            engine.take_pdf_font_attributes(), page_refs)?
     } catch {
         e => {
             let map = engine.take_source_map()

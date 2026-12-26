@@ -20,6 +20,47 @@ test "source dictionary references relocate pages, forms and objects without rew
     assert pdf.collect_pages_strict(data, mut doc)?.len() == 1
 }
 
+test "page references relocate by physical shipout order without allocating extra objects" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \def\SP{ }\edef\second{\pdfpageref2}\edef\first{\pdfpageref1}"
+    source.push(r"\immediate\pdfobj{[\first\SP 0 R \second\SP 0 R \pdfpageref2 \SP 0 R (2 0 R)]}")
+    source.push(r"\pdfpageattr{/Other 1 0 R /Proof 3 0 R}\count0=55 \shipout\hbox{}")
+    source.push(r"\pdfpageattr{/Other 2 0 R}\count0=4 \shipout\hbox{}\end")
+    let job = form_job(source)?
+    let result = job.pages.render(square_page())?
+    let d = result.view_of()
+    verify_xref(d, 8)
+    assert d.find(0, d.len(), "/Other 5 0 R /Proof 7 0 R") < d.len()
+    assert d.find(0, d.len(), "/Other 3 0 R") < d.len()
+    assert d.find(0, d.len(), "7 0 obj\n[3 0 R 5 0 R 5 0 R <3220302052>]") < d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 2
+    let conflict = latech.pdf.source_objects.SourceObjects.new()
+    conflict.reference_page(2, 1)?
+    assert (try job.pages.paint_with_objects(square_page(), conflict)) is .Err(e) && e.message.contains("duplicate source PDF object 2")
+    assert d.eq(job.pages.render(square_page())?)
+}
+
+test "page references share numbering with forms and objects but leave last object registers alone" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \def\SP{ }\pdfobj reserveobjnum \edef\last{\pdfpageref2}"
+    source.push(r"\shipout\hbox{}\setbox0=\hbox{}\immediate\pdfxform attr{/Owner \last\SP 0 R}0 \edef\first{\pdfpageref1}")
+    source.push(r"\message{\last,\first,\pdfpageref2,\the\pdflastobj,\the\pdflastxform,\the\pdflastannot,\the\pdflastlink}")
+    source.push(r"\immediate\pdfobj useobjnum1 {<< /Form 3 0 R /Pg \first\SP 0 R >>}\shipout\hbox{}\end")
+    let job = form_job(source)?
+    assert job.map.warnings.len() == 1 && job.map.warnings[0].message == "TeX message: 2,4,2,1,3,0,0"
+    let output = job.pages.render(square_page())?
+    let d = output.view_of()
+    verify_xref(d, 9)
+    assert d.find(0, d.len(), "/Owner 5 0 R") < d.len()
+    assert d.find(0, d.len(), "8 0 obj\n<< /Form 7 0 R /Pg 3 0 R >>") < d.len()
+}
+
+test "page identifiers from DVI execution stay outside PDF object capture" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=0 \edef\x{\pdfpageref2,\pdfpageref1}\shipout\hbox{}\end")?
+    assert job.map.warnings.is_empty()
+    let dvi = job.render_dvi()?
+    assert dvi[0] == 247 && dvi[1] == 2
+}
+
 test "source allocation orders references and reserves links after sorted document object numbers" {
     let objects = latech.pdf.source_objects.SourceObjects.new()
     objects.reference_page(22, 1)?
