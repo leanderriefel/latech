@@ -14,8 +14,7 @@ priv fn asset(path: str) -> Option<Asset> {
         | "/workbench/engine/client.js" | "/workbench/engine/source-request.js" =>
             .Some(Asset { path: "packages/latech-${path[1..]}" }),
         "/workbench/workbench.wasm" | "/latech-math/dist/index.js" | "/latech-math/dist/adapter.wasm"
-        | "/latech-math/dist/wasm.js" | "/latech-math/latech_wasm.wasm" | "/latech-math/latech_math.wasm"
-        | "/latech-math/latech_analysis.wasm" => {
+        | "/latech-math/dist/wasm.js" | "/latech-math/latech_wasm.wasm" | "/latech-math/latech_math.wasm" => {
             let file = if path == "/workbench/workbench.wasm" { "packages/latech-workbench/workbench.wasm" }
                 else { "packages$path" }
             .Some(Asset { path: file, build: "workbench" })

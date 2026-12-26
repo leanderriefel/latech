@@ -1,21 +1,21 @@
 # Latech math for TypeScript
 
-An experimental native Rust renderer delivered as WebAssembly. The package has no third-party runtime dependencies. Math rendering, article-to-PDF compilation, and raw editor analysis share the Rust compiler core. It does **not** yet provide complete KaTeX or LaTeX compatibility; unsupported compiler commands produce explicit errors. See the repository's math and article compatibility documentation for the current surface.
+Math rendering, article-to-PDF compilation and editor analysis share the Blood compiler core through WebAssembly. The package has no third-party runtime dependencies. KaTeX and LaTeX compatibility is partial. Unsupported compiler commands produce explicit errors.
 
 ## Installation and packaging
 
-`@latech/math` is an ES module with no third-party runtime dependencies. It is not yet published to npm; use a local build or packed tarball until the [package release guide](https://github.com/leanderriefel/latech/blob/main/docs/PACKAGES.md#release-blockers-and-operator-steps) is complete. A packed package contains `dist/index.js`, `dist/index.d.ts` and their maps, `latech_wasm.wasm`, `latech_math.wasm`, `latech_analysis.wasm`, `README.md`, and `FONT-LICENSE.txt`.
+`@latech/math` is an ES module. Use a local build or packed tarball until the [package release steps](https://github.com/leanderriefel/latech/blob/main/docs/PACKAGES.md#release-blockers-and-operator-steps) are complete. The runtime files are `dist/index.js`, `dist/index.d.ts`, `dist/wasm.js`, `dist/adapter.wasm`, `latech_wasm.wasm` and `latech_math.wasm`.
 
-Build and serve the local demo from the repository root. Rust's `wasm32-unknown-unknown` target, PowerShell, and TypeScript are required; TypeScript is a build dependency only.
+Build and serve the local demo with Blood from the repository root.
 
-```powershell
-./scripts/build-wasm.ps1 -InstallTarget
-node packages/latech-math/demo/serve.mjs
+```sh
+blood run latech.scripts.web.main -- build workbench
+blood run latech.scripts.web.main -- serve
 ```
 
-Open `http://127.0.0.1:4173/`. The server reports its PID; stop it with Ctrl+C when finished. If TypeScript is unavailable, run `npm install` in this package first, or compile with an existing TypeScript installation using `tsc -p packages/latech-math/tsconfig.json`. TypeScript is a build dependency only. Generated JavaScript, declarations, and WASM are ignored by Git and rebuilt locally. With the generated bridge and WASM present, `npm test` in this package runs the Node parity checks.
+Open [the math demo](http://127.0.0.1:4173/latech-math/demo/). The server reports its PID. Stop it with Ctrl+C when finished. Git ignores the generated JavaScript, declarations and WebAssembly. After building, run `npm test` in this package for the Node parity checks.
 
-Run `blood run latech.scripts.packages.main` from the repository root to pack the built packages, inspect both tarballs, and verify fresh Node imports of the extracted packages without network access. The [package release guide](https://github.com/leanderriefel/latech/blob/main/docs/PACKAGES.md) lists the remaining publication blockers and required operator steps.
+Run `blood run latech.scripts.packages.main -- --only math` from the repository root to pack the math package, inspect its tarball and verify fresh Node imports without network access. To check both packages, build with `build all` and omit `--only math`.
 
 ```typescript
 import { createLatechMath } from "@latech/math";
@@ -77,8 +77,8 @@ try {
 ```
 
 An editor that needs diagnostics before anything else can load source analysis
-alone. `createLatechAnalyzer` fetches `latech_analysis.wasm`, which is about a
-twentieth of the engine's size and gives the same `analyze` results:
+alone. `createLatechAnalyzer` reuses the compiled `dist/adapter.wasm` module
+and exposes the same `analyze` method.
 
 ```typescript
 import { createLatechAnalyzer } from "@latech/math";
@@ -128,7 +128,7 @@ Immediate TeX text output is returned through
 `sourceMap.generatedFiles` as `{path, text, origin}`; the WASM engine writes no
 files. Deferred stream output still requires the unfinished shipout path.
 Scoped EOF hooks, case tables, expanded token lists, string comparison, and
-file-size queries use the same Rust execution code as the CLI. Size queries count
+file-size queries use the same Blood execution code as the CLI. Size queries count
 raw UTF-8/binary bytes, include already captured source snapshots, and track file
 metadata dependencies. This remains the native article profile; it does not expose
 a completed upstream LaTeX format or unrestricted TeX output routines.
@@ -336,8 +336,9 @@ const { dvi, pageCount } = engine.compileSourceDvi({ format, source });
 For repeated jobs, call `handle.compileSourceDvi({ source })` on the handle
 from `engine.loadSourceFormat(format)`. Release it with `handle.dispose()`.
 The module-level `compileSourceDvi` uses the engine from `await init()`.
-Older WASM modules report `supportsSourceDvi === false` and throw a
-`ParseError` with code `sourceDviUnavailable` for this operation.
+Check `supportsSourceDvi` before using this API. The Blood build tested at
+`a1d27f66` reports `false` and throws a `ParseError` with code
+`sourceDviUnavailable` for this operation.
 
 The result includes an independent `dvi` byte array, `pageCount`, `pages`,
 `inputMode`, `diagnostics`, and `sourceMap`. Automatic builds also return
@@ -657,7 +658,7 @@ retain their advance.
 `rasterizeMath(source, options)` additionally accepts `displayMode` and `macros`.
 It returns whole-expression `width`/`height` pixels, `originX`/`baseline` pixels,
 `logicalWidth`/`logicalHeight`/`logicalDepth` in ems, MathML, source maps and RGBA.
-Rust transforms the actual contours before antialiasing and paints fraction,
+Blood transforms the actual contours before antialiasing and paints fraction,
 radical and box rules; Canvas only uploads the finished pixels. Rasterization
 is unhinted, and synthetic bold/italic and stretched glyphs remain approximations
 to complete font selection and OpenType MATH typography. See

@@ -477,33 +477,31 @@ The [editor documentation](docs/EDITOR.md) includes the command's JSON arguments
 and links to the source profile settings.
 Logging goes to stderr; stdout contains only LSP frames.
 
-## Rust WASM and TypeScript
+## WebAssembly and TypeScript
 
-The browser/Node library renders native SVG glyph paths or Rust software-rasterized
-RGBA images with accessible semantic MathML. The local demo switches between both.
-It also compiles virtual multi-file articles to PDF and exposes
-the shared recoverable parser, linter, symbols, and source maps. The Rust WASM
-module uses the native `latech-json` codec, with a fully local Rust dependency
-tree. The TypeScript wrapper uses the host's WebAssembly and JSON APIs.
+The browser and Node library uses Blood to render SVG glyph paths or RGBA
+images with accessible MathML. It also compiles virtual multi-file articles
+to PDF and exposes the shared parser, linter, symbols and source maps.
+Build and serve the math demo from the repository root.
 
-```powershell
-./scripts/build-wasm.ps1 -InstallTarget
-node packages/latech-math/demo/serve.mjs
+```sh
+blood run latech.scripts.web.main -- build workbench
+blood run latech.scripts.web.main -- serve
 ```
 
-Open `http://127.0.0.1:4173/`; stop the reported preview PID with Ctrl+C afterward.
+Open [the math demo](http://127.0.0.1:4173/latech-math/demo/) and stop the server with Ctrl+C afterward.
 See [the TypeScript API](packages/latech-math/README.md) and [math coverage](docs/MATH.md).
 This is an experimental renderer with a KaTeX-like API, not full KaTeX compatibility.
 
 ## Browser tools
 
-```powershell
-node scripts/web.mjs build
-node scripts/web.mjs serve
+```sh
+blood run latech.scripts.web.main -- build all
+blood run latech.scripts.web.main -- serve
 ```
 
 - **Workbench** edits a multi-file LaTeX project, navigates compiler
-  diagnostics, and previews or downloads the Rust/WASM-compiled PDF. Its
+  diagnostics, and previews or downloads the Blood/WASM-compiled PDF. Its
   source-format profile accepts a saved kernel and supplied virtual resources.
   [Local Workbench](http://127.0.0.1:4173/workbench/).
 - **Fast Math** renders a smaller TeX math subset synchronously into native

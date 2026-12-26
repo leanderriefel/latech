@@ -1,21 +1,26 @@
 # Shared native mathematics
 
-The native PDF compiler and Rust WASM/TypeScript package use the same executed
+The native PDF compiler and the WebAssembly package use the same executed
 TeX tokens, source map, and mathematical boxes. SVG uses natively decoded
 TrueType or OpenType CFF1 glyph paths and attaches source-origin attributes to positioned glyphs.
 No browser font loading or text shaping is required. MathML preserves fractions,
 roots, scripts, operator limits, matrices, and alignments, with a TeX annotation.
 This is an experimental compatibility profile, not full KaTeX or TeX typography.
 
-```powershell
-cargo run -p latech-cli --release -- math examples/math.tex -o target/math.svg --display
-cargo run -p latech-cli --release -- math examples/math.tex -o target/math.mathml --display
-cargo run -p latech-cli --release -- math examples/math.tex -o target/math.png --display --size 96
-cargo run -p latech-cli --release -- glyph é -o target/eacute.png --size 96
-cargo run -p latech-cli --release -- compile examples/project/main.tex -o target/project.pdf
-./scripts/build-wasm.ps1 -InstallTarget
-node packages/latech-math/demo/serve.mjs
+```sh
+blood build --release latech.cli.main -o target/latech
+printf '%s\n' '\frac{a^2+b^2}{\sqrt{c}}' > target/expression.tex
+target/latech math target/expression.tex -o target/math.svg --display
+target/latech math target/expression.tex -o target/math.mathml --display
+target/latech math target/expression.tex -o target/math.png --display --size 96
+target/latech glyph é -o target/eacute.png --size 96
+target/latech compile examples/project/main.tex -o target/project.pdf
+blood run latech.scripts.web.main -- build workbench
+blood run latech.scripts.web.main -- serve
 ```
+
+Open [the math demo](http://127.0.0.1:4173/latech-math/demo/). Press Ctrl+C
+when finished.
 
 Math input is a bare expression; omit `$` delimiters in `math`, `renderMath`, and
 `renderToString`. Native macro definitions can precede it. Article formulas use
@@ -39,7 +44,7 @@ for SVG, MathML, or PNG output with a local static TrueType or CFF1 face.
 | Color | `textcolor` and scoped `color` in math. Built-in xcolor names, opaque hexadecimal colors, and `named`, `HTML`, `rgb`, `RGB`, and `gray` models. |
 | Symbols | Greek, relations, binary operators, arrows, delimiters, logic, set symbols, dots, and native composites for common missing glyphs |
 
-`latech_core::math_commands()` exposes the registry for tooling. Registration does
+`latech.core.math.command_names()` exposes the registry for tooling. Registration does
 not guarantee font coverage. The bundled regular text font has limited double-struck
 and Fraktur alphabets: double-struck C/H/N/P/Q/R/Z and Fraktur H/I/R are
 covered. Unsupported alphabet glyphs report an explicit error. Script,
@@ -114,14 +119,10 @@ options are rejected. The TypeScript `html` output aliases use SVG visuals; the 
 KaTeX's HTML/CSS tree. No comparative performance claim is made. SVG caches each
 used glyph path once per expression and references it at explicit native advances.
 
-Rust APIs: `render_math(source, MathOptions)` or `render_math_with_font(source,
-options, &font)` return SVG, MathML, dimensions in ems, and a source map. Reusing
-a parsed font avoids reparsing font tables in persistent callers. The default
-renderers share `Font::bundled()`, which validates and retains one immutable
-bundled face per process or WASM instance. Caller-supplied faces remain independent.
-A parsed face keeps its decoded glyphs and a bounded set of drawn glyph coverage,
-which its clones share. `OwnedFont::parse(bytes)` keeps a validated face with
-its immutable bytes. Call `font()` to borrow it for each render.
+In `latech.core.math_render`, `render_math(source, options)` and
+`render_math_with_font(source, options, font)` return SVG, MathML, dimensions
+in ems and a source map. To reuse a face across calls, pass a font from
+`latech.core.font.Font.bundled()` or `latech.core.font.Font.parse(bytes)`.
 
 Bare expressions with ordinary characters, supported control names and simple
 undelimited `\def` macros can go directly to math layout. Any uncertain input,
@@ -129,21 +130,21 @@ including category changes, delimited arguments or execution primitives,
 starts again through the TeX engine. Both paths record the original byte
 ranges and macro expansion calls.
 
-The CLI selects `MathFormat::Svg` or `MathFormat::Mathml` by output extension.
-Use `render_math_format_with_font` to make the same selection in Rust. It
+The CLI selects `.Svg` or `.Mathml` by output extension.
+Use `render_math_format_with_font` to make the same selection in Blood. It
 leaves the other string empty and applies the same glyph validation and limits
-as `MathFormat::Both`. PDF geometry uses the same box dimensions and source runs.
+as `.Both`. PDF geometry uses the same box dimensions and source runs.
 
 `render_math_raster` and `render_math_raster_with_font` return whole-expression
 top-down straight-alpha RGBA pixels, baseline/origin pixel coordinates, logical
 em dimensions, MathML, and a source map. Glyph contours receive their complete
 affine placement before antialiasing; stretched delimiters, synthetic italic/bold,
 fraction/radical/box rules and phantoms share the existing math boxes. Quadratic
-outlines and nonzero winding coverage are implemented in Rust. Rasterization is
+outlines and nonzero winding coverage are implemented in Blood. Rasterization is
 unhinted: TrueType instruction bytecode is validated for bounds but not executed.
 
-`Font::outline` decodes simple/composite TrueType contours, implied quadratic
-points, affine/point attachments and inherited composite metrics. `Font::rasterize`
+`Font.outline` decodes simple/composite TrueType contours, implied quadratic
+points, affine/point attachments and inherited composite metrics. `Font.rasterize`
 exposes individual glyph RGBA images. `encode_png_rgba` writes lossless PNG
 with a native zlib and fixed-Huffman DEFLATE encoder. Small or
 incompressible inputs can use stored blocks. No image or compression library

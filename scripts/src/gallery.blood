@@ -131,7 +131,7 @@ priv fn markdown(report: Report) -> str fails { Error, NotFound } {
 }
 
 @derive(cli.Command)
-@cli.Command(name: "showcase", about: "Verify gallery artifacts or update local measurements for unchanged renderings.")
+@cli.Command(name: "showcase", about: "Measure four engines, verify archived builds or publish a local gallery.")
 priv struct Args {
     @cli.Command(help: "Optimized Latech CLI for a new four-engine gallery run") cli: Option<str>
     @cli.Command(help: "New private directory for a live gallery run") output: Option<str>
@@ -142,7 +142,7 @@ priv struct Args {
     @cli.Command(help: "Time selected gallery projects (defaults to charging-curve and charging-slides)") benchmark: Vec<str>
     @cli.Command(help: "Seconds allowed per live command, 1..300 (default 300)") timeout: Option<u64>
     @cli.Command(help: "Also require the compiler to match the measured revision") check: bool
-    @cli.Command(help: "Verify the historical snapshot without claiming compiler parity") artifacts_only: bool
+    @cli.Command(help: "Verify published PDFs and previews independently of the current compiler") artifacts_only: bool
     @cli.Command(help: "Check archived logs, copied sources, first use and repetitions against their warmup PDFs") verify_run: Option<str>
     @cli.Command(help: "Publish a verified run locally. Use --renderer to create new previews.") from_run: Option<str>
     @cli.Command(help: "Write an independent copy of the archived gallery with new PNG previews") preview_dir: Option<str>

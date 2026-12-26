@@ -38,21 +38,22 @@ for `blood test scripts/src/conformance/<file> --engine native`.
 | `test_check_cross_platform.py` | `cross_platform_tests.blood` | Host plans, report accounting and executable validation |
 | `check-trip.py` | `check_trip`, `trip_filters.blood` | TRIP and e-TRIP protocol evidence, filters and transcript comparison |
 | `verify_document_matrix.py` | `verify_document_matrix_tests.blood` | Check the [matrix](DOCUMENT-MATRIX.md) inventory, manifest validation, PDF comparisons, summaries, selection and strict exits |
+| `check-document-matrix.py` | `check_document_matrix` | [Document and package comparisons](DOCUMENT-MATRIX.md#quick-local-run) with explicit reference tools |
 | `showcase.py` | `showcase` | [Four-engine gallery runs](showcase/README.md#run-the-four-engines), timing, verification and local publication |
+| `showcase_pdf.py` | `showcase` | PDF structure, layout, 144 dpi RGB and preview generation with `--preview-dir` |
+| `publish-showcase.py` | `showcase` | [Verify archived rounds and publish locally](showcase/README.md#verify-and-publish-locally) with `--verify-run` and `--from-run` |
+| `build-wasm.ps1` | `web` | [Build browser modules](WEB.md) with `build workbench`, `build fast` or `build all` |
 
 ## Checks still in transition
 
-The Python files in this table remain available for the missing coverage.
-A skipped or unsupported case cannot establish compatibility.
+These three Python files still cover Windows behavior that needs a native
+Windows run. The Linux tests cannot establish those results.
 
 | Script or helper | Blood command or test | Coverage still requiring the older implementation |
 | --- | --- | --- |
-| `conformance.py` | `conformance` | The older process tests import this module. Blood covers local contracts, reference comparisons, PNG signatures, plain l3build and [one- to four-pass format suites](CONFORMANCE.md#running-the-format-suites-in-blood). |
-| `verify_conformance.py` | `verify_conformance_tests.blood`, `l3build_tests.blood`, `raster_tests.blood`, `host_tests.blood` | Windows process ownership checks, including failed Job Object assignment |
-| `check-document-matrix.py` | `check_document_matrix` | Original PyMuPDF extraction and pixel baseline. Its [Beamer link count](DOCUMENT-MATRIX.md#beamer-link-counts) omits named actions that the current manifest requires. |
-| `showcase_pdf.py` | `showcase` | Historical PyMuPDF measurements. Blood records a separate structure, text layout and RGB baseline with `--renderer` and `--pdftotext` and generates previews with `--preview-dir`. |
-| `publish-showcase.py` | `showcase` | Independent verification of historic PyMuPDF hashes. Blood can verify and publish archived repetitions with byte changes after matching fresh observations to each recorded warmup. |
-| `check-memory.py` | `check_memory` | Windows-only fallback for peak working set and private commit counters. Use Blood for Linux and macOS memory measurements. |
+| [`conformance.py`](../scripts/conformance.py) | `conformance` | The process tests import its Windows Job Object launcher. Child execution waits for successful assignment. |
+| [`verify_conformance.py`](../scripts/verify_conformance.py) | `verify_conformance_tests.blood`, `l3build_tests.blood`, `raster_tests.blood`, `host_tests.blood` | Inject failed assignment on Windows and prove the requested command never starts. Check descendant termination on timeout. |
+| [`check-memory.py`](../scripts/check-memory.py) | `check_memory` | Blood still lacks Windows peak working set and private commit counters. Linux uses GNU time. The macOS BSD time path needs a native run with explicit `--rss-mib`. |
 
 See [conformance](CONFORMANCE.md), [pinned corpus inputs](../conformance/UPSTREAMS.md),
 [gallery refresh](showcase/README.md#refresh-locally) and [package checks](PACKAGES.md)
@@ -65,7 +66,43 @@ after a timeout and a successful parent exit. The tests use temporary
 directories and a bounded sleeper. Windows Job Object behavior still needs
 verification on Windows.
 
+## Web build and remaining package failures
+
+On Linux with Node 26.15.1, the [Blood web builder](WEB.md) built all five
+WebAssembly modules from the compiler and package sources at `a1d27f66`.
+The Node wrapper served ten files byte for byte, including all five modules,
+and stopped the server when the wrapper received SIGTERM. Fast Math passed
+the offline import check. The packed math consumer reached
+`compileSourceDvi` and failed with `sourceDviUnavailable`.
+
+```sh
+node scripts/web.mjs build all
+blood run latech.scripts.packages.main -- --artifacts target/package-check
+node packages/latech-math/test/parity.mjs
+```
+
+The last command prints the individual results as JSON. It passed 13 of
+23 checks. Five jobs stopped at the unavailable DVI operation, and one
+path-validation case reported `sourceDviUnavailable` where it expected
+`files`. The module rejected `fontMap` and lacked dvips map support.
+Two diagnostics differed from the expected wording. The generated-output
+message omitted quotes around `main.aux`, and the register limit omitted
+`\count`. These checks remain enabled.
+
 ## Gallery reference verification
+
+Blood verified the source, PDF and preview hashes of both the
+[2026-12-12 gallery](https://github.com/leanderriefel/latech/tree/2b7a526f9bfb12d4ea802ffcea203a1fbaa6cf5a/docs/showcase)
+and the [2026-12-26 gallery](showcase/README.md). Each check inspected
+16 PDFs with `--artifacts-only --renderer /usr/bin/pdftoppm --pdftotext /usr/bin/pdftotext`.
+Use `--directory` to select an extracted copy of the older gallery.
+
+The [historical runner and publisher](https://github.com/leanderriefel/latech/tree/2b7a526f9bfb12d4ea802ffcea203a1fbaa6cf5a/scripts)
+used [PyMuPDF 1.28.0](https://github.com/leanderriefel/latech/blob/2b7a526f9bfb12d4ea802ffcea203a1fbaa6cf5a/scripts/showcase_pdf.py).
+That revision preserves the original extraction order, link counting and
+raster hashes. Blood checks the archived PDF bytes, dimensions, bookmarks
+and historical link counts. It makes fresh Poppler observations and only
+compares those digests with reports from the same inspection method.
 
 ### Four-engine run on 2026-12-26
 

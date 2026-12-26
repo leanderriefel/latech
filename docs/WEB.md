@@ -1,8 +1,9 @@
 # Local web demos
 
 Run these commands from the repository root with Blood `0.0.23` installed.
-Building Workbench also uses the repository's Blood packages and the
-`wasm32-unknown-unknown` target.
+The builder targets `wasm32` and copies the JavaScript and TypeScript
+declarations from the repository. The Node commands `node scripts/web.mjs build`
+and `node scripts/web.mjs serve` forward to the same Blood entry point.
 
 ```sh
 blood run latech.scripts.web.main -- build all
@@ -209,7 +210,7 @@ responses retain their separate 32 MiB limits.
 The Workbench's **Source format** profile takes a local resource bundle with a
 saved [native `.ltf`](NATIVE-FORMAT.md) or [initialization files](#create-a-format-in-the-browser).
 In that profile the worker
-executes the saved kernel and paints its shipouts with the Rust PDF backend.
+executes the saved kernel and paints its shipouts with the Blood PDF backend.
 Its build details identify the format and the chosen renderer.
 
 For [TikZ and PGF](SOURCE-PDF.md#draw-with-tikz-and-pgf), use a fresh

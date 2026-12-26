@@ -69,9 +69,14 @@ The Blood runner uses the PDF package for document structure. It runs
 Poppler's `pdftoppm` and `pdftotext` on temporary copies of fixture PDFs
 and records both versions. It uses `pdftotext -raw` for local text fragments
 and `pdftotext -layout` for page-by-page comparisons with the reference.
-These tools run only in the verification script. The older
-`check-document-matrix.py` retains the PyMuPDF baseline. Its extraction
-order, page coordinates and pixel hashes can differ from Poppler's.
+These tools run only in the verification script. The
+[historical checker](https://github.com/leanderriefel/latech/blob/3f0caf692f1d8b2182a764badd80c23d575f26e9/scripts/check-document-matrix.py)
+and its [matching manifest](https://github.com/leanderriefel/latech/blob/3f0caf692f1d8b2182a764badd80c23d575f26e9/conformance/document-matrix.json)
+preserve the PyMuPDF baseline. Its text order, page coordinates, pixel
+hashes and [link counts](#beamer-link-counts) can differ. The old Windows
+timeout path invoked `taskkill.exe /T /F`. The Blood runner owns a process
+group and aborts it on timeout. Windows Job Object cleanup still needs
+[native verification](BLOOD-SCRIPTS.md#checks-still-in-transition).
 The Blood self-checks exercise the tracked manifest, filesystem boundaries,
 comparison tolerances, summary fields and strict exit behavior without
 requiring a TeX installation.
@@ -348,7 +353,7 @@ two-pass pdfLaTeX run and the native deck each contained **104** links
 used by the historical Python check, reported **84** on the same files.
 It omitted four `/Named` navigation actions on each page, one each for
 `/GoToPage`, `/GoBack`, `/Find` and `/GoForward`. The manifest now expects
-104. The legacy Python check still counts 84.
+104. The archived Python manifest expected 84.
 
 The 82 `/GoTo`, 20 `/Named` and two `/URI` actions matched in page order,
 rectangles, action kinds, names, targets and resolved destinations.

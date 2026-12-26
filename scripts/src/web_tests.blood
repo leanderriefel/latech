@@ -10,7 +10,6 @@ test "workbench and math adapter routes keep their package paths and MIME types"
         ("/latech-math/dist/index.js", "packages/latech-math/dist/index.js"),
         ("/latech-math/dist/wasm.js", "packages/latech-math/dist/wasm.js"),
         ("/latech-math/demo/", "packages/latech-math/demo/index.html"),
-        ("/latech-math/latech_analysis.wasm", "packages/latech-math/latech_analysis.wasm"),
         ("/latech-math/latech_math.wasm", "packages/latech-math/latech_math.wasm"),
         ("/latech-math/latech_wasm.wasm", "packages/latech-math/latech_wasm.wasm"),
         ("/dist/fast-math.wasm", "packages/latech-fast-math/dist/fast-math.wasm"),
@@ -24,7 +23,8 @@ test "workbench and math adapter routes keep their package paths and MIME types"
 test "preview restricts paths, methods, headers and request bodies" {
     provide { std.sys.Host } {
         let root = std.path.resolve(".")?
-        for bad in ["/.git/config", "/workbench/../README.md", "/workbench/%2e%2e/app.js", "/dist/other.js"] {
+        for bad in ["/.git/config", "/workbench/../README.md", "/workbench/%2e%2e/app.js", "/dist/other.js",
+            "/latech-math/latech_analysis.wasm"] {
             assert route(root, "GET", bad).status == "404 Not Found"
         }
         let post = route(root, "POST", "/fast/")

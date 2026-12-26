@@ -80,6 +80,37 @@ test "gallery PDF screening detects local paths even amid arbitrary binary bytes
     assert !has_local_path(b"regular internal link /D (figure.1)")?
 }
 
+test "only archived gallery counts omit the four Beamer viewer commands" {
+    let annotations = "<< /Subtype /Link /Dest [3 0 R /Fit] >>"
+    for name in ["GoToPage", "GoBack", "GoForward", "Find"] {
+        annotations.push(" << /Subtype /Link /A << /S /Named /N /$name >> >>")
+    }
+    let file = pdf_fixture([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [$annotations] >>"
+    ])
+    check_gallery_pdf(file, [[612.0, 792.0]], 5, 0, false)?
+    check_gallery_pdf(file, [[612.0, 792.0]], 1, 0, true)?
+    assert (try check_gallery_pdf(file, [[612.0, 792.0]], 1, 0, false)).is_err()
+    assert (try check_gallery_pdf(file, [[612.0, 792.0]], 5, 0, true)).is_err()
+}
+
+test "gallery screening rejects attachments and external file actions under both link conventions" {
+    for annotation in ["/Subtype /FileAttachment", "/Subtype /Link /A << /S /Launch >>",
+        "/Subtype /Link /A << /S /GoToR /F (remote.pdf) >>"] {
+        let file = pdf_fixture([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [<< $annotation >>] >>"
+        ])
+        for legacy in [true, false] {
+            let links: u64 = if annotation.contains("/Link") { 1 } else { 0 }
+            assert (try check_gallery_pdf(file, [[612.0, 792.0]], links, 0, legacy)).is_err()
+        }
+    }
+}
+
 test "full gallery replay requires text and rejects unresolved references or constant colors" {
     gallery_text(["", "Figure 1"])?
     assert (try gallery_text(["  ", "\n"])).is_err()

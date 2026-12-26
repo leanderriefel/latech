@@ -15,12 +15,13 @@ the worker and reject outstanding requests.
 | `make-source-format` | The adapter's `SourceFormatRequest` with initialization source and virtual dependencies | `CompiledSourceFormat` with transferred `.ltf` bytes, path, input mode, token count, and source map. |
 | `math` | `source`, optional `path` and `displayMode` | SVG, MathML, metrics, and the native `sourceMap` from the expression renderer. |
 
-Build the adapter from the repository with `scripts/build-wasm.ps1`. Serve its
-`dist/index.js`, `latech_wasm.wasm` and `latech_analysis.wasm` under
-`/latech-math/` when the workbench is mounted under `/workbench/`. Analysis runs
-in the small `latech_analysis.wasm`. The Workbench uses a separate client for
-editor checks so a running build can keep using its own worker. If the analysis
-module is missing, the engine analyzes the source. Each worker fetches and instantiates the WASM
+From the repository root run `blood run latech.scripts.web.main -- build workbench`
+and then `blood run latech.scripts.web.main -- serve`. The server exposes
+`workbench.wasm` under `/workbench/` and the adapter's `dist/index.js`,
+`dist/wasm.js`, `dist/adapter.wasm`, `latech_wasm.wasm` and `latech_math.wasm`
+under `/latech-math/`. Analysis reuses the compiled adapter module. Workbench
+uses a separate client for editor checks so a running build can keep using
+its own worker. Each worker fetches and instantiates the WASM
 once and reuses the successful instance. The worker retries a failed WASM
 fetch or instantiation on the next job and replaces an instance after an
 unexpected execution failure.
