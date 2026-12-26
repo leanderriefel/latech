@@ -177,21 +177,6 @@ priv fn stage_bibliography(biber: bool, path: str, generated: [latech.core.sourc
     outputs
 }
 
-priv fn mapped_fonts(job: latech.pdf.SourceExecution) -> u64 {
-    let ids: Set<u16> = []
-    for page in job.pages.pages() {
-        for item in page.display_list() {
-            if item is .Glyph { font, .. } { ids.insert(font) }
-        }
-    }
-    for form in job.pages.forms() {
-        for item in form.items() {
-            if item is .Glyph { font, .. } && job.render_data().font(font).is_some() { ids.insert(font) }
-        }
-    }
-    ids.len()
-}
-
 priv fn auto_backend(path: str, generated: [latech.core.source.GeneratedFile], files: latech.host.LocalFiles, roots: [str])
     -> Option<bool> needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let bcf = with_extension(path, "bcf")

@@ -378,5 +378,5 @@ priv fn render_job(options: SourceOptions, mut job: latech.pdf.SourceExecution, 
         let warning = job.map.error(item.0, item.1)
         job.map.warnings.push(warning)
     }
-    .Some((painted.pdf, "${mapped_fonts(job)} mapped font instance(s), "))
+    .Some((painted.pdf, "${job.render_data().font_count()} mapped font instance(s), "))
 }

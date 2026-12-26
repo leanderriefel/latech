@@ -294,6 +294,19 @@ test "TFM source fonts share a Type 1 program and protect explicit mappings" {
         assert std.sys.Fs.read(pdf)? == original
         assert run(["source-pdf", path, "--font-map", "single=missing.pfb", "--font-map", "single=other.pfb"]) == 1
         assert Recording.take().stderr.contains("duplicate mapping")
+
+        let included = tmp.join("included.tex")?
+        std.sys.write_text(included, r"\catcode123=1 \catcode125=2 \pdfoutput=1 \font\f=single at 10pt \pdfincludechars\f{ABC}\shipout\hbox{\vrule width1pt height2pt}\end")?
+        assert run(["source-pdf", included.clone(), "--pdftex-compat", "--font-map", "single=cmr10.pfb"]) == 0
+        assert Recording.take().stdout.contains("1 mapped font instance(s)")
+        let unused = std.sys.Fs.read(tmp.join("included.pdf")?)?
+        let contents = unused.view_of()
+        assert contents.find(0, contents.len(), "/Differences [65 /A /B /C]") < contents.len()
+        assert contents.find(0, contents.len(), "/Font <<") == contents.len()
+
+        std.sys.write_text(included, r"\catcode123=1 \catcode125=2 \pdfoutput=1 \font\f=single at 10pt \font\g=single at 12pt \shipout\hbox{\f A}\pdfincludechars\g{B}\pdfincludechars\f{C}\end")?
+        assert run(["source-pdf", included, "--pdftex-compat", "--font-map", "single=cmr10.pfb"]) == 0
+        assert Recording.take().stdout.contains("2 mapped font instance(s)")
     }
 }
 
