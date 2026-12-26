@@ -2846,7 +2846,7 @@ def main(argv=None):
         inventory = load_cases(args.manifest, args.catalog)
         scope["inventory"] = case_counts(inventory)
         if scope["catalogRequired"] and not scope["catalogPresent"]:
-            raise ContractError(f"suite '{args.suite}' requires an upstream catalog file: {args.catalog.resolve()}; generate it explicitly with scripts/conformance-corpus.py catalog")
+            raise ContractError(f"suite '{args.suite}' requires an upstream catalog file: {args.catalog.resolve()}; generate it explicitly with blood run latech.scripts.conformance_corpus.main -- catalog")
         eligible = [case for case in inventory if (
             args.suite == "full" or (args.suite == "upstream" and case["catalogEntry"]) or (
                 args.suite == "smoke" and "smoke" in case.get("suite", []) and not case["catalogEntry"]))]

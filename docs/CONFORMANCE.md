@@ -383,8 +383,9 @@ reference PDF for comparisons against the engine's default placement.
 Fetch the pinned, unchanged source data once with Git:
 
 ```powershell
-python scripts/conformance-corpus.py fetch
-python scripts/conformance-corpus.py verify
+blood run latech.scripts.conformance_corpus.main -- fetch
+blood run latech.scripts.conformance_corpus.main -- verify
+blood run latech.scripts.conformance_corpus.main -- catalog --output target/rebuilt-upstream.json
 blood run latech.scripts.conformance.main -- --suite upstream --filter texlive-source.expanded --strict
 ```
 

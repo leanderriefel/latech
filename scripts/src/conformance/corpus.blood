@@ -158,72 +158,6 @@ priv fn verify_catalog_paths(node: std.json.DocNode, mut known: Map<str, str>, d
     }
 }
 
-priv fn checked_catalog(items: Vec<Upstream>, lock_hash: str, selected: bool, output: str, tracked: Set<str>)
-    needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
-    let source = "conformance/upstream.json"
-    let bytes = std.sys.Fs.read_regular_bounded(source, 67108864)?
-    let doc = json_doc(bytes, source)?
-    let root = doc.root()
-    if !(root.get("version") is .Some(v) && v.as_u64() == .Some(1)) || string_value(root, "lockSha256") != .Some(lock_hash.clone()) {
-        fail Problem { message: "reviewed catalog does not match the upstream lock" }
-    }
-    let ids: Set<str> = []
-    let inputs: Set<str> = []
-    let upstreams: Set<str> = []
-    let known: Map<str, str> = []
-    let w = std.json.Writer.new()
-    w.begin_object()
-    w.field_u64("version", 1)
-    w.field_str("lockSha256", lock_hash)
-    let adapted: u64 = 0
-    for key in ["upstreams", "configurations", "cases"] {
-        let .Some(group) = root.get(key) else { fail Problem { message: "catalog is missing $key" } }
-        if !group.is_array() { fail Problem { message: "invalid $key" } }
-        w.key(key)
-        w.begin_array()
-        let rows = group.elems()
-        while rows.next(group) is .Some(row) {
-            let path = string_value(row, "path") ?? ""
-            let id = string_value(row, "id") ?? ""
-            let index: Option<u64> = for i in 0..items.len() {
-                let item: view Upstream = items[i]
-                if (key == "upstreams" && id == item.id) || (key == "cases" && string_value(row, "upstream") == .Some(item.id.clone())) ||
-                    (key == "configurations" && path.starts_with("target/conformance/upstream/${item.id}/")) { break Option.Some(i) }
-            } else { .None }
-            let .Some(i) = index else {
-                if !selected { fail Problem { message: "unrecognized catalog entry: $id $path" } }
-                continue
-            }
-            if key != "configurations" && (string_value(row, "revision") != .Some(items[i].revision.clone()) ||
-                string_value(row, "remote") != .Some(items[i].remote.clone())) { fail Problem { message: "catalog provenance mismatch: $id" } }
-            if key == "upstreams" && !upstreams.insert(id.clone()) { fail Problem { message: "duplicate catalog upstream: $id" } }
-            if key == "cases" {
-                if !safe_id(id) || !ids.insert(id.clone()) { fail Problem { message: "invalid or duplicate catalog case: $id" } }
-                if !path.starts_with("target/conformance/upstream/${items[i].id}/") || string_value(row, "sha256").is_none() {
-                    fail Problem { message: "missing provenance for case $id" }
-                }
-                if path.ends_with(".lvt") || path.ends_with(".pvt") { let _ = inputs.insert(path.clone()) }
-                if row.get("adapter").is_some() { adapted += 1 }
-            }
-            verify_catalog_paths(row, mut known, 0)?
-            w.raw(row.encode()) catch { std.json.Bad { .. } => fail Problem { message: "invalid catalog entry" } }
-        }
-        w.end_array()
-    }
-    if upstreams.len() != items.len() || inputs != tracked || ids.is_empty() {
-        fail Problem { message: "reviewed catalog membership differs from the checked-out upstreams" }
-    }
-    w.field_str("scope", string_value(root, "scope") ?? "")
-    w.end_object()
-    if output != std.path.resolve(source)? {
-        let result = if selected {
-            let pretty = std.json.format_pretty(w.finish()) catch { std.json.Bad { .. } => fail Problem { message: "invalid catalog" } }
-            "${pretty.replace("\n", "\r\n")}\r\n"
-        } else { bytes.to_str() ?? "" }
-        std.sys.Fs.write_atomic(output, result)?
-    }
-    std.sys.Stdio.write_out("VERIFIED $output: ${ids.len()} cases, $adapted explicit adapters\n")?
-}
 
 priv fn run_corpus(args: ConformanceCorpus, records: str) -> Vec<str>
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Problem, std.sys.IoError } {
@@ -233,7 +167,10 @@ priv fn run_corpus(args: ConformanceCorpus, records: str) -> Vec<str>
     let text = read_text("conformance/upstreams.lock.json", 1048576)?
     let items = checked_lock(text, args.upstream)?
     let ids: Vec<str> = []
-    let tracked: Set<str> = []
+    let catalog = Catalog {}
+    let lock_hash = std.enc.hex_32(std.crypto.sha256(text.replace("\r\n", "\n")))
+    let plan = if args.command == "verify" { CatalogPlan { lock_sha256: lock_hash.clone() } }
+        else { read_catalog_plan(lock_hash)? }
     let output = std.path.resolve(args.output)?
     let selected = !args.upstream.is_empty()
     if args.command != "verify" {
@@ -248,22 +185,22 @@ priv fn run_corpus(args: ConformanceCorpus, records: str) -> Vec<str>
         if path != std.path.join(base, item.id) { fail Problem { message: "cache path may not redirect to another directory" } }
         let cache = Checkout { path: path.clone(), records: directory, timeout: if timeout > 60.0 { 60.0 } else { timeout } }
         if args.command == "fetch" { cache.timeout = timeout }
+        let fresh = !std.sys.Fs.exists(path)?
         verify_checkout(mut cache, item, args.command == "fetch")?
+        if args.command == "fetch" {
+            let status = if fresh { "FETCHED" } else { "CACHED" }
+            std.sys.Stdio.write_out("$status ${item.id} ${item.revision}\n")?
+        }
         ids.push(item.id.clone())
-        std.sys.Stdio.write_out("VERIFIED ${item.id} ${item.revision}\n")?
-        if args.command != "verify" {
+        if args.command == "verify" {
+            std.sys.Stdio.write_out("VERIFIED ${item.id} ${item.revision}\n")?
+        } else {
             let names = cache_git(mut cache, "tracked", ["ls-files", "-z"], false)?
-            for name in names.split("\0") {
-                if !name.ends_with(".lvt") && !name.ends_with(".pvt") { continue }
-                let candidate = within(path, name)?
-                if std.sys.Fs.exists(candidate)? && std.sys.Fs.stat(candidate)?.kind is .File {
-                    let _ = tracked.insert("target/conformance/upstream/${item.id}/$name")
-                }
-            }
+            discover(item, names, plan, mut catalog)?
         }
     }
     if args.command != "verify" {
-        checked_catalog(items, std.enc.hex_32(std.crypto.sha256(text.replace("\r\n", "\n"))), selected, output, tracked)?
+        write_catalog(catalog, lock_hash, output)?
     }
     ids
 }

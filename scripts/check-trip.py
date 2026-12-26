@@ -370,7 +370,7 @@ def resolve_reference(path: Path) -> Path:
             return candidate.resolve()
     raise HarnessError(
         f"reference directory has no triptrap/trip.tex: {path}; "
-        "fetch the pinned corpus with scripts/conformance-corpus.py fetch or pass --reference-dir"
+        "fetch the pinned corpus with blood run latech.scripts.conformance_corpus.main -- fetch or pass --reference-dir"
     )
 
 

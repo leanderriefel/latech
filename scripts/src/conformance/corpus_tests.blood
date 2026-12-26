@@ -26,3 +26,54 @@ test "catalog metadata checks pinned bytes and refuses escaped paths" {
         assert try { verify_catalog_paths(invalid.root(), mut known, 0)?; false } catch { Problem { .. } => true, _ => ? }
     }
 }
+
+test "catalog test ids pin the full relative path and normalize only the stem" {
+    assert test_id("l3build", "testfiles/00-test-1.lvt") == "upstream.l3build.00-test-1.5d7c8f1f0879"
+    assert test_id("latex2e", "base/has space.lvt").starts_with("upstream.latex2e.has-space.")
+    assert test_id("latex3", "a/test.lvt") != test_id("latex3", "b/test.lvt")
+}
+
+test "catalog favors engine baselines, keeps generic first and identifies generated expectations" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("source/test")?
+        std.sys.write_text("source/test/file.lve", "from source")?
+        let (_, kind, empty) = choice("source", "test/file.lvt")?
+        assert kind == "generated-expectation-input" && empty.is_empty()
+        for name in ["file.pdftex.tlg", "file.tlg", "file.luatex.tlg"] {
+            std.sys.write_text("source/test/$name", "expected")?
+        }
+        let (expected, engine, baselines) = choice("source", "test/file.lvt")?
+        assert engine == "engine-reference" && expected == .Some("source/test/file.pdftex.tlg")
+        assert baselines.len() == 3 && baselines[0].source_path == "test/file.tlg"
+        assert baselines[1].source_path == "test/file.luatex.tlg"
+        let (none, missing, _) = choice("source", "test/file.pvt")?
+        assert none.is_none() && missing == "missing-reference"
+    }
+}
+
+test "catalog tree hashes cover exactly matched names and contents including requested descendants" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("$CORPUS/up/test/sub")?
+        std.sys.write_text("$CORPUS/up/test/doc.txt", "skip")?
+        std.sys.write_text("$CORPUS/up/test/sub/f.tex", "nested")?
+        std.sys.write_text("$CORPUS/up/test/file.tex", "top")?
+        let rule = TreeRule { path: "up/test", stage: "test", patterns: ["*.tex", "file.tex"] }
+        let first = tree_metadata(rule)?
+        assert first.files == 1
+        let entries: Vec<Vec<str>> = [["file.tex", std.enc.hex_32(std.crypto.sha256("top"))]]
+        assert first.sha256 == std.enc.hex_32(std.crypto.sha256(std.json.encode(entries)))
+        std.sys.write_text("$CORPUS/up/test/€.eps", "euro")?
+        rule.patterns = ["*.eps"]
+        let expected = "[[\"\\u20ac.eps\",\"${std.enc.hex_32(std.crypto.sha256("euro"))}\"]]"
+        assert tree_metadata(rule)?.sha256 == std.enc.hex_32(std.crypto.sha256(expected))
+        rule.patterns = ["**/*"]
+        let all = tree_metadata(rule)?
+        assert all.files == 4
+        std.sys.write_text("$CORPUS/up/test/sub/f.tex", "changed")?
+        assert tree_metadata(rule)?.sha256 != all.sha256
+        rule.patterns = ["*.lua"]
+        assert try { let _ = tree_metadata(rule)?; false } catch { Problem { .. } => true, _ => ? }
+        rule.patterns = ["../outside"]
+        assert try { let _ = tree_metadata(rule)?; false } catch { Problem { .. } => true, _ => ? }
+    }
+}

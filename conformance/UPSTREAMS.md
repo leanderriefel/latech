@@ -1,16 +1,16 @@
 # Pinned upstream conformance inputs
 
-The compiler remains native Rust. These upstream repositories supply test inputs,
-expected results and protocol documentation; they are not runtime engine
-dependencies. Fetching does not execute their build scripts or GitHub Actions.
+The native Blood compiler runs independently of these repositories. They supply
+test inputs, expected results and protocol documentation. Fetching does not
+execute their build scripts or GitHub Actions.
 
 Run these commands locally from the repository root:
 
 ```powershell
-python scripts/conformance-corpus.py fetch
-python scripts/conformance-corpus.py verify
-python scripts/conformance-corpus.py catalog
-python scripts/conformance.py --suite upstream
+blood run latech.scripts.conformance_corpus.main -- fetch
+blood run latech.scripts.conformance_corpus.main -- verify
+blood run latech.scripts.conformance_corpus.main -- catalog
+blood run latech.scripts.conformance.main -- --suite upstream
 ```
 
 Only `fetch` accesses the network. Normal compiler and conformance runs are
@@ -25,6 +25,15 @@ checkout; TeX Live's unrelated source trees are not materialized. Root licenses,
 configuration and ancestor files remain available. Local edits, other remotes or
 other commits cause an explicit refusal. The fetcher never resets or cleans a
 checkout. It records every owned Git PID and bounds command time and log size.
+
+The [reviewed adapter plans](../scripts/upstream-plans.json) pin the normalized
+lock digest, the allowed test paths, required runtime file patterns, pass
+counts and per-test options. Each suite's `trees` entries are zero-based
+indices into the top-level `trees` list. Review the plan when changing the
+lock. The catalog generator discovers inputs from the selected checkouts and
+computes all metadata and hashes from those files. To inspect one upstream
+without changing the checked-in catalog, use `--upstream latex2e --output target/latex2e.json`.
+Allow for shared runtime inputs from the other pinned checkouts.
 
 LaTeX2e, LaTeX3 and l3build use the LPPL and individual source notices. TeX Live
 contains several licenses: preserve the Knuth/e-TeX files unchanged, their own

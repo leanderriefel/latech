@@ -1,0 +1,443 @@
+namespace latech.scripts.conformance
+
+// A reviewed plan lists allowed jobs and file selections. File hashes,
+// memberships, configurations and baselines come from the pinned checkouts.
+@derive(std.Json)
+priv struct CatalogPlan {
+    lock_sha256: str
+    trees: Vec<TreeRule> = []
+    suites: Vec<SuitePlan> = []
+    protocols: Vec<ProtocolPlan> = []
+}
+
+@derive(std.Json)
+priv struct TreeRule { path: str, stage: str, patterns: Vec<str> }
+
+@derive(std.Json)
+priv struct SuitePlan {
+    upstream: str
+    profile: str
+    resolution: str
+    configuration: str
+    checkruns: u64
+    trees: Vec<u64> = []
+    @std.Json(omit_empty) runtime_files: Vec<str> = []
+    @std.Json(omit_empty) support_files: Vec<str> = []
+    cases: Vec<ReviewedCase> = []
+}
+
+@derive(std.Json)
+priv struct ReviewedCase {
+    source: str
+    @std.Json(omit_empty) managed_outputs: Vec<str> = []
+    @std.Json(omit_empty) typeset: Option<bool> = .None
+    @std.Json(omit_empty) diagnostics: Option<bool> = .None
+    @std.Json(omit_empty) compare_final_pass: Option<bool> = .None
+    @std.Json(omit_empty) pdf_output: Option<bool> = .None
+}
+
+@derive(std.Json)
+priv struct ProtocolPlan {
+    id: str
+    source: str
+    expected: Option<str>
+    driver: str
+    stages: Vec<str>
+    readiness: str
+    targetprofile: str
+    kind: str
+    @std.Json(omit_empty) adapter: Option<std.json.Value>
+}
+
+priv const CORPUS: str = "target/conformance/upstream"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CatalogFile { path: str, source_path: str, sha256: str, bytes: u64 }
+
+@derive(std.Json)
+priv struct CatalogTree { path: str, stage: str, patterns: Vec<str>, files: u64, sha256: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CatalogUpstream {
+    id: str
+    remote: str
+    revision: str
+    cache: str
+    license: str
+    notices: Vec<CatalogFile> = []
+    missing_notices: Vec<str> = []
+    sparse: Vec<str>
+    missing_sparse_directories: Vec<str> = []
+    present_tracked_files: u64 = 0
+    lvt_cases: u64 = 0
+    pvt_cases: u64 = 0
+    protocol_or_source_cases: u64 = 0
+    expectation_inputs: Vec<CatalogFile> = []
+    test_scripts: Vec<CatalogFile> = []
+}
+
+priv struct Catalog {
+    upstreams: Vec<CatalogUpstream> = []
+    configurations: Map<str, CatalogFile> = []
+    trees: Map<u64, CatalogTree> = []
+    cases: Map<str, str> = []
+    adapted: u64 = 0
+}
+
+priv fn file_metadata(root: str, name: str) -> CatalogFile needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let path = within(root, name)?
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 134217728)?
+    CatalogFile { path: "$root/$name", source_path: name.clone(), sha256: std.enc.hex_32(std.crypto.sha256(bytes)), bytes: bytes.len() }
+}
+
+priv fn selection_pattern(glob: str) -> regex.Matcher fails { Problem } {
+    if !safe_relative(glob) || glob.contains("/") { fail Problem { message: "expected a file name pattern: $glob" } }
+    let text = ""
+    for c in glob.chars() {
+        if c == '*' { text.push(".*") }
+        else if c == '?' { text.push(".") }
+        else {
+            if c is '.' | '+' | '(' | ')' | '[' | ']' | '{' | '}' | '^' | '$' | '|' { text.push("\\") }
+            text.push_scalar(c)
+        }
+    }
+    compile_pattern(text)?
+}
+
+priv fn collect_tree(root: str, prefix: str, patterns: Vec<regex.Matcher>, recursive: bool, depth: u64, mut names: Vec<str>)
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if depth > 64 { fail Problem { message: "runtime directory nesting exceeds 64" } }
+    for item in std.sys.Fs.list(root)? {
+        let name = "$prefix${item.name}"
+        if item.kind is .File && (recursive || patterns.any({ p => p.matches(item.name) })) { names.push(name.clone()) }
+        if recursive && item.kind is .Dir {
+            collect_tree(std.path.join(root, item.name), "$name/", patterns, true, depth + 1, mut names)?
+        }
+    }
+}
+
+priv fn tree_metadata(rule: TreeRule) -> CatalogTree needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let root = within(CORPUS, rule.path)?
+    let patterns: Vec<regex.Matcher> = []
+    for pattern in rule.patterns { if pattern != "**/*" { patterns.push(selection_pattern(pattern)?) } }
+    let names: Vec<str> = []
+    collect_tree(root, "", patterns, rule.patterns.contains("**/*"), 0, mut names)?
+    if names.is_empty() { fail Problem { message: "empty upstream runtime file set: $root" } }
+    names.sort()
+    let members = std.json.Writer.new()
+    members.begin_array()
+    for name in names {
+        members.begin_array()
+        members.str_with(name, std.json.PutStrOptions { escape_del: true, escape_non_ascii: true })
+        members.str(file_metadata(root, name)?.sha256)
+        members.end_array()
+    }
+    members.end_array()
+    let hash = std.enc.hex_32(std.crypto.sha256(members.view_of()))
+    CatalogTree { path: "$CORPUS/${rule.path}", stage: rule.stage.clone(), patterns: rule.patterns.clone(),
+        files: names.len(), sha256: hash }
+}
+
+priv fn test_id(upstream: str, source: str) -> str {
+    let name = std.path.file_name(source) ?? source.clone()
+    let stem = ""
+    for c in name[..name.len()-4].chars() {
+        if stem.len() == 48 { break }
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c is '.' | '-' | '_' {
+            stem.push_scalar(c)
+        } else { stem.push("-") }
+    }
+    let digest = std.enc.hex_32(std.crypto.sha256(source))
+    "upstream.$upstream.$stem.${digest[..12]}"
+}
+
+priv fn module_parent(source: str) -> str {
+    let path = std.path.parent(source) ?? "."
+    if path.is_empty() { "." } else { path }
+}
+
+priv fn choice(root: str, source: str) -> (Option<str>, str, Vec<CatalogFile>) needs { std.sys.Fs }
+    fails { Problem, std.sys.IoError } {
+    let base = source[..source.len()-4].clone()
+    let ext = if source.ends_with(".lvt") { ".tlg" } else { ".tpf" }
+    let generic = "$base$ext"
+    let engine = "$base.pdftex$ext"
+    let folder = module_parent(source)
+    let prefix = std.path.file_name(base) ?? base.clone()
+    let inputs: Vec<str> = []
+    for item in std.sys.Fs.list(within(root, folder)?)? {
+        if item.kind is .File && item.name.starts_with("$prefix.") && item.name.ends_with(ext) &&
+            item.name.len() > prefix.len() + ext.len() {
+            inputs.push(if folder == "." { item.name.clone() } else { "$folder/${item.name}" })
+        }
+    }
+    inputs.sort()
+    let baselines: Vec<CatalogFile> = []
+    let selected: Option<str> = .None
+    let kind = "missing-reference"
+    if std.sys.Fs.exists(within(root, generic)?)? {
+        let file = file_metadata(root, generic)?
+        selected = .Some(file.path.clone())
+        kind = "generic-reference"
+        baselines.push(move file)
+    }
+    for name in inputs {
+        let file = file_metadata(root, name)?
+        if name == engine {
+            selected = .Some(file.path.clone())
+            kind = "engine-reference"
+        }
+        baselines.push(move file)
+    }
+    if selected.is_none() && source.ends_with(".lvt") && std.sys.Fs.exists(within(root, "$base.lve")?)? {
+        selected = .Some("$root/$base.lve")
+        kind = "generated-expectation-input"
+    }
+    (selected, kind, baselines)
+}
+
+priv fn configurations(root: str, source: str, mut catalog: Catalog) -> (str, Vec<str>) needs { std.sys.Fs }
+    fails { Problem, std.sys.IoError } {
+    let module = module_parent(source)
+    while module != "." && !std.sys.Fs.exists(within(root, "$module/build.lua")?)? {
+        module = module_parent(module)
+    }
+    let names: Vec<str> = ["build.lua", "build-config.lua"]
+    if module != "." { names.push("$module/build.lua") }
+    for item in std.sys.Fs.list(within(root, module)?)? {
+        if item.kind is .File && item.name.starts_with("config") && item.name.ends_with(".lua") {
+            names.push(if module == "." { item.name.clone() } else { "$module/${item.name}" })
+        }
+    }
+    names.sort_by { a, b => a.lower().cmp(b.lower()) }
+    let paths: Vec<str> = []
+    for name in names {
+        let key = "$root/$name"
+        if !catalog.configurations.contains(key) {
+            if !std.sys.Fs.exists(within(root, name)?)? { continue }
+            catalog.configurations.insert(key.clone(), file_metadata(root, name)?)
+        }
+        paths.push(key.clone())
+    }
+    (module, paths)
+}
+
+priv fn case_header(mut w: std.json.Writer, item: Upstream, id: str, source: CatalogFile, expected: Option<str>, protocol: bool)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    w.begin_object()
+    w.field_str("id", id)
+    let suite: Vec<str> = ["upstream", item.id.clone()]
+    if !protocol { suite.push("l3build") }
+    w.field("suite", suite)
+    w.field_str("path", source.path)
+    w.field_str("sourcePath", source.source_path)
+    w.field_str("upstream", item.id)
+    w.field_str("revision", item.revision)
+    w.field_str("remote", item.remote)
+    w.field_str("sha256", source.sha256)
+    w.field("expectedfile", expected)
+    let hash: Option<str> = if expected is .Some(path) { .Some(sha(path)?) } else { .None }
+    w.field("expectedSha256", hash)
+}
+
+priv fn protocol_case(spec: ProtocolPlan, item: Upstream, root: str, mut catalog: Catalog)
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let w = std.json.Writer.new()
+    let expected: Option<str> = if spec.expected is .Some(path) { .Some(file_metadata(root, path)?.path) } else { .None }
+    case_header(mut w, item, spec.id, file_metadata(root, spec.source)?, expected, true)?
+    w.field_str("targetprofile", spec.targetprofile)
+    w.field_str("kind", spec.kind)
+    w.field_str("license", item.license)
+    w.key("protocol")
+    w.begin_object()
+    w.field("driver", file_metadata(root, spec.driver)?)
+    w.field("stages", spec.stages)
+    w.field_str("readiness", spec.readiness)
+    w.end_object()
+    if spec.adapter is .Some(value) { w.field("adapter", value); catalog.adapted += 1 }
+    w.end_object()
+    if catalog.cases.contains(spec.id) { fail Problem { message: "duplicate case id: ${spec.id}" } }
+    catalog.cases.insert(spec.id.clone(), w.finish())
+}
+
+priv fn adapter_fields(mut w: std.json.Writer, root: str, plan: CatalogPlan, suite: SuitePlan,
+    review: ReviewedCase, mut catalog: Catalog) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    w.key("adapter")
+    w.begin_object()
+    w.field_str("profile", suite.profile)
+    if !suite.runtime_files.is_empty() {
+        let dir = module_parent(review.source)
+        w.field_str("workspace", "$root/$dir")
+        w.key("expect")
+        w.begin_object()
+        w.field_str("exit", "nonzero")
+        w.end_object()
+        let files: Vec<CatalogFile> = []
+        let support: Vec<CatalogFile> = []
+        for name in suite.runtime_files { files.push(file_metadata(root, name)?) }
+        w.key("extra_files")
+        w.begin_object()
+        for name in suite.support_files {
+            let item = file_metadata(root, name)?
+            w.field_str(item.path, std.path.file_name(name) ?? name.clone())
+            support.push(move item)
+        }
+        w.end_object()
+        w.key("l3build")
+        w.begin_object()
+        w.field_str("configuration", suite.configuration)
+        w.field_u64("checkruns", suite.checkruns)
+        w.field("runtime_files", files)
+        w.field("support_files", support)
+    } else {
+        w.field_u64("max_tokens", 512000000)
+        w.key("l3build")
+        w.begin_object()
+        w.field_u64("checkruns", suite.checkruns)
+        w.field_str("configuration", suite.configuration)
+        w.key("runtime_trees")
+        w.begin_array()
+        for index in suite.trees {
+            if index >= plan.trees.len() { fail Problem { message: "invalid runtime tree reference" } }
+            if !catalog.trees.contains(index) { catalog.trees.insert(index, tree_metadata(plan.trees[index])?) }
+            if catalog.trees.get_view(index) is .Some(tree) { w.value(tree) }
+        }
+        w.end_array()
+        w.field_opt("typeset", review.typeset)
+        w.field_opt("diagnostics", review.diagnostics)
+        w.field_opt("compare_final_pass", review.compare_final_pass)
+        w.field_opt("pdf_output", review.pdf_output)
+    }
+    w.end_object()
+    if !review.managed_outputs.is_empty() { w.field("managed_outputs", review.managed_outputs) }
+    w.end_object()
+    catalog.adapted += 1
+}
+
+priv fn catalog_case(item: Upstream, root: str, name: str, plan: CatalogPlan, review: Option<(u64, u64)>,
+    mut catalog: Catalog) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let source = file_metadata(root, name)?
+    let id = test_id(item.id, name)
+    if !safe_id(id) || catalog.cases.contains(id) { fail Problem { message: "invalid or duplicate case id: $id" } }
+    let (selected, kind, baselines) = choice(root, name)?
+    let (module, configs) = configurations(root, name, mut catalog)?
+    let w = std.json.Writer.new()
+    case_header(mut w, item, id, source, selected, false)?
+    w.field_str("expectedKind", kind)
+    w.field_str("baselineEngine", "pdftex")
+    w.field_str("targetprofile", "source-format")
+    w.field_str("kind", if name.ends_with(".lvt") { "l3build-log" } else { "l3build-pdf" })
+    w.field("baselines", baselines)
+    w.key("configuration")
+    w.begin_object()
+    w.field_str("module", module)
+    w.field("files", configs)
+    let resolution = if review is .Some((index, _)) { plan.suites[index].resolution.clone() }
+        else { "inventory-only; Lua configuration and exclusion rules have not been executed" }
+    w.field_str("resolution", resolution)
+    w.end_object()
+    w.field_str("license", item.license)
+    if review is .Some((i, j)) {
+        adapter_fields(mut w, root, plan, plan.suites[i], plan.suites[i].cases[j], mut catalog)?
+    }
+    w.end_object()
+    catalog.cases.insert(id, w.finish())
+}
+
+priv fn discover(item: Upstream, names: str, plan: CatalogPlan, mut catalog: Catalog)
+    needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let root = "$CORPUS/${item.id}"
+    let info = CatalogUpstream { id: item.id.clone(), remote: item.remote.clone(), revision: item.revision.clone(),
+        cache: root.clone(), license: item.license.clone(), sparse: item.sparse.clone() }
+    let required: Map<str, (u64, u64)> = []
+    for i in 0..plan.suites.len() {
+        let suite: view SuitePlan = plan.suites[i]
+        if suite.upstream != item.id { continue }
+        for j in 0..suite.cases.len() {
+            let source = suite.cases[j].source
+            if !safe_relative(source) || required.contains(source) {
+                fail Problem { message: "invalid or duplicate reviewed case: $source" }
+            }
+            required.insert(source.clone(), (i, j))
+        }
+    }
+    for name in item.notices {
+        if std.sys.Fs.exists(within(root, name)?)? { info.notices.push(file_metadata(root, name)?) }
+        else { info.missing_notices.push(name.clone()) }
+    }
+    for name in item.sparse {
+        let path = within(root, name)?
+        if name != "." && (!std.sys.Fs.exists(path)? || !(std.sys.Fs.stat(path)?.kind is .Dir)) {
+            info.missing_sparse_directories.push(name.clone())
+        }
+    }
+    let seen: u64 = 0
+    for name in names.split("\0") {
+        if name.is_empty() { continue }
+        if !safe_relative(name) { fail Problem { message: "unexpected tracked path: $name" } }
+        let path = std.path.join(root, name)
+        if !std.sys.Fs.exists(path)? || !(std.sys.Fs.stat(path)?.kind is .File) { continue }
+        info.present_tracked_files += 1
+        if name.ends_with(".lvt") || name.ends_with(".pvt") {
+            if name.ends_with(".lvt") { info.lvt_cases += 1 } else { info.pvt_cases += 1 }
+            let review = required.lookup(name)
+            if review.is_some() { seen += 1 }
+            catalog_case(item, root, name, plan, review, mut catalog)?
+        } else if name.ends_with(".lve") { info.expectation_inputs.push(file_metadata(root, name)?) }
+        else if name.ends_with(".test") { info.test_scripts.push(file_metadata(root, name)?) }
+    }
+    if seen != required.len() { fail Problem { message: "missing reviewed tests in ${item.id}: found $seen of ${required.len()}" } }
+    if item.id == "texlive-source" {
+        for spec in plan.protocols {
+            protocol_case(spec, item, root, mut catalog)?
+            info.protocol_or_source_cases += 1
+        }
+    }
+    std.sys.Stdio.write_out("CATALOG ${item.id}: ${info.lvt_cases + info.pvt_cases} l3build inputs, ${info.protocol_or_source_cases} protocol/source cases, ${info.expectation_inputs.len()} expectation inputs\n")?
+    catalog.upstreams.push(move info)
+}
+
+priv fn read_catalog_plan(lock_hash: str) -> CatalogPlan needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let source = std.sys.Fs.read_regular_bounded_nofollow("scripts/upstream-plans.json", 16777216)?
+    let plan = std.json.decode_bytes<CatalogPlan>(source) catch {
+        std.json.Bad { .. } => fail Problem { message: "invalid upstream adapter plans" }
+    }
+    if plan.lock_sha256 != lock_hash { fail Problem { message: "reviewed adapter plans do not match the upstream lock" } }
+    plan
+}
+
+priv fn write_catalog(catalog: Catalog, lock_hash: str, output: str)
+    needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("version", 1)
+    w.field_str("lockSha256", lock_hash)
+    w.field("upstreams", catalog.upstreams)
+    w.key("configurations")
+    w.begin_array()
+    let keys = catalog.configurations.keys()
+    keys.sort()
+    for key in keys {
+        if catalog.configurations.get_view(key) is .Some(entry) { w.value(entry) }
+    }
+    w.end_array()
+    w.key("cases")
+    w.begin_array()
+    let ids = catalog.cases.keys()
+    ids.sort()
+    for key in ids {
+        if catalog.cases.get_view(key) is .Some(entry) {
+            w.raw(entry) catch { std.json.Bad { .. } => fail Problem { message: "invalid catalog case: $key" } }
+        }
+    }
+    w.end_array()
+    w.field_str("scope", "Pinned input inventory and explicit adapters; discovered or unadapted inputs are not compatibility passes")
+    w.end_object()
+    let pretty = std.json.format_pretty(w.finish()) catch { std.json.Bad { .. } => fail Problem { message: "invalid catalog JSON" } }
+    std.sys.Fs.make_dir_all(std.path.parent(output) ?? ".")?
+    std.sys.Fs.write_atomic(output, "${pretty.replace("\n", "\r\n")}\r\n")?
+    let relative = output.strip_prefix("${std.path.resolve(".")?}/") ?? output.clone()
+    std.sys.Stdio.write_out("WROTE $relative: ${ids.len()} cases, ${catalog.adapted} explicit adapters\n")?
+}
