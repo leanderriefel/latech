@@ -1,0 +1,69 @@
+namespace latech.core.tex
+
+test "job metadata aliases expose disabled shell access and expand provider timestamps on demand" {
+    let source = r"\ifx\shellescape\pdfshellescape T\fi\ifnum\pdfshellescape=0 T\fi\the\shellescape\number\pdfshellescape\edef\stamp{\pdfcreationdate}\stamp"
+    let engine = TexEngine.new(source)
+    engine.set_job_clock(latech.core.project.JobClock.new(2024, 2, 29, 1439)?.with_seconds_and_offset(1, -330)?)
+    assert !engine.read_creation_date()
+    assert drain(mut engine)? == "TT00D:20240229235901-05'30'"
+    assert engine.read_creation_date()
+    let frozen = TexEngine.new(r"\noexpand\creationdate")
+    assert drain(mut frozen)? == ""
+    assert !frozen.read_creation_date()
+}
+
+test "an everyjob hook reads timestamp and shell primitive aliases under the restored job clock" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \let\status\pdfshellescape\let\date\creationdate\everyjob{\count1=\status \message{\date:\the\count1}}\dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    assert !init.read_creation_date()
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\end", "clock.tex")?
+    job.set_job_clock(latech.core.project.JobClock.new(2025, 6, 9, 701)?)
+    job.run_format_initialization()?
+    assert job.read_creation_date()
+    assert job.source_map.warnings[0].message == "TeX message: D:202506091141:0"
+    let other = fmt.start_job(r"\end", "other.tex")?
+    other.run_format_initialization()?
+    assert other.source_map.warnings[0].message == "TeX message: D:19700101000000Z:0"
+}
+
+test "the current group type distinguishes TeX braces, explicit groups and frontend scopes" {
+    let source = r"\the\currentgrouptype{\the\currentgrouptype\begingroup\the\currentgrouptype\endgroup\the\currentgrouptype}\the\currentgrouptype"
+    let engine = TexEngine.new(source)
+    assert drain(mut engine)? == "0{1141}0"
+    let frontend = TexEngine.new(r"\the\currentgrouptype")
+    let at = frontend.source_map.main_origin()
+    frontend.begin_frontend_group(at)
+    assert (frontend.next()? ?? fail NotFound {}).kind == .Character('1', .Other)
+    frontend.end_frontend_group(at)?
+    assert frontend.group_depth() == 0
+    let invalid = TexEngine.new(r"\endgroup")
+    invalid.begin_frontend_group(at)
+    assert (try invalid.next()) is .Err(err) && err.message == "mismatched TeX group delimiter"
+}
+
+test "box hooks and output routines see their own e-TeX group classifications" {
+    let source = r"\catcode123=1 \catcode125=2 \def\show{\message{\the\currentgrouptype/\the\currentgrouplevel}}\everyhbox{\show}\everyvbox{\show}\output={\show\shipout\box255}\setbox1=\hbox\relax\ifnum\currentgrouptype=2 \else\errmessage{group not installed}\fi{}\vbox{\hbox{\hbox{}}}\moveleft1pt\hbox{}\end"
+    let engine = TexEngine.new_initialization(source)
+    engine.run_format_initialization()?
+    assert engine.source_map.warnings.len() == 6
+    let expected = ["2/1", "4/1", "3/2", "2/3", "3/1", "8/1"]
+    for i in 0..expected.len() {
+        let value = expected[i]
+        assert engine.source_map.warnings[i].message == "TeX message: $value"
+    }
+    assert engine.group_depth() == 0 && engine.shipped_pages().len() == 1
+}
+
+test "job clock registers are assignable and scoped independently from creation date" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \time=500 \year=2000 \everyjob{\message{\the\year:\the\time}}\dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let files = latech.core.project.MemoryFiles.new()
+    files.set_job_clock(latech.core.project.JobClock.new(2024, 8, 2, 101)?)
+    let e = fmt.start_job_with_provider(r"{\advance\time by 5 \global\day=7 \month=3 \the\month:\the\time}\the\month:\the\day:\the\time:\creationdate\end", "job.tex", move files)?
+    assert drain(mut e)? == "{3:106}8:7:101:D:202408020141"
+    assert e.source_map.warnings[0].message == "TeX message: 2024:101"
+}

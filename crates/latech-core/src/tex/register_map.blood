@@ -31,9 +31,12 @@ priv struct Registers {
     glues: Map<Slot, Glue> = []
 }
 
+@derive(Copy, Eq)
+priv enum GroupEntry { Brace, Explicit, Frontend, Hbox, AdjustedHbox, Vbox, Output }
+
 priv struct Group {
     origin: latech.core.source.Origin
-    explicit: bool
+    entry: GroupEntry
     saved: Registers = Registers {}
     after: Vec<TexToken> = []
 }

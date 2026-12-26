@@ -76,6 +76,10 @@ priv fn scan_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: 
         .Primitive(.Everyeof) => .EveryEof
         .Primitive(.Output) => .Output
         .Primitive(.Count) => .Count(register_index(mut e, at)?)
+        .Primitive(.Runtime(.Year)) => .Count(YEAR)
+        .Primitive(.Runtime(.Month)) => .Count(MONTH)
+        .Primitive(.Runtime(.Day)) => .Count(DAY)
+        .Primitive(.Runtime(.Time)) => .Count(TIME)
         .Primitive(.Catcode) => .CatCode(character_code(mut e, at)?)
         .Primitive(.Extra(.Toks)) => .Toks(register_index(mut e, at)?)
         .Primitive(.Dimension(.Dimen)) => .Dimen(register_index(mut e, at)?)

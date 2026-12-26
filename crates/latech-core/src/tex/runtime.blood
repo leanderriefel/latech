@@ -3,6 +3,7 @@ namespace latech.core.tex
 priv fn runtime_integer<P>(e: TexEngine<P>, op: latech.core.tex.runtime.Command, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
     match op {
         .Currentgrouplevel => e.group_depth().to_i64()
+        .Currentgrouptype => current_group_type(e)
         .Currentiflevel => e.conditionals.len().to_i64()
         .Currentiftype => if e.conditionals.is_empty() { 0 } else { e.conditionals[e.conditionals.len() - 1].type_code }
         .Currentifbranch => {
@@ -12,17 +13,32 @@ priv fn runtime_integer<P>(e: TexEngine<P>, op: latech.core.tex.runtime.Command,
         }
         .Etexversion => 2
         .Pdftexversion => 140
+        .Shellescape => 0
         .Randomseed => e.random.seed
-        .Year => if e.clock is .Some(c) { c.year() } else { 1970 }
-        .Month => if e.clock is .Some(c) { c.month() } else { 1 }
-        .Day => if e.clock is .Some(c) { c.day() } else { 1 }
-        .Time => if e.clock is .Some(c) { c.time() } else { 0 }
         .Interactionmode => match e.interaction { .Batch => 0, .Nonstop => 1, .Scroll => 2, .ErrorStop => 3 }
         _ => fail e.source_map.error(at, "expected an internal integer")
     }
 }
 
-pub fn TexEngine.set_job_clock<P>(mut e: TexEngine<P>, clock: latech.core.project.JobClock) { e.clock = .Some(clock) }
+pub fn TexEngine.read_creation_date<P>(e: TexEngine<P>) -> bool { e.creation_date_read }
+
+priv const YEAR: u32 = 40_020
+priv const MONTH: u32 = 40_021
+priv const DAY: u32 = 40_022
+priv const TIME: u32 = 40_023
+
+// Formats retain macros over these registers, but each job starts from its
+// own clock. Local assignments never change the timestamp used by creationdate.
+priv fn install_clock<P>(mut e: TexEngine<P>) {
+    let values: [i64; 4] = if e.clock is .Some(c) { [c.year(), c.month(), c.day(), c.time()] }
+        else { [1970, 1, 1, 0] }
+    for i in 0..4 { set_number(mut e.state, .Count(YEAR + i.to_u32()), values[i], true) }
+}
+
+pub fn TexEngine.set_job_clock<P>(mut e: TexEngine<P>, clock: latech.core.project.JobClock) {
+    e.clock = .Some(clock)
+    install_clock(mut e)
+}
 
 priv fn jobname<P>(e: TexEngine<P>) -> str {
     let path: view str = e.source_map.sources[e.source_map.main_source].path

@@ -46,6 +46,7 @@ pub struct TexEngine<P> {
     pub provider: P
     pub source_map: latech.core.source.SourceMap
     priv clock: Option<latech.core.project.JobClock>
+    priv creation_date_read: bool = false
     priv input: Vec<InputFrame>
     priv names: Map<str, u32> = []
     priv mode: TexInputMode = .Unicode
@@ -136,6 +137,7 @@ priv fn start_engine<P: latech.core.project.InputProvider>(move source: latech.c
         initialization: init, native_bootstrap: !init
         budget: if init { MAX_INITIALIZATION_TOKEN_BUDGET } else { MAX_TOKEN_BUDGET }
     }
+    install_clock(mut e)
     if init {
         e.em = 0
         e.ex = .Some(0)
@@ -281,7 +283,7 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
                 // the box hook. A callback installed by its body belongs to a later assignment.
                 let callback = e.after_assignment
                 e.after_assignment = .None
-                let id = read_box(mut e, at, callback)?
+                let id = read_box(mut e, at, callback, false)?
                 store_box(mut e.state, index, id, force)
                 return true
             }
@@ -347,7 +349,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
         match meaning(e, t.kind) {
             .Primitive(.Begingroup | .Endgroup) => {
                 let open = meaning(e, t.kind) == .Primitive(.Begingroup)
-                if open { begin_group(mut e, at, true) } else { end_group(mut e, at, true)? }
+                if open { begin_group(mut e, at, .Explicit) } else { end_group(mut e, at, .Explicit)? }
                 if !keep_groups { continue }
                 t.kind = .Control(intern(mut e, if open { "begingroup" } else { "endgroup" }))
             }
@@ -420,7 +422,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 continue
             }
             .Primitive(.Page(.Shipout)) => {
-                if read_box(mut e, at, .None)? is .Some(id) { shipout(mut e, id, at)? }
+                if read_box(mut e, at, .None, false)? is .Some(id) { shipout(mut e, id, at)? }
                 continue
             }
             .Primitive(.Page(.Special)) => {
@@ -468,8 +470,8 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 fail e.source_map.error(at, "unsupported TeX command $label")
             }
         }
-        if t.kind is .Character(_, .BeginGroup) { begin_group(mut e, at, false) }
-        if t.kind is .Character(_, .EndGroup) { end_group(mut e, at, false)? }
+        if t.kind is .Character(_, .BeginGroup) { begin_group(mut e, at, .Brace) }
+        if t.kind is .Character(_, .EndGroup) { end_group(mut e, at, .Brace)? }
         return .Some(t)
     }
     .None

@@ -40,10 +40,13 @@ pub enum Command {
     Day
     Time
     Jobname
+    Creationdate
+    Shellescape
     Randomseed
     Setrandomseed
     Uniformdeviate
     Currentgrouplevel
+    Currentgrouptype
     Currentiflevel
     Currentiftype
     Currentifbranch
@@ -349,10 +352,13 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "day" => .Runtime(.Day)
         "time" => .Runtime(.Time)
         "jobname" => .Runtime(.Jobname)
+        "creationdate" | "pdfcreationdate" => .Runtime(.Creationdate)
+        "shellescape" | "pdfshellescape" => .Runtime(.Shellescape)
         "randomseed" | "pdfrandomseed" => .Runtime(.Randomseed)
         "setrandomseed" | "pdfsetrandomseed" => .Runtime(.Setrandomseed)
         "uniformdeviate" | "pdfuniformdeviate" => .Runtime(.Uniformdeviate)
         "currentgrouplevel" => .Runtime(.Currentgrouplevel)
+        "currentgrouptype" => .Runtime(.Currentgrouptype)
         "currentiflevel" => .Runtime(.Currentiflevel)
         "currentiftype" => .Runtime(.Currentiftype)
         "currentifbranch" => .Runtime(.Currentifbranch)

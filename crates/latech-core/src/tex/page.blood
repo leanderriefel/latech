@@ -124,6 +124,7 @@ priv fn output_page<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, p
     e.page.deadcycles += 1
     routine.push(TexToken { kind: .Character('}', .EndGroup), origin: at })
     replay_tokens(mut e, move routine, at, false, false)?
+    begin_group(mut e, at, .Output)
     consume_group(mut e, at)?
     e.page.in_output = false
     if box_id(e.state, 255).is_some() { fail e.source_map.error(at, "output routine did not use all of box255") }

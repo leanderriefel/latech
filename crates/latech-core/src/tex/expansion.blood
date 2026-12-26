@@ -226,6 +226,11 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
             let name = font_description(e, id)
             replay_tokens(mut e, string_tokens(name, at), at, false, false)?
         }
+        .Runtime(.Creationdate) => {
+            e.creation_date_read = true
+            let date = if e.clock is .Some(clock) { clock.pdf_date() } else { "D:19700101000000Z" }
+            replay_tokens(mut e, string_tokens(date, at), at, false, false)?
+        }
         .Runtime(.Jobname) => {
             let name = jobname(e)
             replay_tokens(mut e, string_tokens(name, at), at, false, false)?
