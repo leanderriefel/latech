@@ -5,6 +5,8 @@ pub enum Command {
     Newdimen, Newskip, Newtoks, Newcount, Newif, Makeatletter, Makeatother
     DocumentClass, ProvidesClass, ProvidesPackage, NeedsTeXFormat, UsePackage
     DeclareOption, ProcessOptions, ExecuteOptions, OptionNotUsed
+    PackageWarning, ClassWarning, GenericWarning, PackageInfo, ClassInfo, GenericInfo
+    PackageError, ClassError, GenericError
     AtBeginDocument, AtEndDocument, Newcommand, Renewcommand, Providecommand, Newenvironment, Renewenvironment
 }
 
@@ -30,6 +32,7 @@ priv struct Latex {
     end: Vec<TexToken> = []
     resources: Vec<LatexResource> = []
     next_register: u32 = 256
+    warnings: u64 = 0
 }
 
 pub fn builtin_input(name: str) -> Option<latech.core.project.InputSource> {
@@ -66,6 +69,15 @@ priv fn latex_command(name: str) -> Option<latech.core.tex.latex.Command> {
         "latech@ProcessOptions" => .ProcessOptions
         "latech@ExecuteOptions" => .ExecuteOptions
         "latech@OptionNotUsed" => .OptionNotUsed
+        "latech@PackageWarning" | "PackageWarning" | "latech@PackageWarningNoLine" | "PackageWarningNoLine" => .PackageWarning
+        "latech@ClassWarning" | "ClassWarning" | "latech@ClassWarningNoLine" | "ClassWarningNoLine" => .ClassWarning
+        "latech@GenericWarning" | "GenericWarning" => .GenericWarning
+        "latech@PackageInfo" | "PackageInfo" => .PackageInfo
+        "latech@ClassInfo" | "ClassInfo" => .ClassInfo
+        "latech@GenericInfo" | "GenericInfo" => .GenericInfo
+        "latech@PackageError" | "PackageError" => .PackageError
+        "latech@ClassError" | "ClassError" => .ClassError
+        "latech@GenericError" | "GenericError" => .GenericError
         "latech@AtBeginDocument" => .AtBeginDocument
         "latech@AtEndDocument" => .AtEndDocument
         "latech@newenvironment" => .Newenvironment
@@ -303,6 +315,8 @@ priv fn execute_latex<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
             bind(mut e.state, .Control(no), .SetIf(id, false), false)
         }
         .Makeatletter | .Makeatother => set_number(mut e.state, .CatCode('@'), if op == .Makeatletter { 11 } else { 12 }, false)
+        .PackageWarning | .ClassWarning | .GenericWarning | .PackageInfo | .ClassInfo | .GenericInfo |
+        .PackageError | .ClassError | .GenericError => latex_message(mut e, op, at)?
         .DocumentClass | .UsePackage => load_resource(mut e, op == .DocumentClass, at)?
         .NeedsTeXFormat => {
             let expected = latex_text(mut e, at)?

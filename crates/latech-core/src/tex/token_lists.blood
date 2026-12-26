@@ -181,7 +181,10 @@ priv fn expand_deferred<P: latech.core.project.InputProvider>(mut e: TexEngine<P
     let prior = e.expanding_output
     e.expanding_output = true
     defer { e.expanding_output = prior }
-    let body = tokens.to_vec()
+    expand_captured(mut e, tokens.to_vec(), at, error_message)?
+}
+
+priv fn expand_captured<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move body: Vec<TexToken>, at: latech.core.source.Origin, error_message: str) -> Vec<TexToken> fails { latech.core.source.CompileError } {
     body.push(TexToken { kind: .Character('}', .EndGroup), origin: at })
     replay_tokens(mut e, move body, at, false, true)?
     let depth = e.replay.len()

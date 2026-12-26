@@ -1,0 +1,56 @@
+namespace latech.core.tex
+
+priv fn latex_message_argument<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let open = raw_nonspace(mut e, at)?
+    if !(open.kind is .Character(_, .BeginGroup)) {
+        fail e.source_map.error(open.origin, "expected braced LaTeX argument")
+    }
+    let body = collect_list(mut e, open.origin, false)?
+    let list = expand_captured(mut e, move body, at, "unbalanced LaTeX message expansion")?
+    let text = ""
+    for item in list {
+        match item.kind {
+            .Character(ch, _) | .Active(ch) => text.push_scalar(ch)
+            .Space => text.push(" ")
+            .Control(id) => {
+                let name = e.name(id)
+                if name == "MessageBreak" { text.push("\n") }
+                else { text.push("\\"); text.push(name) }
+            }
+            .MathCharacter(code) => {
+                text.push("\\mathchar\"")
+                text.push(std.text.fmt_hex_u64_upper(code.to_u64(), 1))
+            }
+            .Font(id) => {
+                text.push("\\")
+                if id == 0 { text.push("nullfont") }
+                else { text.push(e.state.fonts.instances[id.to_u64() - 1].identifier) }
+            }
+        }
+        if text.len() > 16_384 { fail e.source_map.error(at, "LaTeX diagnostic argument exceeds 16384 bytes") }
+    }
+    text.trim()
+}
+
+priv fn latex_message<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: latech.core.tex.latex.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let label = latex_message_argument(mut e, at)?
+    let message = latex_message_argument(mut e, at)?
+    let prefix = match op {
+        .PackageError | .PackageWarning | .PackageInfo => "Package $label"
+        .ClassError | .ClassWarning | .ClassInfo => "Class $label"
+        _ => label
+    }
+    if op is .PackageError | .ClassError | .GenericError {
+        let _ = latex_message_argument(mut e, at)?
+        if op == .GenericError { let _ = latex_message_argument(mut e, at)? }
+        fail e.source_map.error(at, "$prefix error: $message")
+    }
+    let level = if op is .PackageInfo | .ClassInfo | .GenericInfo { "info" } else { "warning" }
+    let limit: u64 = if e.initialization { 4096 } else { 256 }
+    if e.latex.warnings >= limit { fail e.source_map.error(at, "LaTeX warning/info count exceeds $limit per run") }
+    let notice = e.source_map.error(at, "$prefix $level: $message")
+    e.notice_bytes += notice.message.len()
+    if e.notice_bytes > 16 * 1024 * 1024 { fail e.source_map.error(at, "TeX diagnostic byte budget exceeded") }
+    e.latex.warnings += 1
+    e.source_map.warnings.push(move notice)
+}

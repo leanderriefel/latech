@@ -120,3 +120,48 @@ test "globaldefs makes frontend font changes survive a scope" {
     let _ = e.next()?
     assert e.selected_font_size() == 12 * UNITY
 }
+
+test "the editor fixture keeps the unsaved package warning and the package call span" {
+    let source = provide { std.sys.Host } { std.sys.Fs.read_text("conformance/fixtures/editor/main.tex")? }
+    let package_text = provide { std.sys.Host } { std.sys.Fs.read_text("conformance/fixtures/editor/probe.sty")? }
+    let overlay = package_text.replace("DiskProbe", "OverlayProbe").replace(r"\endinput", "\\PackageWarning{probe}{Unsaved package reached compiler}\n\\endinput")
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("probe.sty", overlay)?
+    let e = TexEngine.with_provider(source, "main.tex", move files)
+    e.enable_latex()?
+    while e.next()? is .Some(t) {
+        if t.kind is .Control(id) && e.name(id) == "begin" { break }
+    }
+    let warning: view latech.core.source.CompileError = e.source_map.warnings[0]
+    assert warning.message == "Package probe warning: Unsaved package reached compiler"
+    let (file, _) = e.source_map.locate(warning.span) ?? fail NotFound {}
+    assert file.path == "probe.sty" && e.source_map.source_slice(warning.span) == .Some(r"\PackageWarning")
+    assert !warning.notes.is_empty()
+    assert e.source_map.warnings[1].message == "TeX message: Frontend background reached compiler"
+    assert e.source_map.generated_files[0].text.contains("OverlayProbe")
+}
+
+test "LaTeX messages use their own expansion, line break and error semantics" {
+    let e = TexEngine.new(r"\def\name{A}\PackageWarningNoLine{\name}{Hello\MessageBreak World}\ClassInfo{B}{  Msg }\GenericWarning{C}{three}\ClassError{B}{stop}{help}")
+    e.enable_latex()?
+    assert (try drain(mut e)) is .Err(err) && err.message == "Class B error: stop"
+    assert e.source_map.warnings.len() == 3
+    assert e.source_map.warnings[0].message == "Package A warning: Hello\nWorld"
+    assert e.source_map.warnings[1].message == "Class B info: Msg"
+    assert e.source_map.warnings[2].message == "C warning: three"
+}
+
+test "native LaTeX notices bound each expanded argument and the number of messages" {
+    let source = r"\PackageInfo{A}{"
+    for _ in 0..16_385 { source.push("X") }
+    source.push("}")
+    let e = TexEngine.new(source)
+    e.enable_latex()?
+    assert (try drain(mut e)) is .Err(err) && err.message == "LaTeX diagnostic argument exceeds 16384 bytes"
+    let many = ""
+    for _ in 0..257 { many.push(r"\GenericInfo{A}{B}") }
+    let limit = TexEngine.new(many)
+    limit.enable_latex()?
+    assert (try drain(mut limit)) is .Err(err) && err.message == "LaTeX warning/info count exceeds 256 per run"
+    assert limit.source_map.warnings.len() == 256
+}
