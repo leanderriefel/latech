@@ -24,6 +24,7 @@ pub enum NodeKind {
     Deferred(DeferredOutput)
     Mark(Vec<TexToken>)
     Penalty(i64)
+    FontKern
     Glue(Flex, Flex)
     Kern
 }
@@ -32,6 +33,9 @@ pub struct Node {
     pub kind: NodeKind
     pub mark_class: u32 = 0
     pub natural_width_sp: Option<i64> = .None
+    pub components: Option<Vec<ShippedGlyphComponent>> = .None
+    pub left_boundary_hit: bool = false
+    pub right_boundary_hit: bool = false
     pub origin: latech.core.source.Origin
     pub width: i64 = 0
     pub height: i64 = 0
@@ -42,6 +46,9 @@ pub struct Node {
 priv struct Builder {
     vertical: bool = true
     paragraph: bool = false
+    word: Vec<ShippedGlyphComponent> = []
+    word_font: u16 = 0
+    left_boundary: bool = true
     prev_depth: i64 = IGNORE_DEPTH
     prev_graf: i64 = 0
     language: u8 = 0
@@ -108,12 +115,12 @@ priv fn last_node_type<P>(e: TexEngine<P>) -> i64 {
     if list.nodes.is_empty() { return -1 }
     match list.nodes[list.nodes.len() - 1].kind {
         .Box(id) => if e.state.packed[id].vertical { 2 } else { 1 }
-        .Character { .. } => 0
+        .Character { .. } => if list.nodes[list.nodes.len() - 1].components.is_some() { 7 } else { 0 }
         .Rule => 3
         .Mark(_) => 5
         .Language(_) | .Special(_) | .Deferred(_) | .Form(_) => 9
         .Glue(_, _) => 11
-        .Kern => 12
+        .Kern | .FontKern => 12
         .Penalty(_) => 13
     }
 }
@@ -182,7 +189,7 @@ priv fn pack<P>(mut e: TexEngine<P>, move list: Builder, target: Option<i64>, ma
                     depth = std.num.max(depth, node.depth + node.shift)
                 }
             }
-            .Glue(_, _) | .Kern => {
+            .Glue(_, _) | .Kern | .FontKern => {
                 if vertical {
                     height += depth + node.width
                     depth = 0
@@ -314,6 +321,19 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
         .Penalty => {
             let p = integer(mut e, origin)?
             append_node(mut e, Node { kind: .Penalty(p), origin })?
+        }
+        .Noboundary => {
+            if vertical { fail e.source_map.error(origin, "noboundary requires horizontal mode") }
+            finish_text_word(mut e, false)?
+            let i = e.builders.len() - 1
+            e.builders[i].left_boundary = false
+        }
+        .ItalicCorrection => {
+            if vertical { fail e.source_map.error(origin, "italic correction requires horizontal mode") }
+            if last_node(e) is .Some(node) && node.kind is .Character { font, character } {
+                let metrics = glyph_metrics(mut e, font, character, origin)? ?? [0, 0, 0, 0]
+                append_node(mut e, Node { kind: .FontKern, width: metrics[3], origin })?
+            }
         }
         .Setlanguage => set_source_language(mut e, origin)?
         .Indent | .Noindent => paragraph_indent(mut e, op == .Indent, origin)?

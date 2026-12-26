@@ -1,0 +1,92 @@
+namespace latech.core.tex
+
+// A+A -> B, B+A -> C, and C+A inserts a -1.25 pt kern at 10 pt.
+priv fn ligature_files(first: u32) -> latech.core.project.MemoryFiles fails { latech.core.project.InputError } {
+    let dir: [u16; 12] = [21, 2, 65, 67, 2, 1, 1, 2, 3, 1, 0, 0]
+    let words: [u32; 15] = [
+        7, 10 << 20, 0x01000500, 0x01000501, 0x01000502,
+        0, 0x00080000, 0, 0, 0, 0x00010000,
+        first, 0x80410043, 0x80418000, 0xfffe0000
+    ]
+    let data: Vec<u8> = []
+    for n in dir { data.push_u16_be(n) }
+    for n in words { data.push_u32_be(n) }
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("lig.tfm", data)?
+    files
+}
+
+test "TFM ligature chains retain components, kerning and italic correction at shipout" {
+    let files = ligature_files(0x80410042)?
+    let job = TexEngine.initialization_with_provider(r"\catcode123=1 \catcode125=2 \font\t=lig \t\shipout\hbox{AAAA\/}\end", "job.tex", move files)
+    job.run_format_initialization()?
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.width_sp == 614_400 && page.items.len() == 2
+    let .Glyph { character, origin, components, .. } = page.items[0] else { fail NotFound {} }
+    assert character == 'C' && job.source_map.source_slice(origin.span) == .Some("AAA")
+    let .Some(parts) = components else { fail NotFound {} }
+    assert parts.len() == 3 && parts[0].origin.span.start + 2 == parts[2].origin.span.start
+    for part in parts { assert part.character == 'A' && job.source_map.source_slice(part.origin.span) == .Some("A") }
+    assert page.items[1] is .Glyph { character: c, x_sp, components: .None, .. } && c == 'A' && x_sp == 245_760
+}
+
+test "word boundaries split otherwise compatible source glyphs and macros preserve their own origins" {
+    let files = ligature_files(0x80410042)?
+    let job = TexEngine.initialization_with_provider(r"\catcode123=1 \catcode125=2 \font\t=lig \t\def\a{A}\shipout\hbox{A\noboundary A\relax A\a}\end", "job.tex", move files)
+    job.run_format_initialization()?
+    let items = job.shipped_pages()[0].display_list()
+    assert items.len() == 3
+    assert items[0] is .Glyph { character: 'A', .. } && items[1] is .Glyph { character: 'A', .. }
+    let .Glyph { character, components: .Some(parts), .. } = items[2] else { fail NotFound {} }
+    assert character == 'B' && parts.len() == 2
+    assert parts[0].origin.expansion.is_none() && parts[1].origin.expansion.is_some()
+}
+
+test "copied TFM ligature and normal kern survive a bounded Blood format round trip" {
+    let files = ligature_files(0x80410042)?
+    let init = TexEngine.initialization_with_provider(r"\catcode123=1 \catcode125=2 \font\t=lig \t\setbox7=\hbox{AAAA}\dump", "init.tex", move files)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    assert fmt.to_bytes()? == bytes
+    let restored = fmt.start_job(r"\shipout\copy7\end", "run.tex")?
+    restored.run_format_initialization()?
+    let items = restored.shipped_pages()[0].display_list()
+    assert items[0] is .Glyph { components: .Some(parts), .. } && parts.len() == 3
+    assert items[1] is .Glyph { x_sp, .. } && x_sp == 245_760
+}
+
+test "ligatures retaining both operands preserve empty component lists and obey pass-over" {
+    let files = ligature_files(0x80410b43)?
+    let job = TexEngine.initialization_with_provider(r"\catcode123=1 \catcode125=2 \font\t=lig \t\shipout\hbox{AA}\end", "job.tex", move files)
+    job.run_format_initialization()?
+    let items = job.shipped_pages()[0].display_list()
+    assert items.len() == 3
+    assert items[0] is .Glyph { character: 'A', .. } && items[2] is .Glyph { character: 'A', .. }
+    assert items[1] is .Glyph { character: 'C', components: .Some(parts), .. } && parts.is_empty()
+}
+
+test "repeating ligature insertions stop at the word machine work limit" {
+    let files = ligature_files(0x80410341)?
+    let job = TexEngine.initialization_with_provider(r"\catcode123=1 \catcode125=2 \font\t=lig \t\shipout\hbox{AA}\end", "job.tex", move files)
+    assert (try job.next()) is .Err(err) && err.message == "font ligature machine work limit exceeded"
+}
+
+test "a boundary program kern obeys noboundary on either side of a source word" {
+    let dir: [u16; 12] = [19, 2, 65, 65, 2, 1, 1, 1, 4, 1, 0, 0]
+    let words: [u32; 13] = [
+        7, 10 << 20, 0x01000102, 0, 0x00080000, 0, 0, 0,
+        0xff430000, 0x80418000, 0x80438000, 0xff000001, 0x00020000
+    ]
+    let data: Vec<u8> = []
+    for n in dir { data.push_u16_be(n) }
+    for n in words { data.push_u32_be(n) }
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("pair.tfm", data)?
+    let job = TexEngine.initialization_with_provider(r"\catcode123=1 \catcode125=2 \font\t=pair \t\shipout\hbox{A}\shipout\hbox{\noboundary A\noboundary}\end", "job.tex", move files)
+    job.run_format_initialization()?
+    assert job.shipped_pages()[0].width_sp == 491_520 && job.shipped_pages()[1].width_sp == 327_680
+    assert job.shipped_pages()[0].items[0] is .Glyph { x_sp: 81_920, .. }
+    assert job.shipped_pages()[1].items[0] is .Glyph { x_sp: 0, .. }
+}

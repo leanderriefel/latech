@@ -19,6 +19,7 @@ priv fn fix_source_language<P: latech.core.project.InputProvider>(mut e: TexEngi
     if !e.builders[i].paragraph { return }
     let lang = slot_value(e, .Count(LANGUAGE))
     if e.builders[i].language == latech.core.tex.hyphenation.language(lang) { return }
+    if !e.builders[i].word.is_empty() { finish_text_word(mut e, true)? }
     let value = source_language(e, lang)
     append_node(mut e, Node { kind: .Language(value), origin })?
     e.builders[i].language = value.language

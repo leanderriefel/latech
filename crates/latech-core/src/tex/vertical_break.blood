@@ -53,9 +53,9 @@ priv fn vertical_break<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, target: i64
                     depth = if nodes[i].depth == RUNNING { 0 } else { nodes[i].depth }
                 }
                 .Glue(_, _) => {
-                    if i > 0 && !(nodes[i - 1].kind is .Glue(_, _) | .Penalty(_) | .Kern) { penalty = 0 }
+                    if i > 0 && !(nodes[i - 1].kind is .Glue(_, _) | .Penalty(_) | .Kern | .FontKern) { penalty = 0 }
                 }
-                .Kern => {
+                .Kern | .FontKern => {
                     if i + 1 < nodes.len() && nodes[i + 1].kind is .Glue(_, _) { penalty = 0 }
                 }
                 .Penalty(n) => penalty = n
@@ -81,7 +81,7 @@ priv fn vertical_break<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, target: i64
             stretch[plus.order] = checked_vertical(e, stretch[plus.order] + plus.value, at)?
             shrink = checked_vertical(e, shrink + minus.value, at)?
         }
-        if nodes[i].kind is .Glue(_, _) | .Kern {
+        if nodes[i].kind is .Glue(_, _) | .Kern | .FontKern {
             height = checked_vertical(e, checked_vertical(e, height + depth, at)? + nodes[i].width, at)?
             depth = 0
         }

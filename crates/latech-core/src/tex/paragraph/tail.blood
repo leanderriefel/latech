@@ -14,7 +14,7 @@ priv fn last_skip<P>(e: TexEngine<P>) -> Glue {
 }
 
 priv fn last_kern<P>(e: TexEngine<P>) -> i64 {
-    if last_node(e) is .Some(node) && node.kind is .Kern { return node.width }
+    if last_node(e) is .Some(node) && (node.kind is .Kern | .FontKern) { return node.width }
     0
 }
 

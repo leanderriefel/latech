@@ -364,6 +364,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
         }
         let t = item
         let at = t.origin
+        before_word_command(mut e, t)?
         if (e.frozen || e.raw_noexpand) && key_of(t.kind).is_some() { continue }
         if prepare_paragraph_token(mut e, t)? { continue }
         if key_of(t.kind).is_some() && execute_assignment(mut e, t)? { continue }

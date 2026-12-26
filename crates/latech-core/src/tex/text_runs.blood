@@ -1,0 +1,159 @@
+namespace latech.core.tex
+
+// Each slot owns a contiguous interval in the original word. Keeping the
+// interval until wrapup makes a long ligature chain linear in source bytes.
+@derive(Copy)
+priv struct LigSlot {
+    code: Option<u8> = .None
+    first: u64 = 0
+    count: u64 = 0
+    ligature: bool = false
+    pending: bool = false
+}
+
+priv struct LigMachine {
+    stack: Vec<LigSlot> = []
+    output: Vec<Node> = []
+    count: u64
+    instructions: u64 = MAX_NODE_WORK
+    hit_left: bool = false
+    hit_right: bool = false
+}
+
+priv fn pair_step(tfm: latech.core.tfm.ScaledTfm, left: LigSlot, right: LigSlot, mut budget: u64,
+                  sources: latech.core.source.SourceMap, at: latech.core.source.Origin) -> Option<latech.core.tfm.TfmLigKernStep> fails { latech.core.source.CompileError } {
+    let metric: view latech.core.tfm.Tfm = tfm.tfm()
+    let target: Option<u8> = if right.code.is_none() { metric.boundary_char() } else { right.code }
+    let .Some(ch) = target else { return .None }
+    let start = if left.code is .Some(code) { metric.lig_kern_start(code) } else { metric.boundary_program() }
+    let .Some(first) = start else { return .None }
+    let i = first.to_u64()
+    let program = metric.lig_kern()
+    loop {
+        if budget == 0 { fail sources.error(at, "font ligature machine instruction-work limit exceeded") }
+        budget -= 1
+        let step = program[i]
+        if step.skip <= 128 && step.next_char == ch { return .Some(step) }
+        let .Some(next) = step.next_step(i) else { return .None }
+        i = next
+    }
+}
+
+priv fn joined_slot(left: LigSlot, right: LigSlot, code: u8, keep_left: bool, keep_right: bool) -> LigSlot {
+    let use_left = !keep_left && left.count > 0
+    let use_right = !keep_right && right.count > 0
+    let first = if use_left { left.first } else if use_right { right.first } else { 0 }
+    let count = (if use_left { left.count } else { 0 }) + (if use_right { right.count } else { 0 })
+    LigSlot { code: .Some(code), first, count, ligature: true, pending: keep_left }
+}
+
+priv fn combined_origin(word: [ShippedGlyphComponent], slot: LigSlot, sources: latech.core.source.SourceMap) -> latech.core.source.Origin {
+    let origin = word[slot.first].origin
+    if slot.count <= 1 { return origin }
+    let span = origin.span
+    for i in slot.first + 1..slot.first + slot.count {
+        let next = word[i].origin
+        if next.expansion != origin.expansion { return origin }
+        span.start = std.num.min(span.start, next.span.start)
+        span.end = std.num.max(span.end, next.span.end)
+    }
+    if sources.locate(span).is_some() { origin.span = span }
+    origin
+}
+
+priv fn wrap_slot(mut m: LigMachine, slot: LigSlot, pending: bool, tfm: latech.core.tfm.ScaledTfm, font: u16,
+                  word: [ShippedGlyphComponent], sources: latech.core.source.SourceMap, kern: Option<i64>) fails { latech.core.source.CompileError } {
+    let origin = combined_origin(word, slot, sources)
+    if slot.code is .Some(code) {
+        let glyph = tfm.glyph(code) ?? fail sources.error(origin, "font ligature program refers to a missing character")
+        let node = Node { kind: .Character { font, character: code.to_u32() }, width: glyph.width_sp,
+                          height: glyph.height_sp, depth: glyph.depth_sp, origin }
+        if slot.ligature {
+            node.components = .Some(word[slot.first..slot.first + slot.count].to_vec())
+            node.left_boundary_hit = m.hit_left
+            m.hit_left = false
+            if !pending { node.right_boundary_hit = m.hit_right; m.hit_right = false }
+        }
+        m.output.push(move node)
+    }
+    if kern is .Some(width) {
+        if m.count >= MAX_LIST_NODES { fail sources.error(origin, "font ligature machine node limit exceeded") }
+        m.count += 1
+        m.output.push(Node { kind: .FontKern, width, origin })
+    }
+}
+
+priv fn shape_tfm_word(tfm: latech.core.tfm.ScaledTfm, font: u16, word: [ShippedGlyphComponent],
+                       sources: latech.core.source.SourceMap, left_boundary: bool, right_boundary: bool) -> Vec<Node> fails { latech.core.source.CompileError } {
+    let count = word.len() + (if left_boundary { 1 } else { 0 }) + (if right_boundary { 1 } else { 0 })
+    let m = LigMachine { count }
+    let at = word[0].origin
+    if count > MAX_LIST_NODES { fail sources.error(at, "font ligature machine work limit exceeded") }
+    if right_boundary { m.stack.push(LigSlot {}) }
+    for i in 0..word.len() {
+        let n = word.len() - 1 - i
+        m.stack.push(LigSlot { code: .Some(word[n].character.to_u8()), first: n, count: 1 })
+    }
+    if left_boundary { m.stack.push(LigSlot {}) }
+    let left = m.stack.pop() ?? fail sources.error(at, "font ligature machine missing word")
+    let work: u64 = 0
+    while !m.stack.is_empty() {
+        work += 1
+        if work > 262_144 || m.count > MAX_LIST_NODES {
+            fail sources.error(at, "font ligature machine work limit exceeded")
+        }
+        let right = m.stack.pop() ?? fail sources.error(at, "font ligature machine missing right operand")
+        let instruction = pair_step(tfm, left, right, mut m.instructions, sources, at)?
+        let kern: Option<i64> = .None
+        if instruction is .Some(step) {
+            match step.operation() {
+                .Ligature { code, keep_left, keep_right, pass_over } => {
+                    if left.code.is_none() { m.hit_left = true }
+                    if right.code.is_none() { m.hit_right = true }
+                    let glyph = joined_slot(left, right, code, keep_left, keep_right)
+                    m.count -= 1
+                    if keep_right { m.count += 1; m.stack.push(right) }
+                    if keep_left { m.count += 1; m.stack.push(glyph) } else { left = glyph }
+                    for _ in 0..pass_over.to_u64() {
+                        let pending = !m.stack.is_empty() && m.stack[m.stack.len() - 1].pending
+                        wrap_slot(mut m, left, pending, tfm, font, word, sources, .None)?
+                        left = m.stack.pop() ?? return m.output
+                    }
+                    continue
+                }
+                .Kern(index) => kern = tfm.kern_sp(index.to_u64())
+                .Restart(_) => fail sources.error(at, "invalid font ligature restart")
+            }
+        }
+        wrap_slot(mut m, left, right.pending, tfm, font, word, sources, kern)?
+        left = right
+    }
+    wrap_slot(mut m, left, false, tfm, font, word, sources, .None)?
+    m.output
+}
+
+priv fn finish_text_word<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, right: bool) fails { latech.core.source.CompileError } {
+    if e.builders.is_empty() { return }
+    let i = e.builders.len() - 1
+    let left = e.builders[i].left_boundary
+    e.builders[i].left_boundary = true
+    if e.builders[i].word.is_empty() { return }
+    let font = e.builders[i].word_font
+    let word = std.mem.take(mut e.builders[i].word)
+    let .Some(tfm) = e.state.fonts.instances[font.to_u64() - 1].metrics else {
+        fail e.source_map.error(word[0].origin, "font metrics missing from deferred word")
+    }
+    let nodes = shape_tfm_word(tfm, font, word, e.source_map, left, right)?
+    for node in move nodes { append_node(mut e, move node)? }
+}
+
+priv fn before_word_command<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) fails { latech.core.source.CompileError } {
+    if e.builders.is_empty() { return }
+    let i = e.builders.len() - 1
+    if e.builders[i].vertical { return }
+    if !e.raw_noexpand && !e.frozen {
+        if t.kind is .Character(_, .Letter | .Other) { return }
+        if meaning(e, t.kind) is .Character(_) | .Primitive(.Extra(.Char) | .Box(.Noboundary)) { return }
+    }
+    finish_text_word(mut e, true)?
+}

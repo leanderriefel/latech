@@ -307,8 +307,16 @@ priv fn append_text<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
             e.builders[index].spacefactor = if factor > 1000 && e.builders[index].spacefactor < 1000 { 1000 } else { factor }
         }
         let .Some(m) = glyph_metrics(mut e, font, character, origin)? else {
+            finish_text_word(mut e, false)?
             if !e.native_bootstrap && slot_value(e, .Count(TRACING_LOST_CHARS)) <= 0 { return }
             transcript(mut e, origin, "warning", "Missing character: $character in font $font")?
+            return
+        }
+        if e.source_font_is_tfm(font) {
+            if !e.builders[index].word.is_empty() && e.builders[index].word_font != font { finish_text_word(mut e, true)? }
+            if e.builders[index].word.len() >= MAX_LIST_NODES { fail e.source_map.error(origin, "box word glyph budget exceeded") }
+            e.builders[index].word_font = font
+            e.builders[index].word.push(ShippedGlyphComponent { character, origin })
             return
         }
         let node = Node { kind: .Character { character, font }, origin, width: m[0], height: m[1], depth: m[2] }

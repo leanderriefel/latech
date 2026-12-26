@@ -36,7 +36,16 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
             match node.kind {
                 .Rule => put_byte(mut w, 0)?
                 .Character { character, font } => {
-                    put_byte(mut w, 1)?
+                    if node.components is .Some(parts) {
+                        put_byte(mut w, 15)?
+                        put_flag(mut w, node.left_boundary_hit)?
+                        put_flag(mut w, node.right_boundary_hit)?
+                        put_word(mut w, parts.len())?
+                        for part in parts {
+                            put_word(mut w, part.character.to_u64())?
+                            put_origin(mut w, part.origin)?
+                        }
+                    } else { put_byte(mut w, 1)? }
                     put_word(mut w, character.to_u64())?
                     put_word(mut w, font.to_u64())?
                 }
@@ -54,6 +63,7 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                     put_flex(mut w, minus)?
                 }
                 .Kern => put_byte(mut w, 4)?
+                .FontKern => put_byte(mut w, 14)?
                 .Penalty(n) => {
                     put_byte(mut w, 5)?
                     put_signed(mut w, n)?
@@ -126,10 +136,26 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
             let shift = read_measure(mut r)?
             let mark_class: u32 = 0
             let natural_width_sp: Option<i64> = .None
+            let components: Option<Vec<ShippedGlyphComponent>> = .None
+            let left_boundary_hit = false
+            let right_boundary_hit = false
             let tag = read_byte(mut r)?
             let kind: NodeKind = match tag {
                 0 => .Rule
-                1 => {
+                14 => .FontKern
+                1 | 15 => {
+                    if tag == 15 {
+                        left_boundary_hit = read_flag(mut r)?
+                        right_boundary_hit = read_flag(mut r)?
+                        let count = read_count(mut r, MAX_LIST_NODES, 48)?
+                        let parts: Vec<ShippedGlyphComponent> = Vec.with_capacity(count)
+                        for _ in 0..count {
+                            let character = checked_scalar(read_word(mut r)?)?
+                            let origin = read_origin(mut r)?
+                            parts.push(ShippedGlyphComponent { character, origin })
+                        }
+                        components = .Some(move parts)
+                    }
                     let character = checked_scalar(read_word(mut r)?)?
                     let font = read_font_id(mut r)?
                     if font == 0 { fail bad_format("null font in a stored character node") }
@@ -182,7 +208,8 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
                 let limit = (n.to_i64() + 2) * MAX_DIMENSION
                 if !(kind is .Glue(_, _)) || w < -limit || w > limit { fail bad_format("invalid stored node width") }
             }
-            nodes.push(Node { kind, mark_class, natural_width_sp, origin: at, width: w, height: h, depth: d, shift })
+            nodes.push(Node { kind, mark_class, natural_width_sp, components, left_boundary_hit, right_boundary_hit,
+                              origin: at, width: w, height: h, depth: d, shift })
         }
         state.packed.push(PackedBox { origin, vertical, nodes, width, height, depth, nesting })
     }
