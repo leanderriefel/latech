@@ -23,7 +23,7 @@ The Rust checks include independently captured e-TeX DVI positions, frozen
 shipout bytes, source-file ownership and unchanged licensed Type1 font data.
 They are regression checks for those contracts, not proof of a complete engine.
 
-`scripts/check-frontends.py` exercises actual stdio LSP sessions and the public
+`latech.scripts.check_frontends.main` exercises actual stdio LSP sessions and the public
 WASM/TypeScript API after the workspace and browser package have been built.
 It checks unsaved edits, native/WASM output parity, source locations and failed
 compile preservation. See its `--help` for explicit Node and artifact paths.
@@ -32,10 +32,17 @@ The [source PDF geometry inspector](#compare-classic-dvi-files) compares ordered
 glyph names, actual TFM integer advances, scaled-point positions, sizes and
 rules against a classic TeX DVI using Blood's PDF package.
 
-```powershell
-./scripts/build-wasm.ps1
-python scripts/check-frontends.py
+```sh
+blood build --dev latech.cli.main -o target/debug/latech
+blood build --dev latech.lsp.main -o target/debug/latech-lsp
+blood run latech.scripts.web.main -- build workbench
+blood run latech.scripts.check_frontends.main
 ```
+
+Use `--only lsp` to skip the browser build or `--only wasm` to skip the
+language server. The verifier records each contract independently in
+`target/conformance/frontend/<run-id>/report.json`. A missing diagnostic
+fails its case. Later checks still run if the server is responsive.
 
 ## Cross-platform regression checks
 

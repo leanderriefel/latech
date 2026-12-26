@@ -45,3 +45,20 @@ test "frontend rejects repeated WASM success identities and contradictory proces
     assert (try check_wasm_cases(wasm, 0, mut report)).is_err()
     assert !report.complete && !report.passed
 }
+
+test "frontend accepts each of the five WASM checks once, and preserves setup errors without observations" {
+    let report = FrontendReport { scope: "wasm", run_id: "fixture", expected_cases: 5 }
+    let wasm = WasmChecks { cases: [], passed: true }
+    for id in ["wasm-pdf-and-journal-parity", "wasm-physical-origins-and-snapshots", "wasm-errors-and-buffer-ownership",
+        "wasm-native-special-boundary", "wasm-math-and-raw-editor-analysis"] {
+        wasm.cases.push(FrontendCase { id: id.clone(), status: "PASS" })
+    }
+    check_wasm_cases(wasm, 0, mut report)?
+    assert report.wasm_report_passed == .Some(true) && report.cases.len() == 5
+    let setup = frontend_json(r#"{"cases":[{"id":"wasm-availability-or-setup","status":"ERROR","reason":"invalid module"}],"passed":false}"#)?
+    let broken = std.json.decode<WasmChecks>(std.json.encode(setup))?
+    let failed = FrontendReport { scope: "wasm", run_id: "fixture", expected_cases: 5 }
+    check_wasm_cases(broken, 1, mut failed)?
+    assert failed.wasm_report_passed == .Some(false)
+    assert frontend_json(std.json.encode(failed.cases))? == required_field(setup, "cases")?
+}

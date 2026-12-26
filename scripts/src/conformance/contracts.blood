@@ -46,6 +46,7 @@ priv struct ProcessLog {
     stopped: bool = true
     owned_tree_stopped: bool = true
     wall_ms: u64
+    @std.Json(omit_empty) elapsed_seconds: Option<f64> = .None
 }
 
 @derive(std.Json)

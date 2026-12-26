@@ -21,8 +21,8 @@ priv struct CheckFrontends {
 priv struct FrontendCase {
     id: str
     status: str
-    reason: Option<str> = .None
-    observations: Option<std.json.Value> = .None
+    @std.Json(omit_empty) reason: Option<str> = .None
+    @std.Json(omit_empty) observations: Option<std.json.Value> = .None
 }
 
 @derive(std.Json)
@@ -38,8 +38,8 @@ priv struct FrontendReport {
     expected_cases: u64
     cases: Vec<FrontendCase> = []
     processes: Vec<ProcessLog> = []
-    native_baseline: Option<NativeBaseline> = .None
-    wasm_report_passed: Option<bool> = .None
+    @std.Json(omit_empty) native_baseline: Option<NativeBaseline> = .None
+    @std.Json(omit_empty) wasm_report_passed: Option<bool> = .None
     passed: bool = false
 }
 
@@ -54,7 +54,8 @@ priv fn frontend_job(ctx: FrontendContext, argv: Vec<str>, cwd: str, label: str,
     let run = run_logged(argv, cwd, .Some(native_env(cwd)), ctx.timeout, stdout_path, stderr_path, FRONTEND_LIMIT)?
     let log = ProcessLog {
         argv: argv.clone(), cwd: cwd.clone(), started_utc, stdout_path, stderr_path,
-        pid: run.pid, exit: run.exit, timed_out: run.timed_out, log_limit: run.log_limit, wall_ms: run.elapsed_ms
+        pid: run.pid, exit: run.exit, timed_out: run.timed_out, log_limit: run.log_limit, wall_ms: run.elapsed_ms,
+        elapsed_seconds: .Some(run.elapsed_ms.to_f64() / 1000.0)
     }
     std.sys.Fs.write_atomic("$stem.process.json", std.json.encode(log))?
     report.processes.push(log)
@@ -110,12 +111,14 @@ priv fn lsp_session(ctx: FrontendContext, executable: str, native: str, mut repo
             } catch {
                 Problem { message } => {
                     item.reason = .Some(message.clone())
-                    timed_out = message.contains("deadline")
+                    // A missing diagnostic can time out while the server is still
+                    // healthy. Exercise later requests and clean shutdown too.
+                    timed_out = timed_out || message.contains("deadline")
                     limit = message.contains("limit exceeded")
-                    stopped = timed_out || limit || message.contains("LSP EOF") || message.contains("LSP header")
+                    stopped = limit || message.contains("LSP EOF") || message.contains("LSP header")
                 },
                 std.sys.IoError { path, kind } => {
-                    timed_out = kind is .TimedOut
+                    timed_out = timed_out || kind is .TimedOut
                     item.reason = .Some("$path: $kind")
                     stopped = true
                 }
@@ -129,9 +132,10 @@ priv fn lsp_session(ctx: FrontendContext, executable: str, native: str, mut repo
         _ => -1
     }
     child.abort()
+    let elapsed = std.sys.Clock.now() - start
     let log = ProcessLog {
         argv: [executable.clone()], cwd: workspace, started_utc, stdout_path: out.clone(), stderr_path: stderr, pid, exit,
-        timed_out, log_limit: limit, wall_ms: (std.sys.Clock.now() - start) / 1000000
+        timed_out, log_limit: limit, wall_ms: elapsed / 1000000, elapsed_seconds: .Some(elapsed.to_f64() / 1000000000.0)
     }
     std.sys.Fs.write_atomic(out, std.json.encode(stream.messages))?
     std.sys.Fs.write_atomic(std.path.join(ctx.directory, "lsp.process.json"), std.json.encode(log))?
