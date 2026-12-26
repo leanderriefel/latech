@@ -204,7 +204,7 @@ priv fn finish_ids(mut plan: Plan, numbers: Map<u32, str>,
 pub fn write(mut doc: latech.pdf.Pdf, definitions: latech.pdf.source_objects.SourceObjects,
     objects: latech.pdf.source_objects.NumberedObjects, pages: [u32], geometry: [latech.pdf.Geometry], next: u32)
     fails { latech.pdf.Error } {
-    if !definitions.has_marks() && !definitions.has_reserved_links() { return }
+    if !definitions.has_marks() && !definitions.has_reserved_links() && definitions.catalog.is_none() { return }
     if geometry.len() != pages.len() { fail error("missing PDF page geometry") }
     let plan = Plan { pages, next, named: latech.pdf.pdfmark.MarkWriter.new() }
     let numeric: Map<u32, str> = []
@@ -256,6 +256,7 @@ pub fn write(mut doc: latech.pdf.Pdf, definitions: latech.pdf.source_objects.Sou
             }
         }
     }
+    if definitions.catalog is .Some(catalog) { write_catalog(mut doc, catalog, plan, objects)? }
     if !plan.named.destinations.is_empty() {
         let _ = plan.named.write(mut doc, pages, objects.ids())?
     }

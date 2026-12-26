@@ -452,7 +452,7 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
         sizes.push(geometry)
     }
     let doc = Pdf.new(settings)?
-    doc.page_tree(plan.page_ids, "")?
+    doc.page_tree(plan.page_ids, definitions.page_tree_entries(objects.ids())?)?
     bank.write(mut doc, pdftex_compatibility)?
     let fonts = embed_source_fonts(mut doc, plan, pages, forms, data, false)?
     if space_font is .Some(id) { embed_space_font(mut doc, id, settings.final_compression)? }
@@ -627,7 +627,8 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     }
     objects.write(mut doc)?
     latech.pdf.source.links.write(mut doc, definitions, objects, plan.page_ids, sizes, next)?
-    PaintedSourcePages { pdf: doc.finish()?, notices, first_page_size_bp: [sizes[0].width, sizes[0].height] }
+    let info = definitions.write_info(mut doc, settings.final_compression)?
+    PaintedSourcePages { pdf: doc.finish_with_info(info)?, notices, first_page_size_bp: [sizes[0].width, sizes[0].height] }
 }
 
 priv struct EmbeddedType1 {

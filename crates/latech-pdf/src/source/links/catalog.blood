@@ -1,0 +1,86 @@
+namespace latech.pdf.source.links
+
+priv fn write_labels(mut out: std.bytes.Bytes, labels: [latech.core.pdf_input.catalog.PageLabel], page_count: u64)
+    fails { latech.pdf.Error } {
+    out.push_str(" /PageLabels << /Nums [")
+    for label in labels {
+        if label.index.to_u64() >= page_count { fail error("PDF page label index ${label.index} exceeds the document page count") }
+        out.push_str(" ${label.index} <<")
+        if label.has_type { out.push_str(" /Type /PageLabel") }
+        if label.style is .Some(style) {
+            if !(style is "D" | "R" | "r" | "A" | "a") { fail error("unsupported PDF page label /S") }
+            out.push_str(" /S /$style")
+        }
+        if label.prefix is .Some(prefix) {
+            let text = latech.pdf.pdfmark.text.PdfTextString.new(prefix, "PDF page label /P")?
+            out.push_str(" /P ${latech.pdf.pdfmark.hex(text.encoded())}")
+        }
+        if label.start is .Some(first) { out.push_str(" /St $first") }
+        out.push_str(" >>")
+    }
+    out.push_str(" ] >>")
+}
+
+priv fn typed_action(text: str, has_type: bool) -> str {
+    if has_type { return "<< /Type /Action${text[2..]}" }
+    text.clone()
+}
+
+priv fn open_action(mut doc: latech.pdf.Pdf, action: latech.core.pdf_input.catalog.OpenAction,
+    plan: Plan, objects: latech.pdf.source_objects.NumberedObjects) -> str fails { latech.pdf.Error } {
+    let state = ActionState {}
+    let dest = match action {
+        .PageSource { source, view: target_view } => {
+            let i = objects.page_index(source) ?? fail error("\\pdfcatalog: /OpenAction page reference $source 0 R has no shipped page")
+            return local_page(plan, i, target_view)?
+        }
+        .ActionObject(source) => return action_ref(source, plan, objects, mut state, 0)?
+        .Action { has_type, action: a } => {
+            let text = action_text(a.target, .None, a.structure, a.next, plan, objects, mut state, 0)?
+            return typed_action(text, has_type)
+        }
+        .GoToSource { has_type, destination, structure, next } => {
+            let target: latech.core.pdf_input.links.PdfLinkTarget = match destination {
+                .PageSource { source, view: target_view } => .GoToSourcePage { source, view: target_view.clone() }
+                .Named(bytes) => .GoTo(bytes.clone())
+                .Numeric(n) => .GoToNumber(n)
+                .Object(id) => .GoToDestinationObject(id)
+            }
+            let text = action_text(target, .None, structure, next, plan, objects, mut state, 0)?
+            return typed_action(text, has_type)
+        }
+        .Page { index, view: target_view } => local_page(plan, index, target_view)?
+        .Named(bytes) => named(plan, bytes)?
+        .Numeric(n) => {
+            let number = plan.numeric.get_cloned(n) ?? fail error("undefined pdfmark /OpenAction /D numeric destination num$n")
+            "$number 0 R"
+        }
+    }
+    let id = doc.next_id()?
+    doc.object(id, "<< /S /GoTo /D $dest >>")?
+    "$id 0 R"
+}
+
+priv fn write_catalog(mut doc: latech.pdf.Pdf, catalog: latech.core.pdf_input.catalog.PdfCatalog,
+    plan: Plan, objects: latech.pdf.source_objects.NumberedObjects) fails { latech.pdf.Error } {
+    doc.require_version(catalog.minimum_version(), r"\pdfcatalog")?
+    let body = std.bytes.Bytes.new()
+    catalog.encode_direct_entries(mut body) catch { e => fail error(e.message) }
+    let checked = catalog.checked_links({ id => objects.source_object(id) }) catch { e => fail error(e.message) }
+    for (key, id) in checked { body.push_str(" /${key.name()} ${reference(objects, id)?}") }
+    if catalog.metadata is .Some(metadata) {
+        let object = source_object(objects, metadata.object) catch { e => fail error(e.message) }
+        object.check_metadata() catch { e => fail error("\\pdfcatalog: /Metadata ${metadata.object} 0 R ${e.message}") }
+        body.push_str(" /Metadata ${reference(objects, metadata.object)?}")
+    }
+    if catalog.page_mode is .Some(mode) { body.push_str(" /PageMode /${mode.name()}") }
+    if catalog.language is .Some(bytes) {
+        let language = latech.pdf.pdfmark.catalog.language(bytes)?
+        body.push_str(" /Lang ${latech.pdf.pdfmark.hex(language)}")
+    }
+    if catalog.page_labels is .Some(labels) { write_labels(mut body, labels, plan.pages.len())? }
+    if catalog.open_action is .Some(action) { body.push_str(" /OpenAction ${open_action(mut doc, action, plan, objects)?}") }
+    if catalog.optional_content.is_some() { fail error("unsupported native PDF catalog /OCProperties") }
+    if catalog.acro_form.is_some() { fail error("unsupported native PDF catalog /AcroForm") }
+    doc.extend_object(1, body)?
+}

@@ -1,0 +1,87 @@
+namespace latech.pdf
+
+priv fn native_catalog(job: SourceExecution, text: str) -> latech.core.pdf_input.catalog.PdfCatalog fails { latech.core.pdf_input.Error } {
+    let budget = latech.core.pdf_input.Budget.new()
+    let catalog = latech.core.pdf_input.catalog.PdfCatalog.new()
+    catalog.append(text, job.map.main_origin(), mut budget)?
+    catalog
+}
+
+test "source catalog and page tree relocate a viewer action, language, metadata and page labels" {
+    let job = graphics_job()?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.reference_page(17, 0)?
+    objects.define(18, latech.core.pdf_input.objects.PdfObject.stream("/Type /Metadata /Subtype /XML", "<x/>")?, .{})?
+    objects.pages_attributes = .Some(latech.core.pdf_input.objects.PdfEntries.parse("/Latech 17 0 R /Rotate 90")?)
+    objects.catalog = .Some(native_catalog(job, "/Lang (en-US) /PageMode /UseOutlines /ViewerPreferences << /HideToolbar true >> /Metadata 18 0 R /PageLabels << /Nums [0 << /Type /PageLabel /S /r /P (p.) /St 3 >>] >> /OpenAction [17 0 R /FitH 29]")?)
+    let output = job.pages.paint_with_objects(square_page(), objects)?
+    let d = output.pdf.view_of()
+    verify_xref(d, 6)
+    assert d.find(0, d.len(), "/Latech 3 0 R") < d.len()
+    assert d.find(0, d.len(), "/Metadata 5 0 R") < d.len()
+    assert d.find(0, d.len(), "/Lang <656E2D5553>") < d.len()
+    assert d.find(0, d.len(), "/PageMode /UseOutlines") < d.len()
+    assert d.find(0, d.len(), "/HideToolbar true") < d.len()
+    assert d.find(0, d.len(), "/PageLabels << /Nums [ 0 << /Type /PageLabel /S /r /P <702E> /St 3 >> ] >>") < d.len()
+    assert d.find(0, d.len(), "/OpenAction [3 0 R /FitH 29]") < d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 1
+}
+
+test "typed catalog actions reuse the destination graph including a chained URI" {
+    let job = graphics_job()?
+    let origin = job.map.main_origin()
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.catalog = .Some(native_catalog(job, "/OpenAction << /Type /Action /S /GoTo /D (rule) /Next << /S /URI /URI (https://example.org) >> >>")?)
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.message.contains("undefined")
+    objects.set_marks(0, [.Destination { name: b"rule", point_sp: [0, 0], view: .Fit, origin }])?
+    let output = job.pages.paint_with_objects(square_page(), objects)?
+    let d = output.pdf.view_of()
+    assert d.find(0, d.len(), "/OpenAction << /Type /Action /S /GoTo /D <72756C65> /Next << /S /URI /URI <68747470733A2F2F6578616D706C652E6F7267> >> >>") < d.len()
+    assert d.find(0, d.len(), "/Names << /Dests") < d.len()
+}
+
+test "source PDF info preserves text and dates under classic and packed object numbering" {
+    let job = graphics_job()?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    let budget = latech.core.pdf_input.Budget.new()
+    let info = latech.core.pdf_input.PdfInfo.new()
+    info.append("/Title <efbbbf436166c3a9> /Creator (Writer) /CreationDate (D:20240229) /Trapped /Unknown", mut budget)?
+    objects.info = .Some(info)
+    objects.suppress_ptex_info = 1
+    let output = job.pages.paint_with_objects(square_page(), objects)?
+    let d = output.pdf.view_of()
+    verify_xref(d, 6)
+    assert d.find(0, d.len(), "/Title <FEFF00430061006600E9>") < d.len()
+    assert d.find(0, d.len(), "/CreationDate <443A3230323430323239>") < d.len()
+    assert d.find(0, d.len(), "/Creator <577269746572>") < d.len()
+    assert d.find(0, d.len(), "/Producer <4C61746563682D302E312E30>") < d.len()
+    assert d.find(0, d.len(), "/Trapped /Unknown") < d.len()
+    assert d.find(0, d.len(), "/PTEX") == d.len()
+    assert d.find(0, d.len(), "/Info 5 0 R") < d.len()
+    job.pages.settings.object_compression = 3
+    let packed = job.pages.paint_with_objects(square_page(), objects)?
+    let reader = pdf.parse_doc(packed.pdf)?
+    assert pdf.check_doc(packed.pdf, mut reader)?.pages == 1
+}
+
+test "invalid native dictionary values and broken references stop the writer" {
+    let job = graphics_job()?
+    let bad: [str; 5] = ["/Lang (en--US)", "/PageLabels << /Nums [0 << /S /foo >>] >>",
+        "/OpenAction [9 0 R /Fit]", "/MarkInfo 9 0 R", "/Metadata 9 0 R"]
+    for field in bad {
+        let objects = latech.pdf.source_objects.SourceObjects.new()
+        objects.define(9, latech.core.pdf_input.objects.PdfObject.parse("<< /Marked true >>")?, .{})?
+        objects.catalog = .Some(native_catalog(job, field)?)
+        assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(_)
+    }
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.pages_attributes = .Some(latech.core.pdf_input.objects.PdfEntries.parse("/Count 3")?)
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.message.contains("/Count conflicts")
+    objects.pages_attributes = .None
+    let budget = latech.core.pdf_input.Budget.new()
+    let info = latech.core.pdf_input.PdfInfo.new()
+    info.append("/ModDate (D:20230229)", mut budget)?
+    objects.info = .Some(info)
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.message.contains("requires a PDF date")
+}
