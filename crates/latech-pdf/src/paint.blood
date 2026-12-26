@@ -55,6 +55,9 @@ pub fn SourceExecution.check_backend(job: SourceExecution, backend: SourceBacken
             fail job.map.error(mode.1, "positive \\pdfoutput requires the native PDF backend")
         }
     }
+    if backend is .Dvips { .. } && job.pages.pdf_objects.first_origin() is .Some(origin) {
+        fail job.map.error(origin, "pdfTeX objects require the native PDF backend")
+    }
 }
 
 @derive(Copy, Eq)

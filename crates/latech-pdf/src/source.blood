@@ -194,6 +194,7 @@ pub struct SourcePdfPages {
     priv pdftex_compatibility: bool = false
     priv data: SourceRenderData = SourceRenderData {}
     priv forms: Vec<latech.core.tex.ShippedForm> = []
+    priv pdf_objects: latech.pdf.source_objects.ShippedObjects = latech.pdf.source_objects.ShippedObjects.new()
     priv settings: PdfSettings = PdfSettings {}
 }
 
@@ -235,7 +236,8 @@ pub fn SourcePdfPages.render(source: SourcePdfPages, options: SourcePdfOptions) 
 
 pub fn render_source(pages: [latech.core.tex.ShippedPage], options: SourcePdfOptions,
     settings: PdfSettings) -> Vec<u8> fails { Error } {
-    let output = paint_source(pages, [], SourceRenderData {}, latech.pdf.source_objects.SourceObjects.new(),
+    let output = paint_source(pages, [], SourceRenderData {}, latech.pdf.source_objects.ShippedObjects.new(),
+        latech.pdf.source_objects.SourceObjects.new(),
         latech.pdf.source_images.SourceImages.new([], []), false, options, settings)?
     output.pdf
 }
@@ -265,7 +267,8 @@ pub fn SourcePdfPages.paint_with_images(source: SourcePdfPages, options: SourceP
     -> PaintedSourcePages fails { Error } {
     if source.dvi { fail Error { message: "nonpositive \\pdfoutput requires the dvips backend" } }
     let data = paint_data_for_pages(source)
-    paint_source(source.pages(), source.forms, data, objects, move images, source.pdftex_compatibility, options, source.settings)?
+    paint_source(source.pages(), source.forms, data, source.pdf_objects, objects, move images,
+        source.pdftex_compatibility, options, source.settings)?
 }
 
 pub fn SourcePdfPages.forms(source: SourcePdfPages) -> [latech.core.tex.ShippedForm] { source.forms.view_of() }
@@ -485,17 +488,19 @@ priv fn item_origin(item: latech.core.tex.ShippedItem) -> latech.core.source.Ori
 }
 
 priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.tex.ShippedForm],
-    data: SourceRenderData, definitions: latech.pdf.source_objects.SourceObjects,
-    move inputs: latech.pdf.source_images.SourceImages, pdftex_compatibility: bool, options: SourcePdfOptions, settings: PdfSettings) -> PaintedSourcePages fails { Error } {
+    data: SourceRenderData, emitted: latech.pdf.source_objects.ShippedObjects,
+    definitions: latech.pdf.source_objects.SourceObjects, move inputs: latech.pdf.source_images.SourceImages,
+    pdftex_compatibility: bool, options: SourcePdfOptions, settings: PdfSettings) -> PaintedSourcePages fails { Error } {
     let location: Option<latech.core.source.Origin> = .None
-    write_source(pages, forms, data, definitions, move inputs, pdftex_compatibility, options, settings, mut location) catch {
+    write_source(pages, forms, data, emitted, definitions, move inputs, pdftex_compatibility, options, settings, mut location) catch {
         error => fail error.with_origin(location)
     }
 }
 
 priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.tex.ShippedForm],
-    data: SourceRenderData, definitions: latech.pdf.source_objects.SourceObjects,
-    move inputs: latech.pdf.source_images.SourceImages, pdftex_compatibility: bool, options: SourcePdfOptions, settings: PdfSettings,
+    data: SourceRenderData, emitted: latech.pdf.source_objects.ShippedObjects,
+    definitions: latech.pdf.source_objects.SourceObjects, move inputs: latech.pdf.source_images.SourceImages,
+    pdftex_compatibility: bool, options: SourcePdfOptions, settings: PdfSettings,
     mut location: Option<latech.core.source.Origin>) -> PaintedSourcePages fails { Error } {
     let _ = Geometry.for_page(options, .None, [0; 3], [.None; 2], [0; 2], 1000, .None)?
     let notices: Vec<(latech.core.source.Origin, str)> = []
@@ -507,11 +512,13 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     if space_font.is_some() {
         first_page = first_page.checked_add(3) ?? fail Error { message: "too many PDF font objects" }
     }
-    let plan = surfaces(pages, forms, definitions.graphics(), first_page)?
+    let references = emitted.graphics().to_vec()
+    for entry in definitions.graphics() { references.push(entry) }
+    let plan = surfaces(pages, forms, references, first_page)?
     let next = plan.next_id
     definitions.validate_surfaces(pages.len(), plan.form_ids)?
-    let masks = latech.pdf.source_objects.MaskForms.new(definitions.graphics(), forms)
-    let objects = definitions.allocate_with_images(mut next, plan.page_ids, plan.form_ids, bank)?
+    let masks = latech.pdf.source_objects.MaskForms.new(references, forms)
+    let objects = definitions.allocate_shipped(emitted, mut next, plan.page_ids, plan.form_ids, bank)?
     let sizes: Vec<Geometry> = []
     for i in 0..pages.len() {
         let page: view latech.core.tex.ShippedPage = pages[i]

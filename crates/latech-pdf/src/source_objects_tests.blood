@@ -72,3 +72,162 @@ test "a source stream keeps its own length and raw bytes outside packed objects"
         assert pdf.collect_pages_strict(data, mut reader)?.len() == 1
     }
 }
+
+priv fn shipped_object(id: u32, text: [u8]) -> latech.core.tex.ShippedPdfObject fails { latech.core.pdf_input.Error } {
+    let at = id.to_u64()
+    .{ id, origin: .{ span: .{ start: at, end: at + 1 } }, body: latech.core.pdf_input.objects.PdfObject.parse(text)?, compression: .{} }
+}
+
+test "captured PDF objects relocate cycles in ship order while strings and stream bytes stay opaque" {
+    let job = graphics_job()?
+    let stream = latech.core.tex.ShippedPdfObject { id: 9, origin: job.pages.pages()[0].origin,
+        body: latech.core.pdf_input.objects.PdfObject.stream("/Owner 41 0 R", b"41 0 R\x00\xff")?, compression: .{} }
+    job.pages.pdf_objects = latech.pdf.source_objects.ShippedObjects.capture([
+        shipped_object(41, "<< /Next 9 0 R /Label (41 0 R) >>")?, move stream,
+        shipped_object(60, "[9 0 R 41 0 R]")?
+    ], [], [])?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.define(77, latech.core.pdf_input.objects.PdfObject.parse("[60 0 R]")?, .{})?
+    objects.set_page(0, .{ attributes: .Some(latech.core.pdf_input.objects.PdfEntries.parse("/Private 77 0 R")?) })?
+    let output = job.pages.paint_with_objects(square_page(), objects)?
+    let d = output.pdf.view_of()
+    verify_xref(d, 9)
+    assert d.find(0, d.len(), "/Private 8 0 R") < d.len()
+    assert d.find(0, d.len(), "5 0 obj\n<< /Label <343120302052> /Next 6 0 R >>") < d.len()
+    assert d.find(0, d.len(), b"6 0 obj\n<< /Length 8 /Owner 5 0 R >>\nstream\n41 0 R\x00\xff\nendstream") < d.len()
+    assert d.find(0, d.len(), "7 0 obj\n[6 0 R 5 0 R]") < d.len()
+    assert d.find(0, d.len(), "8 0 obj\n[7 0 R]") < d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 1
+    let replay = job.pages.paint_with_objects(square_page(), objects)?
+    assert d.eq(replay.pdf)
+}
+
+test "an indirect form reference follows the registered slot across gaps and skips unrelated immediate forms" {
+    let job = form_job(r"\catcode123=1 \catcode125=2 \pdfobj reserveobjnum \setbox0=\hbox{}\pdfxform0 \setbox1=\hbox{\vrule width5bp height10bp}\immediate\pdfxform attr{/Owner 1 0 R}1 \setbox2=\hbox{}\immediate\pdfxform attr{/Unused true}2 \immediate\pdfobj useobjnum 1 {<< /Picture 3 0 R >>}\pdfobj{not emitted}\shipout\hbox{}\end")?
+    assert job.pages.forms().len() == 2 && job.pages.forms()[0].slot == 1
+    let data = job.pages.render(square_page())?
+    let d = data.view_of()
+    verify_xref(d, 7)
+    assert d.find(0, d.len(), "/Type /XObject /Subtype /Form") < d.len()
+    assert d.find(0, d.len(), "/Owner 6 0 R") < d.len()
+    assert d.find(0, d.len(), "6 0 obj\n<< /Picture 5 0 R >>") < d.len()
+    assert d.find(0, d.len(), "/Unused") == d.len()
+}
+
+test "captured objects keep definition origins for invalid registrations, references and versions" {
+    let job = graphics_job()?
+    let origin = latech.core.source.Origin { span: .{ start: 17, end: 29 }, expansion: .Some(7) }
+    for id in [0u32, 34u32] {
+        let affected = shipped_object(id, "42")?
+        affected.origin = origin
+        assert (try latech.pdf.source_objects.ShippedObjects.capture([shipped_object(34, "true")?, move affected], [], [])) is .Err(e) &&
+            e.origin == .Some(origin) && e.message.contains("invalid or duplicate")
+    }
+    let full: Vec<(u32, u64)> = []
+    for i in 0u32..4096 { full.push((i + 1, i.to_u64())) }
+    assert (try latech.pdf.source_objects.ShippedObjects.capture([shipped_object(4097, "0")?], full, [])) is .Err(e) &&
+        e.message.contains("registration limit")
+    let missing = shipped_object(5, "[777 0 R]")?
+    missing.origin = origin
+    assert (try latech.pdf.source_objects.ShippedObjects.capture([move missing], [], [])) is .Err(e) &&
+        e.origin == .Some(origin) && e.message.contains("777 0 R")
+    let compressed = shipped_object(5, "false")?
+    compressed.origin = origin
+    compressed.compression.level = 10
+    assert (try latech.pdf.source_objects.ShippedObjects.capture([move compressed], [], [])) is .Err(e) &&
+        e.origin == .Some(origin) && e.message.contains("pdfcompresslevel")
+    let modern = shipped_object(8, "<< /Type /OCMD /VE [/Not 8 0 R] >>")?
+    modern.origin = origin
+    job.pages.pdf_objects = latech.pdf.source_objects.ShippedObjects.capture([move modern], [], [])?
+    job.pages.settings.version = .Some(.V1_5)
+    assert (try job.pages.render(square_page())) is .Err(e) && e.origin == .Some(origin) && e.message.contains("requires PDF 1.6")
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.reserve_link(8)?
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.origin == .Some(origin) && e.message.contains("duplicate")
+    job.output_mode = .None
+    assert (try job.render_dvi()) is .Err(e) && e.span == origin.span && e.message.contains("cannot encode PDF objects")
+    assert (try job.check_backend(.Dvips { headers: [], eps: [] })) is .Err(e) && e.span == origin.span && e.message.contains("native PDF backend")
+}
+
+test "captured streams keep their ship-time Flate bytes outside native object streams" {
+    let job = graphics_job()?
+    job.pages.settings.object_compression = 2
+    let level = latech.core.tex.PdfStreamCompression { level: 9 }
+    let payload = b"10 0 R\x00\xff"
+    let bytes = level.encode(payload)? ?? fail NotFound {}
+    let budget = latech.core.pdf_input.Budget.new()
+    let body = latech.core.pdf_input.objects.PdfObject.stream_with_budget("/Owner 10 0 R", payload, level, mut budget)?
+    let stream = latech.core.tex.ShippedPdfObject { id: 20, origin: job.pages.pages()[0].origin,
+        body: move body, compression: level }
+    job.pages.pdf_objects = latech.pdf.source_objects.ShippedObjects.capture([
+        shipped_object(10, "[20 0 R]")?, move stream
+    ], [], [])?
+    let output = job.pages.render(square_page())?
+    let d = output.view_of()
+    assert d.find(0, d.len(), "6 0 obj\n<< /Filter /FlateDecode /Length ${bytes.len()} /Owner 5 0 R >>\nstream\n") < d.len()
+    assert d.find(0, d.len(), bytes) < d.len()
+    let reader = pdf.parse_doc(d)?
+    let summary = pdf.check_doc(d, mut reader)?
+    assert summary.pages == 1 && summary.compressed_objects == 4
+}
+
+test "source execution drains immediate PDF objects and rejects references to unshipped registrations" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfobj reserveobjnum \immediate\pdfobj stream attr{/Owner 1 0 R}{1 0 R}\shipout\hbox{}\immediate\pdfobj useobjnum 1 {<< /Stream 2 0 R >>}\end"
+    let engine = latech.core.tex.TexEngine.new_initialization(source)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let job = execute_source(mut engine)?
+    assert engine.take_pdf_objects().is_empty()
+    let bytes = job.pages.render(square_page())?
+    let d = bytes.view_of()
+    verify_xref(d, 7)
+    assert d.find(0, d.len(), "5 0 obj\n<< /Length 5 /Owner 6 0 R >>\nstream\n1 0 R\nendstream") < d.len()
+    assert d.find(0, d.len(), "6 0 obj\n<< /Stream 5 0 R >>") < d.len()
+    let bad = latech.core.tex.TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \pdfobj{33}\immediate\pdfobj{[1 0 R]}\shipout\hbox{}\end")
+    bad.set_input_mode(.ClassicBytes)?
+    bad.enable_pdftex_compatibility()?
+    let .Err(failure) = try execute_source(mut bad) else { fail NotFound {} }
+    assert failure.error.message.contains("PDF reference 1 0 R has no emitted source object")
+    assert failure.source_map.view().source_slice(failure.error.span) == .Some(r"\pdfobj")
+}
+
+test "reserved resource dictionaries may be filled after a referencing form ships" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \def\SP{ }"
+    source.push(r"\pdfobj reserveobjnum \edef\ext{\the\pdflastobj}\pdfobj reserveobjnum \edef\pat{\the\pdflastobj}")
+    source.push(r"\pdfobj reserveobjnum \edef\cs{\the\pdflastobj}\setbox0=\hbox{}\pdfxform0 ")
+    source.push(r"\setbox1=\hbox{\vrule width30bp height20bp}\pdfxform resources{/ExtGState \ext\SP 0 R /Pattern \pat\SP 0 R /ColorSpace \cs\SP 0 R}1 ")
+    source.push(r"\shipout\hbox{\pdfrefxform\pdflastxform}\immediate\pdfobj useobjnum \cs {<< /pgfprgb [/Pattern /DeviceRGB] >>}")
+    source.push(r"\immediate\pdfobj useobjnum \ext {<< /Half << /ca .5 >> >>}\immediate\pdfobj useobjnum \pat {<< >>}\end")
+    let job = form_job(source)?
+    let output = job.pages.render(square_page())?
+    let d = output.view_of()
+    verify_xref(d, 9)
+    assert d.find(0, d.len(), "/ColorSpace 6 0 R /ExtGState 7 0 R /Pattern 8 0 R") < d.len()
+    assert d.find(0, d.len(), "6 0 obj\n<< /pgfprgb [/Pattern /DeviceRGB] >>") < d.len()
+    assert d.find(0, d.len(), "7 0 obj\n<< /Half << /ca .5 >> >>") < d.len()
+    assert d.find(0, d.len(), "8 0 obj\n<< >>") < d.len()
+    assert (try job.check_backend(.Dvips { headers: [], eps: [] })) is .Err(e) &&
+        e.message == r"positive \pdfoutput requires the native PDF backend"
+}
+
+test "deferred references in nested forms materialize once after the enclosing page's objects" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcompresslevel=0 "
+    source.push(r"\pdfobj reserveobjnum \setbox7=\hbox{\pdfrefobj1}")
+    source.push(r"\pdfobj useobjnum 1 stream attr{/Owner 2 0 R}{2 0 R}\pdfobj{<< /Stream 1 0 R >>}")
+    source.push(r"\pdfobj{not emitted}\setbox2=\hbox{\pdfrefobj3}")
+    source.push(r"\setbox0=\hbox{\box7\pdfrefobj1\vrule width30bp height20bp}\pdfxform0 ")
+    source.push(r"\setbox1=\hbox{\pdfrefxform4}\pdfxform1 ")
+    source.push(r"\shipout\hbox{\pdfrefxform5\pdfrefobj2\pdfrefobj2\pdfrefxform5}")
+    source.push(r"\shipout\hbox{\pdfrefobj1\pdfrefobj2\pdfrefxform5}\end")
+    let job = form_job(source)?
+    assert job.pages.display_list(0).len() == 2 && job.pages.display_list(1).len() == 1
+    let bytes = job.pages.render(square_page())?
+    let d = bytes.view_of()
+    verify_xref(d, 11)
+    assert d.find(0, d.len(), "/Fm7 7 0 R") < d.len() && d.find(0, d.len(), "/Fm8 8 0 R") < d.len()
+    assert d.find(0, d.len(), "9 0 obj\n<< /Stream 10 0 R >>") < d.len()
+    assert d.find(0, d.len(), "10 0 obj\n<< /Length 5 /Owner 9 0 R >>\nstream\n2 0 R\nendstream") < d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 2
+}

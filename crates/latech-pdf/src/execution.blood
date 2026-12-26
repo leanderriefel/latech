@@ -94,7 +94,15 @@ pub fn execute_source<P: latech.core.project.InputProvider>(mut engine: latech.c
     let output_mode = engine.fixed_output_mode()
     pages.pdftex_compatibility = engine.pdftex_compatibility_enabled()
     pages.dvi = output_mode is .Some(lock) && lock.0 == .Dvi
+    let form_ids = engine.shipped_pdf_forms()
     pages.forms = engine.take_shipped_forms()
+    pages.pdf_objects = latech.pdf.source_objects.ShippedObjects.capture(engine.take_pdf_objects(), form_ids, pages.forms) catch {
+        e => {
+            let map = engine.take_source_map()
+            let error = map.error(e.origin ?? map.main_origin(), e.message)
+            fail latech.core.project.ProjectError { error, source_map: Box.new(move map) }
+        }
+    }
     pages.data = prepare_render_data(pages, engine) catch {
         error => fail latech.core.project.ProjectError { error, source_map: Box.new(engine.take_source_map()) }
     }
@@ -215,7 +223,7 @@ pub fn prepare_render_data<P>(pages: SourcePdfPages, engine: latech.core.tex.Tex
     fails { latech.core.source.CompileError } {
     let data = SourceRenderData { pk_resolution: engine.fixed_pdf_pk_resolution() }
     if pages.pages().is_empty() { return data }
-    let plan = surfaces(pages.pages(), pages.forms(), [], 3) catch {
+    let plan = surfaces(pages.pages(), pages.forms(), pages.pdf_objects.graphics(), 3) catch {
         e => fail engine.source_map().error(e.origin ?? engine.source_map().main_origin(), e.message)
     }
     for surface in plan.list {
@@ -247,6 +255,9 @@ pub fn SourceExecution.render_dvi(job: SourceExecution) -> Vec<u8> fails { latec
     }
     if job.pages.pages().is_empty() {
         fail job.map.error(job.map.main_origin(), "source execution produced no shipped pages")
+    }
+    if job.pages.pdf_objects.first_origin() is .Some(origin) {
+        fail job.map.error(origin, "classic DVI cannot encode PDF objects")
     }
     for form in job.pages.forms() {
         fail job.map.error(form.origin, "classic DVI cannot encode shipped PDF forms")
