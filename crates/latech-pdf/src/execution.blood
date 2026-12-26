@@ -117,6 +117,7 @@ priv fn minimum_space(space: i64, shrink: i64) -> Option<i64> {
 }
 
 priv struct SourceFace {
+    local: bool = false
     minimum_space_sp: Option<i64> = .None
     bitmap: Option<latech.pdf.source.bitmap.PreparedBitmap> = .None
     painted: Set<u32> = []

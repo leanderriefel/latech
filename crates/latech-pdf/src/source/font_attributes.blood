@@ -1,0 +1,86 @@
+namespace latech.pdf
+
+@derive(Eq, Hash)
+priv struct FontIdentity {
+    name: str
+    path: str
+    program: u64
+    explicit: bool
+    encoding: Option<str>
+}
+
+priv fn font_identity(face: SourceFace) -> Option<FontIdentity> {
+    let .Some(binding) = face.type1 else { return .None }
+    let .Metric { path, .. } = face.snapshot.source else { return .None }
+    .Some(FontIdentity { name: face.snapshot.name.clone(), path: path.clone(), program: binding.program,
+        explicit: binding.explicit, encoding: binding.encoding_path.clone() })
+}
+
+priv struct FontAttributes {
+    owners: Map<u16, u16> = []
+    external: Set<u16> = []
+    encoded: Map<u16, std.bytes.Bytes> = []
+    size: u64 = 0
+}
+
+// TeX sizes sharing both a metric and a map use the first supplied fields.
+// Decide which CMaps are external before the page and object IDs are assigned.
+priv fn font_attributes(data: SourceRenderData, definitions: latech.pdf.source_objects.SourceObjects,
+    mut notices: Vec<(latech.core.source.Origin, str)>) -> FontAttributes fails { Error } {
+    let fields = FontAttributes {}
+    if definitions.font_attributes.is_empty() { return fields }
+    let groups: Map<FontIdentity, u16> = []
+    for face in data.faces {
+        if face.local || face.painted.is_empty() { continue }
+        let id = face.snapshot.id
+        let .Some(entries) = definitions.font_attributes.get_view(id) else { continue }
+        if font_identity(face) is .Some(key) {
+            if groups.get_cloned(key) is .Some(owner) {
+                if definitions.font_attributes.get_view(owner) is .Some(first) &&
+                    !first.same_fields(entries) && entries.origin() is .Some(origin) {
+                    notices.push((origin, "\\pdffontattr: conflicting attributes for font $id, keeping the first set"))
+                }
+            } else { groups.insert(key, id) }
+        }
+        if face.bitmap.is_some() {
+            for name in ["Name", "FontMatrix", "FontBBox", "CharProcs", "Resources"] {
+                if entries.contains(name) { fail Error { message: "\\pdffontattr conflicts with Type 3 /$name" } }
+            }
+        }
+        if face.snapshot.source is .TrueType { .. } {
+            if entries.contains("DescendantFonts") { fail Error { message: "\\pdffontattr conflicts with Type 0 /DescendantFonts" } }
+            if entries.contains("ToUnicode") { fail Error { message: "a source /ToUnicode CMap requires byte-sized TeX character slots" } }
+        }
+    }
+    for face in data.faces {
+        if face.painted.is_empty() { continue }
+        let id = face.snapshot.id
+        let owner = if font_identity(face) is .Some(key) { groups.get_cloned(key) ?? id } else { id }
+        // A VF local can reuse the ID of an unused TeX font.
+        if face.local && owner == id { continue }
+        let .Some(entries) = definitions.font_attributes.get_view(owner) else { continue }
+        fields.size += entries.encoded_size_bound()
+        if fields.size > 16777216 { fail Error { message: "source PDF font mappings and attributes exceed 16 MiB" } }
+        fields.owners.insert(id, owner)
+        if entries.contains("ToUnicode") { fields.external.insert(id) }
+    }
+    fields
+}
+
+priv fn encode_font_attributes(mut fields: FontAttributes, definitions: latech.pdf.source_objects.SourceObjects,
+    ids: latech.pdf.source_objects.ObjectIds) fails { Error } {
+    for id in fields.owners.keys_view() {
+        let .Some(owner) = fields.owners.get_cloned(id) else { continue }
+        if fields.encoded.contains(owner) { continue }
+        let entries = definitions.font_attributes.get_view(owner) ?? fail Error { message: "missing PDF font attributes" }
+        let bytes = std.bytes.Bytes.new()
+        ids.append(mut bytes, entries)?
+        fields.encoded.insert(owner, move bytes)
+    }
+}
+
+priv fn attach_font_entries(fields: FontAttributes, font: u16, object: u32, mut doc: Pdf) fails { Error } {
+    if fields.owners.get_cloned(font) is .Some(owner) && fields.encoded.get_view(owner) is .Some(bytes) {
+        doc.extend_object(object, bytes.view_range(0, bytes.len()))?
+    }
+}

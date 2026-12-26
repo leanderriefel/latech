@@ -432,7 +432,8 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     let notices: Vec<(latech.core.source.Origin, str)> = []
     let first_font: u32 = 3
     let bank = inputs.allocate(definitions, mut first_font, settings.final_compression)?
-    let first_page = first_page_id(data)?.checked_add(first_font - 3) ?? fail Error { message: "too many PDF font objects" }
+    let fields = font_attributes(data, definitions, mut notices)?
+    let first_page = first_page_id(data, fields)?.checked_add(first_font - 3) ?? fail Error { message: "too many PDF font objects" }
     let space_font: Option<u32> = if definitions.needs_space_font() { .Some(first_page) } else { .None }
     if space_font.is_some() {
         first_page = first_page.checked_add(3) ?? fail Error { message: "too many PDF font objects" }
@@ -454,7 +455,8 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     let doc = Pdf.new(settings)?
     doc.page_tree(plan.page_ids, definitions.page_tree_entries(objects.ids())?)?
     bank.write(mut doc, pdftex_compatibility)?
-    let fonts = embed_source_fonts(mut doc, plan, pages, forms, data, false)?
+    encode_font_attributes(mut fields, definitions, objects.ids())?
+    let fonts = embed_source_fonts(mut doc, plan, pages, forms, data, fields, false)?
     if space_font is .Some(id) { embed_space_font(mut doc, id, settings.final_compression)? }
     if doc.next_id()? != first_page { fail Error { message: "inconsistent PDF font object count" } }
     let colors = latech.pdf.source.color.NativeColors.new()
@@ -760,7 +762,7 @@ priv fn simple_cmap(keys: [GlyphKey]) -> Vec<u8> {
     out.into_vec()
 }
 
-priv fn embed_type1_face(mut doc: Pdf, binding: Type1Binding, program: EmbeddedType1, keys: Set<GlyphKey>)
+priv fn embed_type1_face(mut doc: Pdf, binding: Type1Binding, program: EmbeddedType1, keys: Set<GlyphKey>, generate: bool)
     -> PaintedFace fails { Error } {
     let all = keys.items()
     all.sort()
@@ -792,9 +794,11 @@ priv fn embed_type1_face(mut doc: Pdf, binding: Type1Binding, program: EmbeddedT
         body.push(" ${type1_number(width[0])}")
         differences.push(" /${pdf_name(slot.name)}")
     }
-    body.push(" ] /FontDescriptor ${program.descriptor} 0 R /Encoding << /Type /Encoding /Differences [$first$differences] >> /ToUnicode ${id + 1} 0 R >>\n")
+    body.push(" ] /FontDescriptor ${program.descriptor} 0 R /Encoding << /Type /Encoding /Differences [$first$differences] >>")
+    if generate { body.push(" /ToUnicode ${id + 1} 0 R") }
+    body.push(" >>\n")
     doc.object(id, body)?
     let compression = doc.settings.final_compression
-    doc.generated_stream(id + 1, simple_cmap(unique), .None, "", compression)?
+    if generate { doc.generated_stream(id + 1, simple_cmap(unique), .None, "", compression)? }
     PaintedFace { id, codes, advances, kind: .Type1, actual_text: unique.len() != all.len() }
 }

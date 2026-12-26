@@ -68,6 +68,7 @@ pub struct SourceObjects {
     pub catalog: Option<latech.core.pdf_input.catalog.PdfCatalog> = .None
     pub info: Option<latech.core.pdf_input.PdfInfo> = .None
     pub suppress_ptex_info: i64 = 0
+    pub font_attributes: Map<u16, latech.core.pdf_input.objects.PdfEntries> = []
     pub outlines: Vec<latech.core.pdf_input.links.PdfOutline> = []
     priv bodies: Vec<Definition> = []
     priv claimed: Set<u32> = []
@@ -177,6 +178,22 @@ priv fn SourceObjects.number(objects: SourceObjects, mut output: NumberedObjects
     }
     for object in objects.bodies {
         for reference in object.body.references() { let _ = output.ids.resolve(reference)? }
+    }
+    for id in objects.font_attributes.keys_view() {
+        let entries = objects.font_attributes.get_view(id) ?? continue
+        for key in entries.keys() {
+            match std.text.from_utf8_lossy(key) {
+                "Type" | "Subtype" | "BaseFont" | "FirstChar" | "LastChar" | "Widths" |
+                    "FontDescriptor" | "Encoding" => fail conflict(key)
+                _ => ()
+            }
+        }
+        for reference in entries.references() { let _ = output.ids.resolve(reference)? }
+        if entries.contains("ToUnicode") {
+            if entries.indirect_reference("ToUnicode") is .Some(source) &&
+                output.source_object(source) is .Some(body) && body.is_stream() { continue }
+            fail latech.pdf.Error { message: "\\pdffontattr /ToUnicode must reference a PDF stream object" }
+        }
     }
     next_id = next
 }

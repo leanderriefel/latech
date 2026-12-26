@@ -84,7 +84,7 @@ priv fn glyph_key(face: SourceFace, character: u32, components: Option<Vec<latec
 }
 
 priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex.ShippedPage],
-    forms: [latech.core.tex.ShippedForm], data: SourceRenderData, transport: bool) -> Vec<PaintedFace> fails { Error } {
+    forms: [latech.core.tex.ShippedForm], data: SourceRenderData, fields: FontAttributes, transport: bool) -> Vec<PaintedFace> fails { Error } {
     let keys: Vec<Set<GlyphKey>> = []
     for face in data.faces {
         if face.bitmap.is_none() && face.type1.is_none() && !(face.snapshot.source is .TrueType { .. }) {
@@ -92,7 +92,7 @@ priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex
         }
         keys.push([])
     }
-    let mapping_bytes: u64 = 0
+    let mapping_bytes = fields.size
     let remaining: u64 = 2000000
     for surface in plan.list {
         let raw = surface_items(surface, pages, forms)
@@ -118,19 +118,25 @@ priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex
             fonts.push(PaintedFace { id: 0, codes: [], actual_text: false })
             continue
         }
+        let font_id = data.faces[i].snapshot.id
+        let generate = !fields.external.contains(font_id)
         if data.faces[i].bitmap is .Some(bitmap) {
             let ordered = keys[i].items()
             ordered.sort()
             let codes: Map<GlyphKey, u16> = []
             for key in ordered { codes.insert(key.clone(), key.glyph_id) }
             let compression = doc.settings.final_compression
-            let id = bitmap.write(mut doc, simple_cmap(ordered), compression)?
+            let cmap = if generate { simple_cmap(ordered) } else { [] }
+            let id = bitmap.write_with_cmap(mut doc, if generate { .Some(cmap.view_of()) } else { .None }, compression)?
+            attach_font_entries(fields, font_id, id, mut doc)?
             let advances = if transport { bitmap.advances()? } else { [] }
             fonts.push(PaintedFace { id, codes, advances, kind: .Bitmap, actual_text: false })
             continue
         }
         if data.faces[i].type1 is .Some(binding) {
-            fonts.push(embed_type1_face(mut doc, binding, embedded[binding.program], keys[i])?)
+            let painted = embed_type1_face(mut doc, binding, embedded[binding.program], keys[i], generate)?
+            attach_font_entries(fields, font_id, painted.id, mut doc)?
+            fonts.push(painted)
             continue
         }
         let snapshot: view latech.core.tex.TexFontSnapshot = data.faces[i].snapshot
@@ -140,6 +146,7 @@ priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex
         }
         let codes = GlyphCodes.collect(font, keys[i].items_view())?
         let id = doc.embed_font(font, codes)?
+        attach_font_entries(fields, font_id, id, mut doc)?
         let advances: Map<u16, [f64; 2]> = []
         if transport {
             for key in keys[i].items_view() {
@@ -309,6 +316,8 @@ priv struct Type1Slot {
 }
 
 priv struct Type1Binding {
+    explicit: bool = true
+    encoding_path: Option<str> = .None
     program: u64
     pdftex_unicode: bool
     slots: Map<u32, Type1Slot> = []
@@ -385,12 +394,14 @@ priv fn type1_key(binding: Type1Binding, character: u32, components: Option<Vec<
     GlyphKey { glyph_id: character.to_u16(), text: if text.is_empty() { .Absent } else { .Ligature(text) } }
 }
 
-priv fn first_page_id(data: SourceRenderData) -> u32 fails { Error } {
+priv fn first_page_id(data: SourceRenderData, fields: FontAttributes) -> u32 fails { Error } {
     let count = 3 + data.programs.len() * 2
     for face in data.faces {
         if face.painted.is_empty() { continue }
-        if face.bitmap is .Some(bitmap) { count += bitmap.objects() }
-        else { count += if face.type1.is_some() { 2 } else { EMBEDDED_FONT_OBJECTS.to_u64() } }
+        let generate = !fields.external.contains(face.snapshot.id)
+        if face.bitmap is .Some(bitmap) { count += bitmap.objects_with_cmap(generate) }
+        else if face.type1.is_some() { count += if generate { 2 } else { 1 } }
+        else { count += EMBEDDED_FONT_OBJECTS.to_u64() }
     }
     if count > std.u32.MAX.to_u64() { fail Error { message: "too many PDF font objects" } }
     count.to_u32()
@@ -693,7 +704,7 @@ priv fn physical_faces(resolver: latech.pdf.paint.virtual_fonts.Resolver, roots:
     for instance in resolver.instances() {
         if !instance.local || instance.virtual { continue }
         physical.index.insert(instance.snapshot.id, physical.faces.len())
-        physical.faces.push(SourceFace { snapshot: instance.snapshot.clone(), needed: instance.needed.clone(),
+        physical.faces.push(SourceFace { local: true, snapshot: instance.snapshot.clone(), needed: instance.needed.clone(),
             painted: instance.painted.clone(), minimum_space_sp: minimum_space(instance.fontdimen(2) ?? 0, instance.fontdimen(4) ?? 0) })
     }
     physical
@@ -723,7 +734,10 @@ priv fn bind_physical(pending: SourceFontResources, mut data: SourceRenderData, 
         let id = request.program ?? fail Error { message: "missing visual program for ${request.name}" }
         let font: view latech.core.type1.Type1Font = pending.programs[id]
         let encoding: view latech.core.type1.Type1Encoding = if request.mapping.encoding is .Some(e) { e } else { font.encoding() }
-        resolved.push((index, resolve_type1(face, data.programs.len() + id, font, request.mapping, encoding)?))
+        let binding = resolve_type1(face, data.programs.len() + id, font, request.mapping, encoding)?
+        binding.explicit = request.program_path.is_some()
+        binding.encoding_path = request.encoding_path.clone()
+        resolved.push((index, binding))
     }
     data.program_bytes = total
     while (try bitmaps.pop()).ok() is .Some(entry) { data.faces[entry.0].bitmap = .Some(entry.1) }
@@ -858,12 +872,13 @@ pub fn SourceExecution.paint_dvips<R: latech.pdf.dvips.SourceBackendResources>(j
     let source: view SourcePdfPages = job.pages
     let pages = source.pages()
     let data = paint_data_for_pages(source)
-    let first = first_page_id(data)?
+    let fields = FontAttributes {}
+    let first = first_page_id(data, fields)?
     let plan = surfaces(pages, source.forms, [], first)?
     let paper = dvips_preflight(mut backend, pages, data, options)?
     let doc = Pdf.new(source.settings)?
     doc.page_tree(plan.page_ids, "")?
-    let fonts = embed_source_fonts(mut doc, plan, pages, source.forms, data, true)?
+    let fonts = embed_source_fonts(mut doc, plan, pages, source.forms, data, fields, true)?
     if doc.next_id()? != first { fail Error { message: "inconsistent PDF font object count" } }
     let painted: Vec<DvipsPage> = []
     let notices: Vec<(latech.core.source.Origin, str)> = []

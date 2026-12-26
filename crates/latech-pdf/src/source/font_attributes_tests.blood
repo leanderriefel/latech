@@ -1,0 +1,119 @@
+namespace latech.pdf
+
+test "external CMap shares byte slots across Type 1 sizes and relocates its own page references" {
+    let bytes = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let job = paired_job()?
+    let .Glyph { font: a, .. } = job.pages.display_list(0)[0] else { fail NotFound {} }
+    let .Glyph { font: b, .. } = job.pages.display_list(0)[1] else { fail NotFound {} }
+    job.pages.bind_type1([a, b], latech.core.type1.Type1Font.parse_pfb(bytes)?, .{})?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.font_attributes.insert(b, latech.core.pdf_input.objects.PdfEntries.parse("/ToUnicode 99 0 R /PageRef 72 0 R")?)
+    objects.reference_page(72, 0)?
+    let cmap = simple_cmap([GlyphKey { glyph_id: 65, text: .Char(945) }, GlyphKey { glyph_id: 66, text: .Char(946) }])
+    objects.define(99, latech.core.pdf_input.objects.PdfObject.stream("", cmap)?, .{})?
+    let result = job.pages.paint_with_objects(.{}, objects)?
+    let d = result.pdf.view_of()
+    verify_xref(d, 10)
+    let marker = "/PageRef 7 0 R /ToUnicode 9 0 R"
+    let pos = d.find(0, d.len(), marker)
+    assert pos < d.len() && d.find(pos + 1, d.len(), marker) < d.len()
+    assert d.find(0, d.len(), "<41> <03B1>") < d.len()
+    assert d.find(0, d.len(), "<41> <0041>") == d.len()
+    assert d.find(0, d.len(), "Tm <42> Tj ET") < d.len()
+    let doc = pdf.parse_doc(d)?
+    assert pdf.collect_pages_strict(d, mut doc)?.len() == 1
+}
+
+test "font attribute conflicts follow the first used TeX size and report the later source origin" {
+    let bytes = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let job = paired_job()?
+    let .Glyph { font: a, .. } = job.pages.display_list(0)[0] else { fail NotFound {} }
+    let .Glyph { font: b, origin, .. } = job.pages.display_list(0)[1] else { fail NotFound {} }
+    job.pages.bind_type1([b, a], latech.core.type1.Type1Font.parse_pfb(bytes)?, .{})?
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    let budget = latech.core.pdf_input.Budget.new()
+    objects.font_attributes.insert(b, latech.core.pdf_input.objects.PdfEntries.parse_with_budget("/Foo /Second", mut budget, .Some(origin))?)
+    objects.font_attributes.insert(a, latech.core.pdf_input.objects.PdfEntries.parse("/Foo /First")?)
+    let result = job.pages.paint_with_objects(.{}, objects)?
+    assert result.notices.len() == 1 && result.notices[0].0 == origin
+    assert result.notices[0].1.contains("conflicting attributes for font $b")
+    let d = result.pdf.view_of()
+    verify_xref(d, 11)
+    assert d.find(0, d.len(), "/Foo /Second") == d.len()
+    let pos = d.find(0, d.len(), "/Foo /First")
+    assert pos < d.len() && d.find(pos + 1, d.len(), "/Foo /First") < d.len()
+    assert d.find(0, d.len(), "/ToUnicode 6 0 R") < d.len()
+}
+
+test "all font entries validate generated keys and stream references before allocating IDs" {
+    for pair in [("/Type /Other", "conflicts"), ("/FirstChar 0", "conflicts"), ("/Encoding /Other", "conflicts"),
+        ("/ToUnicode /Identity", "must reference"), ("/ToUnicode 10 0 R", "must reference"), ("/MyRef 42 0 R", "no emitted")] {
+        let objects = latech.pdf.source_objects.SourceObjects.new()
+        objects.define(10, latech.core.pdf_input.objects.PdfObject.parse("<<>>")?, .{})?
+        objects.font_attributes.insert(1, latech.core.pdf_input.objects.PdfEntries.parse(pair.0)?)
+        let next: u32 = 12
+        assert (try { let _ = objects.allocate(mut next, [], [])? }) is .Err(e) && e.message.contains(pair.1)
+        assert next == 12
+    }
+}
+
+test "PK font fields preserve the charproc and replace a generated CMap with a single source stream" {
+    let job = bitmap_job()?
+    let options = SourcePaintOptions {}
+    options.font_map.insert("single", "face.600PK")
+    options.unicode_map.insert("single", "manual.map")
+    let fonts = SourceFontResources.new(job.render_data(), options)?
+    fonts.supply(loaded("face.600PK", bitmap_file()))?
+    fonts.supply(loaded("manual.map", "a65;0391"))?
+    fonts.bind(mut job.pages)?
+    let .Glyph { font, .. } = job.pages.display_list(0)[1] else { fail NotFound {} }
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    for key in ["Name", "CharProcs", "FontBBox", "Resources", "FontMatrix"] {
+        objects.font_attributes.insert(font, latech.core.pdf_input.objects.PdfEntries.parse("/$key 1")?)
+        assert (try job.pages.paint_with_objects(.{}, objects)) is .Err(e) && e.message.contains("Type 3 /$key")
+    }
+    objects.font_attributes.insert(font, latech.core.pdf_input.objects.PdfEntries.parse("/ToUnicode 21 0 R")?)
+    let cmap = simple_cmap([GlyphKey { glyph_id: 65, text: .Char(65) }])
+    objects.define(21, latech.core.pdf_input.objects.PdfObject.stream("", cmap)?, .{})?
+    let result = job.pages.paint_with_objects(.{}, objects)?
+    let d = result.pdf.view_of()
+    verify_xref(d, 8)
+    assert d.find(0, d.len(), "/ToUnicode 7 0 R") < d.len()
+    assert d.find(0, d.len(), "<41> <0041>") < d.len()
+    assert d.find(0, d.len(), "<41> <0391>") == d.len()
+    assert d.find(0, d.len(), "/CharProcs << /a65 3 0 R") < d.len()
+}
+
+test "CID source attributes extend the parent dictionary without overriding descendants or wide CMaps" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("face.ttf", latech.core.bundled_font.bytes()?)?
+    let text = r"\catcode123=1 \catcode125=2 \font\face=face.ttf at 12pt \face\shipout\hbox{A}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(text, "doc.tex", move files)
+    let job = execute_source(mut engine)?
+    let .Glyph { font, .. } = job.pages.display_list(0)[0] else { fail NotFound {} }
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.font_attributes.insert(font, latech.core.pdf_input.objects.PdfEntries.parse("/Latech /Attribute")?)
+    let result = job.pages.paint_with_objects(.{}, objects)?
+    let d = result.pdf.view_of()
+    verify_xref(d, 11)
+    assert d.find(0, d.len(), "/ToUnicode 8 0 R /Latech /Attribute >>") < d.len()
+    objects.font_attributes.insert(font, latech.core.pdf_input.objects.PdfEntries.parse("/DescendantFonts []")?)
+    assert (try job.pages.paint_with_objects(.{}, objects)) is .Err(e) && e.message.contains("Type 0 /DescendantFonts")
+    objects.font_attributes.insert(font, latech.core.pdf_input.objects.PdfEntries.parse("/ToUnicode 43 0 R")?)
+    assert (try job.pages.paint_with_objects(.{}, objects)) is .Err(e) && e.message.contains("byte-sized")
+}
+
+test "unused source font attributes cannot leak into a virtual font's local namespace" {
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let job = virtual_job("A")?
+    let fonts = virtual_loader(job)?
+    fonts.supply(loaded("single.vf", vf_bytes("real", [[65]])))?
+    fonts.supply(loaded("real.tfm", metric_file()))?
+    fonts.supply(loaded("cmr10.pfb", program))?
+    fonts.bind(mut job.pages)?
+    let local = paint_data_for_pages(job.pages).faces[0].snapshot.id
+    assert job.render_data().font(local).is_none()
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.font_attributes.insert(local, latech.core.pdf_input.objects.PdfEntries.parse("/Inactive /Unused")?)
+    assert job.pages.paint_with_objects(.{}, objects)?.pdf == job.pages.render(.{})?
+}

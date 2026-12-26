@@ -22,7 +22,11 @@ pub struct PreparedBitmap {
 }
 
 pub fn PreparedBitmap.objects(font: PreparedBitmap) -> u64 {
-    font.procs.len() + if font.unicode.is_empty() { 1 } else { 2 }
+    font.objects_with_cmap(true)
+}
+
+pub fn PreparedBitmap.objects_with_cmap(font: PreparedBitmap, generate: bool) -> u64 {
+    font.procs.len() + if generate && !font.unicode.is_empty() { 2 } else { 1 }
 }
 
 pub fn PreparedBitmap.key(font: PreparedBitmap, character: u32) -> latech.pdf.GlyphKey {
@@ -60,6 +64,11 @@ pub fn prepare(font: latech.pdf.paint.pk.PkFont, metrics: latech.core.tfm.Scaled
 }
 
 pub fn PreparedBitmap.write(font: PreparedBitmap, mut doc: latech.pdf.Pdf, cmap: [u8], compression: i64)
+    -> u32 fails { latech.pdf.Error } {
+    font.write_with_cmap(mut doc, .Some(cmap), compression)?
+}
+
+pub fn PreparedBitmap.write_with_cmap(font: PreparedBitmap, mut doc: latech.pdf.Pdf, cmap: Option<[u8]>, compression: i64)
     -> u32 fails { latech.pdf.Error } {
     if font.procs.is_empty() { fail error("empty PK source font") }
     let first = font.procs[0].code
@@ -110,10 +119,10 @@ pub fn PreparedBitmap.write(font: PreparedBitmap, mut doc: latech.pdf.Pdf, cmap:
     let entry = "<< /Type /Font /Subtype /Type3 /FontMatrix [$scale 0 0 $scale 0 0] /FontBBox [${bbox[0]} ${bbox[1]} ${bbox[2]} ${bbox[3]}]"
     entry.push(" /Resources << /ProcSet [/PDF /ImageB] >> /CharProcs <<$names >>")
     entry.push(" /FirstChar $first /LastChar $last /Widths [$widths ] /Encoding << /Type /Encoding /Differences [$first$differences] >>")
-    if !font.unicode.is_empty() { entry.push(" /ToUnicode ${id + 1} 0 R") }
+    if cmap.is_some() && !font.unicode.is_empty() { entry.push(" /ToUnicode ${id + 1} 0 R") }
     entry.push(" >>\n")
     doc.object(id, entry)?
-    if !font.unicode.is_empty() { doc.generated_stream(id + 1, cmap, .None, "", compression)? }
+    if cmap is .Some(bytes) && !font.unicode.is_empty() { doc.generated_stream(id + 1, bytes, .None, "", compression)? }
     id
 }
 
