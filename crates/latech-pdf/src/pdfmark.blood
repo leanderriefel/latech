@@ -154,6 +154,7 @@ pub fn Fields.entries(d: Fields, r: References) -> str fails { latech.pdf.Error 
     for p in d.pairs {
         s.push(" /${latech.pdf.pdf_name(p.0)} ")
         if p.0 == "D" && d.is_name("S","Thread") { s.push(latech.pdf.pdfmark.threads.destination(d,r)?) }
+        else if p.0 == "VE" && d.is_name("Type","OCMD") { s.push(latech.pdf.pdfmark.oc.expression(p.1,r)?) }
         else { s.push(p.1.encode(r)?) }
     }
     s
@@ -353,6 +354,7 @@ pub fn MarkWriter.write(mut w: MarkWriter, mut doc: latech.pdf.Pdf, pages: [u32]
     }
     for a in w.annotations { latech.pdf.pdfmark.structure.collect(a.fields, mut roots) }
     w.check_actions(hierarchy,mut doc)?
+    latech.pdf.pdfmark.oc.check_links(w,mut doc)?
     w.allocate_annotations(mut refs, mut next, mut doc)?
     w.structure.allocate(mut roots, mut refs, mut next)?
     if w.catalog.get("OCProperties") is .Some(v) { latech.pdf.pdfmark.oc.validate(w.structure, v, refs, mut doc)? }

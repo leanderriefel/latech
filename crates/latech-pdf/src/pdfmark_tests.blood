@@ -256,3 +256,56 @@ test "explicit beads allow circular links but reject wrong types and missing pag
     let .Err(e2) = try finish_marks(move wrong) else { fail std.NotFound {} }
     assert e2.message == "pdfmark /Thread action /B bead reference notBead must be a /Type /Bead dictionary"
 }
+
+priv fn layers() -> MarkWriter fails { latech.pdf.Error } {
+    let w = MarkWriter.new()
+    w.page(0)?
+    add_dict(mut w,"layerA",[("Type",.Name("OCG")),("Name",.String(b"Layer A"))])?
+    add_dict(mut w,"layerB",[("Type",.Name("OCG")),("Name",.String(b"Layer B"))])?
+    w.structure.define("layers",.Array)?
+    w.structure.append("layers","layerA")?
+    w.structure.append("layers","layerB")?
+    add_dict(mut w,"cfg",[("Name",.String(b"Default")),("BaseState",.Name("ON")),
+        ("OFF",.Array([.Ref("layerB")])), ("Order",.Array([.Ref("layerA"),.Array([.Ref("layerB")])])),
+        ("RBGroups",.Array([.Ref("layers")])),("ListMode",.Name("VisiblePages"))])?
+    let properties = Fields {pairs:[("OCGs",.Ref("layers")),("D",.Ref("cfg"))]}
+    w.catalog.set("OCProperties",.Dict(properties))
+    add_dict(mut w,"membership",[("Type",.Name("OCMD")),("OCGs",.Ref("layers")),("P",.Name("AllOff")),
+        ("VE",.Array([.Name("And"),.Ref("layerA"),.Array([.Name("Not"),.Ref("layerB")])]))])?
+    w.pages[0].properties.set("oc1",.Ref("membership"))
+    w
+}
+
+test "named optional content configuration and membership resolve in the page resource dictionary" {
+    let w = layers()?
+    let next = 7u32
+    let resources = w.resources(0,mut next)?
+    assert resources == " /Properties 7 0 R" && next == 8
+    let doc = latech.pdf.Pdf.new(.{object_compression:0})?
+    doc.page_tree([3,5],"")?
+    let g = latech.pdf.Geometry.new([200.0,100.0],[0,0],1000,.None)?
+    doc.page(3,g,"",resources,"/OC /oc1 BDC\nEMC\n",0)?
+    doc.page(5,g,"","","",0)?
+    let bytes = w.finish(move doc,[3,5],latech.pdf.source_objects.ObjectIds.new())?
+    let parsed = pdf.parse_doc(bytes)?
+    assert pdf.check_doc(bytes,mut parsed)?.pages == 2
+    let s = std.text.from_utf8_lossy(bytes)
+    assert s.contains("/OCProperties << /OCGs 10 0 R /D 11 0 R >>")
+    assert s.contains("/VE [/And 8 0 R [/Not 9 0 R]]")
+    assert s.contains("/oc1 12 0 R")
+}
+
+test "optional content errors retain the nested configuration or visibility path" {
+    let w = layers()?
+    w.structure.objects[4].fields.set("VE",.Array([.Name("Not"),.Ref("missing")]))
+    let .Err(e) = try finish_marks(move w) else { fail std.NotFound {} }
+    assert e.message == "pdfmark /OCMD membership /VE OCG reference missing: undefined pdfmark structure object missing"
+    let x = layers()?
+    x.structure.objects[2].slots = [.Ref("layerA")]
+    let .Err(e2) = try finish_marks(move x) else { fail std.NotFound {} }
+    assert e2.message == "pdfmark /OCProperties /D reference cfg /OFF references OCG layerB not listed in /OCGs"
+    let y = layers()?
+    y.structure.objects[3].fields.set("RBGroups",.Array([.Array([.Ref("layerA"),.Ref("layerA")])]))
+    let .Err(e3) = try finish_marks(move y) else { fail std.NotFound {} }
+    assert e3.message == "pdfmark /OCProperties /D reference cfg /RBGroups group repeats OCG reference layerA"
+}
