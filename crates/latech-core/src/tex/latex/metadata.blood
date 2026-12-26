@@ -1,0 +1,69 @@
+namespace latech.core.tex
+
+priv fn resource_date<P>(e: TexEngine<P>, text: str, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let bad = "LaTeX version date must be YYYY/MM/DD or YYYY-MM-DD; rollback/version ranges are unsupported"
+    if text.len() != 10 || !(text.byte(4) is 45 | 47) || text.byte(7) != text.byte(4) { fail e.source_map.error(at, bad) }
+    let n: i64 = 0
+    for i in 0..10 {
+        if i == 4 || i == 7 { continue }
+        if text.byte(i) < 48 || text.byte(i) > 57 { fail e.source_map.error(at, bad) }
+        n = n * 10 + text.byte(i).to_i64() - 48
+    }
+    if (try latech.core.project.JobClock.new(n / 10000, n / 100 % 100, n % 100, 0)).is_err() { fail e.source_map.error(at, bad) }
+    let year = text[0..4]
+    let month = text[5..7]
+    let day = text[8..]
+    "$year/$month/$day"
+}
+
+priv fn provide_resource<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: latech.core.tex.latex.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let name = latex_text(mut e, at)?
+    validate_resource_name(e, name, at)?
+    let metadata = optional_text(mut e, at)? ?? ""
+    let date: Option<str> = .None
+    let words = metadata.trim().split(" ")
+    if !words.is_empty() && !words[0].is_empty() {
+        let c = words[0].byte(0)
+        if c >= 48 && c <= 57 { date = .Some(resource_date(e, words[0], at)?) }
+    }
+    let filename = if op == .ProvidesFile { name.clone() } else {
+        if e.latex.started { fail e.source_map.error(at, "class and package declarations require the preamble") }
+        let index = latex_resource(e, at)?
+        let supplied = e.latex.resources[index].name.clone()
+        let class = e.latex.resources[index].class
+        if name != supplied {
+            let kind = resource_label(class)
+            transcript(mut e, at, "warning", "requested $kind '$supplied' but the source provides '$name'")?
+        }
+        if e.latex.resources[index].supplied { fail e.source_map.error(at, "resource metadata declared more than once") }
+        e.latex.resources[index].supplied = true
+        e.latex.resources[index].supplied_date = date
+        let ext = resource_extension(class)
+        "$supplied.$ext"
+    }
+    context_macro(mut e, "ver@$filename", metadata, at)
+}
+
+priv fn resource_query<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: latech.core.tex.latex.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let name = latex_text(mut e, at)?
+    let class = op is .IfClassLoaded | .IfClassWith | .IfClassLater
+    let index = find_resource(e.latex, name, class)
+    let selected = index is .Some(i) && (e.latex.resources[i].loaded || e.latex.resources[i].supplied)
+    if op is .IfClassWith | .IfPackageWith {
+        let text = latex_text(mut e, at)?
+        let options = latex_options(e, text, at)?
+        if index is .Some(i) {
+            for option in options {
+                if !e.latex.resources[i].options.contains(option) { selected = false; break }
+            }
+        }
+    } else if op is .IfClassLater | .IfPackageLater {
+        let text = latex_text(mut e, at)?
+        let date = resource_date(e, text, at)?
+        if index is .Some(i) && (e.latex.resources[i].supplied_date ?? "") < date { selected = false }
+    }
+    let yes = group_tokens(mut e, at, false)?
+    let no = group_tokens(mut e, at, false)?
+    let body = if selected { yes } else { no }
+    replay_tokens(mut e, move body, at, false, false)?
+}

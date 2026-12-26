@@ -1,0 +1,180 @@
+namespace latech.core.tex
+
+priv fn counter_command(name: str) -> Option<latech.core.tex.primitives.Command> {
+    let cmd: latech.core.tex.primitives.Command = match name {
+        "latech@newcounter" => .Newcounter
+        "latech@setcounter" => .Setcounter
+        "latech@addtocounter" => .Addtocounter
+        "latech@stepcounter" => .Stepcounter
+        "latech@value" => .Value
+        "latech@arabic" => .Arabic
+        "latech@roman" => .Roman
+        "latech@Roman" => .RomanUpper
+        "latech@alph" => .Alph
+        "latech@Alph" => .AlphUpper
+        _ => return .None
+    }
+    .Some(cmd)
+}
+
+priv fn allocate_register<P>(mut e: TexEngine<P>, op: latech.core.tex.latex.Command, key: Key, at: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
+    let kind: u64 = match op {
+        .Newcount => 0, .Newdimen => 1, .Newskip => 2, .Newmuskip => 3, .Newtoks => 4, .Newbox => 5
+        _ => fail e.source_map.error(at, "invalid register allocation")
+    }
+    let index = e.latex.next_register[kind]
+    let limit: u32 = if e.limits == .Tex82 { 255 } else { 32767 }
+    if index > limit { fail e.source_map.error(at, "register allocation exhausted") }
+    e.latex.next_register[kind] += 1
+    if op == .Newbox {
+        bind(mut e.state, key, .Character(index), true)
+        store_box(mut e.state, index, .None, true)
+    } else {
+        let slot: Slot = match op {
+            .Newcount => .Count(index), .Newdimen => .Dimen(index), .Newskip => .Skip(index)
+            .Newmuskip => .Muskip(index), _ => .Toks(index)
+        }
+        bind(mut e.state, key, .Register(slot), true)
+        match slot {
+            .Toks(_) => set_list(mut e.state, slot, [], true)
+            .Skip(_) | .Muskip(_) => set_glue_register(mut e.state, slot, Glue {}, true)
+            _ => set_number(mut e.state, slot, 0, true)
+        }
+    }
+    index
+}
+
+priv fn counter_name<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move tokens: Vec<TexToken>, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
+    let text = ""
+    for t in expand_captured(mut e, move tokens, at, "unbalanced counter name")? {
+        let .Character(ch, .Letter | .Other) = t.kind else {
+            fail e.source_map.error(t.origin, "counter name must expand to letter or other character tokens")
+        }
+        text.push_scalar(ch)
+    }
+    if text.is_empty() { fail e.source_map.error(at, "counter name must not be empty") }
+    text
+}
+
+priv fn counter_id<P>(mut e: TexEngine<P>, name: str, at: latech.core.source.Origin) -> (u32, u32) fails { latech.core.source.CompileError } {
+    let id = intern(mut e, "c@$name")
+    let .Register(.Count(index)) = meaning(e, .Control(id)) else { fail e.source_map.error(at, "undefined counter '$name'") }
+    (id, index)
+}
+
+priv fn new_counter<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, name: str, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let id = intern(mut e, "c@$name")
+    if !(meaning(e, .Control(id)) is .Undefined | .Primitive(.Relax)) {
+        fail e.source_map.error(at, "counter '$name' is already defined")
+    }
+    let _ = allocate_register(mut e, .Newcount, .Control(id), at)?
+    let output = intern(mut e, "the$name")
+    if !(meaning(e, .Control(output)) is .Undefined | .Primitive(.Relax)) {
+        transcript(mut e, at, "warning", "command \\the$name already defined; counter representation preserved")?
+    } else {
+        let arabic = intern(mut e, "arabic")
+        let body: Vec<TexToken> = [TexToken { kind: .Control(arabic), origin: at }]
+        resource_argument(mut body, name, false, at)
+        let m = Macro { definition: at, long: false, protected: false, body }
+        let _ = bind_macro(mut e.state, .Control(output), move m, true)
+    }
+    if optional_tokens(mut e, at)? is .Some(tokens) {
+        let parent = counter_name(mut e, move tokens, at)?
+        let _ = counter_id(mut e, parent, at)?
+        let reset = intern(mut e, "latech@cl@$parent")
+        let child = intern(mut e, name)
+        let body: Vec<TexToken> = [TexToken { kind: .Control(child), origin: at }]
+        match meaning(e, .Control(reset)) {
+            .Macro(index) => for t in e.state.definitions[index].body {
+                if body.len() >= 32767 { fail e.source_map.error(at, "counter reset list exceeds 32767 entries") }
+                body.push(t)
+            }
+            .Undefined | .Primitive(.Relax) => ()
+            _ => fail e.source_map.error(at, "counter reset list for '$parent' is not a macro")
+        }
+        let m = Macro { definition: at, long: false, protected: false, body }
+        let _ = bind_macro(mut e.state, .Control(reset), move m, true)
+    }
+}
+
+priv fn reset_children<P>(mut e: TexEngine<P>, name: str, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let pending: Vec<str> = [name.clone()]
+    let seen: Map<u32, bool> = []
+    let work: u64 = 0
+    while !pending.is_empty() {
+        let parent = pending.pop() ?? break
+        let reset = intern(mut e, "latech@cl@$parent")
+        if seen.contains(reset) { continue }
+        seen.insert(reset, true)
+        let .Macro(index) = meaning(e, .Control(reset)) else { continue }
+        for i in 0..e.state.definitions[index].body.len() {
+            work += 1
+            if work > MAX_NODE_WORK { fail e.source_map.error(at, "counter reset work limit exceeded") }
+            let .Control(id) = e.state.definitions[index].body[i].kind else { continue }
+            let child = e.name(id).to_owned()
+            let (_, count) = counter_id(mut e, child, at)?
+            set_number(mut e.state, .Count(count), 0, true)
+            pending.push(child)
+        }
+    }
+}
+
+priv fn counter_operand<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
+    let tokens = argument(mut e, at, [], true)?
+    // Keep an explicit end marker so integer lookahead cannot consume material
+    // after the argument, even when it ends in a literal digit.
+    tokens.push(TexToken { kind: .Character('}', .EndGroup), origin: at })
+    replay_tokens(mut e, move tokens, at, false, true)?
+    let depth = e.replay.len()
+    let n = integer(mut e, at)?
+    loop {
+        let t = required(mut e, at)?
+        if t.kind is .Character(_, .EndGroup) { break }
+        if meaning(e, t.kind) != .Primitive(.Relax) { fail e.source_map.error(t.origin, "unexpected token in counter value") }
+    }
+    trim_replay(mut e)
+    if e.replay.len() != depth || e.replay[depth - 1].pos != e.replay[depth - 1].tokens.len() {
+        fail e.source_map.error(at, "unbalanced counter value")
+    }
+    e.replay.truncate(depth - 1)
+    n
+}
+
+priv fn counter_assignment<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, cmd: latech.core.tex.primitives.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let tokens = argument(mut e, at, [], true)?
+    let name = counter_name(mut e, move tokens, at)?
+    if cmd == .Newcounter { new_counter(mut e, name, at)?; return }
+    let (_, index) = counter_id(mut e, name, at)?
+    let value = if cmd == .Stepcounter { 1 } else { counter_operand(mut e, at)? }
+    if cmd != .Setcounter { value += slot_value(e, .Count(index)) }
+    if value < -MAX_TEX_INTEGER || value > MAX_TEX_INTEGER { fail e.source_map.error(at, "counter value out of range") }
+    set_number(mut e.state, .Count(index), value, true)
+    if cmd == .Stepcounter { reset_children(mut e, name, at)? }
+}
+
+priv fn expand_counter<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, cmd: latech.core.tex.primitives.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let tokens = argument(mut e, at, [], true)?
+    let name = counter_name(mut e, move tokens, at)?
+    let (id, index) = counter_id(mut e, name, at)?
+    if cmd == .Value {
+        replay_tokens(mut e, [TexToken { kind: .Control(id), origin: at }], at, false, false)?
+        return
+    }
+    let value = slot_value(e, .Count(index))
+    let text = match cmd {
+        .Arabic => "$value"
+        .Roman => roman_numeral(e, value, at)?
+        .RomanUpper => {
+            let roman = ""
+            for ch in roman_numeral(e, value, at)?.chars() { roman.push_scalar(ch - 32) }
+            roman
+        }
+        .Alph | .AlphUpper if value == 0 => ""
+        .Alph | .AlphUpper if value > 0 && value <= 26 => {
+            let first = if cmd == .Alph { 'a' } else { 'A' }
+            std.text.from_scalar(first + value.to_u32() - 1)
+        }
+        _ => fail e.source_map.error(at, "alphabetic counter must be in the range 0..26")
+    }
+    replay_tokens(mut e, string_tokens(text, at), at, false, false)?
+}

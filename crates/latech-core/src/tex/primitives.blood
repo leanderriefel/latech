@@ -11,6 +11,16 @@ pub enum Command {
     Futurelet
     Toks
     Toksdef
+    Newcounter
+    Setcounter
+    Addtocounter
+    Stepcounter
+    Value
+    Arabic
+    Roman
+    RomanUpper
+    Alph
+    AlphUpper
     Errmessage
     Message
     Ignorespaces

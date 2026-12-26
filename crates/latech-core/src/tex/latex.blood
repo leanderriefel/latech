@@ -2,9 +2,12 @@ namespace latech.core.tex.latex
 
 @derive(Copy, Eq)
 pub enum Command {
-    Newdimen, Newskip, Newtoks, Newcount, Newif, Makeatletter, Makeatother
+    Newdimen, Newskip, Newmuskip, Newbox, Newtoks, Newcount, Newif, Makeatletter, Makeatother
     DocumentClass, ProvidesClass, ProvidesPackage, NeedsTeXFormat, UsePackage
-    DeclareOption, ProcessOptions, ExecuteOptions, OptionNotUsed
+    LoadClass, LoadClassWithOptions, RequirePackage, RequirePackageWithOptions, ProvidesFile
+    DeclareOption, ProcessOptions, ExecuteOptions, OptionNotUsed, SetCurrentOption
+    PassOptionsToClass, PassOptionsToPackage, AtEndOfClass, AtEndOfPackage
+    IfClassLoaded, IfPackageLoaded, IfClassWith, IfPackageWith, IfClassLater, IfPackageLater
     PackageWarning, ClassWarning, GenericWarning, PackageInfo, ClassInfo, GenericInfo
     PackageError, ClassError, GenericError
     AtBeginDocument, AtEndDocument, Newcommand, Renewcommand, Providecommand, Newenvironment, Renewenvironment
@@ -19,6 +22,15 @@ priv struct LatexResource {
     declarations: Vec<str> = []
     handlers: Map<str, Vec<TexToken>> = []
     processed: bool = false
+    forwarded: bool = false
+    finishing: bool = false
+    supplied: bool = false
+    loaded: bool = false
+    origin: latech.core.source.Origin
+    requested_date: Option<str> = .None
+    supplied_date: Option<str> = .None
+    end_hook: Vec<TexToken> = []
+    saved_context: Vec<(Key, Meaning)> = []
 }
 
 priv struct Latex {
@@ -26,12 +38,15 @@ priv struct Latex {
     started: bool = false
     ended: bool = false
     has_class: bool = false
+    optional_scan: bool = false
+    current_option: str = ""
+    passed: Map<str, Vec<str>> = []
     class_options: Vec<str> = []
     unused: Vec<str> = []
     begin: Vec<TexToken> = []
     end: Vec<TexToken> = []
     resources: Vec<LatexResource> = []
-    next_register: u32 = 256
+    next_register: [u32; 6] = [10; 6]
     warnings: u64 = 0
 }
 
@@ -54,6 +69,8 @@ pub fn TexEngine.input_package<P: latech.core.project.InputProvider>(mut e: TexE
 priv fn latex_command(name: str) -> Option<latech.core.tex.latex.Command> {
     let op: latech.core.tex.latex.Command = match name {
         "newdimen" => .Newdimen
+        "newbox" => .Newbox
+        "newmuskip" => .Newmuskip
         "newcount" => .Newcount
         "newskip" => .Newskip
         "newtoks" => .Newtoks
@@ -64,7 +81,23 @@ priv fn latex_command(name: str) -> Option<latech.core.tex.latex.Command> {
         "latech@ProvidesClass" => .ProvidesClass
         "latech@ProvidesPackage" => .ProvidesPackage
         "latech@NeedsTeXFormat" => .NeedsTeXFormat
-        "latech@usepackage" | "latech@RequirePackage" => .UsePackage
+        "latech@usepackage" => .UsePackage
+        "latech@RequirePackage" => .RequirePackage
+        "latech@RequirePackageWithOptions" => .RequirePackageWithOptions
+        "latech@LoadClass" => .LoadClass
+        "latech@LoadClassWithOptions" => .LoadClassWithOptions
+        "latech@ProvidesFile" => .ProvidesFile
+        "latech@PassOptionsToClass" => .PassOptionsToClass
+        "latech@PassOptionsToPackage" => .PassOptionsToPackage
+        "latech@AtEndOfPackage" => .AtEndOfPackage
+        "latech@AtEndOfClass" => .AtEndOfClass
+        "latech@setcurrentoption" => .SetCurrentOption
+        "latech@@ifclassloaded" => .IfClassLoaded
+        "latech@@ifpackageloaded" => .IfPackageLoaded
+        "latech@@ifclasswith" => .IfClassWith
+        "latech@@ifpackagewith" => .IfPackageWith
+        "latech@@ifclasslater" => .IfClassLater
+        "latech@@ifpackagelater" => .IfPackageLater
         "latech@DeclareOption" => .DeclareOption
         "latech@ProcessOptions" => .ProcessOptions
         "latech@ExecuteOptions" => .ExecuteOptions
@@ -145,7 +178,7 @@ priv fn optional_text<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> 
 }
 
 priv fn optional_tokens<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Option<Vec<TexToken>> fails { latech.core.source.CompileError } {
-    let first = raw_nonspace(mut e, at)?
+    let .Some(first) = optional_lookahead(mut e)? else { return .None }
     if first.kind != .Character('[', .Other) {
         unread(mut e, first)
         return .None
@@ -179,43 +212,15 @@ priv fn latex_options<P>(e: TexEngine<P>, text: str, at: latech.core.source.Orig
 }
 
 priv fn latex_resource<P>(e: TexEngine<P>, at: latech.core.source.Origin) -> u64 fails { latech.core.source.CompileError } {
-    if !e.input.is_empty() && e.input[e.input.len() - 1].resource is .Some(index) { return index }
+    for i in 0..e.input.len() {
+        if e.input[e.input.len() - 1 - i].resource is .Some(index) { return index }
+    }
     fail e.source_map.error(at, "LaTeX resource command outside a class or package")
-}
-
-priv fn load_resource<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, class: bool, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
-    if e.latex.started { fail e.source_map.error(at, "class and package loading requires the preamble") }
-    if class && e.latex.has_class { fail e.source_map.error(at, "document class already loaded") }
-    let options = optional_text(mut e, at)? ?? ""
-    let names = latex_text(mut e, at)?
-    let suffix = if class { "cls" } else { "sty" }
-    let resources = names.split(",")
-    if class && resources.len() != 1 { fail e.source_map.error(at, "expected one document class") }
-    if resources.len() > 256 { fail e.source_map.error(at, "too many package names") }
-    if class {
-        e.latex.has_class = true
-        e.queue_frontend_token("latech@classloaded", at)?
-    }
-    for i in 0..resources.len() {
-        let name = resources[resources.len() - 1 - i].trim()
-        if name.is_empty() || name.len() > 4096 { fail e.source_map.error(at, "invalid LaTeX resource name") }
-        let requested = "$name.$suffix"
-        let list = latex_options(e, options, at)?
-        let index = e.latex.resources.len()
-        e.input_package(requested, at)?
-        e.input[e.input.len() - 1].resource = .Some(index)
-        if class {
-            e.latex.class_options = list.clone()
-            e.latex.unused = list.clone()
-        }
-        e.latex.resources.push(LatexResource { name, class, options: list })
-    }
 }
 
 priv fn execute_options<P>(mut e: TexEngine<P>, index: u64, names: [str], at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     let tokens: Vec<TexToken> = []
-    let def = intern(mut e, "def")
-    let current = intern(mut e, "CurrentOption")
+    let current = intern(mut e, "latech@setcurrentoption")
     for name in names {
         let declared = e.latex.resources[index].handlers.contains(name)
         if !declared && !e.latex.resources[index].processed {
@@ -227,7 +232,6 @@ priv fn execute_options<P>(mut e: TexEngine<P>, index: u64, names: [str], at: la
             fail e.source_map.error(at, "unknown LaTeX option '$name'")
         }
         if tokens.len() + handler.len() + name.len() + 4 > 65536 { fail e.source_map.error(at, "option execution exceeds 65536 queued tokens") }
-        tokens.push(TexToken { kind: .Control(def), origin: at })
         tokens.push(TexToken { kind: .Control(current), origin: at })
         tokens.push(TexToken { kind: .Character('{', .BeginGroup), origin: at })
         for item in string_tokens(name, at) { tokens.push(item) }
@@ -236,7 +240,6 @@ priv fn execute_options<P>(mut e: TexEngine<P>, index: u64, names: [str], at: la
         if e.latex.resources[index].processed { e.latex.unused.retain { unused => unused != name } }
     }
     if !tokens.is_empty() {
-        tokens.push(TexToken { kind: .Control(def), origin: at })
         tokens.push(TexToken { kind: .Control(current), origin: at })
         tokens.push(TexToken { kind: .Character('{', .BeginGroup), origin: at })
         tokens.push(TexToken { kind: .Character('}', .EndGroup), origin: at })
@@ -294,13 +297,9 @@ priv fn latex_definition<P: latech.core.project.InputProvider>(mut e: TexEngine<
 
 priv fn execute_latex<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: latech.core.tex.latex.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     match op {
-        .Newdimen | .Newskip | .Newtoks | .Newcount => {
+        .Newdimen | .Newskip | .Newmuskip | .Newbox | .Newtoks | .Newcount => {
             let (key, _) = target(mut e, at)?
-            let index = e.latex.next_register
-            if index > 32767 { fail e.source_map.error(at, "register allocation exhausted") }
-            e.latex.next_register += 1
-            let slot: Slot = match op { .Newdimen => .Dimen(index), .Newskip => .Skip(index), .Newcount => .Count(index), _ => .Toks(index) }
-            bind(mut e.state, key, .Register(slot), true)
+            let _ = allocate_register(mut e, op, key, at)?
         }
         .Newif => {
             let (key, _) = target(mut e, at)?
@@ -317,17 +316,28 @@ priv fn execute_latex<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
         .Makeatletter | .Makeatother => set_number(mut e.state, .CatCode('@'), if op == .Makeatletter { 11 } else { 12 }, false)
         .PackageWarning | .ClassWarning | .GenericWarning | .PackageInfo | .ClassInfo | .GenericInfo |
         .PackageError | .ClassError | .GenericError => latex_message(mut e, op, at)?
-        .DocumentClass | .UsePackage => load_resource(mut e, op == .DocumentClass, at)?
+        .DocumentClass | .UsePackage | .RequirePackage | .RequirePackageWithOptions | .LoadClass | .LoadClassWithOptions =>
+            load_resource(mut e, op, at)?
         .NeedsTeXFormat => {
             let expected = latex_text(mut e, at)?
             if expected != "LaTeX2e" { fail e.source_map.error(at, "unsupported format $expected") }
             let _ = optional_text(mut e, at)?
         }
-        .ProvidesClass | .ProvidesPackage => {
+        .ProvidesClass | .ProvidesPackage | .ProvidesFile => provide_resource(mut e, op, at)?
+        .PassOptionsToClass | .PassOptionsToPackage => pass_options(mut e, op == .PassOptionsToClass, at)?
+        .IfClassLoaded | .IfPackageLoaded | .IfClassWith | .IfPackageWith | .IfClassLater | .IfPackageLater =>
+            resource_query(mut e, op, at)?
+        .SetCurrentOption => {
+            let option = latex_text(mut e, at)?
+            context_macro(mut e, "CurrentOption", option, at)
+            e.latex.current_option = option
+        }
+        .AtEndOfClass | .AtEndOfPackage => {
             let index = latex_resource(e, at)?
-            let name = latex_text(mut e, at)?
-            if name != e.latex.resources[index].name { fail e.source_map.error(at, "LaTeX resource name mismatch") }
-            let _ = optional_text(mut e, at)?
+            if e.latex.resources[index].finishing { fail e.source_map.error(at, "cannot add an end hook while that resource is finishing") }
+            let body = group_tokens(mut e, at, false)?
+            if e.latex.resources[index].end_hook.len() + body.len() > 65536 { fail e.source_map.error(at, "resource end hook token count exceeds 65536") }
+            for item in body { e.latex.resources[index].end_hook.push(item) }
         }
         .DeclareOption => {
             let index = latex_resource(e, at)?
@@ -337,6 +347,7 @@ priv fn execute_latex<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
                 unread(mut e, first)
                 latex_text(mut e, at)?
             }
+            if name.is_empty() || name.contains(",") { fail e.source_map.error(at, "\\DeclareOption requires a single nonempty option") }
             let body = group_tokens(mut e, at, false)?
             if body.len() > 65536 { fail e.source_map.error(at, "option handler exceeds 65536 tokens") }
             if !e.latex.resources[index].handlers.contains(name) {
@@ -355,9 +366,9 @@ priv fn execute_latex<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
         .ProcessOptions => {
             let index = latex_resource(e, at)?
             if e.latex.resources[index].processed { fail e.source_map.error(at, "options already processed") }
-            let first = raw_nonspace(mut e, at)?
-            let starred = first.kind == .Character('*', .Other)
-            if !starred { unread(mut e, first) }
+            let first = optional_lookahead(mut e)?
+            let starred = first is .Some(t) && t.kind == .Character('*', .Other)
+            if !starred && first is .Some(item) { unread(mut e, item) }
             e.latex.resources[index].processed = true
             let active: Vec<str> = []
             if !e.latex.resources[index].class {
@@ -380,9 +391,12 @@ priv fn execute_latex<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
             execute_options(mut e, index, options, at)?
         }
         .OptionNotUsed => {
-            let id = intern(mut e, "CurrentOption")
-            let .Macro(index) = meaning(e, .Control(id)) else { fail e.source_map.error(at, "missing current option") }
-            let current = token_text(e, e.state.definitions[index].body, false)
+            let index = latex_resource(e, at)?
+            let current = e.latex.current_option.clone()
+            if !e.latex.resources[index].class {
+                let name = e.latex.resources[index].name.clone()
+                fail e.source_map.error(at, "unknown option '$current' for package '$name'")
+            }
             if !current.is_empty() && !e.latex.unused.contains(current) { e.latex.unused.push(current) }
         }
         .AtBeginDocument | .AtEndDocument => {

@@ -1,0 +1,95 @@
+namespace latech.core.tex
+
+test "real research class forwards article options before its end hook and classloaded marker" {
+    let source = provide { std.sys.Host } { std.sys.Fs.read_text("examples/kernel/research.cls")? }
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("research.cls", source)?
+    let job = TexEngine.with_provider(r"\documentclass[11pt,a4paper,compact]{research}\classstatus\begin{document}", "main.tex", move files)
+    job.enable_latex()?
+    let chars = ""
+    let controls: Vec<str> = []
+    while job.next()? is .Some(t) {
+        if t.kind is .Character(c, _) { chars.push_scalar(c) }
+        if t.kind is .Control(id) {
+            controls.push(job.name(id).to_owned())
+            if job.name(id) == "begin" { break }
+        }
+    }
+    assert chars == "{11}{a4paper}{portrait}Researchclassloaded"
+    assert controls == ["latech@articleconfig", "latech@classloaded", "begin"]
+    assert category(job, '@') == .Other && job.latex.unused.is_empty()
+    job.queue_latex_hook("begindocument", job.source_map.main_origin())?
+    assert job.next()? is .Some(t) && t.kind is .Control(id) && job.name(id) == "small"
+}
+
+test "package list continuations wait for prior hooks and merge forwarded options once" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("a.sty", r"\ProvidesPackage{a}\AtEndOfPackage{\PassOptionsToPackage{first}{b}\typeout{end \@currname}}")?
+    files.insert("b.sty", r"\ProvidesPackage{b}[2024-02-29 Text]\DeclareOption*{\typeout{opt \@currname=\CurrentOption}}\AtEndOfPackage{\typeout{end \@currname}}\ProcessOptions*")?
+    let job = TexEngine.with_provider(r"\RequirePackage{a,b}\RequirePackage[first]{b}[2024/02/29]\makeatletter\@ifpackageloaded{b}{Y}{N}\@ifpackagewith{b}{first}{Y}{N}\@ifpackagelater{b}{2024/03/01}{Y}{N}\makeatother", "main.tex", move files)
+    job.enable_latex()?
+    assert drain(mut job)? == "YYN"
+    assert job.latex.resources.len() == 2 && job.source_map.warnings.len() == 3
+    assert job.source_map.warnings[0].message.ends_with("end a")
+    assert job.source_map.warnings[1].message.ends_with("opt b=first")
+    assert job.source_map.warnings[2].message.ends_with("end b")
+}
+
+test "nested inheritance forwards options and restores the outer class and package context" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("parent.cls", r"\ProvidesClass{parent}\LoadClassWithOptions{article}\typeout{\@currname.\@currext:\@curroptions}")?
+    files.insert("outer.sty", r"\RequirePackageWithOptions{inner}\AtEndOfPackage{\typeout{\@currname.\@currext:\@curroptions}}\endinput")?
+    files.insert("inner.sty", r"\DeclareOption{blue}{\typeout{\@currname:\CurrentOption}}\ProcessOptions")?
+    let job = TexEngine.with_provider(r"\documentclass[12pt]{parent}\PassOptionsToPackage{blue}{outer}\usepackage{outer}", "main.tex", move files)
+    job.enable_latex()?
+    assert drain(mut job)? == "{12}{letterpaper}{portrait}"
+    let warnings = job.source_map.warnings.view_of()
+    assert warnings.len() == 3
+    assert warnings[0].message.ends_with("parent.cls:12pt")
+    assert warnings[1].message.ends_with("inner:blue")
+    assert warnings[2].message.ends_with("outer.sty:blue")
+}
+
+test "resource failures distinguish recursive loading, option clashes, dates and lifecycle errors" {
+    for (body, source, expected) in [
+        (r"\RequirePackage{pkg}", r"\RequirePackage{pkg}", "recursive load of package"),
+        (r"\ProvidesPackage{pkg}", r"\RequirePackage{pkg}\PassOptionsToPackage{x}{pkg}", "option clash for already loaded"),
+        (r"\ProvidesPackage{pkg}", r"\RequirePackage{pkg}\RequirePackage[x]{pkg}", "option clash for package"),
+        (r"\ProvidesPackage{pkg}", r"\RequirePackage[x]{pkg}", "unknown unprocessed option"),
+        (r"\ProvidesPackage{pkg}", r"\RequirePackage{pkg}[2025/02/29]", "version date"),
+        (r"\AtEndOfPackage{\AtEndOfPackage{X}}", r"\RequirePackage{pkg}", "cannot add an end hook"),
+        (r"\DeclareOption{x}{\RequirePackage{b}}\ProcessOptions", r"\RequirePackage[x]{pkg}", "option handler")
+    ] {
+        let files = latech.core.project.MemoryFiles.new()
+        files.insert("pkg.sty", body)?
+        let job = TexEngine.with_provider(source, "main.tex", move files)
+        job.enable_latex()?
+        assert (try drain(mut job)) is .Err(err) && err.message.contains(expected)
+    }
+}
+
+test "package counters are expandable, step descendants reset globally and assignments are bounded" {
+    let source = r"\newcounter{major}\newcounter{minor}[major]\newcounter{child}[minor]\setcounter{major}{8}\addtocounter{major}{\numexpr1+2\relax}\setcounter{minor}{5}\setcounter{child}{9}\edef\before{\themajor,\arabic{major},\roman{major},\Roman{major},\alph{minor},\Alph{minor}}\begingroup\stepcounter{major}\endgroup\message{\before:\the\value{major},\theminor,\thechild}"
+    let job = TexEngine.new(source)
+    job.enable_latex()?
+    assert drain(mut job)? == ""
+    assert job.source_map.warnings[0].message.ends_with("11,11,xi,XI,e,E:12,0,0")
+    for (text, expected) in [
+        (r"\stepcounter{missing}", "undefined counter"),
+        (r"\newcounter{a}\newcounter{a}", "already defined"),
+        (r"\newcounter{a}\setcounter{a}{2a}", "unexpected token in counter value"),
+        (r"\newcounter{a}\setcounter{a}{27}\Alph{a}", "alphabetic counter"),
+        (r"\newcounter{a}\setcounter{a}{2147483647}\stepcounter{a}", "counter value out of range")
+    ] {
+        let invalid = TexEngine.new(text)
+        invalid.enable_latex()?
+        assert (try drain(mut invalid)) is .Err(err) && err.message.contains(expected)
+    }
+}
+
+test "native LaTeX box and muskip allocators have independent register spaces" {
+    let job = TexEngine.new(r"\newbox\one\newbox\two\newmuskip\muval\muval=3mu plus 2fil \message{\number\one:\number\two:\the\muval}\ifvoid\one Y\else N\fi")
+    job.enable_latex()?
+    assert drain(mut job)? == "Y"
+    assert job.source_map.warnings[0].message.ends_with("10:11:3.0mu plus 2.0fil")
+}

@@ -1,0 +1,194 @@
+namespace latech.core.tex
+
+// Do not consume a parent's first token (or a resource end hook) to look
+// for an optional argument at the very end of a package or class file.
+priv fn optional_lookahead<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { latech.core.source.CompileError } {
+    let saved = e.latex.optional_scan
+    e.latex.optional_scan = true
+    defer { e.latex.optional_scan = saved }
+    while read_raw(mut e)? is .Some(t) {
+        if t.kind != .Space { return .Some(t) }
+    }
+    .None
+}
+
+priv fn context_macro<P>(mut e: TexEngine<P>, name: str, text: str, at: latech.core.source.Origin) {
+    let id = intern(mut e, name)
+    let m = Macro { definition: at, long: false, protected: false, body: string_tokens(text, at) }
+    let _ = bind_macro(mut e.state, .Control(id), move m, false)
+}
+
+priv fn find_resource(latex: Latex, name: str, class: bool) -> Option<u64> {
+    for i in 0..latex.resources.len() {
+        if latex.resources[i].class == class && latex.resources[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn validate_resource_name<P>(e: TexEngine<P>, name: str, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let valid = !name.is_empty() && name.len() <= 4096
+    for ch in name.chars() {
+        if ch < 32 || (ch >= 127 && ch < 160) || (ch is ',' | '[' | ']' | '{' | '}') { valid = false; break }
+    }
+    if !valid { fail e.source_map.error(at, "LaTeX resource name must be a nonempty plain filename of at most 4096 bytes") }
+}
+
+priv fn resource_label(class: bool) -> str { if class { "class" } else { "package" } }
+priv fn resource_extension(class: bool) -> str { if class { "cls" } else { "sty" } }
+
+priv fn merge_options<P>(e: TexEngine<P>, mut options: Vec<str>, requested: [str], at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    for item in requested {
+        if options.contains(item) { continue }
+        if options.len() >= 256 { fail e.source_map.error(at, "combined LaTeX option count exceeds 256") }
+        options.push(item.clone())
+    }
+}
+
+priv fn pass_options<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, class: bool, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if e.latex.started { fail e.source_map.error(at, "passing options requires the preamble") }
+    let arg = latex_text(mut e, at)?
+    let options = latex_options(e, arg, at)?
+    let name = latex_text(mut e, at)?
+    validate_resource_name(e, name, at)?
+    let ext = resource_extension(class)
+    let file = "$name.$ext"
+    if !e.latex.passed.contains(file) && e.latex.passed.len() >= 256 {
+        fail e.source_map.error(at, "passed-option resource count exceeds 256")
+    }
+    if find_resource(e.latex, name, class) is .Some(index) {
+        for option in options {
+            if !e.latex.resources[index].options.contains(option) {
+                let kind = resource_label(class)
+                fail e.source_map.error(at, "option clash for already loaded $kind '$name'")
+            }
+        }
+    }
+    let passed = e.latex.passed.remove(file) ?? []
+    merge_options(e, mut passed, options, at)?
+    e.latex.passed.insert(file, move passed)
+}
+
+priv fn resource_argument(mut tokens: Vec<TexToken>, text: str, bracket: bool, at: latech.core.source.Origin) {
+    tokens.push(TexToken { kind: if bracket { .Character('[', .Other) } else { .Character('{', .BeginGroup) }, origin: at })
+    for t in string_tokens(text, at) { tokens.push(t) }
+    tokens.push(TexToken { kind: if bracket { .Character(']', .Other) } else { .Character('}', .EndGroup) }, origin: at })
+}
+
+priv fn load_resource<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: latech.core.tex.latex.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if e.latex.started { fail e.source_map.error(at, "class and package loading requires the preamble") }
+    if !e.latex.current_option.is_empty() {
+        fail e.source_map.error(at, r"\RequirePackage or \LoadClass used while executing an option handler; pass options and load the resource after processing options")
+    }
+    let document = op == .DocumentClass
+    let class = op is .DocumentClass | .LoadClass | .LoadClassWithOptions
+    if op == .UsePackage && !e.latex.has_class { fail e.source_map.error(at, r"\usepackage used before \documentclass; use \RequirePackage for a pre-class package") }
+    if document && e.latex.has_class { fail e.source_map.error(at, "document class already loaded") }
+    if class && !document {
+        let index = latex_resource(e, at)?
+        if !e.latex.resources[index].class { fail e.source_map.error(at, r"\LoadClass is only valid while executing a class") }
+    }
+    let requested = if op is .RequirePackageWithOptions | .LoadClassWithOptions {
+        let index = latex_resource(e, at)?
+        if op == .RequirePackageWithOptions { e.latex.resources[index].forwarded = true }
+        e.latex.resources[index].options.clone()
+    } else {
+        let text = optional_text(mut e, at)? ?? ""
+        latex_options(e, text, at)?
+    }
+    let names = latex_text(mut e, at)?
+    let date = optional_text(mut e, at)?
+    let requested_date: Option<str> = if date is .Some(d) { .Some(resource_date(e, d, at)?) } else { .None }
+    let resources = names.split(",")
+    if resources.is_empty() || resources.len() > 256 || (class && resources.len() != 1) {
+        fail e.source_map.error(at, "a class requires one filename; package lists permit at most 256 filenames")
+    }
+    for item in resources { validate_resource_name(e, item.trim(), at)? }
+    // A package can pass options to a later request in the same list. Delay
+    // opening the other files until this file and its hooks have completed.
+    if resources.len() > 1 {
+        let require = intern(mut e, "RequirePackage")
+        let tokens: Vec<TexToken> = []
+        let text = std.text.join(requested, ",")
+        for i in 1..resources.len() {
+            if tokens.len() + text.len() + resources[i].len() + 17 > 65536 { fail e.source_map.error(at, "package list exceeds 65536 queued tokens") }
+            tokens.push(TexToken { kind: .Control(require), origin: at })
+            resource_argument(mut tokens, text, true, at)
+            resource_argument(mut tokens, resources[i].trim(), false, at)
+            if requested_date is .Some(d) { resource_argument(mut tokens, d, true, at) }
+        }
+        replay_tokens(mut e, move tokens, at, false, false)?
+    }
+    let name = resources[0].trim()
+    let ext = resource_extension(class)
+    let file = "$name.$ext"
+    let options = e.latex.passed.lookup(file) ?? []
+    merge_options(e, mut options, requested, at)?
+    if find_resource(e.latex, name, class) is .Some(index) {
+        let kind = resource_label(class)
+        let old: view LatexResource = e.latex.resources[index]
+        if !old.loaded && !old.supplied { fail e.source_map.error(at, "recursive load of $kind '$name'") }
+        for item in options {
+            if !old.options.contains(item) { fail e.source_map.error(at, "option clash for $kind '$name'") }
+        }
+        if requested_date is .Some(date) && (old.supplied_date ?? "") < date {
+            transcript(mut e, at, "warning", "already loaded $kind '$name' is older than requested $date")?
+        }
+        return
+    }
+    if e.latex.resources.len() >= 256 { fail e.source_map.error(at, "LaTeX resource count exceeds 256") }
+    let text = std.text.join(options, ",")
+    if document {
+        e.latex.has_class = true
+        e.latex.class_options = options.clone()
+        e.latex.unused = options.clone()
+        context_macro(mut e, "@classoptionslist", text, at)
+        context_macro(mut e, "@raw@classoptionslist", text, at)
+        e.queue_frontend_token("latech@classloaded", at)?
+    }
+    let saved_context: Vec<(Key, Meaning)> = []
+    for key in ["@currname", "@currext", "@curroptions", "CurrentOption"] {
+        let id = intern(mut e, key)
+        let old = meaning(e, .Control(id))
+        if old is .Macro(index) { e.state.definitions[index].references += 1 }
+        saved_context.push((.Control(id), old))
+    }
+    context_macro(mut e, "@currname", name, at)
+    context_macro(mut e, "@currext", ext, at)
+    context_macro(mut e, "@curroptions", text, at)
+    context_macro(mut e, "CurrentOption", "", at)
+    let index = e.latex.resources.len()
+    e.input_package(file, at)?
+    e.input[e.input.len() - 1].resource = .Some(index)
+    e.latex.resources.push(LatexResource { name, class, options, saved_context, origin: at, requested_date })
+}
+
+priv fn finish_resource<P>(mut e: TexEngine<P>, index: u64) -> bool fails { latech.core.source.CompileError } {
+    let at = e.latex.resources[index].origin
+    if !e.latex.resources[index].finishing {
+        e.latex.resources[index].finishing = true
+        let hook = std.mem.take(mut e.latex.resources[index].end_hook)
+        if !hook.is_empty() {
+            set_number(mut e.state, .CatCode('@'), 11, false)
+            replay_tokens(mut e, move hook, at, false, false)?
+            return true
+        }
+    }
+    let resource: view LatexResource = e.latex.resources[index]
+    let name = resource.name.clone()
+    if !resource.class && !resource.processed && !resource.forwarded && !resource.options.is_empty() {
+        let options = std.text.join(resource.options, ", ")
+        fail e.source_map.error(at, "unknown unprocessed option(s) '$options' for package '$name'")
+    }
+    if resource.requested_date is .Some(date) && (resource.supplied_date ?? "") < date {
+        let kind = resource_label(resource.class)
+        let supplied = resource.supplied_date ?? "no version date"
+        transcript(mut e, at, "warning", "requested $kind '$name' dated $date; source supplies $supplied")?
+    }
+    e.latex.resources[index].loaded = true
+    let context = std.mem.take(mut e.latex.resources[index].saved_context)
+    for (key, old) in context {
+        bind(mut e.state, key, old, false)
+        release_binding(mut e.state, old)
+    }
+    false
+}

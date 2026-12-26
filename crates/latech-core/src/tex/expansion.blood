@@ -258,6 +258,7 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
             let list = group_tokens(mut e, at, false)?
             replay_literal(mut e, move list, at)?
         }
+        .Extra(cmd) if cmd is .Value | .Arabic | .Roman | .RomanUpper | .Alph | .AlphUpper => expand_counter(mut e, cmd, at)?
         .Extra(.Romannumeral) => {
             let n = integer(mut e, at)?
             let text = roman_numeral(e, n, at)?

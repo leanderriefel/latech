@@ -206,6 +206,10 @@ priv fn read_raw_normal<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { late
                 }
             }
             if e.scanner is .Some(.Matching(at)) { fail argument_eof(e, frame.index, at) }
+            if frame.resource is .Some(resource) {
+                if e.latex.optional_scan { e.input[i] = frame; return .None }
+                if finish_resource(mut e, resource)? { e.input[i] = frame; continue }
+            }
             if frame.restore_at is .Some(saved) { set_number(mut e.state, .CatCode('@'), saved.number(), false) }
             e.input.truncate(i)
             continue

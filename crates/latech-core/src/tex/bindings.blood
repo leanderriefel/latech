@@ -38,7 +38,10 @@ priv fn initial_meaning<P>(e: TexEngine<P>, name: str) -> Meaning {
         (e.state.fonts.resident.is_none() && (name is "hbox" | "vbox"))) {
         return .Undefined
     }
-    if e.latex.enabled && latex_command(name) is .Some(cmd) { return .Primitive(.Latex(cmd)) }
+    if e.latex.enabled {
+        if latex_command(name) is .Some(cmd) { return .Primitive(.Latex(cmd)) }
+        if counter_command(name) is .Some(cmd) { return .Primitive(.Extra(cmd)) }
+    }
     if primitive(name) is .Some(op) {
         if e.native_bootstrap && op is .Parameter(_) && format_parameter(name).is_some() { return .Undefined }
         if !e.pdftex && (op is .Image(_) | .Conditional(.Ifpdfabsnum | .Ifpdfabsdim) | .Runtime(.Pdftexversion | .Pdftexrevision | .Pdftexbanner)) {
