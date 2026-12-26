@@ -110,7 +110,10 @@ priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
         total += n
     }
     let traces = read_count(mut r, latech.core.source.MAX_FORMAT_TRACE_ENTRIES, 192)?
-    let lookup = latech.core.source.DefinitionIndex.new()
+    map.expansions = latech.core.source.ExpansionTraces.with_capacity(traces) catch {
+        latech.core.source.SourceError { message } => fail bad_format(message)
+    }
+    let lookup = latech.core.source.DefinitionIndex.for_format(r.names, traces)
     for i in 0..traces {
         r.traces = i
         let call = read_origin(mut r)?

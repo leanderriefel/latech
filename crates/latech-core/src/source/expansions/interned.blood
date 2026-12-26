@@ -3,9 +3,17 @@ namespace latech.core.source
 pub struct DefinitionIndex {
     priv slots: Vec<u32> = []
     priv sites: Vec<u32> = []
+    priv recent: Vec<u32> = []
 }
 
 pub fn DefinitionIndex.new() -> DefinitionIndex { DefinitionIndex {} }
+
+// During snapshot decoding the names are already numbered. Allocate at most
+// one hint per incoming row, independent of the on-disk name table size.
+pub fn DefinitionIndex.for_format(names: u64, traces: u64) -> DefinitionIndex {
+    let count = std.num.min(std.num.min(names, traces), MAX_FORMAT_TRACE_ENTRIES)
+    DefinitionIndex { recent: Vec.filled(count, 0) }
+}
 
 priv fn slots_for(count: u64) -> u64 {
     if count == 0 { return 0 }
@@ -81,17 +89,31 @@ pub fn ExpansionTraces.push(mut rows: ExpansionTraces, trace: ExpansionTrace, mu
     if lookup.slots.is_empty() && !rows.definitions.is_empty() {
         rebuild_index(rows, mut lookup, slots_for(rows.definitions.len()))
     }
-    let slot: u64 = if lookup.slots.is_empty() { 0 } else {
-        definition_slot(rows, lookup.slots, trace.definition, trace.name)
+    let slot: u64 = 0
+    let stored: u32 = 0
+    let name = trace.name.to_u64()
+    if name < lookup.recent.len() && origin.tag >> 24 != WIDE {
+        let hint = lookup.recent[name]
+        // A name can be redefined. Wide spans additionally store their end
+        // out of line, so leave those comparisons to the full index.
+        if hint != 0 && hint.to_u64() <= rows.definitions.len() {
+            let def = rows.definitions[hint - 1]
+            if def.name == trace.name && def.origin == origin { stored = hint }
+        }
     }
-    let stored = lookup.slots.get_cloned(slot) ?? 0
+    if stored == 0 && !lookup.slots.is_empty() {
+        slot = definition_slot(rows, lookup.slots, trace.definition, trace.name)
+        stored = lookup.slots[slot]
+    }
     let id = if stored == 0 { rows.definitions.len().to_u32() } else { stored - 1 }
     let compact = compact_row(index, call, id)
     let site = site_slot(call, trace.name)
-    let repeated: Option<u32> = if compact is .Some(row) { repeat_bits(rows, lookup, site, row) } else { .None }
+    let repeated: Option<u32> = if !lookup.sites.is_empty() && compact is .Some(row) {
+        repeat_bits(rows, lookup, site, row)
+    } else { .None }
     let blocks = index / BLOCK + 1
     let definitions = rows.definitions.len() + (if stored == 0 { 1 } else { 0 })
-    let slots = slots_for(definitions)
+    let slots = if stored == 0 { slots_for(definitions) } else { lookup.slots.len() }
     let bytes = rows.compact.len() * 8 + rows.full.len() * 11 + rows.repeated.len()
         + blocks * 16 + definitions * 12 + (rows.call_ends.len() + rows.definition_ends.len()) * 8
         + slots * 4
@@ -113,6 +135,7 @@ pub fn ExpansionTraces.push(mut rows: ExpansionTraces, trace: ExpansionTrace, mu
             rows.definition_ends.push(WideEnd { id, end: trace.definition.span.end.to_u32() })
         }
     }
+    if name < lookup.recent.len() { lookup.recent[name] = id + 1 }
     if index % BLOCK == 0 {
         rows.blocks.push(TraceBlock {
             full_before: rows.full.len().to_u32()
