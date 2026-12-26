@@ -188,6 +188,7 @@ pub fn render_rules(rules: [[i64; 4]], options: SourcePdfOptions, digits: Option
 }
 
 pub struct SourcePdfPages {
+    priv physical: Option<SourceRenderData> = .None
     priv shipped: Vec<latech.core.tex.ShippedPage>
     priv dvi: bool = false
     priv data: SourceRenderData = SourceRenderData {}
@@ -250,7 +251,8 @@ pub fn SourcePdfPages.paint(source: SourcePdfPages, options: SourcePdfOptions) -
 pub fn SourcePdfPages.paint_with_objects(source: SourcePdfPages, options: SourcePdfOptions,
     objects: latech.pdf.source_objects.SourceObjects) -> PaintedSourcePages fails { Error } {
     if source.dvi { fail Error { message: "nonpositive \\pdfoutput requires the dvips backend" } }
-    paint_source(source.pages(), source.forms, source.data, objects, options, source.settings)?
+    let data: view SourceRenderData = if source.physical is .Some(physical) { physical } else { source.data }
+    paint_source(source.pages(), source.forms, data, objects, options, source.settings)?
 }
 
 pub fn SourcePdfPages.forms(source: SourcePdfPages) -> [latech.core.tex.ShippedForm] { source.forms.view_of() }
@@ -367,10 +369,18 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     if doc.next_id()? != first_page { fail Error { message: "inconsistent PDF font object count" } }
     let colors = latech.pdf.source.color.NativeColors.new()
     let content = std.bytes.Bytes.new()
+    let remaining: u64 = 2000000
+    let warned: Set<str> = []
+    let paper_warning = false
     for surface in plan.list {
         let i = surface_page_index(surface)
         let g = surface.geometry(sizes, forms)
-        let items = surface_items(surface, pages, forms)
+        let raw = surface_items(surface, pages, forms)
+        let expanded = expand_virtual(data, raw, mut remaining)?
+        let items = if data.packets.is_some() { expanded.items.view_of() } else { raw }
+        for (origin, message) in expanded.notices {
+            if warned.insert(message.clone()) { notices.push((origin, message.clone())) }
+        }
         let images = latech.pdf.source_images.PageImages.new()
         let used_fonts: Set<u32> = []
         content.clear()
@@ -385,8 +395,8 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
             }
         }
         if surface is .Page(_) { colors.paint_page(has_specials, g.width, g.height, mut content)? }
-        for item in items {
-            match item {
+        for item_index in 0..items.len() {
+            match items[item_index] {
                 .Rule { x_sp, y_sp, width_sp, height_sp, .. } => g.write_rule(mut content, x_sp, y_sp, width_sp, height_sp)?
                 .Form { slot, x_sp, y_sp, width_sp, height_sp, .. } => {
                     let bottom = y_sp.checked_add(height_sp) ?? fail Error { message: "source image coordinate overflow" }
@@ -399,14 +409,15 @@ priv fn paint_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
                 }
                 .Glyph { font, character, x_sp, baseline_sp, size_sp, expansion, components, .. } => {
                     let index = data.index.get_cloned(font) ?? fail Error { message: "missing source font $font" }
-                    let key = glyph_key(data.faces[index], character, components)?
+                    let key = glyph_key(data.faces[index], character, components, expanded.logical.get_cloned(item_index))?
                     used_fonts.insert(fonts[index].id)
                     paint_glyph(fonts[index], mut content, g, key, x_sp, baseline_sp, size_sp, expansion, i)?
                 }
                 .Special { payload, origin, .. } => {
                     if payload.is_empty() || colors.render(payload, mut content)? { continue }
                     if latech.pdf.dvips.paper_size(payload)? is .None { fail unsupported_special(i, payload) }
-                    if notices.is_empty() {
+                    if !paper_warning {
+                        paper_warning = true
                         notices.push((origin, "Native PDF uses its own page dimensions and ignores dvips papersize specials"))
                     }
                 }

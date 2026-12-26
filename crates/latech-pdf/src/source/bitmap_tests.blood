@@ -20,6 +20,8 @@ test "PK fallback emits a single mask CharProc with correct bearings, scale and 
     let fonts = SourceFontResources.new(job.render_data(), .{})?
     assert fonts.next() == .Some(.Indexed(.PdftexMap))
     fonts.supply(.None)?
+    assert fonts.next() == .Some(.LocalOrIndexed(.VirtualFont("single.vf")))
+    fonts.supply(.None)?
     assert fonts.next() == .Some(.LocalOrIndexed(.BitmapFont("single.600pk")))
     fonts.supply(.None)?
     assert fonts.next() == .Some(.LocalOrIndexed(.BitmapFont("single.pk")))

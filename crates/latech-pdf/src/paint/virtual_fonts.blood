@@ -1,0 +1,338 @@
+namespace latech.pdf.paint.virtual_fonts
+
+priv fn error(move message: str) -> latech.pdf.Error { latech.pdf.Error { message } }
+
+pub struct Instance {
+    pub snapshot: latech.core.tex.TexFontSnapshot
+    pub needed: Set<latech.pdf.NeededGlyph> = []
+    pub painted: Set<u32> = []
+    pub local: bool
+    pub virtual: bool = false
+    priv program: Option<u64> = .None
+    priv scaled: Option<latech.core.tfm.ScaledTfm> = .None
+}
+
+@derive(Copy)
+priv enum Task {
+    Inspect(u64, latech.pdf.NeededGlyph, bool)
+    Local(u64, u32, latech.pdf.NeededGlyph, bool)
+}
+
+priv enum Pending { Virtual(str), Metric(str) }
+
+priv struct Metric { path: str, tfm: latech.core.tfm.Tfm }
+
+@derive(Hash, Eq)
+priv struct Identity { name: str, size: i64 }
+
+pub struct Resolver {
+    priv instances: Vec<Instance> = []
+    priv roots: Set<u16> = []
+    priv next_id: u16 = 65535
+    priv locals: Map<Identity, u64> = []
+    priv fonts: Vec<latech.pdf.paint.virtual_fonts.packet.VirtualFont> = []
+    priv files: Map<str, Option<u64>> = []
+    priv metrics: Map<str, Metric> = []
+    priv queue: Vec<Task> = []
+    priv at: u64 = 0
+    priv pending: Option<Pending> = .None
+    priv operations: u64 = 1000000
+    priv remaining: u64 = 67108864
+}
+
+pub fn Resolver.new() -> Resolver { Resolver {} }
+
+pub fn Resolver.instances(state: Resolver) -> [Instance] { state.instances.view_of() }
+pub fn Resolver.active(state: Resolver) -> bool { !state.fonts.is_empty() }
+
+pub fn Resolver.root(mut state: Resolver, snapshot: latech.core.tex.TexFontSnapshot,
+    needed: [latech.pdf.NeededGlyph], painted: Set<u32>, resolved: bool) {
+    state.roots.insert(snapshot.id)
+    if resolved || !(snapshot.source is .Metric { .. }) { return }
+    let i = state.instances.len()
+    state.instances.push(Instance { snapshot: snapshot.clone(), local: false })
+    for glyph in needed { state.queue.push(.Inspect(i, glyph, painted.contains(glyph.character))) }
+}
+
+priv fn bound(values: Map<str, str>, font: latech.core.tex.TexFontSnapshot) -> bool {
+    if values.is_empty() { return false }
+    if values.contains("@${font.id}") || values.contains(font.name) { return true }
+    font.source is .Metric { path, .. } && values.contains(path)
+}
+
+priv fn validate(font: latech.core.tex.TexFontSnapshot, checksum: u32, design: i64) fails { latech.pdf.Error } {
+    let .Metric { metrics, .. } = font.source else { fail error("virtual font requires TFM metrics") }
+    if metrics.design_size_sp() != design { fail error("virtual font design size disagrees with ${font.name}.tfm") }
+    if checksum != 0 && metrics.checksum() != 0 && metrics.checksum() != checksum {
+        fail error("virtual font checksum disagrees with ${font.name}.tfm")
+    }
+}
+
+priv fn available(mut state: Resolver, options: latech.pdf.SourcePaintOptions) -> u16 fails { latech.pdf.Error } {
+    while state.next_id != 0 {
+        let id = state.next_id
+        state.next_id -= 1
+        let key = "@$id"
+        if !state.roots.contains(id) && !options.font_map.contains(key) &&
+            !options.encodings.contains(key) && !options.unicode_map.contains(key) { return id }
+    }
+    fail error("no available font ID for a virtual font")
+}
+
+pub fn Resolver.supply(mut state: Resolver, move source: Option<latech.core.project.BinaryInputSource>) fails { latech.pdf.Error } {
+    let request = std.mem.replace(mut state.pending, .None) ?? fail error("unexpected virtual font resource")
+    if source is .Some(file) {
+        if file.data.len() > state.remaining { fail error("virtual font resources exceed 64 MiB") }
+        state.remaining -= file.data.len()
+    }
+    match request {
+        .Virtual(name) => {
+            if source is .Some(file) {
+                let font = latech.pdf.paint.virtual_fonts.packet.VirtualFont.parse(file.data.clone()) catch {
+                    e => fail error("$name.vf: ${e.message}")
+                }
+                state.files.insert(name.clone(), .Some(state.fonts.len()))
+                state.fonts.push(font)
+            } else { state.files.insert(name.clone(), .None) }
+        }
+        .Metric(name) => {
+            let file = source ?? fail error("resource \"$name.tfm\" was not found in local roots or supplied TeX trees")
+            let tfm = latech.core.tfm.Tfm.parse(file.data) catch { e => fail error("$name.tfm: ${e.message}") }
+            state.metrics.insert(name.clone(), Metric { path: file.path, tfm })
+        }
+    }
+}
+
+priv fn local_id(mut state: Resolver, parent: u64, number: u32, options: latech.pdf.SourcePaintOptions)
+    -> Option<u64> fails { latech.pdf.Error } {
+    let vf = state.instances[parent].program ?? fail error("missing parent VF")
+    let def = state.fonts[vf].font(number) ?? fail error("undefined VF local font $number")
+    let size = latech.pdf.paint.virtual_fonts.packet.scale(def.scale.to_i32(), state.instances[parent].snapshot.size_sp)?
+    let name = def.name.clone()
+    let checksum = def.checksum
+    let design = def.design_sp
+    let key = Identity { name: name.clone(), size }
+    if state.locals.get_cloned(key) is .Some(id) {
+        validate(state.instances[id].snapshot, checksum, design)?
+        return .Some(id)
+    }
+    if state.locals.len() >= 1024 { fail error("virtual fonts exceed 1024 local font instances") }
+    if !state.metrics.contains(name) {
+        state.pending = .Some(.Metric(name))
+        return .None
+    }
+    let id = available(mut state, options)?
+    let metric = state.metrics.get_view(name) ?? fail error("missing VF local metrics")
+    let scaled = metric.tfm.scaled(size) catch { e => fail error("${name}.tfm: ${e.message}") }
+    let snapshot = latech.core.tex.TexFontSnapshot {
+        id, name: name.clone(), identifier: name, size_sp: size, design_size_sp: metric.tfm.design_size_sp(),
+        source: .Metric { path: metric.path.clone(), metrics: metric.tfm.clone() }
+    }
+    validate(snapshot, checksum, design)?
+    let index = state.instances.len()
+    state.instances.push(Instance { snapshot, local: true, scaled: .Some(scaled) })
+    state.locals.insert(key, index)
+    .Some(index)
+}
+
+priv fn inspect(mut state: Resolver, index: u64, glyph: latech.pdf.NeededGlyph, painted: bool,
+    options: latech.pdf.SourcePaintOptions, maps: latech.pdf.paint.font_map.FontMaps,
+    indexed: latech.pdf.paint.font_map.FontMaps) fails { latech.pdf.Error } {
+    let instance: view Instance = state.instances[index]
+    let ch = glyph.character
+    if instance.needed.contains(glyph) && (!painted || instance.painted.contains(ch)) { return }
+    let font: view latech.core.tex.TexFontSnapshot = instance.snapshot
+    let number: Option<u64> = .None
+    if !bound(options.font_map, font) && !maps.contains(font.name) && !indexed.contains(font.name) &&
+        latech.pdf.paint.bitmap.basename(font.name) is .Some(name) {
+        if !state.files.contains(name) {
+            if state.files.len() >= 1024 { fail error("too many virtual font resources") }
+            state.pending = .Some(.Virtual(name))
+            return
+        }
+        number = state.files.get_cloned(name) ?? .None
+    }
+    if number is .Some(vf) {
+        let program: view latech.pdf.paint.virtual_fonts.packet.VirtualFont = state.fonts[vf]
+        validate(font, program.checksum, program.design_sp)?
+        if bound(options.encodings, font) || bound(options.unicode_map, font) {
+            fail error("bind encoding and Unicode overrides to the physical fonts of ${font.name}.vf")
+        }
+        if glyph.expansion < -500 || glyph.expansion > 1000 { fail error("invalid virtual font expansion") }
+        if ch > 255 { fail error("virtual font slot is outside 0..255") }
+        let .Metric { metrics, .. } = font.source else { fail error("missing virtual TFM") }
+        let metric = metrics.glyph(ch.to_u8()) ?? fail error("virtual slot missing from TFM")
+        let cursor = program.cursor(ch.to_u8(), metric.width_fix, font.size_sp)?
+        // Discover only local fonts selected by a glyph in this packet. The
+        // second pass applies actual advances once all the TFMs are present.
+        while cursor.next(program, mut state.operations)? is .Some(op) {
+            if op is .Glyph { font: local, slot, .. } {
+                if state.queue.len() >= 1000000 { fail error("VF opcode budget exceeded") }
+                let child = latech.pdf.NeededGlyph { character: slot.to_u32(), expansion: glyph.expansion }
+                state.queue.push(.Local(index, local, child, painted))
+            }
+        }
+    }
+    state.instances[index].program = number
+    state.instances[index].virtual = number.is_some()
+    state.instances[index].needed.insert(glyph)
+    if painted { let _ = state.instances[index].painted.insert(ch) }
+}
+
+pub fn Resolver.advance(mut state: Resolver, options: latech.pdf.SourcePaintOptions, maps: latech.pdf.paint.font_map.FontMaps,
+    indexed: latech.pdf.paint.font_map.FontMaps) -> Option<latech.pdf.PdfResource> fails { latech.pdf.Error } {
+    while state.at < state.queue.len() && state.pending.is_none() {
+        let task = state.queue[state.at]
+        match task {
+            .Inspect(i, glyph, painted) => inspect(mut state, i, glyph, painted, options, maps, indexed)?
+            .Local(parent, number, glyph, painted) => {
+                if local_id(mut state, parent, number, options)? is .Some(index) {
+                    inspect(mut state, index, glyph, painted, options, maps, indexed)?
+                }
+            }
+        }
+        if state.pending.is_none() { state.at += 1 }
+    }
+    match state.pending {
+        .Some(.Virtual(name)) => .Some(.LocalOrIndexed(.VirtualFont("$name.vf")))
+        .Some(.Metric(name)) => .Some(.LocalOrIndexed(.FontMetric("$name.tfm")))
+        .None => .None
+    }
+}
+
+pub enum Ink {
+    Glyph { font: u16, character: u32, size: i64, advance: i64 }
+    Rule { width: i64, height: i64 }
+    Special(Vec<u8>)
+    MissingGlyph(str)
+}
+
+pub struct Mark { pub x: i64, pub y: i64, pub ink: Ink }
+
+@derive(Copy, Eq, Hash)
+priv struct Key { font: u16, glyph: latech.pdf.NeededGlyph }
+
+pub struct Programs {
+    priv index: Map<Key, u64> = []
+    priv marks: Vec<Vec<Mark>> = []
+}
+
+pub fn Programs.get(packets: Programs, font: u16, character: u32, expansion: i16) -> Option<[Mark]> {
+    let i = packets.index.get_cloned(Key { font, glyph: latech.pdf.NeededGlyph { character, expansion } })?
+    .Some(packets.marks[i].view_of())
+}
+
+priv struct Compiler {
+    output: Programs = Programs {}
+    active: Vec<Key> = []
+    bytes: u64
+    marks: u64 = 262144
+    ops: u64 = 1000000
+}
+
+priv fn checked(value: i64, delta: i64) -> i64 fails { latech.pdf.Error } {
+    value.checked_add(delta) ?? fail error("virtual font position overflow")
+}
+
+priv fn advance_width(value: i64, expansion: i16) -> i64 {
+    let numerator = value * (1000 + expansion.to_i64())
+    if numerator < 0 { (numerator - 500) / 1000 } else { (numerator + 500) / 1000 }
+}
+
+priv fn missing_name(bytes: [u8]) -> Option<str> {
+    let prefix: [u8] = "Warning: missing glyph \x60"
+    if bytes.len() < prefix.len() + 2 || bytes.len() > prefix.len() + 128 ||
+        !bytes[..prefix.len()].eq(prefix) || bytes[bytes.len() - 1] != 39 { return .None }
+    let raw = bytes[prefix.len()..bytes.len() - 1]
+    for b in raw {
+        if !std.text.is_ascii_alpha(b) && !std.text.is_ascii_digit(b) && !(b is '-' | '.' | '_') { return .None }
+    }
+    (try std.text.from_utf8_slice(raw)).ok()
+}
+
+priv fn reserve(mut compiler: Compiler, count: u64) fails { latech.pdf.Error } {
+    if count > compiler.marks { fail error("virtual font expansion exceeds 262144 stored operations") }
+    compiler.marks -= count
+}
+
+priv fn compile(mut compiler: Compiler, state: Resolver, index: u64, glyph: latech.pdf.NeededGlyph)
+    -> u64 fails { latech.pdf.Error } {
+    let instance: view Instance = state.instances[index]
+    let snapshot: view latech.core.tex.TexFontSnapshot = instance.snapshot
+    let size = snapshot.size_sp
+    let key = Key { font: snapshot.id, glyph }
+    if compiler.output.index.get_cloned(key) is .Some(i) { return i }
+    if compiler.active.len() >= 16 || compiler.active.find_index({ seen => seen == key }) is .Some(_) {
+        fail error("recursive or deeply nested virtual font ${snapshot.name} slot ${glyph.character}")
+    }
+    compiler.active.push(key)
+    let id = instance.program ?? fail error("missing VF program")
+    let vf: view latech.pdf.paint.virtual_fonts.packet.VirtualFont = state.fonts[id]
+    let .Metric { metrics, .. } = snapshot.source else { fail error("missing virtual TFM") }
+    let code = glyph.character.to_u8()
+    let metric = metrics.glyph(code) ?? fail error("virtual slot missing from TFM")
+    let cursor = vf.cursor(code, metric.width_fix, size)?
+    let out: Vec<Mark> = []
+    while cursor.next(vf, mut compiler.ops)? is .Some(op) {
+        match op {
+            .Glyph { font, slot, x, y, advance } => {
+                let def = vf.font(font) ?? fail error("undefined virtual font")
+                let local_size = latech.pdf.paint.virtual_fonts.packet.scale(def.scale.to_i32(), size)?
+                let identity = Identity { name: def.name.clone(), size: local_size }
+                let child = state.locals.get_cloned(identity) ?? fail error("unresolved VF local font")
+                let local: view Instance = state.instances[child]
+                let .Some(scaled) = local.scaled else { fail error("missing scaled VF local metrics") }
+                let m = scaled.glyph(slot) ?? fail error("${def.name}.tfm has no slot $slot")
+                let width = advance_width(m.width_sp, glyph.expansion)
+                if advance { cursor.advance(width)? }
+                let character = slot.to_u32()
+                if local.virtual {
+                    let needed = latech.pdf.NeededGlyph { character, expansion: glyph.expansion }
+                    let program = compile(mut compiler, state, child, needed)?
+                    let count = compiler.output.marks[program].len()
+                    reserve(mut compiler, count)?
+                    for part in compiler.output.marks[program] {
+                        out.push(Mark { x: checked(x, part.x)?, y: checked(y, part.y)?, ink: part.ink.clone() })
+                    }
+                } else {
+                    reserve(mut compiler, 1)?
+                    out.push(Mark { x, y, ink: .Glyph { font: local.snapshot.id, character, size: local_size, advance: width } })
+                }
+            }
+            .Rule { x, y, width, height } => {
+                reserve(mut compiler, 1)?
+                out.push(Mark { x, y, ink: .Rule { width, height } })
+            }
+            .Special { x, y, bytes } => {
+                if latech.pdf.dvips.paper_size(bytes)? is .Some(_) { fail error("a virtual font cannot select the document paper size") }
+                if bytes.len() > compiler.bytes { fail error("virtual font resources exceed 64 MiB") }
+                compiler.bytes -= bytes.len()
+                reserve(mut compiler, 1)?
+                out.push(Mark { x, y, ink: .Special(bytes) })
+            }
+        }
+    }
+    let _ = compiler.active.pop() ?? fail error("virtual font stack underflow")
+    if out.len() == 2 && out[0].ink is .Rule { .. } && out[1].ink is .Special(bytes) && missing_name(bytes) is .Some(name) {
+        out[1].ink = .MissingGlyph("${snapshot.name}.vf slot $code: missing glyph \"$name\", drawing the font's placeholder rule")
+    }
+    let result = compiler.output.marks.len()
+    compiler.output.marks.push(out)
+    compiler.output.index.insert(key, result)
+    result
+}
+
+pub fn Resolver.compile_packets(state: Resolver) -> Programs fails { latech.pdf.Error } {
+    if state.at < state.queue.len() { fail error("unresolved virtual font dependencies") }
+    let compiler = Compiler { bytes: state.remaining }
+    for i in 0..state.instances.len() {
+        let instance: view Instance = state.instances[i]
+        if instance.local || !instance.virtual { continue }
+        for glyph in instance.needed.items_view() {
+            let _ = compile(mut compiler, state, i, glyph) catch {
+                e => fail error("${instance.snapshot.name}.vf slot ${glyph.character}: ${e.message}")
+            }
+        }
+    }
+    compiler.output
+}

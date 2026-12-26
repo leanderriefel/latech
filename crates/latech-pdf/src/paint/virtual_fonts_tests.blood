@@ -1,0 +1,114 @@
+namespace latech.pdf
+
+priv fn vf_bytes(name: str, packets: [Vec<u8>]) -> Vec<u8> {
+    let vf: Vec<u8> = [247, 202, 0]
+    vf.push_u32_be(5)
+    vf.push_u32_be(10485760)
+    if !name.is_empty() {
+        vf.push_bytes([243, 17])
+        vf.push_u32_be(5)
+        vf.push_u32_be(1048576)
+        vf.push_u32_be(10485760)
+        vf.push_bytes([0, name.len().to_u8()])
+        vf.push_bytes(name)
+    }
+    for i in 0..packets.len() {
+        vf.push_bytes([packets[i].len().to_u8(), 65 + i.to_u8(), 8, 0, 0])
+        vf.push_bytes(packets[i])
+    }
+    vf.push(248)
+    vf
+}
+
+priv fn virtual_job(text: str) -> SourceExecution fails { latech.core.project.InputError, latech.core.project.ProjectError } {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file())?
+    let src = "\\catcode123=1 \\catcode125=2 \\font\\a=single at 10pt \\shipout\\hbox{\\a $text}\\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(src, "doc.tex", move files)
+    execute_source(mut engine)?
+}
+
+priv fn virtual_loader(job: SourceExecution) -> SourceFontResources fails { Error } {
+    let fonts = SourceFontResources.new(job.render_data(), .{})?
+    assert fonts.next() == .Some(.Indexed(.PdftexMap))
+    fonts.supply(loaded("pdftex.map", "real CMR10 <cmr10.pfb"))?
+    assert fonts.next() == .Some(.LocalOrIndexed(.VirtualFont("single.vf")))
+    fonts
+}
+
+test "nested virtual glyphs paint local positions without modifying the original DVI advances" {
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let job = virtual_job("AA")?
+    let dvi = job.render_dvi()?
+    let fonts = virtual_loader(job)?
+    fonts.supply(loaded("single.vf", vf_bytes("inner", [[65]])))?
+    assert fonts.next() == .Some(.LocalOrIndexed(.FontMetric("inner.tfm")))
+    fonts.supply(loaded("inner.tfm", metric_file()))?
+    assert fonts.next() == .Some(.LocalOrIndexed(.VirtualFont("inner.vf")))
+    fonts.supply(loaded("inner.vf", vf_bytes("real", [[66, 67]])))?
+    assert fonts.next() == .Some(.LocalOrIndexed(.FontMetric("real.tfm")))
+    fonts.supply(loaded("real.tfm", metric_file()))?
+    assert fonts.next() == .Some(.Indexed(.FontProgram("cmr10.pfb")))
+    fonts.supply(loaded("cmr10.pfb", program))?
+    assert fonts.next().is_none()
+    fonts.bind(mut job.pages)?
+    let result = job.pages.render(.{})?
+    let d = result.view_of()
+    verify_xref(d, 9)
+    assert d.find(0, d.len(), "/Differences [66 /B /C]") < d.len()
+    let x1 = d.find(0, d.len(), "1 0 0 1 72.0000042565 ")
+    let x2 = d.find(x1, d.len(), "1 0 0 1 76.9813243063 ")
+    let x3 = d.find(x2 + 1, d.len(), "1 0 0 1 76.9813243063 ")
+    assert x1 < x2 && x2 < x3 && x3 < d.len()
+    assert job.pages.display_list(0).len() == 2 && job.render_dvi()? == dvi
+    assert job.pages.render(.{})? == result
+}
+
+test "virtual ligatures distribute component text to one of several physical glyphs" {
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let job = virtual_job("ABC")?
+    let .Glyph { font, character, x_sp, baseline_sp, advance_sp, size_sp, origin, .. } = job.pages.display_list(0)[0] else { fail NotFound {} }
+    let parts: Vec<latech.core.tex.ShippedGlyphComponent> = [.{ character: 'B', origin }, .{ character: 'C', origin }]
+    job.pages.shipped[0].items[0] = .Glyph { font, character, x_sp, baseline_sp, advance_sp, size_sp, origin, expansion: 0, components: .Some(parts) }
+    let fonts = virtual_loader(job)?
+    fonts.supply(loaded("single.vf", vf_bytes("real", [[65, 66], [66], [67]])))?
+    fonts.supply(loaded("real.tfm", metric_file()))?
+    fonts.supply(loaded("cmr10.pfb", program))?
+    fonts.bind(mut job.pages)?
+    let result = job.pages.render(.{})?
+    let d = result.view_of()
+    assert d.find(0, d.len(), "/ActualText <FEFF00420043>") < d.len()
+    assert d.find(0, d.len(), "/ActualText ()") < d.len()
+    assert d.find(0, d.len(), "/ActualText <FEFF0042>") < d.len()
+}
+
+test "virtual fallback rules paint and deduplicate only exact Fontinst missing glyph notices" {
+    let job = virtual_job("AA")?
+    let fonts = virtual_loader(job)?
+    let notice = "Warning: missing glyph \x60MissingA'"
+    let packet: Vec<u8> = [137, 0, 4, 0, 0, 0, 8, 0, 0, 239, notice.len().to_u8()]
+    packet.push_bytes(notice)
+    fonts.supply(loaded("single.vf", vf_bytes("", [packet])))?
+    assert fonts.next().is_none()
+    fonts.bind(mut job.pages)?
+    let result = job.pages.paint(.{})?
+    assert result.notices.len() == 1 && result.notices[0].1.contains("MissingA")
+    let d = result.pdf.view_of()
+    assert d.find(0, d.len(), "4.9813200498 2.4906600249 re f") < d.len()
+    assert d.find(0, d.len(), "/Font ") == d.len()
+}
+
+test "virtual dependency cycles and page size specials cannot reach the writer" {
+    let job = virtual_job("A")?
+    let fonts = virtual_loader(job)?
+    fonts.supply(loaded("single.vf", vf_bytes("single", [[65]])))?
+    fonts.supply(loaded("single.tfm", metric_file()))?
+    assert fonts.next().is_none()
+    assert (try fonts.bind(mut job.pages)) is .Err(e) && e.message.contains("recursive")
+    let paper = "papersize=10cm,12cm"
+    let packet: Vec<u8> = [239, paper.len().to_u8()]
+    packet.push_bytes(paper)
+    let other = virtual_loader(job)?
+    other.supply(loaded("single.vf", vf_bytes("", [packet])))?
+    assert (try other.bind(mut job.pages)) is .Err(e) && e.message.contains("paper size")
+}

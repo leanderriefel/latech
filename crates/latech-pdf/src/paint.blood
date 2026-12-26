@@ -64,10 +64,10 @@ priv struct PaintedFace {
     actual_text: bool
 }
 
-priv fn glyph_key(face: SourceFace, character: u32, components: Option<Vec<latech.core.tex.ShippedGlyphComponent>>)
+priv fn glyph_key(face: SourceFace, character: u32, components: Option<Vec<latech.core.tex.ShippedGlyphComponent>>, owned_text: Option<str>)
     -> GlyphKey fails { Error } {
     if face.bitmap is .Some(bitmap) { return bitmap.key(character) }
-    if face.type1 is .Some(binding) { return type1_key(binding, character, components)? }
+    if face.type1 is .Some(binding) { return type1_key(binding, character, components, owned_text)? }
     let glyph_id = face.glyphs.get_cloned(character) ?? fail Error { message: "font ${face.snapshot.name} has no visual glyph for character $character" }
     let text: GlyphText = .Absent
     if components is .Some(parts) {
@@ -92,11 +92,16 @@ priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex
         keys.push([])
     }
     let mapping_bytes: u64 = 0
+    let remaining: u64 = 2000000
     for surface in plan.list {
-        for item in surface_items(surface, pages, forms) {
+        let raw = surface_items(surface, pages, forms)
+        let expanded = expand_virtual(data, raw, mut remaining)?
+        let items = if data.packets.is_some() { expanded.items.view_of() } else { raw }
+        for item_index in 0..items.len() {
+            let item: view latech.core.tex.ShippedItem = items[item_index]
             if item is .Glyph { font, character, components, .. } {
                 let index = data.index.get_cloned(font) ?? fail Error { message: "no explicit PDF font binding for source font $font on page ${surface_page_index(surface) + 1}" }
-                let key = glyph_key(data.faces[index], character, components)?
+                let key = glyph_key(data.faces[index], character, components, expanded.logical.get_cloned(item_index))?
                 if !keys[index].contains(key) {
                     mapping_bytes += if key.text is .Ligature(text) { text.len() } else { 4 }
                     if mapping_bytes > 16777216 { fail Error { message: "source PDF font mappings exceed 16 MiB" } }
@@ -108,6 +113,10 @@ priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex
     let fonts: Vec<PaintedFace> = []
     let embedded = embed_type1_programs(mut doc, data, keys)?
     for i in 0..data.faces.len() {
+        if data.faces[i].painted.is_empty() {
+            fonts.push(PaintedFace { id: 0, codes: [], actual_text: false })
+            continue
+        }
         if data.faces[i].bitmap is .Some(bitmap) {
             let ordered = keys[i].items()
             ordered.sort()
@@ -345,11 +354,15 @@ pub fn SourcePdfPages.bind_type1(mut source: SourcePdfPages, ids: [u16], move fo
     while (try pending.pop()).ok() is .Some(entry) { source.data.faces[entry.0].type1 = .Some(entry.1) }
 }
 
-priv fn type1_key(binding: Type1Binding, character: u32, components: Option<Vec<latech.core.tex.ShippedGlyphComponent>>)
+priv fn type1_key(binding: Type1Binding, character: u32, components: Option<Vec<latech.core.tex.ShippedGlyphComponent>>, owned_text: Option<str>)
     -> GlyphKey fails { Error } {
     let slot = binding.slots.get_view(character) ?? fail Error { message: "missing TFM slot $character" }
     let text = slot.unicode.clone()
-    if components is .Some(parts) {
+    if owned_text is .Some(physical) {
+        if physical.is_empty() || !(slot.mapped || (binding.pdftex_unicode && use_ligature_mapping(slot.name, physical))) {
+            text = physical.clone()
+        }
+    } else if components is .Some(parts) {
         let logical = ""
         for part in parts {
             let item = binding.slots.get_view(part.character) ?? fail Error { message: "missing Unicode for ligature component" }
@@ -366,6 +379,7 @@ priv fn type1_key(binding: Type1Binding, character: u32, components: Option<Vec<
 priv fn first_page_id(data: SourceRenderData) -> u32 fails { Error } {
     let count = 3 + data.programs.len() * 2
     for face in data.faces {
+        if face.painted.is_empty() { continue }
         if face.bitmap is .Some(bitmap) { count += bitmap.objects() }
         else { count += if face.type1.is_some() { 2 } else { EMBEDDED_FONT_OBJECTS.to_u64() } }
     }
@@ -406,6 +420,7 @@ priv struct MetricRequest {
 priv enum ResourceUse {
     UserMap
     Aggregate
+    Virtual
     Program
     Bitmap
     Encoding(u64)
@@ -421,6 +436,10 @@ priv struct Request {
 /// The host resolves only requested resources. This keeps local and indexed
 /// access distinct and lets the host record each file in its own source map.
 pub struct SourceFontResources {
+    priv resolver: latech.pdf.paint.virtual_fonts.Resolver
+    priv indexed: latech.pdf.paint.font_map.FontMaps
+    priv options: SourcePaintOptions
+    priv pk_resolution: u16
     priv requests: Vec<Request> = []
     priv cursor: u64 = 0
     priv native: bool
@@ -438,39 +457,54 @@ pub fn SourceFontResources.new(data: SourceRenderData, options: SourcePaintOptio
     -> SourceFontResources fails { Error } {
     if options.dvips_maps.len() > 16 { fail Error { message: "at most 16 dvips map files may be supplied" } }
     let pending = SourceFontResources {
-        native: options.backend is .Native, maps: latech.pdf.paint.font_map.FontMaps.new()
+        native: options.backend is .Native, maps: latech.pdf.paint.font_map.FontMaps.new(),
+        indexed: latech.pdf.paint.font_map.FontMaps.new(), resolver: latech.pdf.paint.virtual_fonts.Resolver.new(),
+        options: options.clone(), pk_resolution: data.pk_resolution
     }
     for path in options.dvips_maps {
         pending.requests.push(Request { resource: .Explicit(path.clone()), purpose: .UserMap })
     }
     for face in data.faces {
-        let font: view latech.core.tex.TexFontSnapshot = face.snapshot
-        let .Metric { path, metrics } = font.source else { continue }
-        if face.type1.is_some() || face.bitmap.is_some() { continue }
-        pending.fonts.push(MetricRequest {
-            id: font.id, name: font.name.clone(), path: path.clone(),
-            dpi: latech.pdf.paint.bitmap.requested_dpi(font.size_sp, metrics.design_size_sp(), data.pk_resolution)?,
-            program_path: assignment(options.font_map, font, path),
-            encoding_path: assignment(options.encodings, font, path),
-            unicode_path: assignment(options.unicode_map, font, path)
-        })
+        pending.resolver.root(face.snapshot, face.needed.items_view(), face.painted, face.type1.is_some() || face.bitmap.is_some())
     }
     if pending.requests.is_empty() { after_user_maps(mut pending)? }
     pending
 }
 
 priv fn after_user_maps(mut pending: SourceFontResources) fails { Error } {
-    for font in pending.fonts {
-        if font.program_path.is_none() && !pending.maps.contains(font.name) {
+    for instance in pending.resolver.instances() {
+        let font: view latech.core.tex.TexFontSnapshot = instance.snapshot
+        let .Metric { path, .. } = font.source else { continue }
+        if assignment(pending.options.font_map, font, path).is_none() && !pending.maps.contains(font.name) {
             let resource: PdfResource = if pending.native { .Indexed(.PdftexMap) } else { .Indexed(.DvipsMap) }
             pending.requests.push(Request { resource, purpose: .Aggregate })
             return
         }
     }
-    plan_downloads(mut pending, latech.pdf.paint.font_map.FontMaps.new())?
+    plan_virtual(mut pending)?
 }
 
-priv fn plan_downloads(mut pending: SourceFontResources, indexed: latech.pdf.paint.font_map.FontMaps) fails { Error } {
+priv fn plan_virtual(mut pending: SourceFontResources) fails { Error } {
+    if pending.resolver.advance(pending.options, pending.maps, pending.indexed)? is .Some(resource) {
+        pending.requests.push(Request { resource, purpose: .Virtual })
+        return
+    }
+    for instance in pending.resolver.instances() {
+        if instance.virtual { continue }
+        let font: view latech.core.tex.TexFontSnapshot = instance.snapshot
+        let .Metric { path, metrics } = font.source else { continue }
+        pending.fonts.push(MetricRequest {
+            id: font.id, name: font.name.clone(), path: path.clone(),
+            dpi: latech.pdf.paint.bitmap.requested_dpi(font.size_sp, metrics.design_size_sp(), pending.pk_resolution)?,
+            program_path: assignment(pending.options.font_map, font, path),
+            encoding_path: assignment(pending.options.encodings, font, path),
+            unicode_path: assignment(pending.options.unicode_map, font, path)
+        })
+    }
+    plan_downloads(mut pending)?
+}
+
+priv fn plan_downloads(mut pending: SourceFontResources) fails { Error } {
     let programs: Map<PdfResource, u64> = []
     for i in 0..pending.fonts.len() {
         let font: view MetricRequest = pending.fonts[i]
@@ -479,7 +513,7 @@ priv fn plan_downloads(mut pending: SourceFontResources, indexed: latech.pdf.pai
         } else if pending.maps.select(font.name)? is .Some(entry) {
             .Some(entry)
         } else {
-            indexed.select(font.name)?
+            pending.indexed.select(font.name)?
         }
         let bitmap = mapped.is_none() && (font.program_path.is_none() ||
             (font.program_path is .Some(path) && latech.pdf.paint.bitmap.is_pk_path(path)))
@@ -585,7 +619,11 @@ pub fn SourceFontResources.supply(mut pending: SourceFontResources, move loaded:
     if request.purpose is .Bitmap {
         load_bitmap(mut pending, request, loaded)?
     } else if request.purpose is .Aggregate {
-        plan_downloads(mut pending, latech.pdf.paint.font_map.FontMaps.indexed(move loaded)?)?
+        pending.indexed = latech.pdf.paint.font_map.FontMaps.indexed(move loaded)?
+        plan_virtual(mut pending)?
+    } else if request.purpose is .Virtual {
+        pending.resolver.supply(move loaded)?
+        plan_virtual(mut pending)?
     } else {
         let input = loaded ?? fail missing(request.resource)
         match request.purpose {
@@ -610,7 +648,7 @@ pub fn SourceFontResources.supply(mut pending: SourceFontResources, move loaded:
                 let text = std.text.from_utf8(input.data) ?? fail Error { message: "Unicode map ${input.path} must be UTF-8" }
                 pending.fonts[i].mapping.overrides = unicode_overrides(text)?
             }
-            .Aggregate | .Bitmap => {}
+            .Aggregate | .Bitmap | .Virtual => {}
         }
     }
     pending.cursor += 1
@@ -620,13 +658,46 @@ pub fn SourceFontResources.supply(mut pending: SourceFontResources, move loaded:
 /// leave a mixture of bound and unbound faces in the caller's display list.
 pub fn SourceFontResources.bind(move pending: SourceFontResources, mut pages: SourcePdfPages) fails { Error } {
     if pending.cursor != pending.requests.len() { fail Error { message: "missing requested PDF font resources" } }
-    if pending.size > 268435456 - pages.data.program_bytes { fail Error { message: "source PDF embedded font programs exceed 256 MiB" } }
+    if pending.resolver.active() {
+        let physical = physical_faces(pending.resolver, pages.data)?
+        let digits = pages.pages()[0].pdf_precision ?? 3
+        bind_physical(pending, mut physical, digits)?
+        pages.physical = .Some(physical)
+    } else {
+        let digits: u8 = if pages.pages().is_empty() { 3 } else { pages.pages()[0].pdf_precision ?? 3 }
+        bind_physical(pending, mut pages.data, digits)?
+    }
+}
+
+priv fn physical_faces(resolver: latech.pdf.paint.virtual_fonts.Resolver, roots: SourceRenderData)
+    -> SourceRenderData fails { Error } {
+    let packets = resolver.compile_packets()?
+    let physical = SourceRenderData { packets: .Some(packets), pk_resolution: roots.pk_resolution,
+        programs: roots.programs.clone(), program_bytes: roots.program_bytes }
+    let virtual: Set<u16> = []
+    for instance in resolver.instances() { if instance.virtual { virtual.insert(instance.snapshot.id) } }
+    for face in roots.faces {
+        if virtual.contains(face.snapshot.id) { continue }
+        physical.index.insert(face.snapshot.id, physical.faces.len())
+        physical.faces.push(face.clone())
+    }
+    for instance in resolver.instances() {
+        if !instance.local || instance.virtual { continue }
+        physical.index.insert(instance.snapshot.id, physical.faces.len())
+        physical.faces.push(SourceFace { snapshot: instance.snapshot.clone(), needed: instance.needed.clone(),
+            painted: instance.painted.clone() })
+    }
+    physical
+}
+
+priv fn bind_physical(pending: SourceFontResources, mut data: SourceRenderData, digits: u8) fails { Error } {
+    if pending.size > 268435456 - data.program_bytes { fail Error { message: "source PDF embedded font programs exceed 256 MiB" } }
     let resolved: Vec<(u64, Type1Binding)> = []
     let bitmaps: Vec<(u64, latech.pdf.source.bitmap.PreparedBitmap)> = []
-    let total = pages.data.program_bytes + pending.size
+    let total = data.program_bytes + pending.size
     for request in pending.fonts {
-        let index = pages.data.index.get_cloned(request.id) ?? fail Error { message: "source font belongs to another job" }
-        let face: view SourceFace = pages.data.faces[index]
+        let index = data.index.get_cloned(request.id) ?? fail Error { message: "source font belongs to another job" }
+        let face: view SourceFace = data.faces[index]
         if face.type1.is_some() || face.bitmap.is_some() || face.snapshot.name != request.name ||
             !(face.snapshot.source is .Metric { path, .. } && path == request.path) {
             fail Error { message: "source font belongs to another job or is already bound" }
@@ -636,18 +707,106 @@ pub fn SourceFontResources.bind(move pending: SourceFontResources, mut pages: So
             let font: view latech.pdf.paint.pk.PkFont = pending.bitmaps[bitmap]
             latech.pdf.paint.bitmap.validate(font, metrics, request.dpi)?
             let scaled = metrics.scaled(face.snapshot.size_sp) catch { e => fail Error { message: e.message } }
-            let digits = pages.pages()[0].pdf_precision ?? 3
             bitmaps.push((index, latech.pdf.source.bitmap.prepare(font, scaled, face.painted.items_view(),
-                pages.data.pk_resolution, digits, request.mapping.overrides, mut total)?))
+                data.pk_resolution, digits, request.mapping.overrides, mut total)?))
             continue
         }
         let id = request.program ?? fail Error { message: "missing visual program for ${request.name}" }
         let font: view latech.core.type1.Type1Font = pending.programs[id]
         let encoding: view latech.core.type1.Type1Encoding = if request.mapping.encoding is .Some(e) { e } else { font.encoding() }
-        resolved.push((index, resolve_type1(face, pages.data.programs.len() + id, font, request.mapping, encoding)?))
+        resolved.push((index, resolve_type1(face, data.programs.len() + id, font, request.mapping, encoding)?))
     }
-    pages.data.program_bytes = total
-    while (try bitmaps.pop()).ok() is .Some(entry) { pages.data.faces[entry.0].bitmap = .Some(entry.1) }
-    for program in pending.programs { pages.data.programs.push(program.clone()) }
-    while (try resolved.pop()).ok() is .Some(entry) { pages.data.faces[entry.0].type1 = .Some(entry.1) }
+    data.program_bytes = total
+    while (try bitmaps.pop()).ok() is .Some(entry) { data.faces[entry.0].bitmap = .Some(entry.1) }
+    for program in pending.programs { data.programs.push(program.clone()) }
+    while (try resolved.pop()).ok() is .Some(entry) { data.faces[entry.0].type1 = .Some(entry.1) }
+}
+
+priv struct ExpandedSurface {
+    items: Vec<latech.core.tex.ShippedItem> = []
+    logical: Map<u64, str> = []
+    notices: Vec<(latech.core.source.Origin, str)> = []
+}
+
+priv fn physical_text(data: SourceRenderData, font: u16, character: u32) -> str fails { Error } {
+    let i = data.index.get_cloned(font) ?? fail Error { message: "unmapped virtual ligature component" }
+    let key = glyph_key(data.faces[i], character, .None, .None)?
+    match key.text {
+        .Char(ch) => std.text.from_scalar(ch)
+        .Ligature(text) => text
+        .Absent => ""
+    }
+}
+
+priv fn virtual_text(data: SourceRenderData, font: u16, parts: [latech.core.tex.ShippedGlyphComponent])
+    -> str fails { Error } {
+    let .Some(packets) = data.packets else { fail Error { message: "missing virtual font packets" } }
+    let text = ""
+    let units: u64 = 0
+    for part in parts {
+        let marks = packets.get(font, part.character, 0) ?? fail Error { message: "missing virtual ligature component" }
+        let has_glyph = false
+        for mark in marks {
+            if mark.ink is .Glyph { font: local, character, .. } {
+                let piece = physical_text(data, local, character)?
+                for ch in piece.chars() { units += if ch > 65535 { 2 } else { 1 } }
+                if units > 256 { fail Error { message: "virtual ligature exceeds 256 UTF-16 units" } }
+                text.push(piece)
+                has_glyph = true
+            }
+        }
+        if !has_glyph { fail Error { message: "virtual ligature component has no text-bearing glyph" } }
+    }
+    text
+}
+
+// Apply packet coordinates only to the PDF display list. The outer TFM advances
+// and original font identities remain available for classic DVI serialization.
+priv fn expand_virtual(data: SourceRenderData, items: [latech.core.tex.ShippedItem], mut remaining: u64)
+    -> ExpandedSurface fails { Error } {
+    let result = ExpandedSurface {}
+    let .Some(packets) = data.packets else { return result }
+    let warned: Set<str> = []
+    for item in items {
+        if item is .Glyph { font, character, x_sp, baseline_sp, expansion, components, origin, .. } &&
+            packets.get(font, character, expansion) is .Some(marks) {
+            if marks.len() > remaining { fail Error { message: "virtual font expansion exceeds 2000000 placed items" } }
+            remaining -= marks.len()
+            let left: u64 = 0
+            let text = ""
+            let offset: u64 = 0
+            if components is .Some(parts) {
+                for mark in marks { if mark.ink is .Glyph { .. } { left += 1 } }
+                if left == 0 && !parts.is_empty() { fail Error { message: "virtual ligature has no glyph to carry its logical text" } }
+                text = virtual_text(data, font, parts)?
+            }
+            for mark in marks {
+                let x = x_sp.checked_add(mark.x) ?? fail Error { message: "virtual font position overflow" }
+                let y = baseline_sp.checked_add(mark.y) ?? fail Error { message: "virtual font position overflow" }
+                match mark.ink {
+                    .Glyph { font: local, character: code, size, advance } => {
+                        if components.is_some() {
+                            left -= 1
+                            let part = physical_text(data, local, code)?
+                            let end = if left > 0 && text[offset..].starts_with(part) { offset + part.len() } else { text.len() }
+                            result.logical.insert(result.items.len(), text[offset..end].clone())
+                            offset = end
+                        }
+                        result.items.push(.Glyph { font: local, character: code, x_sp: x, baseline_sp: y, size_sp: size,
+                            advance_sp: advance, expansion, components: .None, origin })
+                    }
+                    .Rule { width, height } => result.items.push(.Rule { x_sp: x, y_sp: y, width_sp: width, height_sp: height, origin })
+                    .Special(bytes) => result.items.push(.Special { x_sp: x, y_sp: y, payload: bytes.clone(), origin })
+                    .MissingGlyph(message) => {
+                        if warned.insert(message.clone()) { result.notices.push((origin, message.clone())) }
+                    }
+                }
+            }
+        } else {
+            if remaining == 0 { fail Error { message: "virtual font expansion exceeds 2000000 placed items" } }
+            remaining -= 1
+            result.items.push(item.clone())
+        }
+    }
+    result
 }
