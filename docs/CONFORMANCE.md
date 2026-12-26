@@ -582,6 +582,11 @@ but shipped two pages instead of four. Its second page held the remaining
 three columns and the text after `multicols*`. The complete transcript
 differed starting on line 62, so the runner stopped before the second pass.
 
+At `e6eb217b` the Linux release CLI passed all seven tools cases.
+The `github-0053` job shipped four pages on each pass after the page-break
+changes. All 21 native and 21 reference transcripts matched their pinned
+baselines, including the first and intermediate passes.
+
 With the release CLI at `709dba4f`, the two PDF bibliography cases advanced
 past object reservation. Both stopped on the first native pass at
 `\pdfmapfile{pdftex.map}` in `regression-test.tex` line 254. All eight live
