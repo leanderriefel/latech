@@ -109,6 +109,9 @@ priv fn format_parameter(name: str) -> Option<Slot> {
         "splittopskip" => .Skip(SPLIT_TOP_SKIP)
         "tabskip" => .Skip(43_009)
         "parfillskip" => .Skip(43_010)
+        "thinmuskip" => .Muskip(44_000)
+        "medmuskip" => .Muskip(44_001)
+        "thickmuskip" => .Muskip(44_002)
         _ => return .None
     }
     .Some(slot)

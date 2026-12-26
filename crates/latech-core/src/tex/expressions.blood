@@ -1,10 +1,17 @@
 namespace latech.core.tex
 
-priv fn factor<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, dim: bool, depth: u64) -> i64 fails { latech.core.source.CompileError } {
+@derive(Copy, Eq)
+priv enum ExpressionKind { Integer, Dimen, Skip, Muskip }
+
+priv fn factor<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, kind: ExpressionKind, depth: u64) -> Glue fails { latech.core.source.CompileError } {
     let t = required(mut e, at)?
-    if t.kind == .Character('(', .Other) { return expression(mut e, at, dim, depth + 1)? }
+    if t.kind == .Character('(', .Other) { return expression(mut e, at, kind, depth + 1)? }
     unread(mut e, t)
-    if dim { dimension(mut e, at)? } else { integer(mut e, at)? }
+    match kind {
+        .Integer => Glue { width: integer(mut e, at)? }
+        .Dimen => Glue { width: dimension(mut e, at)? }
+        .Skip | .Muskip => scan_glue(mut e, at, kind == .Muskip)?
+    }
 }
 
 priv fn rounded_ratio(n: i64, d: i64) -> i64 {
@@ -14,33 +21,34 @@ priv fn rounded_ratio(n: i64, d: i64) -> i64 {
     if (n < 0) != (d < 0) { -value } else { value }
 }
 
-priv fn expression<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, dim: bool, depth: u64) -> i64 fails { latech.core.source.CompileError } {
+priv fn expression<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, kind: ExpressionKind, depth: u64) -> Glue fails { latech.core.source.CompileError } {
     if depth >= 32 { fail e.source_map.error(at, "expression nesting depth exceeded") }
-    let limit = if dim { MAX_DIMENSION } else { MAX_TEX_INTEGER }
-    let sum: i64 = 0
+    let limit = if kind == .Integer { MAX_TEX_INTEGER } else { MAX_DIMENSION }
+    let sum = Glue {}
     let sign: i64 = 1
-    let term = factor(mut e, at, dim, depth)?
+    let term = factor(mut e, at, kind, depth)?
     loop {
         let next = next_nonspace(mut e)?
         if next is .Some(t) && (t.kind == .Character('*', .Other) || t.kind == .Character('/', .Other)) {
+            let num: i64 = 1
             let den: i64 = 1
             if t.kind == .Character('*', .Other) {
-                term *= factor(mut e, at, false, depth)?
+                num = factor(mut e, at, .Integer, depth)?.width
                 if next_nonspace(mut e)? is .Some(op) {
-                    if op.kind == .Character('/', .Other) { den = factor(mut e, at, false, depth)? }
+                    if op.kind == .Character('/', .Other) { den = factor(mut e, at, .Integer, depth)?.width }
                     else { unread(mut e, op) }
                 }
-            } else { den = factor(mut e, at, false, depth)? }
+            } else { den = factor(mut e, at, .Integer, depth)?.width }
             if den == 0 { fail e.source_map.error(t.origin, "division by zero") }
-            term = rounded_ratio(term, den)
-            if term < -limit || term > limit { fail e.source_map.error(t.origin, "arithmetic overflow") }
+            term = scale_glue(term, num, den, true)
+            check_glue_range(e, term, limit, t.origin)?
             continue
         }
-        sum += term * sign
-        if sum < -limit || sum > limit { fail e.source_map.error(at, "arithmetic overflow") }
+        sum = combine_glue(sum, scale_glue(term, sign, 1, false))
+        check_glue_range(e, sum, limit, at)?
         if next is .Some(t) && (t.kind == .Character('+', .Other) || t.kind == .Character('-', .Other)) {
             sign = if t.kind == .Character('-', .Other) { -1 } else { 1 }
-            term = factor(mut e, at, dim, depth)?
+            term = factor(mut e, at, kind, depth)?
             continue
         }
         if depth > 0 {

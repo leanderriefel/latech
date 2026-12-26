@@ -232,22 +232,6 @@ priv fn read_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: 
     }
 }
 
-priv fn flex_amount<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Flex fails { latech.core.source.CompileError } {
-    let (sign, t) = signed_start(mut e, at)?
-    if !(t.kind is .Character(_, _)) {
-        unread(mut e, t)
-        return Flex { value: sign * dimension(mut e, at)? }
-    }
-    let value = coefficient(mut e, t)?
-    if !keyword(mut e, "fil")? { return Flex { value: sign * dimension_unit(mut e, value, at)? } }
-    let order: u64 = 1
-    while keyword(mut e, "l")? {
-        order += 1
-        if order > 3 { fail e.source_map.error(at, "illegal glue order") }
-    }
-    if value > MAX_DIMENSION { fail e.source_map.error(at, "glue component too large") }
-    Flex { value: sign * value, order }
-}
 
 priv fn scan_rule<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, horizontal: bool, origin: latech.core.source.Origin) -> Node fails { latech.core.source.CompileError } {
     let node = Node { kind: .Rule, origin, width: if horizontal { RUNNING } else { 26214 },
@@ -277,7 +261,7 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
                 let width = dimension(mut e, origin)?
                 append_node(mut e, Node { kind: .Kern, width, origin })?
             } else {
-                let glue = scan_glue(mut e, origin)?
+                let glue = scan_glue(mut e, origin, false)?
                 append_node(mut e, Node { kind: .Glue(glue.stretch, glue.shrink), width: glue.width, origin })?
             }
         }

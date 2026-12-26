@@ -20,6 +20,7 @@ priv enum Slot {
     Count(u32)
     Dimen(u32)
     Skip(u32)
+    Muskip(u32)
     Toks(u32)
 }
 

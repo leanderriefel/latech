@@ -30,3 +30,35 @@ test "format snapshots preserve hideskip and a restored hbox sets glue from the 
     assert job.source_map.warnings[0].message == "TeX message: -1000.0pt plus 1.0fill|3.0pt plus 2.0fil"
     assert job.shipped_pages()[0].items[0] is .Rule { x_sp, .. } && x_sp == 16 * UNITY
 }
+
+test "glue expressions preserve orders and round after the combined multiplication and division" {
+    let source = r"\skip0=3pt plus 1fil minus 1pt \skip1=\glueexpr(\skip0+2pt plus 2pt minus 1pt)*3/2-1pt plus 1fil\relax \message{\the\skip1|\the\gluestretchorder\skip1|\the\glueshrink\skip1|\the\glueexpr 1sp/2\relax}"
+    let e = TexEngine.new(source)
+    let _ = drain(mut e)?
+    assert e.source_map.warnings[0].message == "TeX message: 6.5pt plus 0.5fil minus 3.0pt|1|3.0pt|0.00002pt"
+}
+
+test "math glue evaluates with mu units, persists independently and converts explicitly" {
+    let source = r"\catcode123=1 \catcode125=2 \skip7=3pt \muskipdef\wide=7 \wide=\muexpr 2mu plus 1fil minus 1mu\relax \thinmuskip=\muexpr \wide*2+1mu\relax \dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\message{\the\thinmuskip|\the\mutoglue\wide|\the\gluetomu\skip7|\meaning\wide}\end", "job.tex")?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 5.0mu plus 2.0fil minus 2.0mu|2.0pt plus 1.0fil minus 1.0pt|3.0mu|\\muskip7"
+}
+
+test "dimension and glue expressions reject mismatched units and out of range arithmetic" {
+    for s in [r"\skip3=\muskip0", r"\muskip1=2pt", r"\muskip2=\dimen0", r"\the\glueexpr1pt/0", r"\the\muexpr 9000mu*2", r"\the\glueexpr 0pt plus 9000fil*2"] {
+        let job = TexEngine.new_initialization(s)
+        assert (try drain(mut job)).is_err()
+    }
+}
+
+test "expl3 skip constant initializers retain the full TeX dimension range" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \def\eval#1{\the\glueexpr#1\relax}\def\meval#1{\the\muexpr#1\relax}\dimen1=16383.99999pt \skip1=\eval{\dimen1}\relax \muskip1=\meval{16383.99999 mu}\relax \message{\the\skip1|\the\muskip1}\end"
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 16383.99998pt|16383.99998mu"
+}

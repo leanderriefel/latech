@@ -85,6 +85,16 @@ pub enum Command {
     Dimendef
     Skip
     Skipdef
+    Muskip
+    Muskipdef
+    Glueexpr
+    Muexpr
+    Mutoglue
+    Gluetomu
+    Gluestretch
+    Glueshrink
+    Gluestretchorder
+    Glueshrinkorder
     Dimexpr
     Ifdim
     Boxmaxdepth
@@ -356,6 +366,16 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "dimendef" => .Dimension(.Dimendef)
         "skip" => .Dimension(.Skip)
         "skipdef" => .Dimension(.Skipdef)
+        "muskip" => .Dimension(.Muskip)
+        "muskipdef" => .Dimension(.Muskipdef)
+        "glueexpr" => .Dimension(.Glueexpr)
+        "muexpr" => .Dimension(.Muexpr)
+        "mutoglue" => .Dimension(.Mutoglue)
+        "gluetomu" => .Dimension(.Gluetomu)
+        "gluestretch" => .Dimension(.Gluestretch)
+        "glueshrink" => .Dimension(.Glueshrink)
+        "gluestretchorder" => .Dimension(.Gluestretchorder)
+        "glueshrinkorder" => .Dimension(.Glueshrinkorder)
         "dimexpr" => .Dimension(.Dimexpr)
         "ifdim" => .Dimension(.Ifdim)
         "boxmaxdepth" => .Dimension(.Boxmaxdepth)

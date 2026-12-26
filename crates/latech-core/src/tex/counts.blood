@@ -78,6 +78,7 @@ priv fn scan_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: 
         .Primitive(.Extra(.Toks)) => .Toks(register_index(mut e, at)?)
         .Primitive(.Dimension(.Dimen)) => .Dimen(register_index(mut e, at)?)
         .Primitive(.Dimension(.Skip)) => .Skip(register_index(mut e, at)?)
+        .Primitive(.Dimension(.Muskip)) => .Muskip(register_index(mut e, at)?)
         .Primitive(.Expansion(.Endlinechar)) => .EndLineChar
         .Primitive(.Expansion(.Globaldefs)) => .GlobalDefs
         .Primitive(.Expansion(.Escapechar)) => .EscapeChar
@@ -117,6 +118,10 @@ priv fn slot_value<P>(e: TexEngine<P>, key: Slot) -> i64 {
 }
 
 priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) -> (i64, bool) fails { latech.core.source.CompileError } {
+    if internal_glue(mut e, t)? is .Some((value, mu)) {
+        if mu { incompatible_glue(mut e, t.origin)? }
+        return (value.width, true)
+    }
     if scan_slot(mut e, t)? is .Some(key) {
         if key is .Toks(_) | .EveryJob | .EveryEof | .Output { fail e.source_map.error(t.origin, "expected numeric register") }
         return (slot_value(e, key), key is .Dimen(_) | .Skip(_))
@@ -124,8 +129,14 @@ priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
     let value: i64 = match meaning(e, t.kind) {
         .Character(ch) => ch.to_i64()
         .Token(.MathCharacter(code)) => code.to_i64()
-        .Primitive(.Extra(.Numexpr)) => expression(mut e, t.origin, false, 0)?
-        .Primitive(.Dimension(.Dimexpr)) => return (expression(mut e, t.origin, true, 0)?, true)
+        .Primitive(.Extra(.Numexpr)) => expression(mut e, t.origin, .Integer, 0)?.width
+        .Primitive(.Dimension(.Dimexpr)) => return (expression(mut e, t.origin, .Dimen, 0)?.width, true)
+        .Primitive(.Dimension(op)) if op is .Gluestretch | .Glueshrink | .Gluestretchorder | .Glueshrinkorder => {
+            let glue = scan_glue(mut e, t.origin, false)?
+            let part = if op is .Gluestretch | .Gluestretchorder { glue.stretch } else { glue.shrink }
+            if op is .Gluestretch | .Glueshrink { return (part.value, true) }
+            part.order.to_i64()
+        }
         .Primitive(.Box(.Spacefactor)) => e.builders[horizontal_builder(e, t.origin)?].spacefactor
         .Primitive(.Box(.Lastnodetype)) => last_node_type(e)
         .Primitive(.Box(op)) if op is .Wd | .Ht | .Dp => {
@@ -218,8 +229,8 @@ priv fn assign_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, k
         set_list(mut e.state, key, move list, global)
         return
     }
-    if key is .Skip(_) {
-        let value = scan_glue(mut e, at)?
+    if key is .Skip(_) | .Muskip(_) {
+        let value = scan_glue(mut e, at, key is .Muskip(_))?
         set_glue_register(mut e.state, key, value, global)
         return
     }
@@ -238,7 +249,7 @@ priv fn assign_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, k
 priv fn arithmetic<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: Primitive, at: latech.core.source.Origin, global: bool) fails { latech.core.source.CompileError } {
     let t = required(mut e, at)?
     let key = scan_slot(mut e, t)? ?? fail e.source_map.error(t.origin, "expected an arithmetic register")
-    if key is .Skip(_) { return glue_arithmetic(mut e, key, op, at, global)? }
+    if key is .Skip(_) | .Muskip(_) { return glue_arithmetic(mut e, key, op, at, global)? }
     if !(key is .Count(_) | .Dimen(_)) { fail e.source_map.error(t.origin, "expected an arithmetic register") }
     let _ = keyword(mut e, "by")?
     let dim = key is .Dimen(_)

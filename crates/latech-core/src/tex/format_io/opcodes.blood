@@ -22,6 +22,7 @@ priv fn slot_code(key: Slot) -> u64 {
         .Output => 0x0a000006
         .NewLineChar => 0x0a000007
         .SfCode(n) => 0x0b000000 + n.to_u64()
+        .Muskip(n) => 0x0c000000 + n.to_u64()
     }
 }
 
@@ -43,6 +44,7 @@ priv fn decode_slot(code: u64) -> Slot fails { FormatError } {
         8 if n <= 65535 => .Skip(n)
         9 if n <= 32767 => .Toks(n)
         11 => .SfCode(checked_scalar(n.to_u64())?)
+        12 if n <= 32767 || (n >= 44000 && n <= 44002) => .Muskip(n)
         10 => match n {
             0 => .EndLineChar, 1 => .EscapeChar, 2 => .GlobalDefs, 3 => .Font
             4 => .EveryJob, 5 => .EveryEof, 6 => .Output, 7 => .NewLineChar
@@ -155,7 +157,7 @@ priv fn decode_bindings(mut r: FormatReader, map: latech.core.source.SourceMap, 
             }
             3 => {
                 let slot = read_slot(mut r)?
-                if !(slot is .Count(_) | .Dimen(_) | .Skip(_) | .Toks(_)) { fail bad_format("invalid register alias") }
+                if !(slot is .Count(_) | .Dimen(_) | .Skip(_) | .Muskip(_) | .Toks(_)) { fail bad_format("invalid register alias") }
                 .Register(slot)
             }
             4 => .Token(read_kind(mut r)?)
@@ -178,7 +180,7 @@ priv fn decode_bindings(mut r: FormatReader, map: latech.core.source.SourceMap, 
         let key = decode_slot(encoded & 0x7fffffff)?
         let n = read_signed(mut r)?
         if key == .Dimen(40_002) { key = .Skip(TOP_SKIP) }
-        if key is .Skip(_) {
+        if key is .Skip(_) | .Muskip(_) {
             if n < -MAX_DIMENSION || n > MAX_DIMENSION || state.base.glues.contains(key) {
                 fail bad_format("invalid or duplicate glue register")
             }
