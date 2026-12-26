@@ -69,6 +69,7 @@ priv fn paragraph_indent<P: latech.core.project.InputProvider>(mut e: TexEngine<
             let skip = glue_value(e.state, .Skip(43_000))
             append_node(mut e, glue_node(skip, at, 43_000))?
         }
+        build_contributions(mut e)?
         let initial_language = source_language(e, slot_value(e, .Count(LANGUAGE)))
         let body_depth = e.group_depth()
         let context = PackingContext.Paragraph(input_line_number(e))
@@ -124,6 +125,7 @@ priv fn prepare_paragraph_token<P: latech.core.project.InputProvider>(mut e: Tex
 priv fn finish_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     let list = e.builders.pop() ?? fail e.source_map.error(at, "missing paragraph builder")
     if !list.nodes.is_empty() { let _ = break_paragraph(mut e, move list, false, at)? }
+    build_contributions(mut e)?
     e.errors_since_paragraph = 0
     normal_paragraph(mut e)
 }

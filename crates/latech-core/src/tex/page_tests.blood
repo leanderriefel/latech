@@ -111,3 +111,24 @@ test "the zero INITEX page goal is a real target and breaks at the first legal g
     assert job.shipped_pages()[0].display_list().len() == 1
     assert job.shipped_pages()[1].display_list().len() == 1
 }
+test "outer vertical glue remains available to lastskip before the next page build" {
+    let source = r"\catcode123=1 \catcode125=2 \vsize=50pt \maxdepth=3pt \topskip=10pt \hbox{\vrule width1pt height7pt depth2pt}\penalty10000 "
+    source.push(r"\vskip9pt plus1pt \relax\message{A=\the\pagetotal,\the\pagedepth,\the\lastskip}\unskip\message{B=\the\lastpenalty}")
+    source.push(r"\vskip8pt \kern1pt \message{C=\the\pagetotal,\the\lastkern}\unkern\par\message{D=\the\pagetotal,\the\pagedepth}\penalty-10000\end")
+    let job = TexEngine.new_initialization(source)
+    job.enable_source_typesetting()?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: A=10.0pt,2.0pt,9.0pt plus 1.0pt"
+    assert job.source_map.warnings[1].message == "TeX message: B=10000"
+    assert job.source_map.warnings[2].message == "TeX message: C=10.0pt,1.0pt"
+    assert job.source_map.warnings[3].message == "TeX message: D=20.0pt,0.0pt"
+}
+
+test "paragraph startup contributes the previous skip and parskip before everypar" {
+    let source = r"\catcode123=1 \catcode125=2 \vsize=50pt \topskip=10pt \maxdepth=3pt \hbox{\vrule width1pt height7pt depth2pt}\penalty10000 \vskip9pt \parskip=3pt "
+    source.push(r"\everypar{\message{START=\the\pagetotal,\the\pagedepth}}\noindent\hbox{}\par\end")
+    let job = TexEngine.new_initialization(source)
+    job.enable_source_typesetting()?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: START=24.0pt,0.0pt"
+}

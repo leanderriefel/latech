@@ -370,6 +370,16 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
     true
 }
 
+priv fn check_finished_page<P>(e: TexEngine<P>, nodes: [Node]) fails { latech.core.source.CompileError } {
+    if nodes.is_empty() { return }
+    for node in nodes {
+        if node.kind is .Special(_) {
+            fail e.source_map.error(node.origin, "source job ended with a pending TeX special requiring backend interpretation")
+        }
+    }
+    fail e.source_map.error(e.source_map.main_origin(), "source job ended with pending page material")
+}
+
 priv fn finish<P>(mut e: TexEngine<P>) fails { latech.core.source.CompileError } {
     if in_paragraph(e) { fail e.source_map.error(e.source_map.main_origin(), "source job ended during a paragraph; terminate through the TeX end primitive") }
     if e.group_origin() is .Some(origin) { fail e.source_map.error(origin, "unclosed TeX group") }
@@ -377,14 +387,8 @@ priv fn finish<P>(mut e: TexEngine<P>) fails { latech.core.source.CompileError }
         let at = e.conditionals[e.conditionals.len() - 1].origin
         fail e.source_map.error(at, "unclosed TeX conditional")
     }
-    if !e.page.pending.nodes.is_empty() {
-        for node in e.page.pending.nodes {
-            if node.kind is .Special(_) {
-                fail e.source_map.error(node.origin, "source job ended with a pending TeX special requiring backend interpretation")
-            }
-        }
-        fail e.source_map.error(e.source_map.main_origin(), "source job ended with pending page material")
-    }
+    check_finished_page(e, e.page.pending.nodes)?
+    check_finished_page(e, e.page.contributions)?
     e.finished = true
 }
 
@@ -426,6 +430,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
             .Primitive(.Par) => {
                 e.errors_since_paragraph = 0
                 if in_paragraph(e) { finish_paragraph(mut e, at)?; continue }
+                build_contributions(mut e)?
                 if e.typeset || !e.builders.is_empty() {
                     if e.builders.is_empty() || e.builders[e.builders.len() - 1].vertical { normal_paragraph(mut e) }
                     continue
@@ -608,6 +613,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 break
             }
             .Primitive(.Runtime(.End)) => {
+                build_contributions(mut e)?
                 if !e.native_bootstrap && (!e.page.pending.nodes.is_empty() || e.page.deadcycles != 0) {
                     complete_source_page(mut e, t)?
                     continue

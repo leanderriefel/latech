@@ -12,6 +12,9 @@ priv const BOX_MAX_DEPTH: u32 = 40_013
 
 priv struct Page {
     pending: Builder = Builder {}
+    // Source typesetting collects outer vertical material until TeX calls
+    // build_page. The page totals still describe the previously built page.
+    contributions: Vec<Node> = []
     last_badness: i64 = 0
     colors: PdfColorStacks = PdfColorStacks {}
     interword: bool = false
@@ -106,9 +109,27 @@ priv fn append_node<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, m
         e.page.pending.nodes.push(node)
         return
     }
+    if e.typeset && !(node.kind is .Box(_) | .Penalty(_) | .Insertion(_)) {
+        if e.page.contributions.len() >= MAX_LIST_NODES { fail e.source_map.error(at, "page contribution limit exceeded") }
+        e.page.contributions.push(node)
+        return
+    }
+    build_contributions(mut e)?
     let returned: Vec<Node> = []
     contribute_node(mut e, move node, mut returned)?
     drain_contributions(mut e, mut returned)?
+}
+
+priv fn build_contributions<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) fails { latech.core.source.CompileError } {
+    if !e.builders.is_empty() || e.page.in_output || e.page.contributions.is_empty() { return }
+    // Output may replay a held tail before the next contribution. Detach
+    // this batch so the routine sees only its own internal vertical list.
+    let queued = std.mem.replace(mut e.page.contributions, [])
+    let returned: Vec<Node> = []
+    for node in move queued {
+        contribute_node(mut e, move node, mut returned)?
+        drain_contributions(mut e, mut returned)?
+    }
 }
 
 priv fn drain_contributions<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, mut returned: Vec<Node>) fails { latech.core.source.CompileError } {

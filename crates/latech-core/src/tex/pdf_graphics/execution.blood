@@ -27,7 +27,10 @@ priv fn seal_graphics<P>(mut e: TexEngine<P>, move kind: NodeKind, at: latech.co
         fail e.source_map.error(at, "PDF graphics operand changed its construction list")
     }
     if math_tail(e) is .Some(.Material(id)) { e.page.math.material[id].kind = move kind }
-    else if e.builders.is_empty() {
+    else if e.builders.is_empty() && !e.page.contributions.is_empty() {
+        let n = e.page.contributions.len()
+        e.page.contributions[n - 1].kind = move kind
+    } else if e.builders.is_empty() {
         let n = e.page.pending.nodes.len()
         e.page.pending.nodes[n - 1].kind = move kind
     } else {

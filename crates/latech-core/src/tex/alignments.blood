@@ -353,6 +353,7 @@ priv fn execute_alignment<P: latech.core.project.InputProvider>(mut e: TexEngine
         return
     }
     for node in move result.nodes { append_node(mut e, move node)? }
+    build_contributions(mut e)?
     if vertical { e.builders[e.builders.len() - 1].spacefactor = result.spacefactor }
     else { set_prev_depth(mut e, result.prev_depth) }
 }

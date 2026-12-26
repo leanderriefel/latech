@@ -9,6 +9,9 @@ priv fn math_tail<P>(e: TexEngine<P>) -> Option<MathField> {
 
 priv fn last_node<P>(e: TexEngine<P>) -> Option<view Node> {
     if math_tail(e) is .Some(.Material(id)) { return e.page.math.material.get_view(id) }
+    if e.builders.is_empty() && !e.page.contributions.is_empty() {
+        return e.page.contributions.get_view(e.page.contributions.len() - 1)
+    }
     let list: view Builder = if e.builders.is_empty() { e.page.pending } else { e.builders[e.builders.len() - 1] }
     if list.nodes.is_empty() { return .None }
     list.nodes.get_view(list.nodes.len() - 1)
@@ -42,6 +45,10 @@ priv fn remove_last_node<P>(mut e: TexEngine<P>, cmd: latech.core.tex.boxes.Comm
         return
     }
     if e.builders.is_empty() {
+        if !e.page.contributions.is_empty() {
+            e.page.contributions.truncate(e.page.contributions.len() - 1)
+            return
+        }
         if !e.page.in_output { fail e.source_map.error(at, "cannot remove material from the current page") }
         let n = e.page.pending.nodes.len()
         e.page.pending.nodes.truncate(n - 1)
