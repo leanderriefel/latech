@@ -117,7 +117,7 @@ priv fn marked_content(mut vm: Vm, kind: str, move args: Vec<latech.pdf.pdfmark.
     if kind == "BDC" {
         let arg = args.pop() ?? fail error("/BDC pdfmark requires properties")
         if tag == "OC" {
-            if arg is .Dict(d) { check_oc_property(d, "pdfmark /BDC /OC OCG")? }
+            if arg is .Dict(d) { check_oc_property(d, true)? }
             else { let _ = arg.reference()? }
             property = .Some(arg)
         } else {

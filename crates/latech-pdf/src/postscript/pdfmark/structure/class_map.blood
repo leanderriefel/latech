@@ -16,18 +16,53 @@ priv fn check_class(v: latech.pdf.pdfmark.Operand) fails { latech.pdf.Error } {
     }
 }
 
-priv fn check_mapping(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
-    let classes = false
-    let roles = false
+priv fn class_name(name: str) fails { latech.pdf.Error } {
+    if name.is_empty() || name.len() > 127 || name.contains("\x00") { fail error("pdfmark class names require 1..127 bytes without NUL") }
+}
+
+priv fn element_classes(v: latech.pdf.pdfmark.Operand) fails { latech.pdf.Error } {
+    if v is .Array(items) {
+        if items.is_empty() { fail error("pdfmark /C requires at least one class name") }
+        for item in items { class_name(item.name()?)? }
+    } else { class_name(v.name()?)? }
+}
+
+priv fn class_map(d: latech.pdf.pdfmark.Fields) -> bool fails { latech.pdf.Error } {
+    if d.pairs.is_empty() { return false }
     for p in d.pairs {
-        if p.0.is_empty() || p.0.len() > 127 || p.0.contains("\x00") { fail error("pdfmark class names require 1..127 bytes without NUL") }
-        match p.1 {
-            .Name(_) => roles = true
-            .Array(a) if a.len() == 2 && a[0] is .Name(_) => { roles = true; let _ = a[1].reference()? }
-            .Array(a) if !a.is_empty() => { classes = true; for v in a { check_class(v)? } }
-            .Dict(_) => { classes = true; check_class(p.1)? }
-            _ => fail error("unsupported /PUT pdfmark named dictionary")
-        }
+        if p.1 is .Dict(_) { continue }
+        if !(p.1 is .Array(a) && !a.is_empty() && a[0] is .Dict(_)) { return false }
     }
-    if classes && roles { fail error("pdfmark cannot combine role and class mappings") }
+    for p in d.pairs {
+        class_name(p.0)?
+        if p.1 is .Array(a) { for item in a { check_class(item)? } }
+        else { check_class(p.1)? }
+    }
+    true
+}
+
+priv fn role_name(name: str) fails { latech.pdf.Error } {
+    if name.is_empty() || name.contains("\x00") { fail error("pdfmark structure role name must be nonempty and contain no NUL") }
+}
+
+priv fn role_map(d: latech.pdf.pdfmark.Fields) -> bool fails { latech.pdf.Error } {
+    for p in d.pairs {
+        if p.1 is .Name(_) { continue }
+        if !(p.1 is .Array(a) && !a.is_empty() && a[0] is .Name(_)) { return false }
+    }
+    for p in d.pairs {
+        role_name(p.0)?
+        if p.1 is .Array(a) {
+            if a.len() != 2 { fail error("pdfmark role map requires a name and a namespace reference") }
+            role_name(a[0].name()?)?
+            let _ = a[1].reference()?
+        } else { role_name(p.1.name()?)? }
+    }
+    true
+}
+
+priv fn role_source(v: latech.pdf.pdfmark.Operand) fails { latech.pdf.Error } {
+    if v is .Dict(d) {
+        if !role_map(d)? { fail error("pdfmark role map values must be literal names or namespace tuples") }
+    } else { let _ = v.reference()? }
 }

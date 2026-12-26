@@ -17,15 +17,13 @@ priv fn marks_pdf(move w: latech.pdf.pdfmark.MarkWriter, content: [u8]) -> Vec<u
     w.finish(move doc, [3], latech.pdf.source_objects.ObjectIds.new())?
 }
 
-test "PostScript pdfmark reaches document info and marked content through the dvips backend" {
+priv fn dvips_marks(payload: str) -> (latech.pdf.pdfmark.MarkWriter, std.bytes.Bytes) fails { latech.pdf.Error } {
     let r = latech.pdf.dvips.Resources.new()
     r.headers.insert("tex.pro", std.bytes.of_str("/TeXDict 20 dict def TeXDict begin
         /@start {6 {pop} repeat} def /bop {pop pop} def /eop {showpage} def /a {moveto} def end"))
     r.headers.insert("special.pro", b"")
     let backend = latech.pdf.dvips.DvipsBackend.new(move r)
     let origin = latech.core.source.Origin { span: .{ start: 5, end: 9 }, expansion: .None }
-    let payload = "ps: [/Title (A title) /DOCINFO pdfmark [/Span << /MCID 0 >> /BDC pdfmark
-        newpath 0 0 moveto 10 5 lineto stroke [ /EMC pdfmark"
     backend.begin_document(.{})?
     backend.preflight(0, payload, origin)?
     backend.end_preflight()?
@@ -34,7 +32,13 @@ test "PostScript pdfmark reaches document info and marked content through the dv
     backend.render(0, payload, [72.0,28.0], origin, mut out)?
     backend.end_page(0, mut out)?
     backend.end_document()?
-    let w = backend.take_pdf_marks()
+    (backend.take_pdf_marks(), out)
+}
+
+test "PostScript pdfmark reaches document info and marked content through the dvips backend" {
+    let payload = "ps: [/Title (A title) /DOCINFO pdfmark [/Span << /MCID 0 >> /BDC pdfmark
+        newpath 0 0 moveto 10 5 lineto stroke [ /EMC pdfmark"
+    let (w, out) = dvips_marks(payload)?
     assert w.info.require("Title")?.string()?.eq("A title")
     assert w.pages[0].coverage.mcids.contains(0)
     let bytes = marks_pdf(move w, out)?
@@ -117,4 +121,147 @@ test "PostScript pdfmark rejects malformed marks, unsafe file operands and cycli
     vm.set_pdf_mark_page(.None)
     assert (try vm.run("[/Artifact /BMC pdfmark")).is_err()
     assert (try vm.run("[/Dest (x) /View [/Fit] /DEST pdfmark")).is_err()
+}
+
+test "PostScript pdfmark resolves layer properties and a named configuration after preflight" {
+    let (w, out) = dvips_marks("ps:
+        [/_objdef {group} /type /dict /OBJ pdfmark
+        [{group} << /Type /OCG /Name (Print) /Usage << /Print << /PrintState /ON >> >> >> /PUT pdfmark
+        [/_objdef {config} /type /dict /OBJ pdfmark
+        [{config} << /Name (Default) /BaseState /OFF /ON [{group}] /Order [{group}]
+            /AS [<< /Event /Print /OCGs [{group}] /Category [/Print] >>] >> /PUT pdfmark
+        [{Catalog} << /OCProperties << /OCGs [{group}] /D {config} >> >> /PUT pdfmark
+        [/OC {group} /BDC pdfmark [/EMC pdfmark
+        [/OC {group} /BDC pdfmark [/EMC pdfmark
+        [/OC << /Type /OCMD /P /AnyOn >> /BDC pdfmark [/EMC pdfmark
+        [/OC << /Type /OCMD /VE [/And {group} [/Not {group}]] >> /BDC pdfmark [/EMC pdfmark")?
+    assert w.pages[0].properties.pairs.len() == 3
+    let bytes = marks_pdf(move w, out)?
+    let s = std.text.from_utf8_lossy(bytes)
+    assert s.contains("/OC /oc1 BDC") && s.contains("/OC /oc2 BDC")
+    assert s.contains("/Type /OCMD /P /AnyOn") && s.contains("/Type /OCG /Name <5072696E74>")
+    assert s.contains("/BaseState /OFF /ON") && s.contains("/Event /Print")
+    let doc = pdf.parse_doc(bytes)?
+    assert pdf.check_doc(bytes, mut doc)?.pages == 1
+}
+
+test "PostScript pdfmark connects marked content to a parent tree, ID tree and class map" {
+    let (w, out) = dvips_marks("ps:
+        [/_objdef {root} /type /dict /OBJ pdfmark
+        [/_objdef {section} /type /dict /OBJ pdfmark
+        [/_objdef {parents} /type /dict /OBJ pdfmark
+        [/_objdef {ids} /type /dict /OBJ pdfmark
+        [/_objdef {classes} /type /dict /OBJ pdfmark
+        [{parents} << /Nums [0 [{section}]] >> /PUT pdfmark
+        [{ids} << /Names [(intro) {section}] >> /PUT pdfmark
+        [{classes} << /Center << /O /Layout /TextAlign /Center >> >> /PUT pdfmark
+        [{root} << /Type /StructTreeRoot /K {section} /ParentTree {parents}
+            /IDTree {ids} /RoleMap << /Intro /P >> /ClassMap {classes} >> /PUT pdfmark
+        [{section} << /Type /StructElem /S /Intro /P {root} /C /Center /ID (intro)
+            /K << /Type /MCR /Pg {Page1} /MCID 0 >> >> /PUT pdfmark
+        [{Catalog} << /StructTreeRoot {root} /Lang (en-US) /PageLabels << /Nums [0 << /S /r >>] >> >> /PUT pdfmark
+        [{ThisPage} << /StructParents 0 /Tabs /S >> /PUT pdfmark
+        [/Intro << /MCID 0 >> /BDC pdfmark newpath 1 1 moveto 5 5 lineto stroke [/EMC pdfmark")?
+    assert w.pages[0].coverage.parents is .Some(0) && w.pages[0].coverage.mcids.contains(0)
+    let bytes = marks_pdf(move w, out)?
+    let s = std.text.from_utf8_lossy(bytes)
+    assert s.contains("/StructParents 0 /Tabs /S") && s.contains("/Type /MCR /Pg 3 0 R /MCID 0")
+    assert s.contains("/Type /StructTreeRoot") && s.contains("/ClassMap ") && s.contains("/PageLabels ")
+    let doc = pdf.parse_doc(bytes)?
+    assert pdf.check_doc(bytes, mut doc)?.pages == 1
+}
+
+test "PostScript pdfmark connects widget appearance, field arrays and font resources" {
+    let vm = mark_vm()
+    vm.run("[/_objdef {font} /type /dict /OBJ pdfmark
+        [{font} << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> /PUT pdfmark
+        [/_objdef {on} /type /stream /OBJ pdfmark
+        [{on} << /Type /XObject /Subtype /Form /BBox [0 0 10 10] >> /PUT pdfmark
+        [{on} (0 0 10 10 re f) /PUT pdfmark
+        [/_objdef {button} /Subtype /Widget /Rect [20 20 30 30] /FT /Btn /T (button)
+            /P {ThisPage} /AP << /N << /Yes {on} >> >> /AS /Yes /ANN pdfmark
+        [/_objdef {field} /Subtype /Widget /Rect [20 40 80 50] /FT /Tx /T (name) /V (A) /MaxLen 10 /ANN pdfmark
+        [/_objdef {fields} /type /array /OBJ pdfmark
+        [{fields} 0 [{button}] /PUTINTERVAL pdfmark [{fields} {field} /APPEND pdfmark
+        [{Catalog} << /AcroForm << /Fields {fields} /NeedAppearances false
+            /DR << /Font << /F1 {font} >> >> /DA (/F1 12 Tf) >> >> /PUT pdfmark")?
+    let w = vm.take_pdf_marks()
+    assert w.structure.object("fields")?.slots.len() == 2
+    let s = std.text.from_utf8_lossy(marks_pdf(move w, "")?)
+    assert s.contains("/AcroForm << /Fields ") && s.contains("/Subtype /Widget /Rect ")
+    assert s.contains("/BaseFont /Helvetica") && s.contains("/P 3 0 R /AP ") && s.contains("0 0 10 10 re f")
+}
+
+test "PostScript pdfmark embeds only job-provided files matching the declared checksum and size" {
+    let prefix = "[/_objdef {stream} /type /stream /OBJ pdfmark
+        [{stream} << /Type /EmbeddedFile /Subtype (text/plain) cvn
+            /Params << /ModDate (D:20240101000000Z) /Size 3 /CheckSum <00000000000000000000000000000000> >> >> /PUT pdfmark
+        [{stream} (note.txt) (r) file /PUT pdfmark"
+    for i in 0..5 {
+        let inputs = latech.pdf.pdfmark.structure.associated_files.AttachmentInputs.new()
+        if i != 0 { inputs.add("/project/note.txt", .{ bytes: b"abc", checksum: [0;16] }) }
+        if i == 1 { inputs.add("/other/note.txt", .{ bytes: b"xyz", checksum: [0;16] }) }
+        let vm = Vm.new()
+        vm.enable_pdf_marks(move inputs)
+        if i < 2 { assert (try vm.run(prefix)).is_err(); continue }
+        if i == 2 { assert (try vm.run(prefix.replace("Size 3", "Size 4"))).is_err(); continue }
+        if i == 3 { assert (try vm.run(prefix.replace("CheckSum <0", "CheckSum <1"))).is_err(); continue }
+        vm.run(prefix)?
+        vm.run("[/_objdef {f} /type /dict /OBJ pdfmark
+            [{f} << /Type /Filespec /AFRelationship /Supplement /F (note.txt) /UF (note.txt) /EF << /F {stream} /UF {stream} >> >> /PUT pdfmark
+            [/_objdef {files} /type /array /OBJ pdfmark [{files} {f} /APPEND pdfmark
+            [{Catalog} << /AF {files} >> /PUT pdfmark")?
+        let w = vm.take_pdf_marks()
+        assert w.structure.object("stream")?.checked
+        let s = std.text.from_utf8_lossy(marks_pdf(move w, "")?)
+        assert s.contains("%PDF-2.0") && s.contains("/AFRelationship /Supplement") && s.contains("stream\nabc")
+    }
+}
+
+test "PostScript pdfmark resolves open actions and accumulates metadata stream writes" {
+    let vm = mark_vm()
+    vm.run("[/_objdef {meta} /type /stream /OBJ pdfmark
+        [{meta} << /Type /Metadata /Subtype /XML >> /PUT pdfmark
+        [{meta} (<x>) /PUT pdfmark [{meta} (text</x>) /PUT pdfmark
+        [{Catalog} << /Metadata {meta} /OpenAction << /S /GoTo /D /intro >> >> /PUT pdfmark
+        [/Dest /intro /View [/Fit] /DEST pdfmark")?
+    let s = std.text.from_utf8_lossy(marks_pdf(vm.take_pdf_marks(), "")?)
+    assert s.contains("/OpenAction << /S /GoTo /D <696E74726F>") && s.contains("<x>text</x>")
+    vm.run("[{Catalog} << /OpenAction << /S /GoTo /D /missing >> >> /PUT pdfmark")?
+    let .Err(e) = try marks_pdf(vm.take_pdf_marks(), "") else { fail std.NotFound {} }
+    assert e.message.contains("undefined /GoTo destination")
+}
+
+test "PostScript pdfmark limits direct values, arrays, structure references and configurations" {
+    let vm = mark_vm()
+    vm.run("[/_objdef {roles} /type /dict /OBJ pdfmark [{roles} << /S /P /T /Span >> /PUT pdfmark
+        [/_objdef {names} /type /dict /OBJ pdfmark [{names} << /Names [(a) {one} (ab) {two}] >> /PUT pdfmark
+        [/_objdef {arr} /type /array /OBJ pdfmark [{arr} 1 [{second}] /PUTINTERVAL pdfmark
+        [{arr} 0 [{first}] /PUTINTERVAL pdfmark")?
+    let w = vm.take_pdf_marks()
+    assert w.structure.dictionary("roles")?.is_name("T", "Span")
+    let arr = w.structure.object("arr")?
+    assert arr.slots[0] is .Ref("first") && arr.slots[1] is .Ref("second")
+    for code in ["[{obj} << /Names [(ab) {second} (a) {first}] >> /PUT pdfmark",
+                 "[{obj} << /Nums [1 {a} 1 {b}] >> /PUT pdfmark",
+                 "[{obj} << /Type /StructElem /P {root} /S /P /K << /Type /MCR /MCID 1 >> >> /PUT pdfmark",
+                 "[{obj} << /Type /StructElem /P {root} /S /P /C [] >> /PUT pdfmark",
+                 "[{obj} << /Type /StructTreeRoot /K {p} /ParentTree {nums} /RoleMap << /Intro 1 >> >> /PUT pdfmark",
+                 "[{obj} << /AS [<< /Event /Ghost /OCGs [] >>] >> /PUT pdfmark",
+                 "[{obj} << /ON 1 /BaseState /ON >> /PUT pdfmark",
+                 "[{obj} << /BaseState /Mixed >> /PUT pdfmark",
+                 "[/OC << /Type /OCMD /VE [/Not {one} {two}] >> /BDC pdfmark",
+                 "[/OC << /Type /OCMD /OCGs [12] >> /BDC pdfmark",
+                 "[{obj} << /Type /OCG /Name (X) /Usage << /Print << /PrintState /INVALID >> >> >> /PUT pdfmark",
+                 "[{obj} << /Fields [{widget}] /DR << /Bogus << >> >> >> /PUT pdfmark",
+                 "[{Catalog} << /OCProperties << /OCGs [] /D << >> /Configs [] >> >> /PUT pdfmark",
+                 "[/Subtype /Widget /Rect [1 2 3 4] /BS 0 /ANN pdfmark",
+                 "[/Subtype /Widget /Rect [1 2 3 4] /AP << /N << /Yes {stream} >> >> /AS /No /ANN pdfmark",
+                 "[/Subtype /Text /Rect [1 2 3 4] /Contents 32768 string /ANN pdfmark",
+                 "[/Subtype /Text /Rect [1 2 3 4] /Other [<< /Value {ref} >>] /ANN pdfmark"] {
+        let v = mark_vm()
+        v.run("[/_objdef {obj} /type /dict /OBJ pdfmark")?
+        let .Err(e) = try v.run(code) else { fail std.NotFound {} }
+        assert e.message.contains("at byte ")
+    }
 }

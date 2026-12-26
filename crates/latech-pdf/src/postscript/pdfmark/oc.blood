@@ -1,25 +1,55 @@
 namespace latech.pdf.postscript
 
-priv fn check_oc_property(d: latech.pdf.pdfmark.Fields, field: str) fails { latech.pdf.Error } {
+priv fn oc_group_value(v: latech.pdf.pdfmark.Operand, field: str) fails { latech.pdf.Error } {
+    if v is .Dict(group) { latech.pdf.pdfmark.oc.validate_group(group, field)? }
+    else { let _ = v.reference()? }
+}
+
+priv fn visibility_expression(v: latech.pdf.pdfmark.Operand, field: str, depth: u64, mut count: u64) fails { latech.pdf.Error } {
+    if depth >= 16 { fail error("$field /VE nesting exceeds 16 levels") }
+    let a = v.array()?
+    if a.len() < 2 { fail error("$field /VE requires an operator and operands") }
+    let op = a[0].name()?
+    if !(op is "Not" | "And" | "Or") { fail error("$field /VE requires /And, /Or or /Not") }
+    if op == "Not" && a.len() != 2 { fail error("$field /VE /Not requires exactly one operand") }
+    count += a.len() - 1
+    if count > 4096 { fail error("$field /VE exceeds 4096 operands") }
+    for item in a[1..] {
+        if item is .Array(_) { visibility_expression(item, field, depth+1, mut count)? }
+        else { oc_group_value(item, "$field /VE OCG")? }
+    }
+}
+
+priv fn check_oc_property(d: latech.pdf.pdfmark.Fields, inline: bool) fails { latech.pdf.Error } {
     if d.is_name("Type", "OCG") {
-        latech.pdf.pdfmark.oc.validate_group(d, field)?
+        latech.pdf.pdfmark.oc.validate_group(d, if inline { "pdfmark /BDC /OC OCG" } else { "pdfmark /OCG" })?
     } else if d.is_name("Type", "OCMD") {
-        d.check(["Type", "OCGs", "P", "VE"], "pdfmark /OCMD")?
+        let context = if inline { "pdfmark /BDC /OC OCMD" } else { "pdfmark /OCMD" }
+        d.check(["Type", "OCGs", "P", "VE"], context)?
+        if d.get("OCGs") is .Some(groups) {
+            if groups is .Array(items) {
+                if items.len() > 4096 { fail error("$context /OCGs exceeds 4096 references") }
+                for item in items { oc_group_value(item, "$context /OCGs")? }
+            } else { oc_group_value(groups, "$context /OCGs")? }
+        }
         if d.get("P") is .Some(p) && !(p.name()? is "AllOn" | "AnyOn" | "AnyOff" | "AllOff") {
             fail error("unsupported pdfmark /OCMD policy")
         }
-        if d.get("VE") is .Some(v) { let _ = v.array()? }
+        if d.get("VE") is .Some(v) {
+            let count: u64 = 0
+            visibility_expression(v, context, 0, mut count)?
+        }
     } else { fail error("pdfmark /OC property requires an /OCG or /OCMD dictionary") }
 }
 
 priv fn check_oc_properties(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
     d.check(["OCGs", "D", "Configs"], "pdfmark /OCProperties")?
-    let groups = d.require("OCGs")?
-    if groups is .Ref(_) { let _ = groups.reference()? } else { check_refs(groups, 65536)? }
-    let config = d.require("D")?
-    if !(config is .Dict(_)) { let _ = config.reference()? }
+    oc_list(d.require("OCGs")?, false)?
+    oc_source(d.require("D")?)?
     if d.get("Configs") is .Some(v) {
-        for entry in v.array()? { if !(entry is .Dict(_)) { let _ = entry.reference()? } }
+        let a = v.array()?
+        if a.is_empty() || a.len() > 64 { fail error("pdfmark /Configs requires 1..=64 configurations") }
+        for entry in a { oc_source(entry)? }
     }
 }
 
@@ -40,4 +70,80 @@ priv fn state_changes(v: latech.pdf.pdfmark.Operand) fails { latech.pdf.Error } 
         }
     }
     if !has_group { fail error("pdfmark /SetOCGState action /State sequence requires at least one OCG reference") }
+}
+
+priv fn is_oc_configuration(d: latech.pdf.pdfmark.Fields) -> bool {
+    if d.get("Name") is .Some(.String(_)) { return true }
+    for k in ["Intent", "BaseState", "ON", "OFF", "Order", "RBGroups", "Locked", "ListMode", "AS"] {
+        if d.has(k) { return true }
+    }
+    false
+}
+
+// Forward references are resolved by the writer after all /PUT operations.
+// Bound direct arrays now, before retaining a configuration in the VM.
+priv fn oc_list(v: latech.pdf.pdfmark.Operand, radio: bool) fails { latech.pdf.Error } {
+    if v is .Ref(_) { let _ = v.reference()?; return }
+    let items = v.array()?
+    if items.len() > 4096 { fail error("pdfmark /OCProperties exceeds 4096 OCG references") }
+    if radio && items.is_empty() { fail error("pdfmark /RBGroups requires nonempty groups") }
+    for item in items { let _ = item.reference()? }
+}
+
+priv fn oc_order(v: latech.pdf.pdfmark.Operand, depth: u64, mut entries: u64) fails { latech.pdf.Error } {
+    if depth > 8 { fail error("pdfmark /Order nesting exceeds 8 levels") }
+    for item in v.array()? {
+        entries += 1
+        if entries > 4096 { fail error("pdfmark /Order exceeds 4096 order entries") }
+        if item is .Array(_) { oc_order(item, depth + 1, mut entries)? }
+        else { let _ = item.reference()? }
+    }
+}
+
+priv fn usage_applications(applications: latech.pdf.pdfmark.Operand) fails { latech.pdf.Error } {
+    let a = applications.array()?
+    if a.len() > 64 { fail error("pdfmark /AS exceeds 64 usage applications") }
+    for item in a {
+        let d = dict_value(item, "pdfmark /AS")?
+        d.check(["Event", "OCGs", "Category"], "pdfmark /AS")?
+        if !(d.require("Event")?.name()? is "View" | "Print" | "Export") { fail error("invalid pdfmark /AS /Event") }
+        oc_list(d.require("OCGs")?, false)?
+        if d.get("Category") is .Some(v) {
+            let categories = v.array()?
+            if categories.is_empty() { fail error("pdfmark /AS /Category requires at least one name") }
+            for category in categories {
+                if !(category.name()? is "CreatorInfo" | "Language" | "Export" | "Zoom" | "Print" | "View" | "User" | "PageElement") {
+                    fail error("unsupported pdfmark /AS /Category")
+                }
+            }
+        }
+    }
+}
+
+priv fn oc_configuration(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    d.check(["Name", "Intent", "BaseState", "ON", "OFF", "Order", "RBGroups", "Locked", "ListMode", "AS"], "pdfmark /OCProperties configuration")?
+    if d.get("Name") is .Some(v) { let _ = v.string()? }
+    if d.get("Intent") is .Some(v) {
+        if v is .Array(a) {
+            if a.is_empty() { fail error("pdfmark /Intent requires at least one name") }
+            for n in a { if n.name()?.is_empty() { fail error("pdfmark /Intent requires nonempty names") } }
+        } else if v.name()?.is_empty() { fail error("pdfmark /Intent requires a nonempty name") }
+    }
+    if d.get("BaseState") is .Some(v) && !(v.name()? is "ON" | "OFF") { fail error("pdfmark /BaseState requires /ON or /OFF") }
+    if d.get("ListMode") is .Some(v) && !(v.name()? is "AllPages" | "VisiblePages") { fail error("invalid pdfmark /ListMode") }
+    for key in ["ON", "OFF", "Locked"] { if d.get(key) is .Some(v) { oc_list(v, false)? } }
+    if d.get("Order") is .Some(v) {
+        let count: u64 = 0
+        if v is .Ref(_) { let _ = v.reference()? } else { oc_order(v, 0, mut count)? }
+    }
+    if d.get("RBGroups") is .Some(v) {
+        let rows = v.array()?
+        if rows.len() > 4096 { fail error("pdfmark /RBGroups exceeds 4096 groups") }
+        for row in rows { oc_list(row, true)? }
+    }
+    if d.get("AS") is .Some(v) { usage_applications(v)? }
+}
+
+priv fn oc_source(v: latech.pdf.pdfmark.Operand) fails { latech.pdf.Error } {
+    if v is .Dict(config) { oc_configuration(config)? } else { let _ = v.reference()? }
 }

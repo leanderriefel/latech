@@ -109,7 +109,7 @@ priv fn check_action(mut d: latech.pdf.pdfmark.Fields, depth: u64) fails { latec
                 let f = d.require("F")?
                 if f is .Dict(spec) && spec.has("FS") { file_spec(spec)? } else { let _ = f.reference()? }
             }
-            if d.get("Fields") is .Some(fields) { check_refs(fields, 4096)? }
+            if d.get("Fields") is .Some(fields) { check_refs(fields, 1024)? }
             if d.get("Flags") is .Some(v) {
                 let flags = v.nonnegative("Flags")?
                 if kind == "ResetForm" && flags > 1 { fail error("pdfmark /ResetForm action /Flags requires 0 or 1") }

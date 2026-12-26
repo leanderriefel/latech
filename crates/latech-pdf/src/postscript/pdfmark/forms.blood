@@ -6,17 +6,24 @@ priv fn check_refs(v: latech.pdf.pdfmark.Operand, max: u64) fails { latech.pdf.E
     for item in a { let _ = item.reference()? }
 }
 
+priv fn form_name(name: str, field: str) fails { latech.pdf.Error } {
+    if name.is_empty() || name.len() > 127 || name.contains("\x00") {
+        fail error("pdfmark /$field requires a nonempty name of at most 127 bytes without NUL")
+    }
+}
+
 priv fn check_resources(v: latech.pdf.pdfmark.Operand) fails { latech.pdf.Error } {
     let d = dict_value(v, "pdfmark resources")?
+    d.check(["ProcSet", "ExtGState", "ColorSpace", "Pattern", "Shading", "XObject", "Font", "Properties"], "pdfmark resources")?
     for p in d.pairs {
         if p.0 == "ProcSet" {
             let names = p.1.array()?
             if names.is_empty() || names.len() > 64 { fail error("pdfmark /ProcSet requires 1..=64 names") }
-            for n in names { if n.name()?.is_empty() { fail error("empty pdfmark /ProcSet name") } }
+            for n in names { form_name(n.name()?, "ProcSet")? }
         } else {
             let entries = dict_value(p.1, "pdfmark resources /${p.0}")?
             for e in entries.pairs {
-                if e.0.is_empty() || e.0.len() > 127 { fail error("invalid pdfmark resource name") }
+                form_name(e.0, p.0)?
                 if p.0 == "Font" { let _ = e.1.reference()? }
             }
         }
@@ -52,10 +59,7 @@ priv fn check_font(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
     d.check(["Type", "Subtype", "Name", "BaseFont", "Encoding"], "pdfmark font")?
     if !d.is_name("Subtype", "Type1") { fail error("pdfmark font requires /Subtype /Type1") }
     let _ = d.require("BaseFont")?
-    for p in d.pairs {
-        let n = p.1.name()?
-        if n.is_empty() || n.len() > 127 || n.contains("\x00") { fail error("invalid pdfmark font /${p.0} name") }
-    }
+    for p in d.pairs { form_name(p.1.name()?, p.0)? }
 }
 
 priv fn field_attributes(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
@@ -67,7 +71,10 @@ priv fn field_attributes(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error 
     if d.get("T") is .Some(v) && v.string()?.is_empty() { fail error("pdfmark /T requires a nonempty string") }
     for k in ["TU", "TM", "DA"] { if d.get(k) is .Some(v) { let _ = v.string()? } }
     for k in ["V", "DV"] {
-        if d.get(k) is .Some(v) && !(v is .String(_) | .Name(_)) { fail error("pdfmark /$k requires a string or name") }
+        if d.get(k) is .Some(v) {
+            if v is .Name(name) { form_name(name, k)? }
+            else if !(v is .String(_)) { fail error("pdfmark /$k requires a string or name") }
+        }
     }
 }
 
@@ -82,7 +89,10 @@ priv fn widget(mut d: latech.pdf.pdfmark.Fields, page: u64) fails { latech.pdf.E
         if !(v is .Ref("ThisPage")) && !(v is .Page(i) && i == page) { fail error("pdfmark /ANN /Widget /P requires the active page") }
         d.set("P", .Page(page))
     }
-    if d.get("AS") is .Some(state) { let _ = state.name()? }
+    for k in ["BS", "MK"] {
+        if d.get(k) is .Some(v) { let _ = dict_value(v, "pdfmark /ANN /Widget /$k")? }
+    }
+    if d.get("AS") is .Some(state) { form_name(state.name()?, "AS")? }
     if d.get("AP") is .Some(v) {
         let ap = dict_value(v, "pdfmark /ANN /Widget /AP")?
         ap.check(["N", "R", "D"], "pdfmark /AP")?
@@ -92,7 +102,10 @@ priv fn widget(mut d: latech.pdf.pdfmark.Fields, page: u64) fails { latech.pdf.E
                 if states.pairs.is_empty() || states.pairs.len() > latech.pdf.pdfmark.forms.MAX_FORM_APPEARANCE_STATES {
                     fail error("pdfmark /AP requires 1..=256 appearance states")
                 }
-                for entry in states.pairs { let _ = entry.1.reference()? }
+                for entry in states.pairs {
+                    form_name(entry.0, p.0)?
+                    let _ = entry.1.reference()?
+                }
                 if p.0 == "N" && d.get("AS") is .Some(state) && !states.has(state.name()?) {
                     fail error("pdfmark /ANN /Widget /AS state is missing from /AP /N")
                 }

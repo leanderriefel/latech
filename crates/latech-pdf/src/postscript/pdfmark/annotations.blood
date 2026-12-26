@@ -128,21 +128,35 @@ priv fn outline(mut vm: Vm, move d: latech.pdf.pdfmark.Fields) fails { latech.pd
     vm.marks.outlines.push(.{ fields: d, count })
 }
 
-priv fn annotation_value(v: latech.pdf.pdfmark.Operand, depth: u64) fails { latech.pdf.Error } {
+// Account for escaped names, hexadecimal strings and delimiters without
+// building a second serialized representation of the annotation.
+priv fn annotation_value(v: latech.pdf.pdfmark.Operand, depth: u64, mut bytes: u64) fails { latech.pdf.Error } {
     if depth >= 16 { fail error("pdfmark /ANN annotation value nesting exceeds 16 levels") }
     match v {
-        .Name(n) if n.is_empty() => fail error("pdfmark /ANN annotation name must not be empty")
-        .Real(n) => { let _ = pdf_number(n)? }
-        .Array(a) => { for item in a { annotation_value(item, depth+1)? } }
+        .Null => bytes += 4
+        .Bool(b) => bytes += if b { 4 } else { 5 }
+        .Int(n) => bytes += "$n".len()
+        .Real(n) => bytes += latech.pdf.source_graphics.decimal(pdf_number(n)?).len()
+        .String(raw) => bytes += raw.len()*2 + 2
+        .Name(n) => {
+            if n.is_empty() { fail error("pdfmark /ANN annotation name must not be empty") }
+            bytes += 1 + latech.pdf.pdf_name(n).len()
+        }
+        .Array(a) => {
+            bytes += 3 + a.len()
+            for item in a { annotation_value(item, depth+1, mut bytes)? }
+        }
         .Dict(d) => {
+            bytes += 5
             for p in d.pairs {
                 if p.0.is_empty() || p.0.len() > 127 || p.0.contains("\x00") { fail error("invalid pdfmark /ANN dictionary key") }
-                annotation_value(p.1, depth+1)?
+                bytes += 3 + latech.pdf.pdf_name(p.0).len()
+                annotation_value(p.1, depth+1, mut bytes)?
             }
         }
         .Page(_) | .Ref(_) | .Source(_) => fail error("unsupported pdfmark /ANN annotation object reference")
-        _ => ()
     }
+    if bytes > 65536 { fail error("pdfmark /ANN annotation entries exceed 64 KiB") }
 }
 
 priv fn annotation(mut vm: Vm, move d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
@@ -173,11 +187,12 @@ priv fn annotation(mut vm: Vm, move d: latech.pdf.pdfmark.Fields) fails { latech
     }
     target(mut d, false, link)?
     additional_actions(mut d)?
+    let bytes: u64 = 0
     for p in d.pairs {
-        if p.0 is "A" | "AA" { continue }
+        if p.0 is "A" | "AA" | "Subtype" | "Rect" | "Border" | "C" | "StructParent" { continue }
         if subtype == "Widget" && p.0 is "P" | "AP" { continue }
         if p.0.is_empty() || p.0.len() > 127 || p.0.contains("\x00") { fail error("invalid pdfmark /ANN annotation key") }
-        annotation_value(p.1, 0)?
+        annotation_value(p.1, 0, mut bytes)?
     }
     vm.marks.annotate(.{ page, name, fields: d })?
 }

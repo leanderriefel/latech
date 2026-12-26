@@ -69,16 +69,23 @@ priv fn check_open_action(v: latech.pdf.pdfmark.Operand) fails { latech.pdf.Erro
 
 priv fn catalog_put(mut vm: Vm, move d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
     d.check(["StructTreeRoot", "MarkInfo", "Metadata", "AF", "Lang", "PageMode", "OpenAction", "PageLabels", "OCProperties", "AcroForm"], "/PUT pdfmark dictionary")?
-    for p in d.pairs {
+    for p in mut d.pairs {
         match p.0 {
             "PageMode" => page_mode(p.1)?
             "Lang" => { let _ = latech.pdf.pdfmark.catalog.language(p.1.string()?)? }
-            "OpenAction" => check_open_action(p.1)?
+            "OpenAction" => {
+                check_open_action(p.1)?
+                if p.1 is .Dict(action) && action.get("D") is .Some(.Name(name)) {
+                    let normalized = action.clone()
+                    normalized.set("D", .String(std.bytes.of_str(name)))
+                    p.1 = .Dict(normalized)
+                }
+            }
             "AcroForm" | "OCProperties" | "PageLabels" => {
                 if p.1 is .Dict(fields) {
                     if p.0 == "AcroForm" { check_acro_form(fields)? }
                     else if p.0 == "OCProperties" { check_oc_properties(fields)? }
-                    else { check_tree(fields)? }
+                    else { latech.pdf.pdfmark.structure.number_tree.check(fields)? }
                 } else { let _ = p.1.reference()? }
             }
             _ => { let _ = p.1.reference()? }
@@ -87,17 +94,38 @@ priv fn catalog_put(mut vm: Vm, move d: latech.pdf.pdfmark.Fields) fails { latec
     for p in move d.pairs { vm.marks.catalog.set(p.0, move p.1) }
 }
 
+priv fn structure_kid(v: latech.pdf.pdfmark.Operand, root: bool) fails { latech.pdf.Error } {
+    if !root && v is .Dict(d) {
+        d.check(["Type", "Pg", "MCID"], "pdfmark /K")?
+        if !d.is_name("Type", "MCR") { fail error("unsupported /PUT pdfmark /K dictionary: expected /MCR") }
+        if !(d.require("Pg")? is .Page(_)) { fail error("pdfmark /MCR /Pg requires canonical {PageN} in 1..10000") }
+        let _ = d.require("MCID")?.nonnegative("MCID")?
+    } else { let _ = v.reference()? }
+}
+
+priv fn structure_kids(v: latech.pdf.pdfmark.Operand, root: bool) fails { latech.pdf.Error } {
+    if v is .Array(items) { for item in items { structure_kid(item, root)? } }
+    else { structure_kid(v, root)? }
+}
+
 priv fn check_structure(d: latech.pdf.pdfmark.Fields, kind: str) fails { latech.pdf.Error } {
     match kind {
         "StructTreeRoot" => {
             d.check(["Type", "K", "ParentTree", "IDTree", "RoleMap", "ClassMap", "Namespaces"], "/PUT pdfmark dictionary")?
             let _ = d.require("ParentTree")?.reference()?
-            let _ = d.require("K")?
+            structure_kids(d.require("K")?, true)?
+            if d.get("RoleMap") is .Some(roles) { role_source(roles)? }
+            if d.get("Namespaces") is .Some(v) {
+                if v is .Array(a) && a.len() > 65536 { fail error("pdfmark /Namespaces exceeds 65536 array entries") }
+                structure_kids(v, true)?
+            }
             for key in ["IDTree", "ClassMap"] { if d.get(key) is .Some(v) { let _ = v.reference()? } }
         }
         "StructElem" => {
             d.check(["Type", "S", "P", "K", "ID", "C", "NS"], "/PUT pdfmark dictionary")?
-            let _ = d.require("S")?.name()?
+            role_name(d.require("S")?.name()?)?
+            if d.get("K") is .Some(v) { structure_kids(v, false)? }
+            if d.get("C") is .Some(v) { element_classes(v)? }
             let _ = d.require("P")?.reference()?
             if d.get("ID") is .Some(v) { let _ = v.string()? }
             if d.get("NS") is .Some(v) { let _ = v.reference()? }
@@ -109,6 +137,7 @@ priv fn check_structure(d: latech.pdf.pdfmark.Fields, kind: str) fails { latech.
         }
         "Namespace" => {
             d.check(["Type", "NS", "RoleMapNS"], "pdfmark /Namespace")?
+            if d.get("RoleMapNS") is .Some(roles) { role_source(roles)? }
             let _ = latech.pdf.pdfmark.text.PdfTextString.new(d.require("NS")?.string()?, "pdfmark /Namespace /NS")?
         }
         "PageLabel" => latech.pdf.pdfmark.structure.number_tree.label(d)?
@@ -131,29 +160,41 @@ priv fn named_dictionary(mut fields: latech.pdf.pdfmark.Fields, stream: bool) fa
         latech.pdf.pdfmark.structure.associated_files.check_stream(fields)?
         return
     }
-    let kind = if fields.get("Type") is .Some(v) { v.name()? } else { "" }
-    match kind {
-        "Action" => check_action(mut fields, 0)?
-        "OCG" | "OCMD" => check_oc_property(fields, "pdfmark /OCG")?
-        "Filespec" => file_spec(fields)?
-        "AcroForm" => check_acro_form(fields)?
-        "Font" => check_font(fields)?
-        "" => {
-            if fields.has("OCGs") && fields.has("D") { check_oc_properties(fields)? }
-            else if fields.has("Fields") && !fields.has("S") { check_acro_form(fields)? }
-            else if fields.has("FT") || fields.has("T") { check_field(fields)? }
-            else if fields.has("Nums") || fields.has("Names") || fields.has("Kids") { check_tree(fields)? }
-            else if fields.has("Marked") {
-                fields.check(["Marked"], "pdfmark /MarkInfo")?
-                check_bool(fields, "Marked")?
-            } else if fields.has("NS") { check_structure(fields, "Namespace")? }
-            else if fields.has("FS") { file_spec(fields)? }
-            else if fields.has("Subtype") || latech.pdf.pdfmark.is_action(fields) { check_action(mut fields, 0)? }
-            else if fields.has("St") || fields.has("P") || fields.has("S") { check_structure(fields, "PageLabel")? }
-            else { check_mapping(fields)? }
-        }
-        _ => check_structure(fields, kind)?
+    if fields.has("FS") { file_spec(fields)?; return }
+    if fields.is_name("Type", "OCMD") || fields.is_name("Type", "OCG") { check_oc_property(fields, false)?; return }
+    if fields.has("OCGs") || fields.has("Configs") || fields.get("D") is .Some(.Dict(_) | .Ref(_)) {
+        check_oc_properties(fields)?
+        return
     }
+    if !fields.has("Type") && is_oc_configuration(fields) { oc_configuration(fields)?; return }
+    if fields.is_name("Type", "AcroForm") || (fields.has("Fields") && !fields.has("S") && !fields.has("Subtype")) {
+        check_acro_form(fields)?
+        return
+    }
+    if fields.is_name("Type", "Font") { check_font(fields)?; return }
+    if class_map(fields)? { return }
+    if fields.is_name("Type", "Action") || (!fields.has("Type") && (fields.has("Subtype") || latech.pdf.pdfmark.is_action(fields))) {
+        check_action(mut fields, 0)?
+        return
+    }
+    // A role can have the same spelling as a dictionary field.
+    if fields.get("FT") is .Some(.Name(k)) && k is "Btn" | "Tx" | "Ch" | "Sig" { check_field(fields)?; return }
+    if role_map(fields)? { return }
+    if fields.get("Type") is .Some(v) {
+        let kind = v.name()?
+        if kind == "Filespec" { file_spec(fields)? } else { check_structure(fields, kind)? }
+        return
+    }
+    for key in ["FT", "T", "Ff", "V", "DV", "DA", "Q", "MaxLen"] {
+        if fields.has(key) { check_field(fields)?; return }
+    }
+    if fields.has("Nums") || fields.has("Names") || fields.has("Kids") { check_tree(fields)? }
+    else if fields.has("Marked") {
+        fields.check(["Marked"], "pdfmark /MarkInfo")?
+        check_bool(fields, "Marked")?
+    } else if fields.has("NS") { check_structure(fields, "Namespace")? }
+    else if fields.has("St") || fields.has("P") { check_structure(fields, "PageLabel")? }
+    else { fail error("unsupported /PUT pdfmark named dictionary") }
 }
 
 priv fn put_object(mut vm: Vm, move args: Vec<latech.pdf.pdfmark.Operand>) fails { latech.pdf.Error } {
