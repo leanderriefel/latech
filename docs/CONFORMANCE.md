@@ -402,7 +402,7 @@ must produce the expected nonzero status, while actual native errors,
 incomplete/duplicate frames and unexecuted document tokens cannot pass.
 
 ```powershell
-python scripts/conformance.py --suite upstream --filter upstream.l3build.plain-pdftex --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist
+blood run latech.scripts.conformance.main -- --suite upstream --filter upstream.l3build.plain-pdftex --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --binary target/release/latech.exe
 ```
 
 This is source execution and full upstream log compatibility. It does not
@@ -410,6 +410,12 @@ establish PDF/raster compatibility or implement arbitrary l3build configurations
 The adapter records the installed plain, hyphenation, docstrip and TFM hashes;
 its upstream runtime and support hashes are pinned in the catalog. Without the
 explicit reference/input options it reports `SKIP`, leaving offline smoke usable.
+For these two verification fixtures only, Blood invokes installed `tex` to
+unpack DocStrip inputs, `pdftex` for the live baseline and `texlua` to call
+the upstream log normalizer. Both Lua modules have independent SHA-256 pins.
+The adapter checks staged bytes before execution and bounds the subprocesses.
+Missing tools produce `SKIP` and fail strict runs. Compiler and library calls
+never invoke these external programs.
 
 The LaTeX3 `m3plain002.lvt` contract uses the same opt-in plain format and
 normalizer. It extracts `expl3-generic.tex` with the pinned LaTeX3 DocStrip
@@ -419,7 +425,7 @@ log frame, and match the original `.tlg`. The native run also checks that the
 error came from the extracted loader and that no document tokens remain.
 
 ```powershell
-python scripts/conformance.py --suite upstream --filter upstream.latex3.m3plain002 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 60 --binary target/release/latech.exe
+blood run latech.scripts.conformance.main -- --suite upstream --filter upstream.latex3.m3plain002 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 60 --binary target/release/latech.exe
 ```
 
 The `l3build-latex3-format` adapter checks 140 reviewed macro tests in a

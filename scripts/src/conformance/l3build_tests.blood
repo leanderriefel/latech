@@ -1,0 +1,55 @@
+namespace latech.scripts.conformance
+
+test "plain transcripts require a unique ordered frame and exactly one intentional group diagnostic" {
+    let events = "START-TEST-LOG\nOMIT\n$EXPL3_ERROR\nTIMO\nEND-TEST-LOG"
+    assert complete_frame(events)
+    assert plain_diagnostic(events).matched
+    for extra in ["START-TEST-LOG", "END-TEST-LOG"] {
+        assert !complete_frame("$events\n$extra")
+    }
+    assert !complete_frame("END-TEST-LOG\nSTART-TEST-LOG")
+    for extra in ["! Unexpected", "OMIT", "TIMO", EXPL3_ERROR] {
+        assert !plain_diagnostic("$events\n$extra").matched
+    }
+    assert !plain_diagnostic(events.replace("OMIT", "other")).matched
+}
+
+test "plain recovered events pin the actual loader location and refuse additional errors" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("runtime/kernel")?
+        let path = std.path.resolve("runtime/kernel/expl3-generic.tex")?
+        let cli = "$path:2:5: error: TeX diagnostic: $EXPL3_ERROR"
+        let report = "warning: TeX message: START-TEST-LOG\nOMIT\n$cli\nwarning: TeX write: TIMO\nEND-TEST-LOG"
+        let events = transcript(report, .RecoveredEvents)
+        assert !transcript(report, .Events).contains(EXPL3_ERROR)
+        let evidence = loader_diagnostic(events, report, path)
+        assert evidence.matched && evidence.loader_matched == .Some(true)
+        assert loader_diagnostic(events, report, "$path.other").loader_matched == .Some(false)
+        assert loader_diagnostic(events, "$report\nlatech: error", path).loader_matched == .Some(false)
+    }
+}
+
+test "upstream runtime staging rejects changed membership, modified bytes, collisions and unpinned normalizers" {
+    provide { std.sys.MemFs } {
+        let rule = TreeRule { path: "demo", stage: "kernel", patterns: ["*.tex"] }
+        std.sys.Fs.make_dir_all("$CORPUS/demo")?
+        std.sys.Fs.make_dir_all("runtime")?
+        let name = "$CORPUS/demo/one.tex"
+        std.sys.write_text(name, "reference")?
+        let trees: Vec<CatalogTree> = [tree_metadata(rule)?]
+        stage_pinned_trees(trees, "runtime")?
+        assert std.sys.Fs.read_text("runtime/kernel/one.tex")? == "reference"
+        let collision: Option<()> = try stage_pinned_trees(trees, "runtime")
+        assert collision.is_none()
+        std.sys.write_text(name, "changed")?
+        let modified: Option<()> = try stage_pinned_trees(trees, "other")
+        assert modified.is_none()
+        std.sys.write_text(name, "reference")?
+        std.sys.write_text("$CORPUS/demo/two.tex", "extra")?
+        let extra: Option<()> = try stage_pinned_trees(trees, "extra")
+        assert extra.is_none()
+        std.sys.write_text("runtime/l3build-check.lua", "changed")?
+        let unpinned: Option<()> = try verify_normalizer("runtime")
+        assert unpinned.is_none()
+    }
+}

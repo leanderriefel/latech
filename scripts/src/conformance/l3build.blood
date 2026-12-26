@@ -1,0 +1,496 @@
+namespace latech.scripts.conformance
+
+priv const EXPL3_ERROR: str = "! expl3 Error: Loading attempted inside a group!."
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct PlainDiagnostic {
+    diagnostics: Vec<str> = []
+    matched: bool = false
+    @std.Json(omit_empty) cli_errors: Option<Vec<str>> = .None
+    @std.Json(omit_empty) loader_matched: Option<bool> = .None
+}
+
+priv fn unique_markers(text: str, expected: Vec<str>) -> bool {
+    let count: u64 = 0
+    for line in text.lines() {
+        if !expected.contains(line) { continue }
+        if count == expected.len() || line != expected[count] { return false }
+        count += 1
+    }
+    count == expected.len()
+}
+
+priv fn complete_frame(text: str) -> bool {
+    unique_markers(text, ["START-TEST-LOG", "END-TEST-LOG"])
+}
+
+priv fn plain_diagnostic(text: str) -> PlainDiagnostic {
+    let result = PlainDiagnostic {}
+    for line in text.lines() {
+        if line.starts_with("!") { result.diagnostics.push(line.clone()) }
+    }
+    result.matched = result.diagnostics == [EXPL3_ERROR] &&
+        unique_markers(text, ["START-TEST-LOG", "OMIT", EXPL3_ERROR, "TIMO", "END-TEST-LOG"])
+    result
+}
+
+priv fn loader_diagnostic(text: str, log: str, path: str) -> PlainDiagnostic needs { std.sys.Fs } {
+    let result = plain_diagnostic(text)
+    let errors: Vec<str> = []
+    let matches = false
+    for line in log.lines() {
+        let diagnostic = diagnostic_line(line)
+        if !diagnostic.starts_with("error:") && !line.starts_with("latech:") { continue }
+        errors.push(line.clone())
+        if diagnostic != "error: TeX diagnostic: $EXPL3_ERROR" { continue }
+        let .Ok(pair) = try line.split_once(": ") else { continue }
+        let .Ok(column) = try pair.before.rsplit_once(":") else { continue }
+        let .Ok(row) = try column.before.rsplit_once(":") else { continue }
+        let .Ok(reported) = try std.path.resolve(row.before) else { continue }
+        matches = if std.os.target() is .Windows { reported.eq_ignore_ascii_case(path) } else { reported == path }
+    }
+    result.loader_matched = .Some(matches && errors.len() == 1)
+    result.cli_errors = .Some(errors)
+    result
+}
+
+@derive(std.Json)
+priv struct InstalledInput { path: str, sha256: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct PlainContext {
+    format: str = "real plain.tex with e-TeX extensions; fresh format for each engine"
+    configuration: str
+    checkruns: u64 = 1
+    scope: str = "complete upstream normalized source-event transcript; no PDF or raster contract"
+    installed_inputs: Vec<InstalledInput> = []
+    @std.Json(omit_empty) source_sha256: Option<str> = .None
+    @std.Json(omit_empty) baseline_sha256: Option<str> = .None
+    @std.Json(omit_empty) runtime_manifest: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct UpstreamRuntime {
+    unpack: ProcessLog
+    normalizer: str = "pinned l3build-check.lua rewrite_log"
+    normalization_processes: Vec<ProcessLog> = []
+    @std.Json(omit_empty) expl3_loader: Option<InstalledInput> = .None
+}
+
+@derive(std.Json)
+priv struct L3Config {
+    checkruns: u64
+    configuration: str
+    runtime_files: Vec<CatalogFile> = []
+    support_files: Vec<CatalogFile> = []
+    runtime_trees: Vec<CatalogTree> = []
+}
+
+@derive(std.Json)
+priv struct L3Case {
+    upstream: str
+    @std.Json(rename: "sourcePath") source: str
+    l3build: L3Config
+}
+
+priv fn resource_bound(log: ProcessLog, reason: str, mut result: Outcome) -> bool {
+    if !log.timed_out && !log.log_limit { return false }
+    result.status = if log.timed_out { "TIMEOUT" } else { "LIMIT" }
+    result.reason = .Some(reason.clone())
+    true
+}
+
+priv fn preparation_failure(status: str, reason: str, mut result: Outcome) {
+    result.status = status.clone()
+    result.reason = .Some(reason.clone())
+}
+
+@derive(std.Json)
+priv struct StageEvidence { source: str, staged: str, sha256: str }
+
+priv fn stage_pinned_trees(trees: Vec<CatalogTree>, runtime: str) needs { std.sys.Fs }
+    fails { Problem, std.sys.IoError } {
+    let manifest: Vec<StageEvidence> = []
+    for tree in trees {
+        let relative = tree.path.strip_prefix("$CORPUS/") ?? fail Problem { message: "runtime tree outside pinned corpus" }
+        let source = within(CORPUS, relative)?
+        if !group_id(tree.stage) { fail Problem { message: "invalid runtime stage" } }
+        let staged = within(runtime, tree.stage)?
+        let names = tree_selection(source, tree.patterns)?
+        if names.len() != tree.files || tree_hash(source, names)? != tree.sha256 {
+            fail Problem { message: "upstream runtime file set differs from pinned catalog: ${tree.path}" }
+        }
+        for name in names {
+            let from = within(source, name)?
+            let to = within(staged, name)?
+            if std.sys.Fs.exists(to)? { fail Problem { message: "upstream runtime stages collide: $to" } }
+            let parent = std.path.parent(to) ?? fail Problem { message: "runtime stage has no parent" }
+            std.sys.Fs.make_dir_all(parent)?
+            let _ = std.sys.Fs.copy_file(from, to)?
+            manifest.push(StageEvidence { source: from, staged: to.clone(), sha256: sha(to)? })
+        }
+        if tree_hash(staged, names)? != tree.sha256 { fail Problem { message: "upstream runtime bytes changed while staging" } }
+    }
+    std.sys.Fs.write_atomic(std.path.join(runtime, "inputs.json"), "${std.json.encode_pretty(manifest)}\n")?
+}
+
+// The Lua runtime can execute arbitrary code. Limit it to the two reviewed
+// upstream modules even if a caller supplies a custom catalog.
+priv fn verify_normalizer(root: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    for (name, expected) in [
+        ("l3build-check.lua", "47d34541bcb0553b01e84af7938e8be0633901a0ce96df3e93af244a748bbc82"),
+        ("l3build-async.lua", "3d7c85ee7a91e7b76ec04fc34eae8aed0dad2d1abe4b1df8edb5ec2784d518a2")
+    ] {
+        if sha(within(root, name)?)? != expected { fail Problem { message: "unreviewed upstream normalizer module $name" } }
+    }
+}
+
+priv const NORMALIZER: str = r#"maxprintline = 9999
+stdengine = "pdftex"
+asciiengines = {"pdftex"}
+recordstatus = false
+checkruns = 1
+os_newline = "\n"
+package.path = arg[1] .. "/?.lua"
+dofile(arg[1] .. "/l3build-check.lua")
+rewrite_log(arg[2], arg[3], "pdftex", {tonumber(arg[4])})
+"#
+
+priv struct PlainSession {
+    directory: str
+    timeout: f64
+    pdftex: str
+    tex: str
+    texlua: str
+    plain_roots: Vec<str>
+    kernel: str
+    runtime: str
+    normalizer: str
+    loader: str
+    expl3: bool
+    docstrip: str
+    source: str
+}
+
+priv fn plain_environment(inputs: str, metrics: str) -> Vec<str> needs { std.sys.Env } {
+    let patch: Map<str, str> = []
+    patch.insert("max_print_line", "9999")
+    patch.insert("error_line", "79")
+    patch.insert("half_error_line", "50")
+    patch.insert("SOURCE_DATE_EPOCH", "1463734800")
+    patch.insert("FORCE_SOURCE_DATE", "1")
+    patch.insert("openout_any", "p")
+    patch.insert("TEXINPUTS", inputs.clone())
+    if !metrics.is_empty() { patch.insert("TFMFONTS", metrics.clone()) }
+    for key in ["MKTEXPK", "MKTEXTFM", "MKTEXMF"] { patch.insert(key.clone(), "0") }
+    environment(patch, ["TEXMFOUTPUT", "TEXFORMATS", "LUAINPUTS"])
+}
+
+priv fn plain_session(item: Case, spec: L3Case, dir: str, args: Conformance, timeout: f64, mut result: Outcome)
+    -> Option<PlainSession> needs { std.sys.Fs, std.sys.Env } fails { Problem, std.sys.IoError } {
+    let .Some(texmf_root) = args.texmf_root else {
+        preparation_failure("SKIP", "l3build-plain requires --reference and --texmf-root for its actual plain format and upstream runtime", mut result)
+        return .None
+    }
+    let expl3 = spec.upstream == "latex3" && spec.source == "l3kernel/testfiles-plain/m3plain002.lvt"
+    let plain = spec.upstream == "l3build" && spec.source == "testfiles-plain/plain-pdftex.lvt"
+    let config = if expl3 { "l3kernel/config-plain.lua" } else { "config-plain.lua" }
+    if !item.catalog || (!expl3 && !plain) || spec.l3build.configuration != config || spec.l3build.checkruns != 1 {
+        fail Problem { message: "l3build-plain supports only the reviewed one-pass plain/pdftex cases" }
+    }
+    let missing = "l3build-plain requires the installed pdftex, tex and texlua companion programs"
+    let .Some(pdftex) = baseline_program(args.reference_bin, "pdftex")? else {
+        preparation_failure("SKIP", missing, mut result)
+        return .None
+    }
+    let bin = std.path.parent(pdftex) ?? "."
+    let tex = std.path.join(bin, "tex${std.os.EXE_SUFFIX}")
+    let texlua = std.path.join(bin, "texlua${std.os.EXE_SUFFIX}")
+    for path in [tex.clone(), texlua.clone()] {
+        if !std.sys.Fs.exists(path)? || !(std.sys.Fs.stat(std.path.resolve(path)?)?.kind is .File) {
+            preparation_failure("SKIP", missing, mut result)
+            return .None
+        }
+    }
+    let texmf = std.path.resolve(texmf_root)?
+    let roots: Vec<str> = []
+    let unavailable = "explicit texmf root lacks required plain, hyphenation, DocStrip or TFM inputs"
+    for suffix in ["tex/plain/base", "tex/generic/hyphen", "fonts/tfm/public/cm", "fonts/tfm/public/knuth-lib"] {
+        let root = std.path.join(texmf, suffix)
+        if !std.sys.Fs.exists(root)? || !(std.sys.Fs.stat(root)?.kind is .Dir) {
+            preparation_failure("SKIP", unavailable, mut result)
+            return .None
+        }
+        roots.push(root.clone())
+    }
+    let docstrip = std.path.join(texmf, "tex/latex/base/docstrip.tex")
+    let installed: Vec<str> = [std.path.join(roots[0], "plain.tex"), std.path.join(roots[1], "hyphen.tex")]
+    if !expl3 { installed.push(docstrip.clone()) }
+    for i in 2u64..4 {
+        let metrics: Vec<str> = []
+        for entry in std.sys.Fs.list(roots[i])? {
+            if entry.kind is .File && entry.name.ends_with(".tfm") { metrics.push(std.path.join(roots[i], entry.name)) }
+        }
+        metrics.sort()
+        installed.append_cloned(metrics)
+    }
+    let context = PlainContext { configuration: config }
+    for path in installed {
+        if !std.sys.Fs.exists(path)? || !(std.sys.Fs.stat(path)?.kind is .File) {
+            preparation_failure("SKIP", unavailable, mut result)
+            return .None
+        }
+        context.installed_inputs.push(InstalledInput { path: path.clone(), sha256: sha(path)? })
+    }
+    let runtime = std.path.join(dir, "runtime")
+    std.sys.Fs.create_dir(dir)?
+    std.sys.Fs.create_dir(runtime)?
+    let kernel = if expl3 { std.path.join(runtime, "kernel") } else { runtime.clone() }
+    let normalizer = if expl3 { std.path.join(runtime, "normalizer") } else { runtime.clone() }
+    let source = std.path.file_name(spec.source) ?? fail Problem { message: "missing plain fixture name" }
+    let loader = std.path.join(kernel, if expl3 { "expl3-generic.tex" } else { "regression-test.tex" })
+    if expl3 {
+        stage_pinned_trees(spec.l3build.runtime_trees, runtime)?
+        context.runtime_manifest = .Some(std.path.join(runtime, "inputs.json"))
+    } else {
+        for entry in spec.l3build.runtime_files {
+            let input = within(".", entry.path)?
+            let target = within(runtime, entry.source_path)?
+            let _ = std.sys.Fs.copy_file(input, target)?
+            if sha(target)? != entry.sha256 { fail Problem { message: "upstream runtime hash differs from pinned catalog" } }
+        }
+    }
+    verify_normalizer(normalizer)?
+    result.context = .Some(context)
+    .Some(PlainSession { directory: dir.clone(), timeout, pdftex, tex, texlua, plain_roots: roots, kernel,
+        runtime, normalizer, loader, expl3, docstrip, source })
+}
+
+priv fn checked_plain_case(item: Case, args: Conformance, c: Contract, spec: L3Case) needs { std.sys.Fs }
+    fails { Problem, std.sys.IoError } {
+    if !item.catalog || c.purpose != "compatibility" || c.path != "$CORPUS/${spec.upstream}/${spec.source}" ||
+        c.expectedfile.is_none() || c.expected_hash.is_none() || c.sha256.is_none() {
+        fail Problem { message: "expected a pinned plain catalog case" }
+    }
+    if spec.upstream == "latex3" && (!args.include_dir.is_empty() || !c.include_dirs.is_empty()) {
+        fail Problem { message: "reviewed expl3 plain context does not accept additional native include roots" }
+    }
+    if std.path.resolve(args.catalog)? != std.path.resolve("conformance/upstream.json")? {
+        let baseline = std.sys.Fs.read_regular_bounded("conformance/upstream.json", 67108864)?
+        let doc = json_doc(baseline, "upstream catalog")?
+        let .Some(cases) = doc.root().get("cases") else { fail Problem { message: "missing upstream catalog" } }
+        let entries = cases.elems()
+        let matched = false
+        while entries.next(cases) is .Some(row) {
+            if string_value(row, "id") == .Some(item.id.clone()) && row.get("adapter") is .Some(adapter) {
+                matched = flatten_adapter(row, adapter)? == item.spec
+                break
+            }
+        }
+        if !matched { fail Problem { message: "custom plain case differs from the reviewed catalog" } }
+    }
+    let doc = json_doc(item.spec, item.id)?
+    let known: Map<str, str> = []
+    verify_catalog_paths(doc.root(), mut known, 0)?
+}
+
+priv fn log_text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read_regular_bounded_nofollow(path, LOG_LIMIT)?.into_str_lossy().replace("\r\n", "\n")
+}
+
+priv fn plain_setup(s: PlainSession, c: Contract, mut result: Outcome) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let sep = if std.os.target() is .Windows { ";" } else { ":" }
+    let (driver, label, input) = if s.expl3 { ("l3.ins", "expl3-unpack", ".") }
+        else { ("l3build.ins", "l3build-unpack", "${std.path.parent(s.docstrip) ?? "."}$sep") }
+    let argv: Vec<str> = [s.tex.clone(), "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", driver.clone()]
+    let unpack = recorded_process(argv, s.kernel, s.directory, label, s.timeout, plain_environment(input, ""))?
+    result.runtime = .Some(UpstreamRuntime { unpack: unpack.clone() })
+    if resource_bound(unpack, "upstream docstrip unpack exceeded its process bound", mut result) { return false }
+    if unpack.exit != 0 || !std.sys.Fs.exists(s.loader)? {
+        preparation_failure("FAIL", "pinned $driver extraction failed", mut result)
+        return false
+    }
+    if s.expl3 {
+        if result.runtime.take() is .Some(runtime) {
+            runtime.expl3_loader = .Some(InstalledInput { path: s.loader.clone(), sha256: sha(s.loader)? })
+            result.runtime = .Some(runtime)
+        }
+        if result.context.take() is .Some(context) {
+            context.source_sha256 = c.sha256.clone()
+            context.baseline_sha256 = c.expected_hash.clone()
+            result.context = .Some(context)
+        }
+    }
+    for role in ["native", "reference"] {
+        let cwd = std.path.join(s.directory, role)
+        if s.expl3 {
+            copy_tree(std.path.join(s.runtime, "job-support"), cwd, [], 0)?
+            let input_path = within(".", c.path)?
+            let _ = std.sys.Fs.copy_file(input_path, std.path.join(cwd, s.source))?
+        } else {
+            let _ = stage_workspace(c, true, cwd)?
+            let _ = std.sys.Fs.copy_file(s.loader, std.path.join(cwd, "regression-test.tex"))?
+        }
+        if sha(std.path.join(cwd, s.source))? != (c.sha256 ?? "") { fail Problem { message: "upstream source changed while staging" } }
+        std.sys.Fs.write_atomic(std.path.join(cwd, "plain-init.tex"), "\\input plain\n\\dump\n")?
+        std.sys.Fs.write_atomic(std.path.join(cwd, "ascii.tcx"), "\n")?
+    }
+    std.sys.Fs.write_atomic(std.path.join(s.directory, "normalize.lua"), NORMALIZER)?
+    true
+}
+
+priv fn normalize_plain(s: PlainSession, path: str, role: str, exit: i64, mut result: Outcome)
+    -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
+    verify_normalizer(s.normalizer)?
+    let output = std.path.join(s.directory, "$role.tlg")
+    let args: Vec<str> = [s.texlua.clone(), std.path.join(s.directory, "normalize.lua"), s.normalizer.clone(), path.clone(), output.clone(), "$exit"]
+    let process = check_process(args, s.directory, s.directory, "$role-normalize", s.timeout)?
+    if std.sys.Fs.exists(output)? && std.sys.Fs.stat(output)?.len > LOG_LIMIT { process.log_limit = true }
+    if result.runtime.take() is .Some(runtime) {
+        runtime.normalization_processes.push(process.clone())
+        result.runtime = .Some(runtime)
+    }
+    if resource_bound(process, "upstream normalization exceeded its process bound", mut result) { return .None }
+    if process.exit != 0 || !std.sys.Fs.exists(output)? {
+        preparation_failure("FAIL", "pinned l3build transcript normalization failed", mut result)
+        return .None
+    }
+    .Some(log_text(output)?)
+}
+
+priv fn plain_reference(s: PlainSession, expected: str, mut result: Outcome)
+    -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let cwd = std.path.join(s.directory, "reference")
+    let sep = if std.os.target() is .Windows { ";" } else { ":" }
+    let defaults = if s.expl3 { "" } else { sep.clone() }
+    let roots: Vec<str> = ["."]
+    if s.expl3 { roots.append_cloned([s.kernel.clone(), std.path.join(s.runtime, "unicode")]) }
+    roots.append_cloned(s.plain_roots.slice(0, 2))
+    let inputs = "${std.text.join(roots, sep)}$defaults"
+    let metrics = "${std.text.join(s.plain_roots.slice(2, 4), sep)}$defaults"
+    let env = plain_environment(inputs, metrics)
+    let argv: Vec<str> = [s.pdftex.clone(), "-ini", "-etex", "-interaction=nonstopmode", "-halt-on-error",
+        "-no-shell-escape", "-jobname=plain-reference", "plain-init.tex"]
+    let init = recorded_process(argv, cwd, s.directory, "reference-init", s.timeout, env)?
+    let evidence = ReferenceReport { processes: [init.clone()], pinned: .Some(false) }
+    result.reference = .Some(evidence.clone())
+    if resource_bound(init, "reference plain initialization exceeded its process bound", mut result) { return false }
+    if init.exit != 0 {
+        preparation_failure("FAIL", "reference plain format initialization failed", mut result)
+        return false
+    }
+    let stem = s.source[..s.source.len()-4]
+    let job: Vec<str> = [s.pdftex.clone(), "-fmt=plain-reference.fmt", "-translate-file", "./ascii.tcx", "-interaction=nonstopmode",
+        "-no-shell-escape", "-jobname=$stem", "\\input ${s.source}"]
+    let run = recorded_process(job, cwd, s.directory, "reference", s.timeout, env)?
+    evidence.processes.push(run.clone())
+    result.reference = .Some(evidence.clone())
+    if resource_bound(run, "reference upstream test exceeded its process bound", mut result) { return false }
+    let log = std.path.join(cwd, "$stem.log")
+    if !std.sys.Fs.exists(log)? {
+        preparation_failure("FAIL", "reference upstream test did not produce its runtime log", mut result)
+        return false
+    }
+    if std.sys.Fs.stat(log)?.len > LOG_LIMIT {
+        preparation_failure("LIMIT", "reference upstream runtime log exceeded its size bound", mut result)
+        return false
+    }
+    let text = log_text(log)?
+    let framed = complete_frame(text)
+    evidence.complete = .Some(framed)
+    result.reference = .Some(evidence.clone())
+    if !framed {
+        preparation_failure("FAIL", "reference upstream transcript is incomplete or ambiguously framed", mut result)
+        return false
+    }
+    if s.expl3 {
+        let diagnostic = plain_diagnostic(text)
+        evidence.diagnostic = .Some(diagnostic.clone())
+        result.reference = .Some(evidence.clone())
+        if run.exit != 1 || !diagnostic.matched || !log_text(run.stderr_path)?.trim().is_empty() {
+            preparation_failure("FAIL", "reference must exit 1 with exactly the expl3 group error inside OMIT/TIMO", mut result)
+            return false
+        }
+    }
+    let .Some(normalized) = normalize_plain(s, log, "reference", run.exit, mut result)? else { return false }
+    evidence.normalized = .Some(normalized.lines())
+    evidence.pinned = .Some(normalized == expected)
+    result.reference = .Some(evidence)
+    if run.exit == 0 || normalized != expected {
+        preparation_failure("FAIL", "live pdftex complete transcript/intentional-diagnostic exit differs from the original upstream .tlg", mut result)
+        return false
+    }
+    true
+}
+
+priv fn native_plain(s: PlainSession, c: Contract, args: Conformance, binary: str, expected: str, mut result: Outcome)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let dir = std.path.join(s.directory, "native")
+    let argv: Vec<str> = [binary.clone(), "run-format", std.path.join(dir, "plain-init.tex"), std.path.join(dir, s.source)]
+    if s.expl3 {
+        argv.append_cloned(["--interaction=nonstopmode", "-I", s.kernel.clone(), "-I", std.path.join(s.runtime, "unicode")])
+    }
+    for path in s.plain_roots { argv.append_cloned(["-I", path.clone()]) }
+    for path in args.include_dir { argv.append_cloned(["-I", std.path.resolve(path)?]) }
+    if c.max_tokens is .Some(limit) { argv.append_cloned(["--max-tokens", "$limit"]) }
+    let job = check_process(argv, dir, s.directory, "native", s.timeout)?
+    result.process = .Some(job.clone())
+    if resource_bound(job, "native upstream test exceeded its process bound", mut result) { return }
+    let stderr = log_text(job.stderr_path)?
+    let raw = transcript(stderr, if s.expl3 { .RecoveredEvents } else { .Events })
+    let path = std.path.join(s.directory, "native.events.log")
+    std.sys.Fs.write_atomic(path, "$raw\n")?
+    let tokens = residual_tokens(log_text(job.stdout_path)?)
+    let obs = Observations { complete: .Some(complete_frame(raw)), residual: .Some(tokens.clone()) }
+    result.observations = .Some(obs.clone())
+    if s.expl3 {
+        let diagnostic = loader_diagnostic(raw, stderr, s.loader)
+        obs.diagnostic = .Some(diagnostic.clone())
+        result.observations = .Some(obs.clone())
+        if job.exit != 1 || !diagnostic.matched || diagnostic.loader_matched != .Some(true) {
+            preparation_failure("FAIL", "native must exit 1 with exactly the recovered expl3 group error from the pinned loader inside OMIT/TIMO", mut result)
+            return
+        }
+    } else if stderr.lines().any({ line => diagnostic_line(line).starts_with("error:") }) {
+        preparation_failure("FAIL", "native execution reported an actual error; live reference matched", mut result)
+        return
+    }
+    if obs.complete != .Some(true) {
+        let gap = matches_pattern(stderr, "(?i)unsupported|not (?:yet )?implemented|unavailable")?
+        preparation_failure(if gap { "UNSUPPORTED" } else { "FAIL" }, "native execution did not complete the unchanged upstream transcript; live reference matched", mut result)
+        return
+    }
+    let .Some(actual) = normalize_plain(s, path, "native", job.exit, mut result)? else { return }
+    obs.transcript = .Some(TranscriptEvidence { actual: actual.lines(), expected: expected.lines() })
+    obs.pinned = .Some(actual == expected)
+    result.observations = .Some(obs)
+    if job.exit == 0 || actual != expected {
+        preparation_failure("FAIL", "native complete transcript/intentional-diagnostic exit differs from the original upstream .tlg", mut result)
+    } else if !tokens.is_empty() {
+        preparation_failure("UNSUPPORTED", "native execution left unexecuted upstream document tokens", mut result)
+    } else { result.status = "PASS" }
+}
+
+priv fn execute_plain(item: Case, args: Conformance, binary: str, dir: str, timeout: f64, mut result: Outcome)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    if !args.reference || args.texmf_root.is_none() {
+        preparation_failure("SKIP", "l3build-plain requires --reference and --texmf-root for its actual plain format and upstream runtime", mut result)
+        return
+    }
+    let c = std.json.decode<Contract>(item.spec) catch { std.json.Bad { .. } => fail Problem { message: "invalid plain contract" } }
+    let spec = std.json.decode<L3Case>(item.spec) catch { std.json.Bad { .. } => fail Problem { message: "invalid l3build configuration" } }
+    checked_plain_case(item, args, c, spec)?
+    let .Some(session) = plain_session(item, spec, dir, args, timeout, mut result)? else { return }
+    let baseline = within(".", c.expectedfile ?? "")?
+    let expected = read_text(baseline, LOG_LIMIT)?.replace("\r\n", "\n")
+    let body: u64 = 0
+    for line in expected.lines() { if !line.trim().is_empty() { body += 1 } }
+    if body <= 2 { fail Problem { message: "l3build transcript requires a semantic body beyond its two-line header" } }
+    if !plain_setup(session, c, mut result)? { return }
+    if !plain_reference(session, expected, mut result)? { return }
+    native_plain(session, c, args, binary, expected, mut result)?
+}

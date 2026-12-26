@@ -14,7 +14,7 @@ priv fn diagnostic_line(line: str) -> str {
 }
 
 @derive(Copy, Eq)
-priv enum Channel { Events, Log, Terminal }
+priv enum Channel { Events, RecoveredEvents, Log, Terminal }
 
 priv fn transcript(stderr: str, channel: Channel) -> str {
     let lines: Vec<str> = []
@@ -30,21 +30,22 @@ priv fn transcript(stderr: str, channel: Channel) -> str {
             active = match channel {
                 .Log => !label.ends_with(" (terminal)"),
                 .Terminal => !label.ends_with(" (log)"),
-                .Events => {
+                .Events | .RecoveredEvents => {
                     let name = label.strip_suffix(" (log)") ?? label.clone()
-                    message.before == "warning" && (name == "TeX message" || name == "TeX write" || name == "TeX diagnostic")
+                    (message.before == "warning" && (name == "TeX message" || name == "TeX write" || name == "TeX diagnostic")) ||
+                        (channel == .RecoveredEvents && message.before == "error" && label == "TeX diagnostic")
                 }
             }
             if active { lines.push(event.after.clone()) }
         } else if line.starts_with("Shipped source page") || line.starts_with("Initialization execution") ||
             line.starts_with("Expanded source-format") || line.starts_with("Executed initialization") ||
-            (channel != .Events && (line.starts_with("Expanded ") || line.starts_with("Executed ") ||
+            (channel != .Events && channel != .RecoveredEvents && (line.starts_with("Expanded ") || line.starts_with("Executed ") ||
                 line.starts_with("Saved native format") || line.starts_with("latech: "))) {
             active = false
         } else if active { lines.push(line.clone()) }
     }
     let result = std.text.join(lines, "\n")
-    if !lines.is_empty() && channel != .Events { result.push("\n") }
+    if !lines.is_empty() && channel != .Events && channel != .RecoveredEvents { result.push("\n") }
     result
 }
 

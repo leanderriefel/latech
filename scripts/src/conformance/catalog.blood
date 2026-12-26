@@ -118,14 +118,17 @@ priv fn collect_tree(root: str, prefix: str, patterns: Vec<regex.Matcher>, recur
     }
 }
 
-priv fn tree_metadata(rule: TreeRule) -> CatalogTree needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
-    let root = within(CORPUS, rule.path)?
+priv fn tree_selection(root: str, globs: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let patterns: Vec<regex.Matcher> = []
-    for pattern in rule.patterns { if pattern != "**/*" { patterns.push(selection_pattern(pattern)?) } }
+    for pattern in globs { if pattern != "**/*" { patterns.push(selection_pattern(pattern)?) } }
     let names: Vec<str> = []
-    collect_tree(root, "", patterns, rule.patterns.contains("**/*"), 0, mut names)?
+    collect_tree(root, "", patterns, globs.contains("**/*"), 0, mut names)?
     if names.is_empty() { fail Problem { message: "empty upstream runtime file set: $root" } }
     names.sort()
+    names
+}
+
+priv fn tree_hash(root: str, names: Vec<str>) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let members = std.json.Writer.new()
     members.begin_array()
     for name in names {
@@ -135,7 +138,13 @@ priv fn tree_metadata(rule: TreeRule) -> CatalogTree needs { std.sys.Fs } fails 
         members.end_array()
     }
     members.end_array()
-    let hash = std.enc.hex_32(std.crypto.sha256(members.view_of()))
+    std.enc.hex_32(std.crypto.sha256(members.view_of()))
+}
+
+priv fn tree_metadata(rule: TreeRule) -> CatalogTree needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let root = within(CORPUS, rule.path)?
+    let names = tree_selection(root, rule.patterns)?
+    let hash = tree_hash(root, names)?
     CatalogTree { path: "$CORPUS/${rule.path}", stage: rule.stage.clone(), patterns: rule.patterns.clone(),
         files: names.len(), sha256: hash }
 }

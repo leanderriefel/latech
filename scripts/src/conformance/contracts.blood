@@ -61,6 +61,9 @@ priv struct Observations {
     residual: Option<Vec<str>> = .None
     pages: Option<Vec<SemanticPage>> = .None
     pdf: Option<PdfObservation> = .None
+    complete: Option<bool> = .None
+    pinned: Option<bool> = .None
+    diagnostic: Option<PlainDiagnostic> = .None
 }
 
 priv struct Outcome {
@@ -72,6 +75,8 @@ priv struct Outcome {
     render: Option<RenderObservation> = .None
     render_process: Option<ProcessLog> = .None
     renderer: Option<Renderer> = .None
+    context: Option<PlainContext> = .None
+    runtime: Option<UpstreamRuntime> = .None
     observations: Option<Observations> = .None
     errors: Vec<str> = []
 }
@@ -91,11 +96,16 @@ priv fn serialize(item: Case, result: Outcome) -> str {
     w.field_opt("reference", result.reference)
     w.field_opt("renderProcess", result.render_process)
     w.field_opt("renderer", result.renderer)
+    w.field_opt("context", result.context)
+    w.field_opt("upstreamRuntime", result.runtime)
     if !result.errors.is_empty() || result.status == "FAIL" { w.field("contractErrors", result.errors) }
     if result.observations is .Some(obs) {
         w.key("observations")
         w.begin_object()
-        w.field("files", obs.files)
+        if obs.complete.is_none() { w.field("files", obs.files) }
+        w.field_opt("transcriptComplete", obs.complete)
+        w.field_opt("pinnedBaselineMatched", obs.pinned)
+        w.field_opt("intentionalError", obs.diagnostic)
         w.field_opt("transcript", obs.transcript)
         w.field_opt("residualTokens", obs.residual)
         w.field_opt("semantic_pages", obs.pages)

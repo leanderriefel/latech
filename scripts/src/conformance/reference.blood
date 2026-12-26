@@ -21,15 +21,24 @@ priv struct ReferenceReport {
     @std.Json(omit_empty) unavailable: Option<bool> = .None
     @std.Json(omit_empty) processes: Vec<ProcessLog> = []
     @std.Json(omit_empty) comparisons: Vec<Comparison> = []
+    @std.Json(omit_empty, rename: "pinnedBaselineMatched") pinned: Option<bool> = .None
+    @std.Json(omit_empty, rename: "transcriptComplete") complete: Option<bool> = .None
+    @std.Json(omit_empty, rename: "normalizedTranscript") normalized: Option<Vec<str>> = .None
+    @std.Json(omit_empty, rename: "intentionalError") diagnostic: Option<PlainDiagnostic> = .None
 }
 
 priv fn check_process(argv: Vec<str>, cwd: str, dir: str, label: str, timeout: f64) -> ProcessLog
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    recorded_process(argv, cwd, dir, label, timeout, native_env(cwd))?
+}
+
+priv fn recorded_process(argv: Vec<str>, cwd: str, dir: str, label: str, timeout: f64, env: Vec<str>) -> ProcessLog
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let stem = std.path.join(dir, label)
     let stdout_path = "$stem.stdout.log"
     let stderr_path = "$stem.stderr.log"
     let started_utc = std.time.format_rfc3339(std.sys.Clock.wall())
-    let run = run_logged(argv, cwd, .Some(native_env(cwd)), timeout, stdout_path, stderr_path, LOG_LIMIT)?
+    let run = run_logged(argv, cwd, .Some(env.clone()), timeout, stdout_path, stderr_path, LOG_LIMIT)?
     let log = ProcessLog {
         argv: argv.clone(), cwd: cwd.clone(), started_utc, stdout_path, stderr_path,
         pid: run.pid, exit: run.exit, timed_out: run.timed_out, log_limit: run.log_limit, wall_ms: run.elapsed_ms
@@ -45,8 +54,8 @@ priv fn baseline_program(explicit: Option<str>, name: str) -> Option<str>
     // select the format. Resolving pdflatex to pdftex changes its behavior.
     let path = if std.path.is_abs(given) { given.clone() } else { std.path.join(std.path.resolve(".")?, given) }
     if !std.sys.Fs.exists(path)? { return .None }
-    let file = if std.sys.Fs.stat(path)?.kind is .Dir { std.path.join(path, "$name${std.os.EXE_SUFFIX}") } else { path }
-    if std.sys.Fs.exists(file)? && std.sys.Fs.stat(file)?.kind is .File { .Some(file) } else { .None }
+    let file = if std.sys.Fs.stat(std.path.resolve(path)?)?.kind is .Dir { std.path.join(path, "$name${std.os.EXE_SUFFIX}") } else { path }
+    if std.sys.Fs.exists(file)? && std.sys.Fs.stat(std.path.resolve(file)?)?.kind is .File { .Some(file) } else { .None }
 }
 
 priv fn event_matches(pattern: str, text: str) -> Vec<std.json.Value> fails { Problem } {
