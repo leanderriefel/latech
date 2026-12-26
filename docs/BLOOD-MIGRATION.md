@@ -16,7 +16,7 @@ The port also needs verification on Windows and macOS and replacements for
 the [remaining Python tools](BLOOD-SCRIPTS.md#checks-still-in-transition).
 
 - **Linux [conformance](CONFORMANCE.md#fetch-the-upstream-corpus).** With
-  fresh formats, the strict run at `c4629545` passed all 140 pinned l3kernel
+  fresh formats, the strict run at `4f0faa3f` passed all 140 pinned l3kernel
   cases, including 92 expected diagnostic exits. Normalized transcripts
   matched live pdfTeX byte for byte in all 140 cases, both plain TeX cases
   (`351150fe`) and all three passes of [seven LaTeX2e tools cases](CONFORMANCE.md#running-the-format-suites-in-blood)
@@ -24,10 +24,10 @@ the [remaining Python tools](BLOOD-SCRIPTS.md#checks-still-in-transition).
 - **PDF output.** Latech captured the full stock `pdflatex.ini` format as
   `glyph.ltf`. Replaying it on [hello.tex](../examples/hello.tex) produced a
   one-page, 16,527-byte PDF with embedded CMR10.
-  The full [saved-format matrix](DOCUMENT-MATRIX.md#source-math)
-  at `ea4d9b18` produced 91 native PDFs and ran 80 reference comparisons.
-  Of 137 cases, 36 passed, two rejected input as expected, 99 failed and
-  none were skipped.
+  The [saved-format matrix](DOCUMENT-MATRIX.md#images-and-table-alignment)
+  with the `578d5908` release CLI produced 135 native PDFs (193 pages)
+  and ran 122 reference comparisons. Of 137 cases, 48 passed, two rejected
+  input as expected, 87 failed and none were skipped.
 - **[Blood CLI benchmarks](../README.md#verified-benchmarks).** pdfLaTeX
   finished first in all 24 one-pass pairs at `5279b3ac`. The median paired
   ratios of pdfLaTeX time to Blood time were 0.297x for `hello.tex` and

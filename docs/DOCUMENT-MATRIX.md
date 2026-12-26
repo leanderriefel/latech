@@ -285,8 +285,71 @@ Both projects that had stopped in `microtype.cfg` passed that point.
 
 The four earlier PDFs remained byte-identical. The focused run passed
 `native-article` and `class-minimal`, failed nine cases and skipped none.
-The strict command exited 1. The most recent complete 137-case run above
-used `ea4d9b18`.
+The strict command exited 1.
+
+### Images and table alignment
+
+The Linux release runs at `4f0faa3f` and `578d5908` used the same saved
+stock format, TeX Live 2025 trees, pdfTeX 1.40.28 and Poppler 26.01.0.
+The new snapshot was 27,418,957 bytes (SHA-256
+`9aab929b2e3f1775f6824378f273ad1ad977d03602382c28ecac542eaf911682`).
+All 131 native `build` jobs used it. The six `compile` jobs ran without it.
+
+| Release CLI and manifest | PDFs | Pages | Reference comparisons | Passed | Expected rejections | Failed | Skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `4f0faa3f` | 132 | 186 | 119 | 47 | 2 | 88 | 0 |
+| `578d5908` with the original 84-link check | 135 | 193 | 121 | 48 | 2 | 87 | 0 |
+| `578d5908` with the corrected 104-link check | 135 | 193 | 122 | 48 | 2 | 87 | 0 |
+
+All three strict runs exited 1. In the last run, **all 135 valid cases
+compiled**. Of the 87 failures, nine missed expected text, four differed
+from pinned PDF hashes, 68 differed only in rendered pixels, five differed
+in text and pixels and the REVTeX paper differed in links and pixels.
+Of 122 reference comparisons, 45 matched every check, two matched with
+documented exceptions, one confirmed an expected rejection and 74 differed.
+
+At `4f0faa3f`, 11 cases moved from failure to pass since `ea4d9b18`.
+They were the standalone TikZ example and the `booktabs-siunitx`,
+`longtable`, `color`, `hhline`, `rotating`, `colortbl`, `tocloft`,
+`arydshln`, `dashrule` and `adjustbox` package cases. Three jobs still
+failed to compile. All three produced PDFs at `578d5908`. All 47 previous
+passes held. Of the earlier 132 PDFs, 129 remained byte-identical.
+Only dates and identifiers changed in the ACM and two LaTeX Lab PDFs.
+
+- **Numeric table.** `package-booktabs-siunitx-ls` passed. The one-page
+  table with an `S` column matched pdfLaTeX in extracted text and rendered
+  pixels at 72 and 144 dpi.
+- **Image inclusion.** `package-graphicx` failed only the pixel comparison.
+  Each engine placed the same 16 × 8 RGB image twice, once rotated.
+  All four extracted images matched the original RGB samples. The 21
+  differing pixels at 72 dpi were in the text above the images, in rows
+  151–156 counting from zero. The first image began in row 167.
+- **Beamer.** `document-charging-slides` produced five pages in two passes.
+  With the [link count corrected](#beamer-link-counts), the only failing
+  comparison was rendered pixels. At 72 dpi the differences by page were
+  0, 0, 13, 28 and 53 pixels. All five pages had byte-identical
+  `pdftotext -layout` output.
+
+### Beamer link counts
+
+The Blood runner counts every `/Subtype /Link` annotation. The
+[pinned pdfLaTeX deck](showcase/charging-slides/pdflatex.pdf), a fresh
+two-pass pdfLaTeX run and the native deck each contained **104** links
+(20, 20, 20, 22 and 22 by page). PyMuPDF 1.28.0's `Page.get_links()`,
+used by the historical Python check, reported **84** on the same files.
+It omitted four `/Named` navigation actions on each page, one each for
+`/GoToPage`, `/GoBack`, `/Find` and `/GoForward`. The manifest now expects
+104. The legacy Python check still counts 84.
+
+The 82 `/GoTo`, 20 `/Named` and two `/URI` actions matched in page order,
+rectangles, action kinds, names, targets and resolved destinations.
+Pages 4 and 5 each contain a jump to `charging<2>` and a link to the
+[PGF package](https://ctan.org/pkg/pgf).
+
+**PDF dictionary difference.** On pages 4 and 5 the two native URI
+action dictionaries omit the optional `/Type /Action` entry present in
+both pdfLaTeX references. The comparator checks the bounds, action kind
+and target. It does not check this key.
 
 ## Current coverage and limits
 

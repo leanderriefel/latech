@@ -526,6 +526,14 @@ previously passing native transcripts remained unchanged. The final three
 matches were `m3regex009` (21,802 bytes), `m3str002` (1,722 bytes) and
 `m3token002` (10,132 bytes).
 
+A fresh strict run at `4f0faa3f` again passed 140 of 140 with exit 0.
+Each engine returned 48 normal and 92 expected diagnostic exits. The
+940,908 bytes of normalized native transcripts matched live pdfTeX,
+the pinned files after line-ending normalization and the `c4629545` run.
+These cases check the complete log from DVI format replay. The
+[document matrix](DOCUMENT-MATRIX.md#images-and-table-alignment) checks
+PDF output separately.
+
 The original seven checks cover:
 
 - `m3clist006` checks comma-list reversal, including empty and grouped items.

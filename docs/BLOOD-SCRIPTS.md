@@ -48,8 +48,8 @@ A skipped or unsupported case cannot establish compatibility.
 | --- | --- | --- |
 | `conformance.py` | `conformance` | The older process tests import this module. Blood covers local contracts, reference comparisons, PNG signatures, plain l3build and [one- to four-pass format suites](CONFORMANCE.md#running-the-format-suites-in-blood). |
 | `verify_conformance.py` | `verify_conformance_tests.blood`, `l3build_tests.blood`, `raster_tests.blood`, `host_tests.blood` | Windows process ownership checks, including failed Job Object assignment |
-| `check-document-matrix.py` | `check_document_matrix` | Original PyMuPDF extraction and pixel baseline. Blood runs [reference jobs and full-page comparisons](DOCUMENT-MATRIX.md) with explicit local tools. |
-| `showcase.py` | `showcase` | [Four-engine runs](showcase/README.md#run-the-four-engines) are wired in Blood. Native gallery jobs still block a full measured run and publication. |
+| `check-document-matrix.py` | `check_document_matrix` | Original PyMuPDF extraction and pixel baseline. Its [Beamer link count](DOCUMENT-MATRIX.md#beamer-link-counts) omits named actions that the current manifest requires. |
+| `showcase.py` | `showcase` | Blood supports [four-engine runs](showcase/README.md#run-the-four-engines). The saved-format gallery checks below cover compilation and output comparisons. A new measured run and publication remain open. |
 | `showcase_pdf.py` | `showcase` | Historical PyMuPDF measurements. Blood records a separate structure, text layout and RGB baseline with `--renderer` and `--pdftotext` and generates previews with `--preview-dir`. |
 | `publish-showcase.py` | `showcase` | Independent verification of historic PyMuPDF hashes. Blood can verify and publish archived repetitions with byte changes after matching fresh observations to each recorded warmup. |
 | `check-memory.py` | `check_memory` | Windows-only fallback for peak working set and private commit counters. Use Blood for Linux and macOS memory measurements. |
@@ -82,10 +82,25 @@ The ACM paper stopped at a number or dimension scan in `microtype.cfg`
 line 70 and the REVTeX paper at `\pdfcatalog`. A focused rerun at
 `f02058a2` moved the ACM paper past `microtype.cfg` to the same
 `\pdfcolorstack` error as the PGFPlots paper and Beamer slides. The
-REVTeX result held. None produced a native PDF. The published timings
-remain unchanged.
+REVTeX result held. None produced a native PDF in those runs.
 
-The verification used TeX Live 2025, pdfTeX 1.40.28, XeTeX 0.999997,
+The [saved-format matrix](DOCUMENT-MATRIX.md#images-and-table-alignment)
+at `4f0faa3f` produced native PDFs for three projects. Beamer still
+stopped at `\pdfimage`. At `578d5908` all four projects compiled with
+the expected page counts and the six input hashes still matched the
+reference run. Each failed at least one comparison against pdfLaTeX.
+
+| Project | Native pages | TeX passes | Differences counted as failures |
+| --- | ---: | ---: | --- |
+| PGFPlots paper | 1 | 2 | Rendered pixels |
+| Beamer slides | 5 | 2 | Rendered pixels on pages 3–5 at 72 dpi, after [counting all link annotations](DOCUMENT-MATRIX.md#beamer-link-counts) |
+| ACM paper | 1 | 2 | Text and rendered pixels |
+| REVTeX paper | 2 | 3 | Links and rendered pixels. The documented text exception still applies. |
+
+These are local compatibility checks. The published four-engine gallery
+and its timings remain unchanged.
+
+The reference warmups used TeX Live 2025, pdfTeX 1.40.28, XeTeX 0.999997,
 xdvipdfmx 20250410, LuaHBTeX 1.22.0, BibTeX 0.99d and Poppler 26.01.0.
 Blood records executable hashes and versions in the private run report.
 The installed distribution lacked the XeLaTeX format and Lua font loader.
