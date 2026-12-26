@@ -890,8 +890,20 @@ priv fn simple_cmap(keys: [GlyphKey]) -> Vec<u8> {
     out.into_vec()
 }
 
-priv fn embed_type1_face(mut doc: Pdf, binding: Type1Binding, program: EmbeddedType1, keys: Set<GlyphKey>, generate: bool)
-    -> PaintedFace fails { Error } {
+// TFM fix_words are multiples of 2^-20 em. Round once, in tenths of a
+// PDF width unit, with pdfTeX's ties away from zero. Do not divide a
+// size-rounded TeX advance back by the font size.
+priv fn tfm_pdf_width(width_fix: i32) -> str {
+    let em: i64 = 1 << 20
+    let tenths = (width_fix.to_i64().abs() * 10000 + em / 2) / em
+    let text = if width_fix < 0 && tenths != 0 { "-" } else { "" }
+    text.push("${tenths / 10}")
+    if tenths % 10 != 0 { text.push(".${tenths % 10}") }
+    text
+}
+
+priv fn embed_type1_face(mut doc: Pdf, binding: Type1Binding, program: EmbeddedType1, keys: Set<GlyphKey>, generate: bool,
+    metrics: Option<view latech.core.tfm.Tfm>) -> PaintedFace fails { Error } {
     let all = keys.items()
     // /Widths is indexed by the encoded byte, irrespective of how a
     // ligature's logical text sorts. Keep all histories for a slot adjacent.
@@ -924,7 +936,13 @@ priv fn embed_type1_face(mut doc: Pdf, binding: Type1Binding, program: EmbeddedT
             next += 1
         }
         next += 1
-        body.push(" ${type1_number(width[0])}")
+        body.push(" ")
+        if metrics is .Some(tfm) {
+            let glyph = tfm.glyph(code.to_u8()) ?? fail Error { message: "missing TFM width for TeX slot $code" }
+            body.push(tfm_pdf_width(glyph.width_fix))
+        } else {
+            body.push(type1_number(width[0]))
+        }
         differences.push(" /${pdf_name(slot.name)}")
     }
     body.push(" ] /FontDescriptor ${program.descriptor} 0 R /Encoding << /Type /Encoding /Differences [$first$differences] >>")

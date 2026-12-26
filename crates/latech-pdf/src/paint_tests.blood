@@ -31,10 +31,12 @@ test "Unicode overrides retain scalar sequences and reject duplicate or invalid 
     assert (try type1_unicode(mapping, [], "other", "CMR10", "A_noSuchGlyph")).is_err()
 }
 
-priv fn metric_file() -> Vec<u8> {
+priv fn metric_file() -> Vec<u8> { metric_file_with_width(1 << 19) }
+
+priv fn metric_file_with_width(width_fix: u32) -> Vec<u8> {
     let bytes: Vec<u8> = []
     let sizes: [u16; 12] = [16, 2, 65, 67, 2, 1, 1, 1, 0, 0, 0, 0]
-    let words: [u32; 10] = [5, 10 << 20, 1 << 24, 1 << 24, 1 << 24, 0, 1 << 19, 0, 0, 0]
+    let words: [u32; 10] = [5, 10 << 20, 1 << 24, 1 << 24, 1 << 24, 0, width_fix, 0, 0, 0]
     for v in sizes { bytes.push_u16_be(v) }
     for v in words { bytes.push_u32_be(v) }
     bytes
@@ -318,4 +320,36 @@ test "the final pdfgentounicode value reaches native map downloads without repla
         let reader = pdf.parse_doc(d)?
         assert pdf.check_doc(d, mut reader)?.pages == 1
     }
+}
+
+test "native Type 1 widths use the original TFM slot for each size and preserve absolute TeX positions" {
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file_with_width(554267))?
+    let src = r"\catcode123=1 \catcode125=2 \font\a=single at 10pt \font\b=single at 7pt \shipout\hbox{\a AC\b A}\end"
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(src, "doc.tex", move files)
+    let job = execute_source(mut engine)?
+    let items = job.pages.display_list(0)
+    assert items[0] is .Glyph { advance_sp: 346416, .. }
+    assert items[2] is .Glyph { x_sp: 692832, advance_sp: 242491, .. }
+    let fonts = SourceFontResources.new(job.render_data(), .{})?
+    fonts.supply(loaded("pdftex.map", "single CMR10 <cmr10.pfb"))?
+    fonts.supply(loaded("cmr10.pfb", program))?
+    fonts.bind(mut job.pages)?
+    let bytes = job.pages.render(square_page())?
+    let d = bytes.view_of()
+    verify_xref(d, 11)
+    assert d.find(0, d.len(), "/FirstChar 65 /LastChar 67 /Widths [ 528.6 0 528.6 ]") < d.len()
+    assert d.find(0, d.len(), "/FirstChar 65 /LastChar 65 /Widths [ 528.6 ]") < d.len()
+    assert d.find(0, d.len(), "/Differences [65 /A 67 /C]") < d.len()
+    let g = Geometry.new([100.0, 100.0], [0, 0], 1000, .None)?
+    assert d.find(0, d.len(), "Tf 1 0 0 1 ${g.coordinate(g.length(692832))} ") < d.len()
+    assert job.pages.render(square_page())? == bytes
+}
+
+test "design widths round once at half tenths and never emit negative zero" {
+    assert tfm_pdf_width(1 << 19) == "500"
+    assert tfm_pdf_width(32768) == "31.3"
+    assert tfm_pdf_width(-32768) == "-31.3"
+    assert tfm_pdf_width(-1) == "0"
 }

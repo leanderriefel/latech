@@ -167,7 +167,9 @@ priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex
             continue
         }
         if data.faces[i].type1 is .Some(binding) {
-            let painted = embed_type1_face(mut doc, binding, embedded[binding.program], keys[i], generate)?
+            let widths: Option<view latech.core.tfm.Tfm> = if !transport && binding.tfm_widths &&
+                data.faces[i].snapshot.source is .Metric { metrics, .. } { .Some(metrics) } else { .None }
+            let painted = embed_type1_face(mut doc, binding, embedded[binding.program], keys[i], generate, widths)?
             attach_font_entries(fields, font_id, painted.id, mut doc)?
             fonts.push(painted)
             continue
@@ -374,6 +376,8 @@ priv struct Type1Slot {
 priv enum UnicodeMapSource { Disabled, Builtin, Explicit }
 
 priv struct Type1Binding {
+    // Direct bind_type1 callers supply visual programs independently of TeX.
+    tfm_widths: bool = false
     unicode: UnicodeMapSource
     no_builtin: bool
     explicit: bool = true
@@ -808,6 +812,7 @@ priv fn bind_physical(pending: SourceFontResources, mut data: SourceRenderData, 
         let font: view latech.core.type1.Type1Font = pending.programs[id]
         let encoding: view latech.core.type1.Type1Encoding = if request.mapping.encoding is .Some(e) { e } else { font.encoding() }
         let binding = resolve_type1(face, data.programs.len() + id, font, request.mapping, encoding, policy)?
+        binding.tfm_widths = true
         binding.explicit = request.program_path.is_some()
         binding.encoding_path = request.encoding_path.clone()
         resolved.push((index, binding))
