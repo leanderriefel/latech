@@ -421,7 +421,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
         match meaning(e, t.kind) {
             .Primitive(.Begingroup | .Endgroup) => {
                 let open = meaning(e, t.kind) == .Primitive(.Begingroup)
-                if open { begin_group(mut e, at, .Explicit) } else { end_group(mut e, at, .Explicit)? }
+                if open { begin_group(mut e, at, .Explicit)? } else { end_group(mut e, at, .Explicit)? }
                 if !keep_groups { continue }
                 t.kind = .Control(intern(mut e, if open { "begingroup" } else { "endgroup" }))
             }
@@ -681,7 +681,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
             append_text(mut e, t)?
             continue
         }
-        if t.kind is .Character(_, .BeginGroup) { begin_group(mut e, at, .Brace) }
+        if t.kind is .Character(_, .BeginGroup) { begin_group(mut e, at, .Brace)? }
         if t.kind is .Character(_, .EndGroup) { end_group(mut e, at, .Brace)? }
         return .Some(t)
     }

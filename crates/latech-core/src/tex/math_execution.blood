@@ -156,7 +156,7 @@ priv fn append_math_character<P>(mut e: TexEngine<P>, character: u32, at: latech
 priv fn open_math_frame<P>(mut e: TexEngine<P>, entry: GroupEntry, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     if e.builders.len() >= MAX_BOX_DEPTH { fail e.source_map.error(at, "source math nesting depth exceeded") }
     if e.page.math.frames.len() >= MAX_MATH_DEPTH { fail e.source_map.error(at, "source math nesting depth exceeded") }
-    begin_group(mut e, at, entry)
+    begin_group(mut e, at, entry)?
     let body_depth = e.group_depth()
     let math = MathFrame { builder_depth: e.builders.len() + 1, list_start: e.page.math.lists.len(), node_start: e.page.math.material.len(), saved_count: e.page.math.count }
     if entry is .InlineMath | .DisplayMath { e.page.math.count = 0 }

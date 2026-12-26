@@ -12,6 +12,8 @@ priv const PDF_OPTION_PDF_INCLUSION_ERRORLEVEL: u32 = 41_074
 priv const PDF_MOVE_CHARS: u32 = 41_075
 priv const TEXXET_STATE: u32 = 41_076
 priv const PRE_DISPLAY_DIRECTION: u32 = 41_077
+priv const TRACING_GROUPS: u32 = 41_078
+priv const TRACING_IFS: u32 = 41_079
 priv const PDF_MINOR_VERSION: u32 = 41_054
 priv const PDF_OBJ_COMPRESS_LEVEL: u32 = 41_055
 priv const PDF_DECIMAL_DIGITS: u32 = 41_057
@@ -100,6 +102,8 @@ priv fn format_parameter(name: str) -> Option<Slot> {
         "tracingoutput" => .Count(TRACING_OUTPUT)
         "tracingscantokens" => .Count(TRACING_SCAN_TOKENS)
         "tracingnesting" => .Count(TRACING_NESTING)
+        "tracinggroups" => .Count(TRACING_GROUPS)
+        "tracingifs" => .Count(TRACING_IFS)
         "ignoreprimitiveerror" => .Count(IGNORE_PRIMITIVE_ERROR)
         "tracingrestores" => .Count(TRACING_RESTORES)
         "tracingstats" => .Count(41_023)

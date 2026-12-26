@@ -7,8 +7,9 @@ pub fn TexEngine.group_origin<P>(e: TexEngine<P>) -> Option<latech.core.source.O
     .Some(e.state.groups[e.state.groups.len() - 1].origin)
 }
 
-priv fn begin_group<P>(mut e: TexEngine<P>, origin: latech.core.source.Origin, entry: GroupEntry) {
+priv fn begin_group<P>(mut e: TexEngine<P>, origin: latech.core.source.Origin, entry: GroupEntry) fails { latech.core.source.CompileError } {
     let line = input_line_number(e)
+    trace_group(mut e, entry, line, true, origin)?
     e.state.groups.push(Group { origin, entry, line })
 }
 
@@ -49,6 +50,7 @@ priv fn end_group<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, close: 
         e.state.saved_entries -= entries
     }
     let group = e.state.groups.pop() ?? fail e.source_map.error(at, "missing TeX group")
+    trace_group(mut e, group.entry, group.line, false, at)?
     check_group_scope(mut e, group.entry, group.line, at)?
     for value in group.saved.bindings.values_view() { release_binding(mut e.state, value) }
     if font { sync_font(mut e) }
@@ -56,7 +58,8 @@ priv fn end_group<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, close: 
 }
 
 pub fn TexEngine.begin_frontend_group<P>(mut e: TexEngine<P>, origin: latech.core.source.Origin) {
-    begin_group(mut e, origin, .Frontend)
+    let line = input_line_number(e)
+    e.state.groups.push(Group { origin, entry: .Frontend, line })
 }
 
 pub fn TexEngine.end_frontend_group<P>(mut e: TexEngine<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {

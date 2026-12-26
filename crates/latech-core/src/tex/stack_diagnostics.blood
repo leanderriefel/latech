@@ -110,3 +110,57 @@ priv fn show_stack<P>(mut e: TexEngine<P>, groups: bool, at: latech.core.source.
     else if count == 0 { body.push("\n### no active conditionals") }
     report_box(mut e, body, at, true)?
 }
+
+priv fn trace_group<P>(mut e: TexEngine<P>, entry: GroupEntry, line: i64, entering: bool, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if entry == .Frontend || number(e.state, .Count(TRACING_GROUPS), 0) <= 0 { return }
+    let level = e.group_depth() + 1
+    let name = group_label(entry)
+    let action = if entering { "entering" } else { "leaving" }
+    let when = if entering { "at" } else { "entered at" }
+    report_trace(mut e, at, "{$action $name group (level $level) $when line $line}", false)?
+}
+
+@derive(Copy, Eq)
+priv enum SemanticMode { None, Vertical, InternalVertical, Horizontal, RestrictedHorizontal, DisplayMath, Math }
+
+priv fn semantic_mode<P>(e: TexEngine<P>) -> SemanticMode {
+    if e.expanding_output { return .None }
+    if in_source_math(e) { return if outer_display(e) { .DisplayMath } else { .Math } }
+    if in_paragraph(e) { return .Horizontal }
+    if !e.builders.is_empty() { return if e.builders[e.builders.len() - 1].vertical { .InternalVertical } else { .RestrictedHorizontal } }
+    if e.page.in_output { .InternalVertical } else { .Vertical }
+}
+
+priv fn command_trace_opening<P>(mut e: TexEngine<P>) -> str {
+    let mode = semantic_mode(e)
+    if e.page.last_trace_mode == .Some(mode) { return "{" }
+    e.page.last_trace_mode = .Some(mode)
+    let name = match mode {
+        .None => "no"
+        .Vertical => "vertical"
+        .InternalVertical => "internal vertical"
+        .Horizontal => "horizontal"
+        .RestrictedHorizontal => "restricted horizontal"
+        .DisplayMath => "display math"
+        .Math => "math"
+    }
+    "{$name mode: "
+}
+
+priv fn trace_conditional<P>(mut e: TexEngine<P>, op: Primitive, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if number(e.state, .Count(TRACING_IFS), 0) <= 0 { return }
+    let body = command_trace_opening(mut e)
+    let delimiter = match op { .Conditional(.Or) => "or", .Conditional(.Else) => "else", .Conditional(.Fi) => "fi", _ => "" }
+    let escape = diagnostic_escape(e)
+    if !delimiter.is_empty() { body.push("$escape$delimiter: ") }
+    let level = e.conditionals.len()
+    if level == 0 { body.push("${escape}if (level 0)") }
+    else {
+        let c = e.conditionals[level - 1]
+        body.push(conditional_label(e, c))
+        if delimiter.is_empty() { body.push(":") }
+        body.push(" (level $level) entered on line ${c.line}")
+    }
+    body.push("}")
+    report_trace(mut e, at, body, false)?
+}

@@ -62,6 +62,7 @@ priv fn skipping<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, save
             depth += 1
             continue
         }
+        if depth == 0 && op is .Conditional(.Fi | .Else | .Or) { trace_conditional(mut e, op, t.origin)? }
         if op == .Conditional(.Fi) {
             if depth > 0 {
                 depth -= 1
@@ -183,6 +184,7 @@ priv fn conditional<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
     // comparison first and let subsequent delimiters close its children.
     let line = input_line_number(e)
     e.conditionals.push(Conditional { origin: at, line, type_code: if invert { -code } else { code } })
+    trace_conditional(mut e, op, at)?
     let branches: i64 = 0
     let take = match op {
         .Conditional(.Iftrue) => true

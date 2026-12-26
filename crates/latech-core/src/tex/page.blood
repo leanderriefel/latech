@@ -47,6 +47,7 @@ priv struct Page {
     pk_resolution: Option<u16> = .None
     digits: Option<u8> = .None
     math: SourceMath = SourceMath {}
+    last_trace_mode: Option<SemanticMode> = .None
 }
 
 pub struct ShippedPage {
@@ -260,7 +261,7 @@ priv fn output_page<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, p
     e.page.deadcycles += 1
     routine.push(TexToken { kind: .Character('}', .EndGroup), origin: at })
     replay_tokens(mut e, move routine, at, false, false)?
-    begin_group(mut e, at, .Output)
+    begin_group(mut e, at, .Output)?
     consume_group(mut e, at)?
     e.page.in_output = false
     held = std.mem.take(mut e.page.held_insertions)

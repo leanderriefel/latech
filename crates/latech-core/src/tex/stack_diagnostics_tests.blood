@@ -63,3 +63,45 @@ test "showgroups reports math choices and equation number groups inside nested s
     assert messages[1].diagnostic.message.contains(r"(\leqno)")
     assert messages[1].diagnostic.message.contains(r"($$)")
 }
+
+test "tracinggroups observes restored settings at exit and leaves diagnostics nonfatal" {
+    let source = r"\catcode123=1 \catcode125=2 \tracingonline=1 \tracinggroups=1 \begingroup"
+    source.push("\n")
+    source.push(r"{\tracinggroups=0 \setbox7=\hbox{}}\endgroup\tracinggroups=0 {\tracinggroups=1 }\end")
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 0 && job.source_map.warnings.len() == 4
+    let logs = job.source_map.warnings
+    assert logs[0].message == "TeX diagnostic: {entering semi simple group (level 1) at line 1}"
+    assert logs[1].message == "TeX diagnostic: {entering simple group (level 2) at line 2}"
+    assert logs[2].message == "TeX diagnostic: {leaving simple group (level 2) entered at line 2}"
+    assert logs[3].message == "TeX diagnostic: {leaving semi simple group (level 1) entered at line 1}"
+}
+
+test "tracingifs skips syntactic children and traces each active branch delimiter" {
+    let source = r"\tracingifs=1 \ifcase1 \iftrue N\else N\fi\or Y\or N\else N\fi\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "Y"
+    assert job.diagnostic_count() == 0 && job.source_map.warnings.is_empty()
+    let logs = job.source_map.log_messages
+    assert logs.len() == 5
+    assert logs[0].diagnostic.message.ends_with(r"{vertical mode: \ifcase: (level 1) entered on line 1}")
+    assert logs[1].diagnostic.message.ends_with(r"{\or: \ifcase (level 1) entered on line 1}")
+    assert logs[2].diagnostic.message == logs[1].diagnostic.message
+    assert logs[3].diagnostic.message.ends_with(r"{\else: \ifcase (level 1) entered on line 1}")
+    assert logs[4].diagnostic.message.ends_with(r"{\fi: \ifcase (level 1) entered on line 1}")
+}
+
+test "tracingifs repeats a delayed delimiter and reports each change of semantic mode" {
+    let source = r"\catcode123=1 \catcode125=2 \tracingifs=1 \setbox0=\hbox{\ifnum1=1\fi}\unless\iffalse\fi\end"
+    let job = TexEngine.new_initialization(source)
+    job.set_max_print_line(200)?
+    job.run_format_initialization()?
+    let logs = job.source_map.log_messages
+    assert logs.len() == 5
+    assert logs[0].diagnostic.message.ends_with(r"{restricted horizontal mode: \ifnum: (level 1) entered on line 1}")
+    assert logs[1].diagnostic.message.ends_with(r"{\fi: \ifnum (level 1) entered on line 1}")
+    assert logs[2].diagnostic.message == logs[1].diagnostic.message
+    assert logs[3].diagnostic.message.ends_with(r"{vertical mode: \unless\iffalse: (level 1) entered on line 1}")
+    assert logs[4].diagnostic.message.ends_with(r"{\fi: \unless\iffalse (level 1) entered on line 1}")
+}

@@ -263,7 +263,7 @@ priv fn read_alignment_row<P: latech.core.project.InputProvider>(mut e: TexEngin
         column += 1
         if end != .Span {
             end_group(mut e, pos, .Brace)?
-            begin_group(mut e, pos, .AlignEntry)
+            begin_group(mut e, pos, .AlignEntry)?
             record_group_detail(mut e, .Row)
             let entry = e.builders.pop() ?? fail e.source_map.error(pos, "alignment entry lost its list")
             if entry.vertical != a.vertical { fail e.source_map.error(pos, "unfinished TeX alignment entry") }
@@ -317,11 +317,11 @@ priv fn execute_alignment<P: latech.core.project.InputProvider>(mut e: TexEngine
     e.builders.push(Builder { vertical: !vertical, body_depth, prev_depth: previous, spacefactor: factor })
     if keyword(mut e, "to")? { a.target = .Some(dimension(mut e, at)?) }
     else if keyword(mut e, "spread")? { a.spread = dimension(mut e, at)? }
-    begin_group(mut e, at, .Alignment)
+    begin_group(mut e, at, .Alignment)?
     record_group_detail(mut e, .Alignment(vertical, a.target, a.spread))
     scan_conversion_open(mut e, at)?
     scan_preamble(mut e, mut a)?
-    begin_group(mut e, at, .AlignEntry)
+    begin_group(mut e, at, .AlignEntry)?
     record_group_detail(mut e, .Row)
     alignment_hook(mut e, at)?
     loop {
@@ -330,7 +330,7 @@ priv fn execute_alignment<P: latech.core.project.InputProvider>(mut e: TexEngine
             .Primitive(.Alignment(.Crcr)) => continue
             .Primitive(.Alignment(.Noalign)) => {
                 scan_conversion_open(mut e, t.origin)?
-                begin_group(mut e, t.origin, .NoAlign)
+                begin_group(mut e, t.origin, .NoAlign)?
                 if !vertical { normal_paragraph(mut e) }
                 consume_group(mut e, t.origin)?
             }

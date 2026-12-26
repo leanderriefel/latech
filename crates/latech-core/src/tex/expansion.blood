@@ -371,6 +371,8 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
             return true
         }
         .Conditional(.Else | .Fi | .Or) => {
+            // An operand can delay this delimiter behind a frozen relax. Both encounters are traced.
+            trace_conditional(mut e, op, at)?
             if !e.conditionals.is_empty() && e.conditionals[e.conditionals.len() - 1].pending {
                 unread(mut e, t)
                 replay_tokens(mut e, [TexToken { kind: .Control(CONDITIONAL_RELAX), origin: at }], at, false, false)?

@@ -16,7 +16,7 @@ priv fn legal_fragment(kind: NodeKind) -> bool {
 
 priv fn discretionary_fragment<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, branch: u64) -> Vec<Node> fails { latech.core.source.CompileError } {
     if e.builders.len() >= MAX_BOX_DEPTH { fail e.source_map.error(at, "discretionary/box nesting depth exceeded") }
-    begin_group(mut e, at, .Discretionary)
+    begin_group(mut e, at, .Discretionary)?
     record_group_detail(mut e, .Branch(branch))
     let open = next_nonspace_nonrelax(mut e)? ?? fail e.source_map.error(at, "missing discretionary fragment")
     if !(open.kind is .Character(_, .BeginGroup)) { insert_left_brace(mut e, open)? }

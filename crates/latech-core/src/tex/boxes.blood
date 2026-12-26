@@ -304,7 +304,7 @@ priv fn build_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, ent
     let spread = if size.is_none() && keyword(mut e, "spread")? { dimension(mut e, at)? } else { 0 }
     // TeX installs the box group before expanding the opening delimiter.
     let vertical = entry is .Vbox | .Vtop | .Vcenter
-    begin_group(mut e, at, entry)
+    begin_group(mut e, at, entry)?
     record_group_detail(mut e, .Packed(context, size, spread))
     let open = required(mut e, at)?
     while current_raw_meaning(e, open.kind) is .Primitive(.Relax | .NoexpandRelax) { open = required(mut e, at)? }
