@@ -272,12 +272,8 @@ priv fn source_job(command: str, values: [str]) -> u8
     let cache = open_result(options, values, source, output, files, before)
     if cache is .Some(candidate) && reuse_result(candidate, output, started)? { return 0 }
     let captured = if saved.is_some() { saved } else { initialize_source(options, mut files)? }
-    if options.build && options.init.is_some() {
-        if captured is .Some(init) && init.cache.is_some() {
-            // A new capture replaced the snapshot used for the lookup.
-            if init.fallback.is_none() { cache = open_result(options, values, source, output, files, before) }
-        } else { cache = .None }
-    }
+    // A freshly captured format did not pass the pre-build identity check.
+    if options.init.is_some() && !(captured is .Some(init) && init.fallback.is_some()) { cache = .None }
     options.watch_startup = cache.is_some() && options.init.is_some()
     run_passes(options, source, output, move captured, mut files, move cache)?
 }

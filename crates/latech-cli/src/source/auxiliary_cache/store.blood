@@ -19,6 +19,35 @@ priv fn private_directory(dir: str, area: str) -> Option<str> needs { std.sys.Fs
     .Some(base)
 }
 
+priv struct StockIdentity {
+    path: str
+    stamp: std.sys.Stat
+}
+
+// Linux ctime changes when the private snapshot or its permissions change.
+// Only a file older than a full timestamp tick can serve as an identity.
+priv fn stock_settled(changed: std.time.Timestamp, before: std.time.Timestamp) -> bool {
+    if changed.ns <= 0 || changed.ns >= before.ns { return false }
+    let tick: i64 = if changed.ns % 1000000000 == 0 { 3000000000 } else { 50000000 }
+    before.ns - changed.ns > tick
+}
+
+priv fn stock_stamp(path: str, before: std.time.Timestamp) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let parent = std.path.parent(path) ?? return .None
+    let dir = std.sys.Fs.lstat(parent) ?? return .None
+    if dir.kind != .Dir || (dir.mode & 4095) != 448 || (std.path.resolve(path) ?? return .None) != path { return .None }
+    let stamp = std.sys.Fs.lstat(path) ?? return .None
+    if stamp.kind != .File || stamp.nlink != 1 || stamp.file_id().is_none() || (stamp.mode & 4095) != 384 ||
+        stamp.len <= 32 || stamp.len > latech.core.tex.MAX_NATIVE_FORMAT_BYTES + 32 ||
+        stamp.modified.ns >= before.ns || !stock_settled(stamp.changed, before) { return .None }
+    // Require read access under the private directory's owner-only grant.
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return .None
+    defer std.sys.Fs.close_quiet(move fd)
+    if (std.sys.Fs.stat_fd(fd) ?? return .None) != stamp || (std.sys.Fs.lstat(path) ?? return .None) != stamp ||
+        (std.sys.Fs.lstat(parent) ?? return .None) != dir { return .None }
+    .Some(stamp)
+}
+
 priv fn private_bytes(path: str, limit: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
     let dir = std.path.parent(path) ?? return .None
     let before = std.sys.Fs.lstat(dir) ?? return .None

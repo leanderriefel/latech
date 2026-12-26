@@ -249,6 +249,42 @@ test "stock format cache invalidates corrupt snapshots and changed installation 
     }
 }
 
+test "Linux stock identity requires a full timestamp tick before the lookup" {
+    let start = std.time.Timestamp { ns: 10000000000 }
+    assert !stock_settled(std.time.Timestamp { ns: 0 }, start)
+    assert !stock_settled(std.time.Timestamp { ns: start.ns + 1 }, start)
+    assert !stock_settled(std.time.Timestamp { ns: start.ns - 50000000 }, start)
+    assert stock_settled(std.time.Timestamp { ns: start.ns - 50000001 }, start)
+    assert !stock_settled(std.time.Timestamp { ns: start.ns - 3000000000 }, start)
+    assert stock_settled(std.time.Timestamp { ns: start.ns - 4000000000 }, start)
+}
+
+@target(os: "linux")
+test "private format identity rejects new files, replacements and links" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-identity")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.join("private")?
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        let path = tmp.join("private/format.cache")?
+        let alias = tmp.join("private/alias")?
+        let data = b"snapshot long enough to include a digest"
+        latech.host.write_private(path, data)?
+        let later = std.time.Timestamp { ns: std.sys.Clock.wall().ns + 5000000000 }
+        let stamp = stock_stamp(path, later) ?? fail NotFound {}
+        assert stock_stamp(path, stamp.changed).is_none()
+        latech.host.write_private(alias, data)?
+        std.sys.Fs.rename(alias, path)?
+        let changed = stock_stamp(path, later) ?? fail NotFound {}
+        assert stamp.file_id() != changed.file_id()
+        std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str(alias))?
+        assert stock_stamp(path, later).is_none()
+        std.sys.Fs.remove(alias)?
+        std.sys.Fs.symlink(path, alias)?
+        assert stock_stamp(alias, later).is_none()
+    }
+}
+
 test "TFM source fonts share a Type 1 program and protect explicit mappings" {
     provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-fontmap")?

@@ -8,6 +8,7 @@ priv struct BuildResult {
     key: [u8; 32]
     before: std.time.Timestamp
     registers: [i64; 4]
+    stock: Option<StockIdentity> = .None
 }
 
 priv fn open_result(options: SourceOptions, args: [str], source: latech.core.project.InputSnapshot, output: str,
@@ -17,7 +18,6 @@ priv fn open_result(options: SourceOptions, args: [str], source: latech.core.pro
         options.execution.interaction.is_some() ||
         options.bibtex || options.biber || std.sys.Env.var("LATECH_BUILD_CACHE") != .Some("1") { return .None }
     let root = private_cache(options.trees, "results")?
-    let format = options.format.clone() ?? stock_path(options.trees)?
     let cwd = options.relative.clone()?
     let destination = std.path.resolve(output) ?? return .None
     let executable = std.sys.Fs.read_link("/proc/self/exe") ?? return .None
@@ -34,16 +34,25 @@ priv fn open_result(options: SourceOptions, args: [str], source: latech.core.pro
     key_field(mut key, source.text.as_bytes())
     key_field(mut key, destination)
     key_field(mut key, output)
-    key_field(mut key, format)
     key_field(mut key, options.init.clone() ?? "")
     key_field(mut key, installation_key(options.trees))
     key_field(mut key, std.sys.Env.var("max_print_line") ?? "")
     let clock = files.job_clock()?
-    key_field(mut key, "observed-clock-v1")
+    key_field(mut key, "observed-clock-v2")
     for arg in args { key_field(mut key, arg) }
     let budget = MAX_STOCK_INPUT_BYTES
-    let (.Present, stamp) = observation(format, mut budget, .None)? else { return .None }
-    key_field(mut key, stamp)
+    let stock: Option<StockIdentity> = if options.format is .Some(format) {
+        let (.Present, stamp) = observation(format, mut budget, .None)? else { return .None }
+        key_field(mut key, format)
+        key_field(mut key, stamp)
+        .None
+    } else {
+        let path = stock_path(options.trees)?
+        let stamp = stock_stamp(path, before)?
+        key_field(mut key, path)
+        key_identity(mut key, stamp)
+        .Some(StockIdentity { path, stamp })
+    }
     for tree in options.trees.paths {
         let (.Present, database) = observation(std.path.join(tree, "ls-R"), mut budget, .Some(before))? else { return .None }
         key_field(mut key, database)
@@ -51,7 +60,7 @@ priv fn open_result(options: SourceOptions, args: [str], source: latech.core.pro
     let index = std.text.fmt_hex_u64(std.bytes.load_u64_le(std.crypto.sha256(source.path), 0), 16)
     .Some(BuildResult {
         path: std.path.join(root, "$index.cache"), output: destination, key: key.digest.finish(), before,
-        registers: [clock.year(), clock.month(), clock.day(), clock.time()]
+        registers: [clock.year(), clock.month(), clock.day(), clock.time()], stock
     })
 }
 
@@ -72,6 +81,7 @@ priv fn save_result(cache: BuildResult, mut files: latech.host.LocalFiles, map: 
     data.push_bytes(pdf)
     let digest = std.crypto.sha256(data)
     data.push_bytes(digest)
+    if cache.stock is .Some(stock) && stock_stamp(stock.path, cache.before) != .Some(stock.stamp) { return false }
     (try latech.host.write_private(cache.path, data)) is .Ok(_)
 }
 
@@ -105,6 +115,7 @@ priv fn reuse_result(cache: BuildResult, output: str, started: Option<u64>) -> b
         .Err(std.sys.IoError { kind: .NotFound, .. }) => ()
         _ => return false
     }
+    if cache.stock is .Some(stock) && stock_stamp(stock.path, cache.before) != .Some(stock.stamp) { return false }
     let _ = latech.host.write_output(output, pdf) ?? return false
     std.sys.Stdio.write_err_bytes(stderr)?
     if started is .Some(start) {
