@@ -147,6 +147,7 @@ priv fn job_from_format<P: latech.core.project.InputProvider>(move fmt: TexForma
         pdftex: fmt.pdftex, pdf_budget: latech.core.pdf_input.Budget.new(),
         definition_index: latech.core.source.DefinitionIndex.new(), em: fmt.em, ex: fmt.ex
     }
+    index_job_controls(mut e)
     install_clock(mut e)
     let hook = token_list(e.state, .EveryJob)
     replay_tokens(mut e, move hook, fmt.dump, false, false) catch {

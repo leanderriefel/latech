@@ -29,3 +29,37 @@ test "restoring a snapshot rebuilds alias counts before permitting slot reuse" {
     let e = fmt.start_job(r"\def\a{A}\let\b\relax\def\d{D}\a\c\d\end", "job.tex")?
     assert drain(mut e)? == "AfirstD"
 }
+
+test "restored controls retain aliases, global overrides and active meanings across groups" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode126=13 \def\first{A}\def~{T}\let\alias\first\def\other{B}\let\par\missing\dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let saved = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = saved.start_job(r"\ifdefined\par X\fi\first~\begingroup\def\first{C}\let~\first\first~\begingroup\global\let\first\other\global\def~{G}\endgroup\first~\endgroup\first~\alias\end", "job.tex")?
+    assert drain(mut job)? == "ATCCBGBGA"
+    let second = saved.start_job(r"\first~\alias\end", "second.tex")?
+    assert drain(mut second)? == "ATA"
+}
+
+test "local binding probes tolerate colliding keys and sparsely assigned late names" {
+    let job = TexEngine.new_initialization("")
+    let at = job.source_map.main_origin()
+    let a = intern(mut job, "first")
+    for n in 1..64 { let _ = intern(mut job, "padding$n") }
+    let b = intern(mut job, "second")
+    assert b == a + 64
+    bind(mut job.state, .Control(a), .Character(17), true)
+    index_job_controls(mut job)
+    begin_group(mut job, at, .Brace)?
+    bind(mut job.state, .Control(b), .Character(27), false)
+    assert meaning(job, .Control(a)) == .Character(17)
+    assert meaning(job, .Control(b)) == .Character(27)
+    bind(mut job.state, .Control(a), .Character(37), false)
+    bind(mut job.state, .Control(b), .Character(47), true)
+    assert meaning(job, .Control(a)) == .Character(37)
+    assert meaning(job, .Control(b)) == .Character(47)
+    end_group(mut job, at, .Brace)?
+    assert meaning(job, .Control(a)) == .Character(17)
+    assert meaning(job, .Control(b)) == .Character(47)
+}

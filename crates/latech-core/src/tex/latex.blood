@@ -126,6 +126,8 @@ priv fn latex_command(name: str) -> Option<latech.core.tex.latex.Command> {
 pub fn TexEngine.enable_latex<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) fails { latech.core.source.CompileError } {
     let origin = e.source_map.main_origin()
     if e.latex.enabled { fail e.source_map.error(origin, "native LaTeX kernel initialized twice") }
+    // Native LaTeX adds primitives to the fallback meanings of existing names.
+    e.state.controls = []
     e.latex.enabled = true
     let callbacks: Vec<str> = [
         "title", "author", "date", "textbf", "textit", "emph", "textrm", "textnormal", "bfseries", "itshape",

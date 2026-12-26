@@ -42,6 +42,7 @@ priv struct Group {
     entry: GroupEntry
     detail: GroupDetail = .Plain
     saved: Registers = Registers {}
+    binding_mask: u64 = 0
     save_order: Vec<RestoreKey> = []
     save_overflow: bool = false
     after: Vec<TexToken> = []
@@ -56,6 +57,7 @@ priv struct State {
     outer_definitions: u64 = 0
     free_definitions: Vec<u64> = []
     base: Registers = Registers {}
+    controls: Vec<Option<Meaning>> = []
     groups: Vec<Group> = []
     saved_entries: u64 = 0
 }

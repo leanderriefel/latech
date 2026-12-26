@@ -22,6 +22,31 @@ priv fn key_of(kind: TexTokenKind) -> Option<Key> {
     }
 }
 
+// Format jobs repeatedly consult the same control IDs. Bound the direct
+// index by both the name count and the number of global bindings. Sparse
+// IDs, active characters and controls interned later keep using the map.
+priv fn index_job_controls<P>(mut e: TexEngine<P>) {
+    let count = std.num.min(65_536, std.num.min(e.source_map.names.len(), 2 * e.state.base.bindings.len()))
+    let controls: Vec<Option<Meaning>> = Vec.filled(count, .None)
+    let keys = e.state.base.bindings.keys_view()
+    let values = e.state.base.bindings.values_view()
+    for i in 0..keys.len() {
+        if keys[i] is .Control(id) && id.to_u64() < count { controls[id] = .Some(values[i]) }
+    }
+    for i in 0..count {
+        if controls[i].is_none() { controls[i] = .Some(initial_meaning(e, e.name(i.to_u32()))) }
+    }
+    e.state.controls = move controls
+    e.definition_index = latech.core.source.DefinitionIndex.for_format(count, e.source_map.expansions.len())
+}
+
+// A group can shadow only keys whose bit was set by bind. A collision, or
+// a later global removal, just causes an extra lookup in that group's map.
+priv fn binding_bit(key: Key) -> u64 {
+    let code = match key { .Control(id) => id, .Active(ch) => ch }
+    1 << (code.to_u64() & 63)
+}
+
 priv fn meaning<P>(e: TexEngine<P>, kind: TexTokenKind) -> Meaning {
     if kind == .Control(CONDITIONAL_RELAX) { return .Primitive(.Relax) }
     let .Some(key) = key_of(kind) else { return .Token(kind) }
@@ -29,10 +54,13 @@ priv fn meaning<P>(e: TexEngine<P>, kind: TexTokenKind) -> Meaning {
         let n = e.alignment.frames.len() - 1
         if e.alignment.frames[n].ending && kind == e.alignment.frames[n].terminator { return .Primitive(.Alignment(.EndTemplate)) }
     }
+    let bit = binding_bit(key)
     for i in 0..e.state.groups.len() {
         let n = e.state.groups.len() - 1 - i
+        if e.state.groups[n].binding_mask & bit == 0 { continue }
         if e.state.groups[n].saved.bindings.lookup(key) is .Some(value) { return value }
     }
+    if key is .Control(id) && id.to_u64() < e.state.controls.len() && e.state.controls[id] is .Some(value) { return value }
     if e.state.base.bindings.lookup(key) is .Some(value) { return value }
     if key is .Control(id) { return initial_meaning(e, e.name(id)) }
     .Undefined
@@ -86,11 +114,13 @@ priv fn bind(mut state: State, key: Key, value: Meaning, global: bool) {
             if state.groups[i].saved.bindings.remove(key) is .Some(old) { release_binding(mut state, old) }
         }
         if state.base.bindings.lookup(key) is .Some(old) { release_binding(mut state, old) }
+        if key is .Control(id) && id.to_u64() < state.controls.len() { state.controls[id] = .Some(value) }
         state.base.bindings.insert(key, value)
     } else {
         let n = state.groups.len() - 1
         if state.groups[n].saved.bindings.lookup(key) is .Some(old) { release_binding(mut state, old) }
         else { record_save(mut state, n, .Binding(key)) }
+        state.groups[n].binding_mask |= binding_bit(key)
         state.groups[n].saved.bindings.insert(key, value)
     }
 }
