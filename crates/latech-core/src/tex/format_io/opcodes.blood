@@ -42,7 +42,7 @@ priv fn decode_slot(code: u64) -> Slot fails { FormatError } {
         6 if n <= 65535 => .Count(n)
         7 if n <= 65535 => .Dimen(n)
         8 if n <= 65535 => .Skip(n)
-        9 if n <= 32767 => .Toks(n)
+        9 if n <= 32767 || n == EVERY_HBOX || n == EVERY_VBOX || (n >= ERROR_HELP && n <= 45006) => .Toks(n)
         11 => .SfCode(checked_scalar(n.to_u64())?)
         12 if n <= 32767 || (n >= 44000 && n <= 44002) => .Muskip(n)
         10 => match n {
@@ -158,7 +158,7 @@ priv fn decode_bindings(mut r: FormatReader, map: latech.core.source.SourceMap, 
             }
             3 => {
                 let slot = read_slot(mut r)?
-                if !(slot is .Count(_) | .Dimen(_) | .Skip(_) | .Muskip(_) | .Toks(_)) { fail bad_format("invalid register alias") }
+                if !(slot is .Count(_) | .Dimen(_) | .Skip(_) | .Muskip(_) | .Toks(_)) || (slot is .Toks(n) && n > 32767) { fail bad_format("invalid register alias") }
                 .Register(slot)
             }
             4 => .Token(read_kind(mut r)?)

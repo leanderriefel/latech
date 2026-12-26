@@ -48,6 +48,10 @@ priv const DEFAULT_SKEW_CHAR: u32 = 41_101
 // article frontend handles paragraph layout independently.
 priv fn format_parameter(name: str) -> Option<Slot> {
     let slot: Slot = match name {
+        "everypar" => .Toks(45_003)
+        "everymath" => .Toks(45_004)
+        "everydisplay" => .Toks(45_005)
+        "everycr" => .Toks(45_006)
         "pretolerance" => .Count(41_000)
         "tolerance" => .Count(TOLERANCE)
         "linepenalty" => .Count(41_002)

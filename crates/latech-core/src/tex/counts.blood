@@ -70,6 +70,8 @@ priv fn scan_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: 
         .Primitive(.Page(.Hoffset)) => .Dimen(H_OFFSET)
         .Primitive(.Page(.Voffset)) => .Dimen(V_OFFSET)
         .Primitive(.Box(.Prevdepth)) => .Dimen(PREV_DEPTH)
+        .Primitive(.Box(.Everyhbox)) => .Toks(EVERY_HBOX)
+        .Primitive(.Box(.Everyvbox)) => .Toks(EVERY_VBOX)
         .Primitive(.Everyjob) => .EveryJob
         .Primitive(.Everyeof) => .EveryEof
         .Primitive(.Output) => .Output

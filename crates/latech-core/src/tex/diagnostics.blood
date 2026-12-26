@@ -19,10 +19,16 @@ priv fn recovery_active<P>(e: TexEngine<P>) -> bool {
 }
 
 priv fn report_error<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, message: str) fails { latech.core.source.CompileError } {
+    report_diagnostic(mut e, at, message, .None)?
+}
+
+priv fn report_diagnostic<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, message: str, help: Option<(latech.core.source.Origin, str)>) fails { latech.core.source.CompileError } {
     let label = if e.interaction == .Batch { "TeX diagnostic (log)" } else { "TeX diagnostic" }
     let body = "$label: "
     let column: u64 = 0
-    for ch in "! $message.".chars() {
+    let lines = "! $message."
+    if help is .Some(item) { lines.push("\n"); lines.push(item.1) }
+    for ch in lines.chars() {
         if column >= e.max_print_line {
             body.push("\n")
             column = 0
@@ -34,6 +40,7 @@ priv fn report_error<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, mess
     e.notice_bytes += body.len()
     if e.notice_bytes > 16 * 1024 * 1024 { fail e.source_map.error(at, "TeX diagnostic byte budget exceeded") }
     let diagnostic = e.source_map.error(at, body)
+    if help is .Some(item) { add_help_note(e, mut diagnostic, item.0, r"\errhelp tokens start here") }
     let after_notices = e.source_map.warnings.len() + e.source_map.log_messages.len()
     e.source_map.recovered_errors.push(latech.core.source.RecoveredTexError { diagnostic, after_notices })
     e.diagnostic_reports += 1

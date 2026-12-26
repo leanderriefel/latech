@@ -150,6 +150,8 @@ pub enum Command {
     Ifhbox
     Ifvbox
     Setbox
+    Everyhbox
+    Everyvbox
     Hbox
     Vbox
     Box
@@ -289,6 +291,7 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "everyjob" => .Everyjob
         "everyeof" => .Everyeof
         "output" => .Output
+        "errhelp" => .Parameter(.Toks(ERROR_HELP))
         "newlinechar" => .Parameter(.NewLineChar)
         "defaulthyphenchar" => .Expansion(.Defaulthyphenchar)
         "defaultskewchar" => .Expansion(.Defaultskewchar)
@@ -414,6 +417,8 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "mathchar" => .Character(.Mathchar)
         "mathchardef" => .Character(.Mathchardef)
         "setbox" => .Box(.Setbox)
+        "everyhbox" => .Box(.Everyhbox)
+        "everyvbox" => .Box(.Everyvbox)
         "hbox" => .Box(.Hbox)
         "vbox" => .Box(.Vbox)
         "box" => .Box(.Box)

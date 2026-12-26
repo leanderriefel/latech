@@ -1,0 +1,40 @@
+namespace latech.core.tex
+
+priv const ERROR_HELP: u32 = 45_002
+priv const MAX_HELP_BYTES: u64 = 16_384
+
+// Help is a literal token list. Executing a macro here could raise another
+// error or change the very bindings needed to diagnose the first one.
+priv fn error_help<P>(e: TexEngine<P>) -> Option<(latech.core.source.Origin, str)> {
+    let list = token_list(e.state, .Toks(ERROR_HELP))
+    if list.is_empty() { return .None }
+    let text = ""
+    for t in list {
+        let printed = ""
+        append_token_text(mut printed, e, t.kind, true)
+        if text.len() + printed.len() > MAX_HELP_BYTES {
+            text.push("... (help truncated)")
+            break
+        }
+        text.push(printed)
+    }
+    .Some((list[0].origin, text))
+}
+
+priv fn add_help_note<P>(e: TexEngine<P>, mut failure: latech.core.source.CompileError, at: latech.core.source.Origin, text: str) {
+    let note = e.source_map.error(at, text)
+    failure.notes.push(latech.core.source.TraceNote { span: note.span, message: note.message })
+    for detail in move note.notes { failure.notes.push(detail) }
+}
+
+priv fn explicit_error<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, message: str) fails { latech.core.source.CompileError } {
+    if !recovery_active(e) {
+        let failure = e.source_map.error(at, "TeX error: $message")
+        if error_help(e) is .Some((origin, text)) {
+            add_help_note(e, mut failure, origin, "TeX error help: $text")
+        }
+        fail failure
+    }
+    let help: Option<(latech.core.source.Origin, str)> = if e.errors_since_paragraph < 99 { error_help(e) } else { .None }
+    report_diagnostic(mut e, at, message, help)?
+}

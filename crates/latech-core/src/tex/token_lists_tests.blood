@@ -1,0 +1,45 @@
+namespace latech.core.tex
+
+test "a box assignment callback runs inside the box before its hook and contents" {
+    let source = r"\catcode123=1 \catcode125=2 \def\beginbox{\special{callback}\count1=4 }\everyhbox{\special{hook:\the\count1}\kern2pt}\afterassignment\beginbox\setbox0=\hbox{\special{inside}\kern1pt}\the\count1\shipout\box0\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "0"
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.width_sp == 3 * UNITY && page.items.len() == 3
+    assert page.items[0] is .Special { payload, .. } && payload == b"callback"
+    assert page.items[1] is .Special { payload, .. } && payload == b"hook:4"
+    assert page.items[2] is .Special { payload, x_sp, .. } && payload == b"inside" && x_sp == 2 * UNITY
+}
+
+test "everyvbox follows register scoping and an afterassignment set inside survives box completion" {
+    let source = r"\catcode123=1 \catcode125=2 \def\after{\the\count1\relax}\everyvbox{\kern2pt}\begingroup\everyvbox{\kern3pt}\setbox0=\vbox{}\the\ht0\endgroup\setbox0=\vbox{\afterassignment\after}\count1=7 \the\ht0\afterassignment\after\setbox1=\copy0 \the\ht1\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "3.0pt72.0pt72.0pt"
+}
+
+test "INITEX hook registers copy with their original categories and survive a disk snapshot" {
+    let source = r"\catcode123=1 \catcode125=2 \everypar{P}\everymath{M}\everydisplay\everymath\everycr{C}\toks0={\kern3pt}\everyhbox\toks0\everyvbox\everyhbox\everymath{N}\dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\the\everypar\the\everymath\the\everydisplay\the\everycr\setbox1=\hbox{}\setbox2=\vbox{}\the\wd1:\the\ht2\end", "job.tex")?
+    assert drain(mut job)? == "PNMC3.0pt:3.0pt"
+}
+
+test "errhelp is literal, scoped and attached to its own source location" {
+    let strict = TexEngine.new(r"\def\notrun{wrong}\errhelp{\notrun here}\errmessage{stop}")
+    let .Err(err) = try strict.next() else { fail NotFound {} }
+    assert err.message == "TeX error: stop"
+    assert err.notes[0].message == r"TeX error help: \notrun here"
+    assert strict.source_map.source_slice(err.notes[0].span) == .Some(r"\notrun")
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \errhelp{outer}\begingroup\errhelp{inner}\errmessage{one}\endgroup\errmessage{two}\errhelp{}\errmessage{three}\end")
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    let map: view latech.core.source.SourceMap = job.source_map
+    assert map.recovered_errors.len() == 3
+    assert map.recovered_errors[0].diagnostic.message.ends_with("inner\n")
+    assert map.recovered_errors[1].diagnostic.message.ends_with("outer\n")
+    assert map.recovered_errors[1].diagnostic.notes[0].message == r"\errhelp tokens start here"
+    assert map.recovered_errors[2].diagnostic.notes.is_empty()
+}

@@ -276,8 +276,13 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
             .Primitive(.Box(.Setbox)) => {
                 let index = register_index(mut e, at)?
                 optional_equals(mut e)?
-                let id = read_box(mut e, at)?
+                // A constructed box receives the callback inside its group, before
+                // the box hook. A callback installed by its body belongs to a later assignment.
+                let callback = e.after_assignment
+                e.after_assignment = .None
+                let id = read_box(mut e, at, callback)?
                 store_box(mut e.state, index, id, force)
+                return true
             }
             .Primitive(.Character(.Mathchardef)) => {
                 let (key, _) = target(mut e, at)?
@@ -385,8 +390,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 let list = group_tokens(mut e, at, true)?
                 let text = token_text(e, list, true)
                 if meaning(e, t.kind) == .Primitive(.Extra(.Errmessage)) {
-                    if !recovery_active(e) { fail e.source_map.error(at, "TeX error: $text") }
-                    report_error(mut e, at, text)?
+                    explicit_error(mut e, at, text)?
                     continue
                 }
                 transcript(mut e, at, "message", text)?
@@ -414,7 +418,7 @@ pub fn TexEngine.next_with_explicit_groups<P: latech.core.project.InputProvider>
                 continue
             }
             .Primitive(.Page(.Shipout)) => {
-                if read_box(mut e, at)? is .Some(id) { shipout(mut e, id, at)? }
+                if read_box(mut e, at, .None)? is .Some(id) { shipout(mut e, id, at)? }
                 continue
             }
             .Primitive(.Page(.Special)) => {
