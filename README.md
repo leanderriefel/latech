@@ -42,79 +42,39 @@ remain open.
 
 ## Verified benchmarks
 
-The [Blood CLI measurements](docs/BLOOD-BENCHMARKS-ec91cc55.md) cover one pass
-on two one-page documents with prebuilt formats. pdfLaTeX was faster in all
-24 measured pairs. Both inputs produced identical `pdftotext -layout` output,
-identical AUX files and zero differing grayscale pixels at 72 and 144 dpi.
-The remaining rows record earlier implementations.
+pdfLaTeX finished fastest on all four gallery projects. Latech matched
+its RGB output on all nine pages at 144 dpi. REVTeX text extraction
+differed. XeLaTeX and LuaLaTeX used different fonts and produced
+different pixels and links. The ACM builds used fallback fonts.
 
 <!-- benchmarks:start -->
-**Updated 2026-12-26** at revision `ec91cc5`. **49** featured rows from the [full 186-row catalog](docs/BENCHMARKS.md).
+Median wall time in milliseconds. **Ratio** divides the competitor’s median by Latech’s. Above 1× favors Latech. Wins count rounds in which Latech finished sooner.
 
-The Baseline (reference) and Result (measured) columns name the programs and revisions compared. Speedup is baseline time divided by result time: above 1.00x means the result is faster; values below 1.00x are kept to record slower results. Records: [benchmarks/verified.json](benchmarks/verified.json).
+### Complete gallery builds
 
-| Area | Benchmark | Baseline (reference) | Result (measured) | Speedup (result vs baseline) | Wins | Evidence |
-| --- | --- | --- | ---: | ---: | ---: | --- |
-| Blood CLI vs pdfLaTeX | `examples/hello.tex` · one pass, warm formats | pdfLaTeX 1.40.28 (TeX Live 2025) — 69.57 ms | Latech (Blood) @ec91cc55 — 236.40 ms | 0.297x | 0/12 | [Paired runs](docs/BLOOD-BENCHMARKS-ec91cc55.md) |
-| Blood CLI vs pdfLaTeX | `conformance/fixtures/kernel/article.tex` · one pass, warm formats | pdfLaTeX 1.40.28 (TeX Live 2025) — 79.12 ms | Latech (Blood) @ec91cc55 — 287.51 ms | 0.275x | 0/12 | [Paired runs](docs/BLOOD-BENCHMARKS-ec91cc55.md) |
-| Native build vs pdfLaTeX | main | pdfLaTeX 1.40.28 (TeX Live 2025) — 152.9 ms | Latech @2d59d6ae — 156.8 ms | 0.99x | 3/6 | [Linux build report](docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
-| Native build vs pdfLaTeX | longtable | pdfLaTeX 1.40.28 (TeX Live 2025) — 161.8 ms | Latech @2d59d6ae — 175.3 ms | 0.92x | 0/6 | [Linux build report](docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
-| Native build vs pdfLaTeX | research-paper | pdfLaTeX 1.40.28 (TeX Live 2025) — 1120.6 ms | Latech @2d59d6ae — 1059.4 ms | 1.06x | 5/6 | [Linux build report](docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
-| Native build vs pdfLaTeX | charging-slides | pdfLaTeX 1.40.28 (TeX Live 2025) — 1489.5 ms | Latech @2d59d6ae — 2112.9 ms | 0.70x | 0/6 | [Linux build report](docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
-| Native build vs pdfLaTeX | lost-sample | pdfLaTeX 1.40.28 (TeX Live 2025) — 1196.0 ms | Latech @2d59d6ae — 1770.7 ms | 0.67x | 0/6 | [Linux build report](docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
-| Native build vs pdfLaTeX | 196-page book | pdfLaTeX 1.40.28 (TeX Live 2025) — 3039.6 ms | Latech @2d59d6ae — 2681.0 ms | 1.13x | 6/6 | [Linux build report](docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
-| PGO build | research-paper | Rust ordinary build @33dfcfb — 1142.5 ms | Rust PGO build @33dfcfb — 975.7 ms | 1.13x | 8/8 | [PGO report](docs/PERFORMANCE.md#profile-guided-cli-builds-on-2026-12-24) |
-| PGO build | charging-slides | Rust ordinary build @33dfcfb — 2458.1 ms | Rust PGO build @33dfcfb — 2086.7 ms | 1.17x | 8/8 | [PGO report](docs/PERFORMANCE.md#profile-guided-cli-builds-on-2026-12-24) |
-| Opt-in build cache | charging-slides unchanged | Rust cache baseline @03a0325 — 1089.4 ms | Rust cache candidate @33dfcfb — 6.3 ms | 173.5x | 8/8 | [Cache report](docs/PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23) |
-| Opt-in build cache | research-paper unchanged | Rust cache baseline @03a0325 — 507.6 ms | Rust cache candidate @33dfcfb — 6.7 ms | 77.2x | 8/8 | [Cache report](docs/PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23) |
-| Opt-in build cache | thermal-ring edited | Rust cache baseline @03a0325 — 1292.4 ms | Rust cache candidate @33dfcfb — 662.0 ms | 1.96x | 8/8 | [Cache report](docs/PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23) |
-| Opt-in build cache | research-paper edited | Rust cache baseline @03a0325 — 807.6 ms | Rust cache candidate @33dfcfb — 528.2 ms | 1.54x | 8/8 | [Cache report](docs/PERFORMANCE.md#opt-in-build-cache-results-side-by-side-passes-and-pgf-clocks-on-2026-12-23) |
-| Parser / CLI / LSP | Syntax probe: defs1800 full reparse | Rust base @2d59d6ae — 113.95 ms | Rust parser @877f57ea — 0.349 ms | 326.68x | 5/5 | [Raw measurements](benchmarks/parser-877f57ea.tsv) |
-| Parser / CLI / LSP | Syntax probe: scopes6000 full reparse | Rust base @2d59d6ae — 19.68 ms | Rust parser @877f57ea — 4.913 ms | 4.01x | 7/7 | [Raw measurements](benchmarks/parser-877f57ea.tsv) |
-| Parser / CLI / LSP | CLI check: scopes36000 | Rust base @2d59d6ae — 773.77 ms | Rust parser @877f57ea — 54.31 ms | 14.25x | 7/7 | [Raw measurements](benchmarks/parser-877f57ea.tsv) |
-| Parser / CLI / LSP | CLI check: defs1800 | Rust base @2d59d6ae — 117.49 ms | Rust parser @877f57ea — 3.917 ms | 29.99x | 7/7 | [Raw measurements](benchmarks/parser-877f57ea.tsv) |
-| Parser / CLI / LSP | CLI syntax: large paper | Rust base @2d59d6ae — 183.74 ms | Rust parser @877f57ea — 56.30 ms | 3.26x | 7/7 | [Raw measurements](benchmarks/parser-877f57ea.tsv) |
-| Parser / CLI / LSP | CLI tokens: large paper | Rust base @2d59d6ae — 67.93 ms | Rust parser @877f57ea — 19.40 ms | 3.50x | 7/7 | [Raw measurements](benchmarks/parser-877f57ea.tsv) |
-| Parser / CLI / LSP | Framed LSP: bibliography edit | Rust base @2d59d6ae — 5.044 ms | Rust parser @877f57ea — 0.231 ms | 21.86x | 7/7 | [Raw measurements](benchmarks/parser-877f57ea.tsv) |
-| Parser / CLI / LSP | Framed LSP: cross-file label edit | Rust base @2d59d6ae — 1.459 ms | Rust parser @877f57ea — 0.268 ms | 5.45x | 7/7 | [Raw measurements](benchmarks/parser-877f57ea.tsv) |
-| Fast Math (Node) | compact | Fast Math @03a0325 — 1.778 µs | Fast Math @e40dc1d — 0.335 µs | 5.31x | 7/7 | [Fast Math report](docs/PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23) |
-| Fast Math (Node) | dense | Fast Math @03a0325 — 51.39 µs | Fast Math @e40dc1d — 4.926 µs | 10.43x | 7/7 | [Fast Math report](docs/PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23) |
-| Fast Math (Node) | preamble | Fast Math @03a0325 — 125.9 µs | Fast Math @e40dc1d — 8.466 µs | 14.87x | 7/7 | [Fast Math report](docs/PERFORMANCE.md#fast-math-direct-rendering-of-plain-runs-and-macros-on-2026-12-23) |
-| WASM analysis and source jobs | Chromium analysis: amsldoc | WASM @03a0325 — 10.89 ms | WASM @cc40f7a — 1.20 ms | 9.16x | 9/9 | [WASM report](docs/PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24) |
-| WASM analysis and source jobs | Chromium analysis: amsldoc nodes unread | WASM @03a0325 — 10.68 ms | WASM @cc40f7a — 0.74 ms | 14.64x | 9/9 | [WASM report](docs/PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24) |
-| WASM analysis and source jobs | Node source job: long document end reruns | WASM @03a0325 — 661.9 ms | WASM @cc40f7a — 36.6 ms | 18.09x | 15/15 | [WASM report](docs/PERFORMANCE.md#wasm-analysis-incremental-source-jobs-and-an-analysis-only-module-on-2026-12-24) |
-| PDF, fonts and native PGF | 24-bit PNG photographs | Rust PDF @03a0325 — 446 ms | Rust PDF change @4187a7fe — 272 ms | 1.64x | — | [PDF/font/PGF report](docs/PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
-| PDF, fonts and native PGF | 196-page book | Rust PDF change @4187a7fe — 5807.9 ms | Rust native PGF @4dda32d — 2608.7 ms | 2.23x | 9/9 | [PDF/font/PGF report](docs/PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
-| PDF, fonts and native PGF | TikZ pictures | Rust PDF change @4187a7fe — 904.4 ms | Rust native PGF @4dda32d — 718.0 ms | 1.26x | 9/9 | [PDF/font/PGF report](docs/PERFORMANCE.md#pdf-output-fonts-and-native-pgf-macros-on-2026-12-24) |
-| Layout and shaping | prose | Rust base @2d59d6ae — 1991.95 ms | Rust layout @4f873bc2 — 1634.89 ms | 1.218x | 7/7 | [Layout measurements](benchmarks/layout-4f873bc2.tsv) |
-| Layout and shaping | src-kern10000 | Rust base @2d59d6ae — 335.89 ms | Rust layout @4f873bc2 — 21.68 ms | 15.489x | 7/7 | [Layout measurements](benchmarks/layout-4f873bc2.tsv) |
-| Layout and shaping | src-lig10000 | Rust base @2d59d6ae — 330.76 ms | Rust layout @4f873bc2 — 15.82 ms | 20.909x | 7/7 | [Layout measurements](benchmarks/layout-4f873bc2.tsv) |
-| Layout and shaping | src-prose | Rust base @2d59d6ae — 1060.00 ms | Rust layout @4f873bc2 — 270.16 ms | 3.924x | 7/7 | [Layout measurements](benchmarks/layout-4f873bc2.tsv) |
-| Layout and shaping | twocol | Rust base @2d59d6ae — 1508.61 ms | Rust layout @4f873bc2 — 1290.52 ms | 1.169x | 5/5 | [Layout measurements](benchmarks/layout-4f873bc2.tsv) |
-| Math rendering — native library | 154 expressions, SVG and MathML | Rust base @2d59d6ae — 7094.0 µs | Rust math @e329e2b8 — 1470.6 µs | 4.82x | 7/7 | [Math report](docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
-| Math rendering — native library | 12×12 matrix | Rust base @2d59d6ae — 1230.0 µs | Rust math @e329e2b8 — 269.3 µs | 4.57x | 7/7 | [Math report](docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
-| Math rendering — native library | CJK, retained uploaded bytes | Rust base @2d59d6ae — 1684.4 µs | Rust math @e329e2b8 — 16.2 µs | 104.14x | 7/7 | [Math report](docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
-| Math rendering — CLI | 64-paragraph article, PDF | Rust base @2d59d6ae — 10.543 ms | Rust math @e329e2b8 — 8.530 ms | 1.24x | 18/21 | [Math report](docs/PERFORMANCE.md#native-math-rendering-and-source-tex-math-lists-on-2026-12-25) |
-| Math rendering — WASM | WASM changing strings | Rust base @2d59d6ae — 152.765 µs | Rust math @e329e2b8 — 34.786 µs | 4.39x | 9/9 | [WASM math report](docs/PERFORMANCE.md#webassembly-rendering) |
-| Math rendering — WASM | WASM exact string repeats | Rust base @2d59d6ae — 127.714 µs | Rust math @e329e2b8 — 0.548 µs | 233.06x | 9/9 | [WASM math report](docs/PERFORMANCE.md#webassembly-rendering) |
-| Frontends — native startup | Native preamble restore with changing clock | Rust base @2d59d6ae — 67.00 ms | Rust frontends @6dba534d — 33.78 ms | 1.97x | 7/7 | [Frontend report](docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
-| Frontends — Node retained jobs | One page, new second | Rust base @2d59d6ae — 116.82 ms | Rust frontends @6dba534d — 22.60 ms | 4.94x | 9/9 | [Frontend report](docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
-| Frontends — Node retained jobs | 34 pages, end, new second | Rust base @2d59d6ae — 362.42 ms | Rust frontends @6dba534d — 34.80 ms | 10.20x | 9/9 | [Frontend report](docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
-| Frontends — Node retained jobs | 34 pages, end edit with reruns | Rust base @2d59d6ae — 641.93 ms | Rust frontends @6dba534d — 46.19 ms | 13.90x | 9/9 | [Frontend report](docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
-| Frontends — Chromium retained jobs | Chromium 34 pages, end, new second | Rust base @2d59d6ae — 375.90 ms | Rust frontends @6dba534d — 35.70 ms | 10.37x | 7/7 | [Frontend report](docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
-| Frontends — Workbench | Workbench diagnostics during PDF build | Original Workbench @2d59d6ae — 284.90 ms | Workbench @bb87f6b3 — 20.20 ms | 14.10x | 5/5 | [Frontend report](docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
-| Frontends — Workbench | Workbench 1,025-file tab switch | Original Workbench @2d59d6ae — 27.40 ms | Workbench @bb87f6b3 — 5.80 ms | 4.83x | 5/5 | [Frontend report](docs/PERFORMANCE.md#retained-source-jobs-with-a-changing-clock-on-2026-12-25) |
+Latech `e260d363` · 2026-12-26 · [Raw samples](docs/showcase/results.json) · [PDFs and method](docs/showcase/README.md#method)
 
-Refresh with `blood run latech.scripts.benchmarks.main -- --update`. Verify with `blood run latech.scripts.benchmarks.main -- --check`.
+| Task | Competitor | Competitor ms | Latech ms | Ratio | Latech wins |
+| --- | --- | ---: | ---: | ---: | ---: |
+| PGFPlots | pdfLaTeX | 1115.53 | 7393.07 | 0.151× | 0/5 |
+| PGFPlots | XeLaTeX | 1304.99 | 7393.07 | 0.177× | 0/5 |
+| PGFPlots | LuaLaTeX | 2003.27 | 7393.07 | 0.271× | 0/5 |
+| Beamer | pdfLaTeX | 1472.12 | 9430.69 | 0.156× | 0/5 |
+| Beamer | XeLaTeX | 1589.65 | 9430.69 | 0.169× | 0/5 |
+| Beamer | LuaLaTeX | 2346.76 | 9430.69 | 0.249× | 0/5 |
+| ACM | pdfLaTeX | 1161.07 | 6198.74 | 0.187× | 0/5 |
+| ACM | XeLaTeX | 5967.00 | 6198.74 | 0.963× | 1/5 |
+| ACM | LuaLaTeX | 7124.62 | 6198.74 | 1.149× | 5/5 |
+| REVTeX | pdfLaTeX | 881.08 | 3478.33 | 0.253× | 0/5 |
+| REVTeX | XeLaTeX | 1188.71 | 3478.33 | 0.342× | 0/5 |
+| REVTeX | LuaLaTeX | 2481.10 | 3478.33 | 0.713× | 0/5 |
+
+**First use.** With an empty Latech format cache, the PGFPlots paper took 54.39 seconds in a separate build. All timed rounds above used warm formats.
+
+[Full ranges and method](docs/BENCHMARKS.md) · [Machine-readable catalog](benchmarks/verified.json)
 <!-- benchmarks:end -->
 
-**Build and editor latency.** [Paired release runs](docs/PERFORMANCE.md#build-and-editor-latency-on-2026-12-12)
-reduced median build time for Rain Gauge from 2.56 to 1.59 seconds and
-the PGFPlots paper from 6.01 to 4.12 seconds. On a 91 kB file, folding
-fell from 46.1 to 1.46 ms and 160 selections from 29.4 to 1.75 ms.
-A [follow-up Beamer run](docs/PERFORMANCE.md#beamer-preamble-reuse-on-2026-12-12)
-cut the median from 7.00 to 5.69 seconds. Each comparison uses two
-Latech releases. The [build driver](docs/SOURCE-PDF.md#preamble-reuse-and-timings)
+**Build options.** The [build driver](docs/SOURCE-PDF.md#preamble-reuse-and-timings)
 can resume a checked preamble within a multi-pass job. Linux builds can
 also [reuse eligible preambles across processes](docs/SOURCE-PDF.md#reuse-preambles-across-native-builds)
 with `LATECH_BUILD_CACHE=1`. Eligible stock LaTeX builds can reuse the
@@ -134,8 +94,7 @@ differed. pdfLaTeX finished fastest on all four projects on the Linux host.
 **Editor.** Go to Definition now follows computed command names, arguments
 and replacement text observed during successful execution of the root.
 If the same token selects different definitions, the editor declines to
-guess. In a [119 kB cross-file editing session](docs/PERFORMANCE.md#cross-file-label-diagnostics)
-the median diagnostic latency fell from 82.9 to 12.8 ms.
+guess.
 
 **Class and package coverage.** All [50 example documents](docs/CONFORMANCE.md#base-classes-and-required-packages)
 compiled and matched pdfLaTeX visually across 72 pages at 72 and 144 dpi.

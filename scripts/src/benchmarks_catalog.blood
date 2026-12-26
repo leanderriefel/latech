@@ -1,0 +1,163 @@
+namespace latech.scripts.showcase
+
+// The published catalog is derived data. No command, path or ratio is
+// selected by a previously published file.
+@derive(std.Json)
+priv struct BenchmarkRow {
+    benchmark: str
+    competitor: str
+    reference_ms: Summary
+    latech_ms: Summary
+    reference_over_latech: f64
+    latech_wins: u64
+    ties: u64
+    pairs: u64
+}
+
+@derive(std.Json)
+priv struct Suite {
+    source: str
+    sha256: str
+    revision: str
+    date: str
+    rows: Vec<BenchmarkRow> = []
+}
+
+@derive(std.Json)
+priv struct Catalog {
+    @std.Json(rename: "schemaVersion") schema_version: u64 = 2
+    gallery: Suite
+    gallery_first_use_ms: f64
+}
+
+priv const CATALOG: str = "benchmarks/verified.json"
+
+priv fn comparison_row(benchmark: str, competitor: str, native: Vec<f64>, reference: Vec<f64>)
+    -> BenchmarkRow fails { Error } {
+    if native.len() < 5 || native.len() != reference.len() {
+        fail Error { reason: "expected at least five complete pairs for $benchmark" }
+    }
+    let a = summarize(native)?
+    let b = summarize(reference)?
+    let ratio = b.median / a.median
+    if !ratio.is_finite() || ratio <= 0.0 { fail Error { reason: "invalid ratio for $benchmark" } }
+    let wins: u64 = 0
+    let ties: u64 = 0
+    for i in 0..native.len() {
+        if native[i] < reference[i] { wins += 1 }
+        if native[i] == reference[i] { ties += 1 }
+    }
+    BenchmarkRow {
+        benchmark: benchmark.clone(), competitor: competitor.clone(),
+        reference_ms: b, latech_ms: a, reference_over_latech: ratio,
+        latech_wins: wins, ties, pairs: native.len()
+    }
+}
+
+priv fn benchmark_catalog() -> Catalog needs { std.sys.Fs }
+    fails { Error, NotFound, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let source = "docs/showcase/results.json"
+    let raw = std.sys.Fs.read_text(source)?.replace("\r\n", "\n")
+    let report = std.json.decode<Report>(raw)?
+    validate(report)?
+    if report.inspection.is_none() { fail Error { reason: "expected a Blood gallery" } }
+    let .Some(cold) = report.first_use else { fail Error { reason: "expected a separate first-use measurement" } }
+    let suite = Suite {
+        source: source.clone(), sha256: latech.scripts.archive.digest(raw),
+        revision: report.revision.clone(), date: report.date.clone()
+    }
+    for p in gallery() {
+        let item = report.cases.get(p.id)?
+        let native = item.engines.get("latech")?
+        let name = p.title.split(" · ")[0].clone()
+        for engine in ["pdflatex", "xelatex", "lualatex"] {
+            let other = item.engines.get(engine)?
+            suite.rows.push(comparison_row(name, label(engine), native.samples_ms, other.samples_ms)?)
+        }
+    }
+    Catalog { gallery: move suite, gallery_first_use_ms: cold.ms }
+}
+
+priv fn time_cell(summary: Summary, full: bool) -> str {
+    let ms = std.text.fmt_f64_fixed_ties_even(summary.median, 2)
+    if !full { return ms }
+    let low = std.text.fmt_f64_fixed_ties_even(summary.minimum, 2)
+    let high = std.text.fmt_f64_fixed_ties_even(summary.maximum, 2)
+    "$ms ($low–$high)"
+}
+
+priv fn timing_rows(suite: Suite, full: bool) -> str {
+    let out = "| Task | Competitor | Competitor ms | Latech ms | Ratio | Latech wins |\n| --- | --- | ---: | ---: | ---: | ---: |\n"
+    for r in suite.rows {
+        let ratio = std.text.fmt_f64_fixed_ties_even(r.reference_over_latech, 3)
+        out.push("| ${r.benchmark} | ${r.competitor} | ${time_cell(r.reference_ms, full)} | ${time_cell(r.latech_ms, full)} | $ratio× | ${r.latech_wins}/${r.pairs} |\n")
+    }
+    out
+}
+
+priv fn catalog_markdown(data: Catalog, full: bool) -> str {
+    let prefix = if full { "../" } else { "" }
+    let results = data.gallery
+    let range = if full { " (minimum–maximum)" } else { "" }
+    let out = "Median wall time$range in milliseconds. **Ratio** divides the competitor’s median by Latech’s. Above 1× favors Latech. Wins count rounds in which Latech finished sooner.\n\n"
+    out.push("### Complete gallery builds\n\nLatech `${results.revision[..8]}` · ${results.date} · [Raw samples]($prefix${results.source}) · [PDFs and method](${prefix}docs/showcase/README.md#method)\n\n")
+    out.push(timing_rows(results, full))
+    out.push("\n**First use.** With an empty Latech format cache, the PGFPlots paper took ${seconds(data.gallery_first_use_ms)} seconds in a separate build. All timed rounds above used warm formats.")
+    if !full { out.push("\n\n[Full ranges and method](docs/BENCHMARKS.md) · [Machine-readable catalog]($CATALOG)") }
+    out
+}
+
+priv fn render_catalog(data: Catalog, current: str, full: bool) -> str fails { Error } {
+    let name = if full { "benchmarks-all" } else { "benchmarks" }
+    let start = "<!-- $name:start -->"
+    let end = "<!-- $name:end -->"
+    let head = current.split(start)
+    let tail = current.split(end)
+    if head.len() != 2 || tail.len() != 2 || !head[1].contains(end) {
+        fail Error { reason: "expected exactly one ordered $start / $end marker pair" }
+    }
+    "${head[0]}$start\n${catalog_markdown(data, full)}\n$end${tail[1]}"
+}
+
+priv fn refresh_catalog(path: str, update: bool, check: bool) needs { std.sys.Fs, std.sys.Stdio }
+    fails { Error, NotFound, std.sys.IoError, std.Malformed, std.json.Bad } {
+    if update && (check || path != CATALOG) {
+        fail Error { reason: "--update cannot be combined with --check or a custom --data path" }
+    }
+    let data = benchmark_catalog()?
+    let paths = [path.clone(), "README.md", "docs/BENCHMARKS.md"]
+    let generated: Vec<str> = ["${std.json.encode_pretty(data)}\n"]
+    let stale: Vec<str> = []
+    for i in 0..paths.len() {
+        let current = if update && i == 0 { "" } else { std.sys.Fs.read_text(paths[i])?.replace("\r\n", "\n") }
+        if i > 0 { generated.push(render_catalog(data, current, i == 2)?) }
+        if current != generated[i] { stale.push(paths[i].clone()) }
+    }
+    if update {
+        for i in 0..paths.len() {
+            std.sys.Fs.write_atomic(paths[i], generated[i])?
+            std.sys.Stdio.write_out("updated ${paths[i]}\n")?
+        }
+    } else if !stale.is_empty() && (check || stale.contains(path)) {
+        fail Error { reason: "stale generated benchmark files: ${std.text.join(stale, ", ")}" }
+    } else if check {
+        std.sys.Stdio.write_out("benchmark tables match ${data.gallery.rows.len()} external comparisons\n")?
+    } else {
+        std.sys.Stdio.write_out("${catalog_markdown(data, false)}\n")?
+    }
+}
+
+pub fn benchmark_table(args: latech.scripts.benchmarks.Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let reason = try {
+        refresh_catalog(args.data, args.update, args.check)?
+        return 0
+    } catch {
+        Error { reason } => reason.clone(),
+        NotFound {} => "missing measurements",
+        std.sys.IoError { path, kind } => "$path: $kind",
+        std.Malformed { .. } => "invalid UTF-8",
+        std.json.Bad { .. } => "invalid benchmark JSON or missing fields",
+    }
+    std.sys.Stdio.eprintln("benchmark-table: error: $reason")
+    1
+}

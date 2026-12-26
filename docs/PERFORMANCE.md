@@ -6,6 +6,17 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Engineering history
+
+For comparisons with other programs on real documents, see the
+[external benchmarks](BENCHMARKS.md). Earlier revision, parser, layout,
+cache and profile-guided optimization experiments remain here for
+engineering reference. The two small CLI reports cover
+[5279b3ac](BLOOD-BENCHMARKS-5279b3ac.md) ([samples](../benchmarks/blood-5279b3ac.tsv))
+and [ec91cc55](BLOOD-BENCHMARKS-ec91cc55.md) ([samples](../benchmarks/blood-ec91cc55.tsv)).
+The [parser](../benchmarks/parser-877f57ea.tsv) and
+[layout](../benchmarks/layout-4f873bc2.tsv) samples cover individual components.
+
 ## Linux benchmarks for 2d59d6a on 2026-12-25
 
 The six standard builds had overlapping timing ranges on this host.
