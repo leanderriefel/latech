@@ -1,5 +1,17 @@
 namespace latech.scripts.packages
 
+test "package checks validate selectors and timeouts before creating artifacts" {
+    let args = cli.parse<Args>(["--only", "fast-math", "--strict-release", "--timeout", "0.5"])?
+    assert args.strict_release && validate_args(args)? == 500000000
+    for bad in ["0", "-1", "nan", "inf", "abc"] {
+        args.timeout = bad.clone()
+        assert (try validate_args(args)).is_err()
+    }
+    args.timeout = "1"
+    args.only = "other"
+    assert (try validate_args(args)).is_err()
+}
+
 priv fn fast_package() -> Map<str, Vec<u8>> {
     let files: Map<str, Vec<u8>> = []
     files.insert("dist/index.js", b"export function renderToString(){}")

@@ -15,7 +15,7 @@ node packages/latech-math/demo/serve.mjs
 
 Open `http://127.0.0.1:4173/`. The server reports its PID; stop it with Ctrl+C when finished. If TypeScript is unavailable, run `npm install` in this package first, or compile with an existing TypeScript installation using `tsc -p packages/latech-math/tsconfig.json`. TypeScript is a build dependency only. Generated JavaScript, declarations, and WASM are ignored by Git and rebuilt locally. With the generated bridge and WASM present, `npm test` in this package runs the Node parity checks.
 
-Run `python3 scripts/check-packages.py` from the repository root to pack the built packages, inspect both tarballs, and verify fresh Node imports of the extracted packages without network access. The [package release guide](https://github.com/leanderriefel/latech/blob/main/docs/PACKAGES.md) lists the remaining publication blockers and required operator steps.
+Run `blood run latech.scripts.packages.main` from the repository root to pack the built packages, inspect both tarballs, and verify fresh Node imports of the extracted packages without network access. The [package release guide](https://github.com/leanderriefel/latech/blob/main/docs/PACKAGES.md) lists the remaining publication blockers and required operator steps.
 
 ```typescript
 import { createLatechMath } from "@latech/math";

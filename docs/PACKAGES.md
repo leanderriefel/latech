@@ -18,7 +18,7 @@ from the checked-out revision before packing.
 | Package | Public exports | Required tarball files |
 | --- | --- | --- |
 | `@latech/math` | `.` (`types`, `import`), `./wasm`, `./math-wasm`, `./analysis-wasm`, `./package.json` | `package.json`, `README.md`, `FONT-LICENSE.txt`, `dist/index.js`, `dist/index.d.ts`, `dist/wasm.js`, `dist/adapter.wasm`, `latech_wasm.wasm`, `latech_math.wasm` |
-| `@latech/fast-math` | `.` (`types`, `import`), `./package.json` | `package.json`, `README.md`, `dist/index.js`, `dist/index.d.ts` |
+| `@latech/fast-math` | `.` (`types`, `import`), `./package.json` | `package.json`, `README.md`, `dist/index.js`, `dist/index.d.ts`, `dist/fast-math.wasm` |
 
 `@latech/math` embeds the Libertinus font in its WASM module. Keep
 `FONT-LICENSE.txt`, which reproduces the SIL Open Font License, with the WASM

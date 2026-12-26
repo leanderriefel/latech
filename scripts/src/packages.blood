@@ -283,14 +283,17 @@ priv fn verify_package(s: Spec, tools: Tools) -> Entry
     entry
 }
 
-priv fn check_packages(args: Args, root: str) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Error, std.sys.IoError } {
+priv fn validate_args(args: Args) -> u64 fails { Error } {
     if args.only != "both" && args.only != "math" && args.only != "fast-math" {
         fail Error { reason: "--only must be both, math or fast-math" }
     }
     let seconds = std.num.parse_f64(args.timeout) ?? 0.0
     if !seconds.is_finite() || seconds <= 0.0 { fail Error { reason: "timeout must be positive" } }
-    let timeout_ns = std.num.max(1, (seconds * 1_000_000_000.0).to_u64())
+    std.num.max(1, (seconds * 1_000_000_000.0).to_u64())
+}
+
+priv fn check_packages(args: Args, root: str, timeout_ns: u64) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Error, std.sys.IoError } {
     let tools = Tools { node: executable(args.node)?, npm: executable(args.npm)?, root: root.clone(), timeout_ns }
     if !std.sys.Fs.list(root)?.is_empty() { fail Error { reason: "artifacts directory must be empty: $root" } }
     let report = Report { strict: args.strict_release }
@@ -321,13 +324,16 @@ priv fn check_packages(args: Args, root: str) -> u8
 
 priv fn execute(args: Args) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    let timeout = validate_args(args) catch {
+        Error { reason } => { std.sys.Stdio.eprintln("check-packages: $reason"); return 2 }
+    }
     if args.artifacts is .Some(path) {
         std.sys.Fs.make_dir_all(path)?
-        return check_packages(args, std.path.resolve(path)?)?
+        return check_packages(args, std.path.resolve(path)?, timeout)?
     }
     let tmp = std.r#test.TempDir.with_prefix("latech-packages-")?
     defer std.r#test.TempDir.close_quiet(move tmp)
-    check_packages(args, std.path.resolve(tmp.path())?)?
+    check_packages(args, std.path.resolve(tmp.path())?, timeout)?
 }
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
