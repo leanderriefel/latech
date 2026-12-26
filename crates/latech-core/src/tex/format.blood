@@ -55,8 +55,11 @@ pub fn TexEngine.capture_format<P>(e: TexEngine<P>) -> TexFormat fails { latech.
     map.log_messages = []
     map.recovered_errors = []
     map.expansions.freeze_format()
+    let state = e.state.clone()
+    // pdfTeX keeps font definitions but resets their microtype settings at dump.
+    for params in mut state.fonts.parameters { params.microtype = Microtype {} }
     TexFormat {
-        map, dump, pdftex: e.pdftex, names: e.names.clone(), state: e.state.clone(), mode: e.mode, limits: e.limits,
+        map, dump, pdftex: e.pdftex, names: e.names.clone(), state, mode: e.mode, limits: e.limits,
         interaction: e.interaction, tokens: e.tokens, input_bytes: e.input_bytes, em: e.em, ex: e.ex
     }
 }

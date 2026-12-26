@@ -1,0 +1,49 @@
+namespace latech.core.tex
+
+test "PDF font codes are opt-in, shared across aliases, clipped and global to the font" {
+    let raw = TexEngine.new_initialization(r"\ifdefined\lpcode 1\else 0\fi\ifdefined\pdffontexpand 1\else 0\fi\end")
+    assert drain(mut raw)? == "00"
+    let source = r"\let\copyfont=\f \message{\the\lpcode\f65:\the\rpcode\f65:\the\efcode\f65}{\lpcode\copyfont65=-1200 \rpcode\copyfont65=1728 \efcode\copyfont65=-13 }"
+    source.push(r"\message{\the\lpcode\f65:\the\rpcode\f65:\the\efcode\f65:\the\efcode\f66:\the\lpcode\s65}\end")
+    let job = inline_job(source)?
+    job.set_input_mode(.ClassicBytes)?
+    job.enable_pdftex_compatibility()?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 0:0:1000"
+    assert job.source_map.warnings[1].message == "TeX message: -1000:1000:0:1000:0"
+}
+
+test "font expansion normalizes autoexpand and rejects incompatible sizes, modes and character indices" {
+    let source = r"\pdffontexpand\f 24 11 5 autoexpand \pdffontexpand\f 20 10 5 autoexpand \pdffontexpand\f 20 10 2 autoexpand\end"
+    let job = inline_job(source)?
+    job.set_input_mode(.ClassicBytes)?
+    job.enable_pdftex_compatibility()?
+    assert (try job.run_format_initialization()) is .Err(err) && err.message.contains("different expansion step")
+    for (input, message) in [(r"\pdffontexpand\f 20 10 5 \end", "without autoexpand"),
+        (r"\pdffontexpand\f 20 10 0 autoexpand\end", "invalid step"),
+        (r"\pdffontexpand\f 2 2 5 autoexpand\end", "invalid limit"),
+        (r"\pdffontexpand\nullfont 10 10 10 autoexpand\end", "invalid font identifier"),
+        (r"\lpcode\f256=5 \end", "Bad character code")] {
+        let probe = inline_job(input)?
+        probe.set_input_mode(.ClassicBytes)?
+        probe.enable_pdftex_compatibility()?
+        assert (try probe.run_format_initialization()) is .Err(err) && err.message.contains(message)
+    }
+}
+
+test "format capture drops job font codes in both direct restore and serialized restore" {
+    let init = inline_job(r"\lpcode\f65=141 \efcode\f65=500 \pdffontexpand\f 20 10 5 autoexpand \dump")?
+    init.set_input_mode(.ClassicBytes)?
+    init.enable_pdftex_compatibility()?
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = init.capture_format()?
+    let decoded = TexFormat.from_bytes(fmt.to_bytes()?)?
+    let source = r"\pdffontexpand\f 25 15 1 autoexpand\message{\the\lpcode\f65:\the\efcode\f65}\end"
+    let direct = fmt.start_job(source, "direct.tex")?
+    direct.run_format_initialization()?
+    assert direct.source_map.warnings[0].message == "TeX message: 0:1000"
+    let restored = decoded.start_job(source, "decoded.tex")?
+    restored.run_format_initialization()?
+    assert restored.source_map.warnings[0].message == "TeX message: 0:1000"
+}

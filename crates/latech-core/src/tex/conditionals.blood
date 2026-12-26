@@ -215,16 +215,11 @@ priv fn conditional<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
         }
         .Conditional(.Iffontchar) => {
             let id = font_reference(mut e, at)?
-            let n = integer(mut e, at)?
-            if n < 0 || n > 255 {
-                if !recovery_active(e) { fail e.source_map.error(at, "Bad character code ($n): font character code must be 0..255") }
-                report_error(mut e, at, "Bad character code ($n)")?
-                n = 0
-            }
+            let n = scan_font_code(mut e, at)?
             if id != 0 && e.state.fonts.instances[id.to_u64() - 1].metrics.is_none() {
                 fail e.source_map.error(at, "e-TeX font character queries require a TFM source font or nullfont; resident-font queries are unsupported")
             }
-            e.font_character_present(id, n.to_u32(), at)?
+            e.font_character_present(id, n, at)?
         }
         .Box(cmd) => box_condition(mut e, cmd, at)?
         _ => fail e.source_map.error(at, "unsupported conditional")

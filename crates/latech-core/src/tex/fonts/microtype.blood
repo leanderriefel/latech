@@ -1,0 +1,78 @@
+namespace latech.core.tex.fonts
+
+@derive(Copy, Eq)
+pub enum FontCode { Left, Right, Expansion }
+
+namespace latech.core.tex
+
+@derive(Copy, Eq)
+priv struct FontExpansion {
+    stretch: i64
+    shrink: i64
+    step: i64
+}
+
+// The three optional 256-entry tables belong to a font instance, including
+// nullfont. Loading another size creates another set of defaults.
+priv struct Microtype {
+    codes: [Vec<i16>; 3] = [[], [], []]
+    expansion: Option<FontExpansion> = .None
+}
+
+priv fn code_index(kind: latech.core.tex.fonts.FontCode) -> u64 {
+    match kind { .Left => 0, .Right => 1, .Expansion => 2 }
+}
+
+priv fn scan_font_code<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
+    let n = integer(mut e, at)?
+    if n >= 0 && n <= 255 { return n.to_u32() }
+    if !recovery_active(e) { fail e.source_map.error(at, "Bad character code ($n): font character code must be 0..255") }
+    report_error(mut e, at, "Bad character code ($n)")?
+    0
+}
+
+priv fn font_code(fonts: Fonts, id: u16, kind: latech.core.tex.fonts.FontCode, ch: u32) -> i64 {
+    let table = fonts.parameters[id.to_u64()].microtype.codes[code_index(kind)].view_of()
+    if table.is_empty() || ch > 255 { return if kind == .Expansion { 1000 } else { 0 } }
+    table[ch.to_u64()].to_i64()
+}
+
+priv fn assign_font_code<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, kind: latech.core.tex.fonts.FontCode, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let id = font_reference(mut e, at)?.to_u64()
+    let ch = scan_font_code(mut e, at)?.to_u64()
+    optional_equals(mut e)?
+    let min: i64 = if kind == .Expansion { 0 } else { -1000 }
+    let value = std.num.clamp(integer(mut e, at)?, min, 1000).to_i16()
+    let i = code_index(kind)
+    if e.state.fonts.parameters[id].microtype.codes[i].is_empty() {
+        let initial: i16 = if kind == .Expansion { 1000 } else { 0 }
+        let table: Vec<i16> = []
+        for _ in 0..256 { table.push(initial) }
+        e.state.fonts.parameters[id].microtype.codes[i] = move table
+    }
+    e.state.fonts.parameters[id].microtype.codes[i][ch] = value
+}
+
+priv fn set_font_expansion<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let id = font_reference(mut e, at)?.to_u64()
+    if id == 0 { fail e.source_map.error(at, "font expansion: invalid font identifier") }
+    if e.state.fonts.instances[id - 1].metrics.is_none() {
+        fail e.source_map.error(at, "font expansion requires a TFM source font")
+    }
+    let stretch = std.num.clamp(integer(mut e, at)?, 0, 1000)
+    let shrink = std.num.clamp(integer(mut e, at)?, 0, 500)
+    let step = std.num.min(integer(mut e, at)?, 100)
+    if step <= 0 { fail e.source_map.error(at, "font expansion: invalid step") }
+    stretch = stretch / step * step
+    shrink = shrink / step * step
+    if stretch == 0 && shrink == 0 { fail e.source_map.error(at, "font expansion: invalid limit(s)") }
+    if !keyword(mut e, "autoexpand")? {
+        fail e.source_map.error(at, r"\pdffontexpand without autoexpand requires separate expanded font files, which are unsupported")
+    }
+    let settings = FontExpansion { stretch, shrink, step }
+    if e.state.fonts.parameters[id].microtype.expansion is .Some(prior) && prior != settings {
+        let field = if prior.step != step { "expansion step" } else if prior.stretch != stretch { "stretch limit" } else { "shrink limit" }
+        fail e.source_map.error(at, "font expansion: font has been expanded with different $field")
+    }
+    e.state.fonts.parameters[id].microtype.expansion = .Some(settings)
+}

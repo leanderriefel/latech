@@ -164,6 +164,11 @@ priv fn numeric_value<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
             let index = register_index(mut e, t.origin)?
             return (box_measurement(e.state, index, op), true)
         }
+        .Primitive(.Font(.Code(kind))) => {
+            let id = font_reference(mut e, t.origin)?
+            let ch = scan_font_code(mut e, t.origin)?
+            font_code(e.state.fonts, id, kind, ch)
+        }
         .Primitive(.Font(.Fontdimen)) => {
             let item = checked_font_parameter(mut e, t.origin, false)?
             if item is .Some((id, i)) { return (e.state.fonts.parameters[id].dimensions[i], true) }

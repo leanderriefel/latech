@@ -281,6 +281,8 @@ priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngin
                 set_number(mut e.state, key, id.to_i64(), force)
             }
             .Primitive(.Font(op)) if op is .Fontdimen | .Hyphenchar | .Skewchar => assign_font_parameter(mut e, op, at)?
+            .Primitive(.Font(.Code(kind))) => assign_font_code(mut e, kind, at)?
+            .Primitive(.Font(.PdfFontExpand)) => set_font_expansion(mut e, at)?
             .Primitive(.Font(.Nullfont)) => select_font(mut e, 0, force, at)?
             .Token(.Font(id)) => select_font(mut e, id, force, at)?
             .Primitive(.Page(op)) if op is .Deadcycles | .Insertpenalties => {

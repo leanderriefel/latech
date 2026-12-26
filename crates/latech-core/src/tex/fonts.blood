@@ -4,7 +4,7 @@ namespace latech.core.tex.fonts
 pub enum MathFontSize { Text, Script, ScriptScript }
 
 @derive(Copy, Eq)
-pub enum Command { Font, Nullfont, MathFamily(MathFontSize), Fontname, Fontdimen, Hyphenchar, Skewchar, Fontcharwd, Fontcharht, Fontchardp, Fontcharic }
+pub enum Command { Font, Nullfont, MathFamily(MathFontSize), Fontname, Fontdimen, Hyphenchar, Skewchar, Code(FontCode), PdfFontExpand, Fontcharwd, Fontcharht, Fontchardp, Fontcharic }
 
 namespace latech.core.tex
 
@@ -54,6 +54,7 @@ priv struct FontParameters {
     dimensions: Vec<i64> = [0, 0, 0, 0, 0, 0, 0]
     hyphenchar: i64 = 45
     skewchar: i64 = -1
+    microtype: Microtype = Microtype {}
 }
 
 priv struct Fonts {
