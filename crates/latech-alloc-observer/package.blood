@@ -3,7 +3,8 @@ Package {
     version: "0.1.0"
     entry: "latech.alloc_observer.main"
     caps: [.Fs, .Env, .Stdio, .Clock, .Scheduler]
+    ffi: Ffi {}
     deps: [
-        Dep { name: "latech-cli", caps: [.Fs, .Env, .Stdio, .Clock, .Scheduler] }
+        Dep { name: "latech-cli", allow_ffi: true, caps: [.Fs, .Env, .Stdio, .Clock, .Scheduler] }
     ]
 }

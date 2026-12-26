@@ -1,7 +1,7 @@
 namespace latech.cli
 
 test "metrics print the bundled face and reject conflicting or malformed variation options" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         assert run(["font-metrics"]) == 0
         let text = Recording.take().stdout
         assert text.starts_with("Font: LibertinusSerif-Regular\nUnitsPerEm: 1000\nVariation: none\n")
@@ -17,7 +17,7 @@ test "metrics print the bundled face and reject conflicting or malformed variati
 }
 
 test "glyph writes the selected outline and protects the font before parsing it" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-glyph")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("glyph.SVG")?
@@ -34,7 +34,7 @@ test "glyph writes the selected outline and protects the font before parsing it"
 }
 
 test "PNG math is decodable and a failed SVG render preserves the previous document" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-math")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("expression.tex")?

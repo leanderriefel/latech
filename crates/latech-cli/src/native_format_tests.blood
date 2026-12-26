@@ -1,7 +1,7 @@
 namespace latech.cli
 
 test "Blood snapshots carry code limits and input mode through expansion and source PDF jobs" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-format")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let init = tmp.join("init.tex")?
@@ -34,7 +34,7 @@ test "Blood snapshots carry code limits and input mode through expansion and sou
 }
 
 test "the PDF demo writes a readable single-page file and reports the chosen path" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-demo")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("demo.pdf")?
@@ -47,7 +47,7 @@ test "the PDF demo writes a readable single-page file and reports the chosen pat
 }
 
 test "saved format replay exposes raw tokens by default and ships a paragraph only with --typeset" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-typeset-replay")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let init = tmp.join("init.tex")?
@@ -71,7 +71,7 @@ test "saved format replay exposes raw tokens by default and ships a paragraph on
 }
 
 test "source jobs typeset paragraphs before and after restoring a format while run-format exposes tokens" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-paragraph")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let init = tmp.join("init.tex")?

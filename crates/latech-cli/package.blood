@@ -3,6 +3,13 @@ Package {
     version: "0.1.0"
     entry: "latech.cli.main"
     caps: [.Fs, .Env, .Stdio, .Clock, .Scheduler]
+    ffi: Ffi {
+        symbols: [
+            "CreateFileW", "GetFileInformationByHandleEx", "CloseHandle", "GetDriveTypeW",
+            "GetKernelObjectSecurity", "GetTokenInformation", "CopySid",
+        ]
+        windows: Link { libs: ["kernel32", "advapi32"] }
+    }
     deps: [
         Dep { name: "latech-core" }
         Dep { name: "latech-host" }

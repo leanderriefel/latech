@@ -189,7 +189,7 @@ priv fn execute_pass(options: SourceOptions, source: latech.core.project.InputSn
 }
 
 priv fn source_job(command: str, values: [str]) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+    needs { StockCache, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
     let started: Option<u64> = if command == "build" && std.sys.Env.var("LATECH_TIMINGS") == .Some("1") {
         .Some(std.sys.Clock.now())

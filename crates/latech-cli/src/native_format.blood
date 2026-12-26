@@ -146,7 +146,8 @@ priv fn prepare_files(path: str, options: SourceOptions) -> latech.host.LocalFil
     digest.update(latech.core.tex.TexFormat.producer_id())
     for i in 0..options.trees.paths.len() {
         let tree = options.trees.paths[i].clone()
-        let index = if options.trees.cache is .Some(cache) {
+        // Keep the Windows cache grant limited to validated stock format files.
+        let index = if !(std.os.target() is .Windows) && options.trees.cache is .Some(cache) {
             digest.update(std.path.join(tree, "ls-R"))
             latech.host.TexLiveTree.from_cached_directory(tree, options.trees.installed[i], cache, mut digest)?
         } else if options.trees.installed[i] {
@@ -160,7 +161,7 @@ priv fn prepare_files(path: str, options: SourceOptions) -> latech.host.LocalFil
 }
 
 priv fn initialize_source(options: SourceOptions, mut files: latech.host.LocalFiles)
-    -> Option<Captured> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+    -> Option<Captured> needs { StockCache, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError } {
     let .Some(init) = options.init else { return .None }
     if options.build {

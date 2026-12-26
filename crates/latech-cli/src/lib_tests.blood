@@ -32,7 +32,7 @@ priv layer Capture: std.sys.Stdio, Recording {
 }
 
 test "help version and bad command use distinct streams" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         assert run([]) == 0
         let help = Recording.take()
         assert help.stdout.starts_with("Latech: experimental Blood LaTeX toolchain\n\nUsage:\n")
@@ -48,7 +48,7 @@ test "help version and bad command use distinct streams" {
 }
 
 test "UTF-16 diagnostics in input order and repeated lint policy" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("root.tex")?
@@ -70,7 +70,7 @@ test "UTF-16 diagnostics in input order and repeated lint policy" {
 }
 
 test "tokens escape quoted text and syntax retains raw byte intervals" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("input.tex")?
@@ -85,7 +85,7 @@ test "tokens escape quoted text and syntax retains raw byte intervals" {
 }
 
 test "expanded tokens preserve character categories provenance and paragraph ends" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("input.tex")?
@@ -104,7 +104,7 @@ test "expanded tokens preserve character categories provenance and paragraph end
 }
 
 test "initialization only publishes on success and refuses input aliases" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("init.tex")?
@@ -128,7 +128,7 @@ test "initialization only publishes on success and refuses input aliases" {
 }
 
 test "the in-memory format restores definitions and reports semantic pages" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let init = tmp.join("init.tex")?
@@ -144,7 +144,7 @@ test "the in-memory format restores definitions and reports semantic pages" {
 }
 
 test "interaction recovery preserves notices and emits following tokens before failing" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("input.tex")?
@@ -158,7 +158,7 @@ test "interaction recovery preserves notices and emits following tokens before f
 }
 
 test "expand latex runs the bundled kernel with article macro provenance" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-expand")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("article.tex")?
@@ -172,7 +172,7 @@ test "expand latex runs the bundled kernel with article macro provenance" {
 }
 
 test "trace reports source identity, named expansion links and laid out text without writing a PDF" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-trace")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("root.tex")?
@@ -195,7 +195,7 @@ test "trace reports source identity, named expansion links and laid out text wit
 }
 
 test "compile lays out an article, reopens its PDF and refuses to replace an included file" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-article")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("root.tex")?

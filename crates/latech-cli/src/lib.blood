@@ -28,7 +28,8 @@ priv fn io_message(kind: std.sys.IoKind) -> str {
 }
 
 /// The first argument is the command. No executable name is included.
-pub fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+pub fn run(args: [str]) -> u8
+    needs { StockCache, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
     let message = try {
         return dispatch(args)?
     } catch {
@@ -65,7 +66,7 @@ priv fn command_help(command: str) -> Option<str> {
     }
 }
 
-priv fn dispatch(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+priv fn dispatch(args: [str]) -> u8 needs { StockCache, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
         std.sys.Stdio.write_out(global_help())?

@@ -41,12 +41,12 @@ priv fn tree_option(mut trees: TreePaths, option: str, mut args: Arguments) need
 
 priv fn cache_root() -> Option<str> needs { std.sys.Env } {
     if std.sys.Env.var("LATECH_CACHE_DIR") is .Some(explicit) {
-        return if std.path.is_abs(explicit) { .Some(explicit) } else { .None }
+        return if std.path.is_abs_in(std.path.host_flavor(), explicit) { .Some(explicit) } else { .None }
     }
     if std.os.target() is .Windows {
         let local = std.sys.Env.var("LOCALAPPDATA") ?? return .None
-        if !std.path.is_abs(local) { return .None }
-        return .Some(std.path.join(local, "Latech/Cache"))
+        if !std.path.is_abs_in(.Windows, local) { return .None }
+        return .Some(std.path.join_in(.Windows, local, "Latech\\Cache"))
     }
     if !(std.os.target() is .MacOs) && std.sys.Env.var("XDG_CACHE_HOME") is .Some(xdg) && std.path.is_abs(xdg) {
         return .Some(std.path.join(xdg, "latech"))

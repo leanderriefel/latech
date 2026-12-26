@@ -62,12 +62,21 @@ The default location is `%LOCALAPPDATA%/Latech/Cache` on Windows,
 `~/Library/Caches/latech` on macOS and `$XDG_CACHE_HOME/latech` or
 `~/.cache/latech` elsewhere. Set `LATECH_CACHE_DIR` to an absolute path
 to move it. An empty value disables disk caching. Keep this location private.
-On Unix, new cache roots use mode 0700 and saved format files use mode 0600.
-Latech rejects a format file with group or other permissions or a cache root
-with group or other write permission. On Linux it also requires both the cache
-root and format file to be owned by the current user. Unsafe entries fall back
-to a fresh capture, which replaces an unsafe format file in a safe root with a
-private one.
+On Linux, automatic format reuse requires an unprivileged process, a mode
+0700 format directory and a mode 0600 regular file with one link. On macOS,
+use an explicit `--format` to reuse a saved snapshot.
+
+On Windows the CLI calls the built-in Kernel32 and Advapi32 APIs because
+POSIX permission bits cannot describe Windows access controls. It pins the
+directory chain on a fixed local drive and rejects junctions and other
+reparse points. It checks the owner and discretionary access list on the
+cache root, its `formats` directory and the single-link file. Only the current
+user, LocalSystem and the local Administrators group may own the objects or
+receive access. The directories must pass permissions to child files.
+The CLI checks these permissions again after reading the snapshot.
+If it cannot establish private access, it captures the format in memory.
+It never changes existing permissions. These checks cover the stock format
+only. The Linux project output cache remains separate.
 
 ### Preamble reuse and timings
 

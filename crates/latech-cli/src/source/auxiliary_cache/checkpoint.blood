@@ -23,7 +23,7 @@ priv fn installation_key(trees: TreePaths) -> [u8; 32] {
 
 priv fn Installation.add(mut state: Installation, trees: TreePaths, path: str, expected: Option<u64>,
     source: Option<[u8]>) -> bool needs { std.sys.Fs } {
-    if !std.path.is_abs(path) || !trees.paths.any({ root => std.path.is_under_in(std.path.host_flavor(), path, root) }) {
+    if !std.path.is_abs_in(std.path.host_flavor(), path) || !trees.paths.any({ root => std.path.is_under_in(std.path.host_flavor(), path, root) }) {
         return false
     }
     if state.seen.contains(path) { return true }
@@ -53,9 +53,9 @@ priv fn fingerprint(trees: TreePaths, driver: str, format: latech.core.tex.TexFo
     let state = Installation { started }
     state.digest.update(installation_key(trees))
     for root in trees.paths {
-        if !state.add(trees, std.path.join(root, "ls-R"), .None, .None) { return .None }
+        if !state.add(trees, std.path.join_in(std.path.host_flavor(), root, "ls-R"), .None, .None) { return .None }
     }
-    let scratch = std.path.join(std.path.parent(driver) ?? return .None, "texsys.aux")
+    let scratch = std.path.join_in(std.path.host_flavor(), std.path.parent_in(std.path.host_flavor(), driver) ?? return .None, "texsys.aux")
     for i in 0..map.sources.len() {
         let file: view latech.core.source.SourceFile = map.sources[i]
         if map.generated_sources.contains(i) || map.pseudo_sources.contains(i) ||
@@ -69,10 +69,10 @@ priv fn fingerprint(trees: TreePaths, driver: str, format: latech.core.tex.TexFo
     .Some(state.digest.finish())
 }
 
-priv fn stock_path(trees: TreePaths) -> Option<str> needs { std.sys.Fs } {
-    let base = private_cache(trees, "formats")?
+priv fn stock_path(trees: TreePaths) -> Option<str> needs { StockCache } {
+    let base = StockCache.directory(trees.cache?)?
     let key = std.text.fmt_hex_u64(std.bytes.load_u64_le(installation_key(trees), 0), 16)
-    .Some(std.path.join(base, "pdflatex-$key.cache"))
+    .Some(std.path.join_in(std.path.host_flavor(), base, "pdflatex-$key.cache"))
 }
 
 priv fn stock_bytes(bytes: [u8], trees: TreePaths, driver: str) -> Option<latech.core.tex.TexFormat> needs { std.sys.Fs } {
@@ -83,16 +83,17 @@ priv fn stock_bytes(bytes: [u8], trees: TreePaths, driver: str) -> Option<latech
     if bytes[end..].eq(digest) { .Some(format) } else { .None }
 }
 
-priv fn restore_stock(path: str, trees: TreePaths, driver: str) -> Option<Captured> needs { std.sys.Fs } {
-    let bytes = private_bytes(path, latech.core.tex.MAX_NATIVE_FORMAT_BYTES + 32)?
+priv fn restore_stock(path: str, trees: TreePaths, driver: str) -> Option<Captured> needs { StockCache, std.sys.Fs } {
+    let bound = latech.core.tex.MAX_NATIVE_FORMAT_BYTES + 32
+    let bytes = StockCache.read(path, bound)?
     let format = stock_bytes(bytes, trees, driver)?
     .Some(Captured { format, diagnostics: 0, map: latech.core.source.SourceMap.new(), cache: .Some(path.clone()) })
 }
 
 priv fn save_stock(path: str, trees: TreePaths, driver: str, format: latech.core.tex.TexFormat,
-    started: std.time.Timestamp) -> bool needs { std.sys.Fs } {
+    started: std.time.Timestamp) -> bool needs { StockCache, std.sys.Fs } {
     let digest = fingerprint(trees, driver, format, .Some(started)) ?? return false
     let payload = format.to_bytes() ?? return false
     payload.push_bytes(digest)
-    (try latech.host.write_private(path, payload)) is .Ok(_)
+    StockCache.write(path, payload)
 }

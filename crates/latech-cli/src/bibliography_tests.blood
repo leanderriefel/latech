@@ -1,7 +1,7 @@
 namespace latech.cli
 
 test "BibTeX defaults to AUX and writes the log beside it even with a custom output" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-bib")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("root")?
@@ -21,7 +21,7 @@ test "BibTeX defaults to AUX and writes the log beside it even with a custom out
 }
 
 test "Biber rejects BibTeX options and non-BCF extensions before opening files" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         assert run(["biber", "main.tex"]) == 1
         assert Recording.take().stderr == "latech: biber input must have the .bcf extension\n"
         assert run(["biber", "main.BCF", "--min-crossrefs", "1"]) == 1

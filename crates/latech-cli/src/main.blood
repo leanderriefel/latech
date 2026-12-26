@@ -1,7 +1,12 @@
 namespace latech.cli
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    if std.os.target() is .Windows {
+        return provide { std.sys.Host, std.tasks.PoolTasks, CacheSecurity, WindowsStockCache } {
+            run(std.os.args())
+        }
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks, PortableStockCache } {
         run(std.os.args())
     }
 }

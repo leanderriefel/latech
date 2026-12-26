@@ -1,0 +1,78 @@
+namespace latech.cli
+
+priv fn security_fixture(owner: [u8], trustee: [u8]) -> Vec<u8> {
+    let descriptor = std.bytes.Bytes.new()
+    descriptor.push_u32_le(0x80040001)
+    descriptor.push_u32_le(20)
+    descriptor.push_u64_le(0)
+    descriptor.push_u32_le(20 + owner.len().to_u32())
+    descriptor.push_bytes(owner)
+    descriptor.push_u16_le(2)
+    descriptor.push_u16_le(16 + trustee.len().to_u16())
+    descriptor.push_u32_le(1)
+    descriptor.push_u16_le(0x1300)
+    descriptor.push_u16_le(8 + trustee.len().to_u16())
+    descriptor.push_u32_le(0x1f01ff)
+    descriptor.push_bytes(trustee)
+    descriptor.into_vec()
+}
+
+test "stock cache descriptors require trusted owner and every allowed principal" {
+    let user = b"\x01\x01\x00\x00\x00\x00\x00\x05\x11\x00\x00\x00"
+    let system = b"\x01\x01\x00\x00\x00\x00\x00\x05\x12\x00\x00\x00"
+    let admin = b"\x01\x02\x00\x00\x00\x00\x00\x05\x20\x00\x00\x00\x20\x02\x00\x00"
+    let world = b"\x01\x01\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00"
+    assert private_descriptor(security_fixture(user, user), user, true)
+    assert private_descriptor(security_fixture(admin, system), user, true)
+    assert !private_descriptor(security_fixture(world, user), user, true)
+    assert !private_descriptor(security_fixture(user, world), user, false)
+    let pair = security_fixture(user, user)
+    let extra = security_fixture(user, world)
+    pair.push_bytes(extra[40..])
+    pair[34] = 48
+    pair[36] = 2
+    assert !private_descriptor(pair, user, true)
+}
+
+test "stock cache rejects null, truncated, noninheriting and unfamiliar DACLs" {
+    let sid = b"\x01\x01\x00\x00\x00\x00\x00\x05\x12\x00\x00\x00"
+    let fixture = security_fixture(sid, sid)
+    for n in 0..fixture.len() { assert !private_descriptor(fixture[..n], sid, true) }
+    fixture[41] = 0
+    assert private_descriptor(fixture, sid, false)
+    assert !private_descriptor(fixture, sid, true)
+    fixture[40] = 5
+    assert !private_descriptor(fixture, sid, false)
+    fixture[40] = 0
+    fixture[16] = 0
+    assert !private_descriptor(fixture, sid, false)
+}
+
+@target(os: "windows")
+test "Windows format storage pins directories and rejects hard links and oversized reads" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, CacheSecurity, WindowsStockCache } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-private")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.join("cache")?
+        let .Some(dir) = StockCache.directory(root) else { assert false; return }
+        let path = std.path.join(dir, "snapshot")
+        assert StockCache.write(path, b"file")
+        assert StockCache.read(path, 3).is_none()
+        assert (StockCache.read(path, 4) ?? std.bytes.Bytes.new()).view_of().eq(b"file")
+        assert StockCache.write(path, b"next")
+        std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str(tmp.join("alias")?))?
+        assert StockCache.read(path, 4).is_none()
+        assert !StockCache.write(path, b"overwrite")
+        assert std.sys.Fs.read(path)?.view_of().eq(b"next")
+
+        // A Windows host can supply a real junction and a permissive DACL
+        // without granting the CLI permission to create either of them.
+        if std.sys.Env.var("LATECH_TEST_CACHE_FIXTURES") is .Some(fixtures) {
+            for name in ["private", "junction", "external"] {
+                let fixture = std.path.join_in(.Windows, fixtures, "$name\\formats\\snapshot")
+                assert std.sys.Fs.read(fixture)?.view_of().eq(b"test")
+                assert StockCache.read(fixture, 4).is_some() == (name == "private")
+            }
+        }
+    }
+}

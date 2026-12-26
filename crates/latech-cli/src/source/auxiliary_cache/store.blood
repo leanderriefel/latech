@@ -4,7 +4,10 @@ namespace latech.cli
 /// Only enable automatic reuse for unprivileged Linux processes where traversing
 /// a 0700 directory and reading a 0600 file both require owner access.
 priv fn private_cache(trees: TreePaths, area: str) -> Option<str> needs { std.sys.Fs } {
-    let .Some(dir) = trees.cache else { return .None }
+    private_directory(trees.cache?, area)
+}
+
+priv fn private_directory(dir: str, area: str) -> Option<str> needs { std.sys.Fs } {
     if !(std.os.target() is .Linux) || std.os.current_euid()? == 0 { return .None }
     let _ = std.sys.Fs.make_dir_all(dir) ?? return .None
     let base = std.path.join(dir, area)
@@ -26,4 +29,16 @@ priv fn private_bytes(path: str, limit: u64) -> Option<std.bytes.Bytes> needs { 
     if (std.sys.Fs.lstat(path) ?? return .None) != stat || bytes.len() != stat.len { return .None }
     if (std.sys.Fs.lstat(dir) ?? return .None) != before { return .None }
     .Some(bytes)
+}
+
+pub service StockCache {
+    fn directory(root: str) -> Option<str>
+    fn read(path: str, limit: u64) -> Option<std.bytes.Bytes>
+    fn write(path: str, data: [u8]) -> bool
+}
+
+pub layer PortableStockCache: StockCache needs { std.sys.Fs } {
+    fn directory(root: str) -> Option<str> { private_directory(root, "formats") }
+    fn read(path: str, limit: u64) -> Option<std.bytes.Bytes> { private_bytes(path, limit) }
+    fn write(path: str, data: [u8]) -> bool { (try latech.host.write_private(path, data)) is .Ok(_) }
 }

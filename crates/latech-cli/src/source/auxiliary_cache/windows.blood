@@ -1,0 +1,172 @@
+namespace latech.cli
+
+/// Windows synthesizes POSIX permission bits. For the stock format alone, read
+/// the actual owner and DACL from a pinned file handle. No command execution,
+/// privilege adjustment, ACL changes or access to the build-result cache.
+priv extern service CacheSecurity {
+    fn open(@ptr path: [u16], access: u32, share: u32, security: Option<std.ffi.Ptr<u8>>,
+        creation: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn drive(@ptr root: [u16]) -> u32 = "GetDriveTypeW"
+    fn attributes(handle: u64, kind: u32, @ptr mut out: [u32], size: u32) -> i32 = "GetFileInformationByHandleEx"
+    fn descriptor(handle: u64, parts: u32, @ptr mut out: [u8], size: u32,
+        mut used: u32) -> i32 = "GetKernelObjectSecurity"
+    fn token(handle: u64, kind: u32, @ptr mut out: [u8], size: u32, mut used: u32) -> i32 = "GetTokenInformation"
+    fn copy_sid(size: u32, @ptr mut dest: [u8], sid: u64) -> i32 = "CopySid"
+}
+
+priv fn sid_size(sid: [u8]) -> u64 {
+    if sid.len() < 8 || sid[0] != 1 || sid[1] > 15 { return 0 }
+    let size = 8 + 4 * sid[1].to_u64()
+    if size <= sid.len() { size } else { 0 }
+}
+
+priv fn cache_principal(sid: [u8], user: [u8]) -> bool {
+    // LocalSystem S-1-5-18 and BUILTIN\Administrators S-1-5-32-544.
+    sid.eq(user) || sid.eq(b"\x01\x01\x00\x00\x00\x00\x00\x05\x12\x00\x00\x00") ||
+        sid.eq(b"\x01\x02\x00\x00\x00\x00\x00\x05\x20\x00\x00\x00\x20\x02\x00\x00")
+}
+
+/// SECURITY_DESCRIPTOR_RELATIVE has byte offsets rather than pointers. Accept
+/// only standard access-allowed ACEs, including inherited ones, and require a
+/// directory to pass its restrictions on to newly staged files.
+priv fn private_descriptor(data: [u8], user: [u8], directory: bool) -> bool {
+    if data.len() < 20 || data[0] != 1 || std.bytes.load_u16_le(data, 2) & 0x8004 != 0x8004 { return false }
+    let owner = std.bytes.load_u32_le(data, 4).to_u64()
+    let acl = std.bytes.load_u32_le(data, 16).to_u64()
+    if owner < 20 || owner >= data.len() || acl < 20 || acl + 8 > data.len() { return false }
+    let size = sid_size(data[owner..])
+    if size == 0 || !cache_principal(data[owner..owner + size], user) { return false }
+    let end = acl + std.bytes.load_u16_le(data, acl + 2).to_u64()
+    let count = std.bytes.load_u16_le(data, acl + 4).to_u64()
+    if end > data.len() || count == 0 || (data[acl] != 2 && data[acl] != 4) { return false }
+    let at = acl + 8
+    let inherits = false
+    for _ in 0..count {
+        if at + 8 > end || data[at] != 0 { return false }
+        let next = at + std.bytes.load_u16_le(data, at + 2).to_u64()
+        if next <= at + 8 || next > end { return false }
+        let sid = data[at + 8..next]
+        if sid_size(sid) != sid.len() || !cache_principal(sid, user) { return false }
+        if data[at + 1] & 1 != 0 { inherits = true }
+        at = next
+    }
+    !directory || inherits
+}
+
+priv fn retain_token(_data: [u8]) {}
+
+priv fn windows_user() -> Option<Vec<u8>> needs { CacheSecurity } {
+    // GetCurrentProcessToken() is the Windows 8+ pseudo-handle (HANDLE)-4.
+    // TOKEN_USER points inside its caller-supplied buffer. Copy the SID before
+    // releasing that storage, without dereferencing any native pointer here.
+    let token = Vec.filled<u8>(96, 0)
+    let used: u32 = 0
+    if CacheSecurity.token(0xfffffffffffffffc, 1, mut token, 96, mut used) == 0 || used < 16 { return .None }
+    let sid = Vec.filled<u8>(68, 0)
+    defer retain_token(token)
+    let ptr = std.bytes.load_u64_le(token, 0)
+    if ptr == 0 || CacheSecurity.copy_sid(68, mut sid, ptr) == 0 { return .None }
+    let size = sid_size(sid)
+    if size == 0 { return .None }
+    sid.truncate(size)
+    .Some(sid)
+}
+
+priv fn windows_acl(handle: u64, user: [u8], directory: bool) -> bool needs { CacheSecurity } {
+    let descriptor = Vec.filled<u8>(4096, 0)
+    let used: u32 = 0
+    // OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+    if CacheSecurity.descriptor(handle, 5, mut descriptor, 4096, mut used) == 0 || used > 4096 { return false }
+    private_descriptor(descriptor[..used.to_u64()], user, directory)
+}
+
+priv fn pin_path(path: str, directory: bool, secure: bool, mut pins: Vec<u64>) -> Option<u64> needs { CacheSecurity } {
+    // FILE_READ_ATTRIBUTES, optionally READ_CONTROL. No FILE_SHARE_DELETE:
+    // keep the entire chain in place during the no-follow read or atomic save.
+    let access: u32 = if secure { 0x20080 } else { 0x80 }
+    let share: u32 = if directory { 3 } else { 1 }
+    let name = std.sys.utf8_to_utf16_nul(path)
+    // OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+    let handle = CacheSecurity.open(name, access, share, .None, 3, 0x02200000, 0)
+    if handle == 0xffffffffffffffff { return .None }
+    pins.push(handle)
+    let tag = [0u32; 2]
+    if CacheSecurity.attributes(handle, 9, mut tag, 8) == 0 || tag[0] & 0x400 != 0 ||
+        (tag[0] & 0x10 != 0) != directory { return .None }
+    .Some(handle)
+}
+
+priv fn unpin(handles: [u64]) needs { CacheSecurity } {
+    for h in handles { let _ = CacheSecurity.close(h) }
+}
+
+priv fn pin_cache(directory: str, user: [u8], create: bool, mut pins: Vec<u64>)
+    -> bool needs { CacheSecurity, std.sys.Fs } {
+    let base = directory.replace("/", "\\")
+    if !std.path.is_abs_in(.Windows, base) || base.len() < 4 || base.byte(1) != ':' || base.byte(2) != '\\' || base[3..].contains(":") ||
+        base.contains("\x00") || CacheSecurity.drive(std.sys.utf8_to_utf16_nul(base[..3])) != 3 {
+        return false
+    }
+    let tail = base[3..].clone()
+    let parts = tail.split("\\")
+    if parts.len() < 2 || parts.len() > 64 { return false }
+    let path = base[..3].clone()
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part.is_empty() || part.ends_with(".") || part.ends_with(" ") { return false }
+        path = std.path.join_in(.Windows, path, part)
+        if create && !(std.sys.Fs.exists(path) ?? return false) {
+            let _ = std.sys.Fs.create_dir(path) ?? return false
+        }
+        let secure = i + 2 >= parts.len()
+        let .Some(dir) = pin_path(path, true, secure, mut pins) else { return false }
+        if secure && !windows_acl(dir, user, true) { return false }
+    }
+    (std.path.resolve(path) ?? return false).replace("/", "\\").eq_ignore_ascii_case(base)
+}
+
+priv layer WindowsStockCache: StockCache needs { CacheSecurity, std.sys.Fs } {
+    fn directory(root: str) -> Option<str> {
+        let user = windows_user()?
+        let pins: Vec<u64> = []
+        defer unpin(pins)
+        let base = std.path.join_in(.Windows, root, "formats")
+        if pin_cache(base, user, true, mut pins) { .Some(base) } else { .None }
+    }
+
+    fn read(path: str, limit: u64) -> Option<std.bytes.Bytes> {
+        let user = windows_user()?
+        let pins: Vec<u64> = []
+        defer unpin(pins)
+        let base = std.path.parent_in(.Windows, path) ?? return .None
+        if !pin_cache(base, user, false, mut pins) { return .None }
+        let handle = pin_path(path, false, true, mut pins)?
+        let stat = std.sys.Fs.lstat(path) ?? return .None
+        if stat.kind != .File || stat.nlink != 1 || stat.file_id().is_none() || stat.len > limit ||
+            !windows_acl(handle, user, false) { return .None }
+        let data = std.sys.Fs.read_regular_bounded_nofollow(path, limit) ?? return .None
+        if data.len() != stat.len || (std.sys.Fs.lstat(path) ?? return .None) != stat ||
+            !windows_acl(handle, user, false) || !windows_acl(pins[pins.len() - 2], user, true) ||
+            !windows_acl(pins[pins.len() - 3], user, true) { return .None }
+        .Some(data)
+    }
+
+    fn write(path: str, data: [u8]) -> bool {
+        let .Some(user) = windows_user() else { return false }
+        let pins: Vec<u64> = []
+        defer unpin(pins)
+        let base = std.path.parent_in(.Windows, path) ?? return false
+        if !pin_cache(base, user, false, mut pins) { return false }
+        if std.sys.Fs.exists(path) ?? return false {
+            let entry: Vec<u64> = []
+            defer unpin(entry)
+            let .Some(old) = pin_path(path, false, true, mut entry) else { return false }
+            let stat = std.sys.Fs.lstat(path) ?? return false
+            if stat.kind != .File || stat.nlink != 1 || !windows_acl(old, user, false) { return false }
+        }
+        let _ = latech.host.write_private(path, data) ?? return false
+        let .Some(new_file) = pin_path(path, false, true, mut pins) else { return false }
+        windows_acl(new_file, user, false)
+    }
+}

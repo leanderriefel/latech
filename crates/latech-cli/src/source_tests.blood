@@ -1,7 +1,7 @@
 namespace latech.cli
 
 test "source preparation rejects conflicting initialization modes and invalid pass counts" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         assert run(["source-pdf", "job.tex", "--init", "i.tex", "--format", "f.ltf"]) == 1
         assert Recording.take().stderr == "latech: --init and --format are mutually exclusive\n"
         assert run(["source-dvi", "job.tex", "--input-mode", "unicode", "--pdftex-compat"]) == 1
@@ -16,7 +16,7 @@ test "source preparation rejects conflicting initialization modes and invalid pa
 }
 
 test "source PDF jobs re-read generated auxiliaries and preserve the previous result on failure" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-source")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("job.tex")?
@@ -50,7 +50,7 @@ test "source PDF jobs re-read generated auxiliaries and preserve the previous re
 }
 
 test "BibTeX feeds the next pass and commits its BBL and log only together with the PDF" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-passes")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("root.tex")?
@@ -85,7 +85,7 @@ test "BibTeX feeds the next pass and commits its BBL and log only together with 
 }
 
 test "cold build selects main.tex, leaves intermediates untouched and keeps the selected tree private" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-build")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let project_dir = tmp.join("project")?
@@ -119,7 +119,7 @@ test "cold build selects main.tex, leaves intermediates untouched and keeps the 
 }
 
 test "directory builds choose a unique TeX entry and saved formats preserve old auxiliaries" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-project")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let init = tmp.join("driver.ini")?
@@ -151,7 +151,7 @@ test "directory builds choose a unique TeX entry and saved formats preserve old 
 
 test "the identical second pass shortcut replays every request and declines changed AUX content" {
     let env = std.sys.EnvMap.from([("LATECH_TIMINGS", "1")])?
-    provide { std.sys.SystemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-repeat")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let init = tmp.join("driver.ini")?
@@ -188,7 +188,7 @@ test "the identical second pass shortcut replays every request and declines chan
 }
 
 test "classic source DVI serializes shipped rules and refuses positive PDF output before publication" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-dvi")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("root.tex")?
@@ -209,7 +209,7 @@ test "classic source DVI serializes shipped rules and refuses positive PDF outpu
 }
 
 test "stock format cache invalidates corrupt snapshots and changed installation inputs" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-snapshot")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.path.resolve(tmp.join(".")?)?
@@ -249,7 +249,7 @@ test "stock format cache invalidates corrupt snapshots and changed installation 
 }
 
 test "TFM source fonts share a Type 1 program and protect explicit mappings" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-fontmap")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("root.tex")?
@@ -312,7 +312,7 @@ test "TFM source fonts share a Type 1 program and protect explicit mappings" {
 
 test "completed result reuse rechecks input bytes and missing candidates before publishing" {
     if !(std.os.target() is .Linux) { return }
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-results")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.path.resolve(tmp.join(".")?)?
@@ -354,7 +354,7 @@ test "completed result reuse rechecks input bytes and missing candidates before 
 }
 
 test "dvips resolves only requested headers, reports special origins and protects prior publications" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-dvips")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("job.tex")?
@@ -392,7 +392,7 @@ test "dvips resolves only requested headers, reports special origins and protect
 }
 
 test "dvips binds staged managed PostScript and explicit EPS without implicit filesystem lookup" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-eps")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("job.tex")?
@@ -434,7 +434,7 @@ test "dvips binds staged managed PostScript and explicit EPS without implicit fi
 }
 
 test "native shipout failure points at the included macro call and preserves previous publications" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-origin")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = tmp.join("job.tex")?
