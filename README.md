@@ -42,20 +42,21 @@ remain open.
 
 ## Verified benchmarks
 
-The [Blood CLI measurements](docs/BLOOD-BENCHMARKS-5279b3ac.md) cover one pass
+The [Blood CLI measurements](docs/BLOOD-BENCHMARKS-ec91cc55.md) cover one pass
 on two one-page documents with prebuilt formats. pdfLaTeX was faster in all
-24 measured pairs. Extracted text matched on both inputs, with small raster
-differences on `hello.tex`. The remaining rows record earlier implementations.
+24 measured pairs. Both inputs produced identical `pdftotext -layout` output,
+identical AUX files and zero differing grayscale pixels at 72 and 144 dpi.
+The remaining rows record earlier implementations.
 
 <!-- benchmarks:start -->
-**Updated 2026-12-26** at revision `5279b3a`. **49** featured rows from the [full 184-row catalog](docs/BENCHMARKS.md).
+**Updated 2026-12-26** at revision `ec91cc5`. **49** featured rows from the [full 186-row catalog](docs/BENCHMARKS.md).
 
 The Baseline (reference) and Result (measured) columns name the programs and revisions compared. Speedup is baseline time divided by result time: above 1.00x means the result is faster; values below 1.00x are kept to record slower results. Records: [benchmarks/verified.json](benchmarks/verified.json).
 
 | Area | Benchmark | Baseline (reference) | Result (measured) | Speedup (result vs baseline) | Wins | Evidence |
 | --- | --- | --- | ---: | ---: | ---: | --- |
-| Blood CLI vs pdfLaTeX | `examples/hello.tex` · one pass, warm formats | pdfLaTeX 1.40.28 (TeX Live 2025) — 70.10 ms | Latech (Blood) @5279b3ac — 230.90 ms | 0.297x | 0/12 | [Paired runs](docs/BLOOD-BENCHMARKS-5279b3ac.md) |
-| Blood CLI vs pdfLaTeX | `conformance/fixtures/kernel/article.tex` · one pass, warm formats | pdfLaTeX 1.40.28 (TeX Live 2025) — 87.69 ms | Latech (Blood) @5279b3ac — 275.99 ms | 0.322x | 0/12 | [Paired runs](docs/BLOOD-BENCHMARKS-5279b3ac.md) |
+| Blood CLI vs pdfLaTeX | `examples/hello.tex` · one pass, warm formats | pdfLaTeX 1.40.28 (TeX Live 2025) — 69.57 ms | Latech (Blood) @ec91cc55 — 236.40 ms | 0.297x | 0/12 | [Paired runs](docs/BLOOD-BENCHMARKS-ec91cc55.md) |
+| Blood CLI vs pdfLaTeX | `conformance/fixtures/kernel/article.tex` · one pass, warm formats | pdfLaTeX 1.40.28 (TeX Live 2025) — 79.12 ms | Latech (Blood) @ec91cc55 — 287.51 ms | 0.275x | 0/12 | [Paired runs](docs/BLOOD-BENCHMARKS-ec91cc55.md) |
 | Native build vs pdfLaTeX | main | pdfLaTeX 1.40.28 (TeX Live 2025) — 152.9 ms | Latech @2d59d6ae — 156.8 ms | 0.99x | 3/6 | [Linux build report](docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
 | Native build vs pdfLaTeX | longtable | pdfLaTeX 1.40.28 (TeX Live 2025) — 161.8 ms | Latech @2d59d6ae — 175.3 ms | 0.92x | 0/6 | [Linux build report](docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
 | Native build vs pdfLaTeX | research-paper | pdfLaTeX 1.40.28 (TeX Live 2025) — 1120.6 ms | Latech @2d59d6ae — 1059.4 ms | 1.06x | 5/6 | [Linux build report](docs/PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |

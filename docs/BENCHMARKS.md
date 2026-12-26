@@ -10,21 +10,24 @@ not state a win count.
 
 The README shows the featured subset near the top. The full catalog below keeps
 all curated records, including regressions and neutral results. The
-[Blood CLI report](BLOOD-BENCHMARKS-5279b3ac.md) links the paired timings and
-documents the PDF comparisons. Earlier results include the [raw parser
+[Blood CLI report](BLOOD-BENCHMARKS-ec91cc55.md) links the paired timings and
+documents the PDF comparisons. Earlier results include the [previous Blood
+CLI run](BLOOD-BENCHMARKS-5279b3ac.md), the [raw parser
 measurements](../benchmarks/parser-877f57ea.tsv) and the reports in
 [PERFORMANCE.md](PERFORMANCE.md). Update the JSON and regenerate both tables
 after a verified benchmark batch. `--check` fails when either page is stale.
 
 <!-- benchmarks-all:start -->
-**Updated 2026-12-26** at revision `5279b3a`. All **184** verified records.
+**Updated 2026-12-26** at revision `ec91cc5`. All **186** verified records.
 
 The Baseline (reference) and Result (measured) columns name the programs and revisions compared. Speedup is baseline time divided by result time: above 1.00x means the result is faster; values below 1.00x are kept to record slower results. Records: [benchmarks/verified.json](../benchmarks/verified.json).
 
 | Area | Benchmark | Baseline (reference) | Result (measured) | Speedup (result vs baseline) | Wins | Evidence |
 | --- | --- | --- | ---: | ---: | ---: | --- |
-| Blood CLI vs pdfLaTeX | `examples/hello.tex` · one pass, warm formats | pdfLaTeX 1.40.28 (TeX Live 2025) — 70.10 ms | Latech (Blood) @5279b3ac — 230.90 ms | 0.297x | 0/12 | [Paired runs](BLOOD-BENCHMARKS-5279b3ac.md) |
-| Blood CLI vs pdfLaTeX | `conformance/fixtures/kernel/article.tex` · one pass, warm formats | pdfLaTeX 1.40.28 (TeX Live 2025) — 87.69 ms | Latech (Blood) @5279b3ac — 275.99 ms | 0.322x | 0/12 | [Paired runs](BLOOD-BENCHMARKS-5279b3ac.md) |
+| Blood CLI vs pdfLaTeX | `examples/hello.tex` · one pass, warm formats | pdfLaTeX 1.40.28 (TeX Live 2025) — 69.57 ms | Latech (Blood) @ec91cc55 — 236.40 ms | 0.297x | 0/12 | [Paired runs](BLOOD-BENCHMARKS-ec91cc55.md) |
+| Blood CLI vs pdfLaTeX | `conformance/fixtures/kernel/article.tex` · one pass, warm formats | pdfLaTeX 1.40.28 (TeX Live 2025) — 79.12 ms | Latech (Blood) @ec91cc55 — 287.51 ms | 0.275x | 0/12 | [Paired runs](BLOOD-BENCHMARKS-ec91cc55.md) |
+| Blood CLI vs pdfLaTeX (5279b3ac) | `examples/hello.tex` · one pass, warm formats | pdfLaTeX 1.40.28 (TeX Live 2025) — 70.10 ms | Latech (Blood) @5279b3ac — 230.90 ms | 0.297x | 0/12 | [Paired runs](BLOOD-BENCHMARKS-5279b3ac.md) |
+| Blood CLI vs pdfLaTeX (5279b3ac) | `conformance/fixtures/kernel/article.tex` · one pass, warm formats | pdfLaTeX 1.40.28 (TeX Live 2025) — 87.69 ms | Latech (Blood) @5279b3ac — 275.99 ms | 0.322x | 0/12 | [Paired runs](BLOOD-BENCHMARKS-5279b3ac.md) |
 | Native build vs pdfLaTeX | main | pdfLaTeX 1.40.28 (TeX Live 2025) — 152.9 ms | Latech @2d59d6ae — 156.8 ms | 0.99x | 3/6 | [Linux build report](PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
 | Native build vs pdfLaTeX | footnotes | pdfLaTeX 1.40.28 (TeX Live 2025) — 156.9 ms | Latech @2d59d6ae — 156.8 ms | 0.99x | 2/6 | [Linux build report](PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |
 | Native build vs pdfLaTeX | alignments | pdfLaTeX 1.40.28 (TeX Live 2025) — 176.0 ms | Latech @2d59d6ae — 173.8 ms | 1.05x | 5/6 | [Linux build report](PERFORMANCE.md#linux-benchmarks-for-2d59d6a-on-2026-12-25) |

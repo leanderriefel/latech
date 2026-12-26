@@ -1,11 +1,37 @@
 {
   "schemaVersion": 1,
   "updated": "2026-12-26",
-  "revision": "5279b3ac49073830f5140e41edfa94b65a94eb3f",
+  "revision": "ec91cc55e87b52e7cb2df68d2d4501ef314aa6b5",
   "ratioMeaning": "The Baseline (reference) and Result (measured) columns name the programs and revisions compared. Speedup is baseline time divided by result time: above 1.00x means the result is faster; values below 1.00x are kept to record slower results.",
   "rows": [
     {
       "area": "Blood CLI vs pdfLaTeX",
+      "benchmark": "`examples/hello.tex` · one pass, warm formats",
+      "before": "69.57 ms",
+      "after": "236.40 ms",
+      "ratio": "0.297x",
+      "wins": "0/12",
+      "source": "Paired runs",
+      "href": "docs/BLOOD-BENCHMARKS-ec91cc55.md",
+      "featured": true,
+      "baseline": "pdfLaTeX 1.40.28 (TeX Live 2025)",
+      "result": "Latech (Blood) @ec91cc55"
+    },
+    {
+      "area": "Blood CLI vs pdfLaTeX",
+      "benchmark": "`conformance/fixtures/kernel/article.tex` · one pass, warm formats",
+      "before": "79.12 ms",
+      "after": "287.51 ms",
+      "ratio": "0.275x",
+      "wins": "0/12",
+      "source": "Paired runs",
+      "href": "docs/BLOOD-BENCHMARKS-ec91cc55.md",
+      "featured": true,
+      "baseline": "pdfLaTeX 1.40.28 (TeX Live 2025)",
+      "result": "Latech (Blood) @ec91cc55"
+    },
+    {
+      "area": "Blood CLI vs pdfLaTeX (5279b3ac)",
       "benchmark": "`examples/hello.tex` · one pass, warm formats",
       "before": "70.10 ms",
       "after": "230.90 ms",
@@ -13,12 +39,12 @@
       "wins": "0/12",
       "source": "Paired runs",
       "href": "docs/BLOOD-BENCHMARKS-5279b3ac.md",
-      "featured": true,
+      "featured": false,
       "baseline": "pdfLaTeX 1.40.28 (TeX Live 2025)",
       "result": "Latech (Blood) @5279b3ac"
     },
     {
-      "area": "Blood CLI vs pdfLaTeX",
+      "area": "Blood CLI vs pdfLaTeX (5279b3ac)",
       "benchmark": "`conformance/fixtures/kernel/article.tex` · one pass, warm formats",
       "before": "87.69 ms",
       "after": "275.99 ms",
@@ -26,7 +52,7 @@
       "wins": "0/12",
       "source": "Paired runs",
       "href": "docs/BLOOD-BENCHMARKS-5279b3ac.md",
-      "featured": true,
+      "featured": false,
       "baseline": "pdfLaTeX 1.40.28 (TeX Live 2025)",
       "result": "Latech (Blood) @5279b3ac"
     },

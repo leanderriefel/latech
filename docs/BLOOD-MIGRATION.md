@@ -34,9 +34,9 @@ the [remaining Python tools](BLOOD-SCRIPTS.md#checks-still-in-transition).
   rejection. At 72 dpi, 181 of 186 pages matched in RGB. All nine gallery
   pages matched at both 72 and 144 dpi.
 - **[Blood CLI benchmarks](../README.md#verified-benchmarks).** pdfLaTeX
-  finished first in all 24 one-pass pairs at `5279b3ac`. The median paired
+  finished first in all 24 one-pass pairs at `ec91cc55`. The median paired
   ratios of pdfLaTeX time to Blood time were 0.297x for `hello.tex` and
-  0.322x for `article.tex`.
+  0.275x for `article.tex`. Both inputs matched in grayscale at 72 and 144 dpi.
 
 ## Toolchain and skill
 
