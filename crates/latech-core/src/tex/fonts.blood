@@ -11,6 +11,8 @@ namespace latech.core.tex
 /// A metric-only font carries its original byte encoding. The driver binds its visual program.
 pub enum TexFontSource {
     Null
+    /// Original design metrics. For a font-local byte, metrics.glyph(code)
+    /// preserves width_fix in 2^-20 em even when TeX rounds the scaled advance.
     Metric { path: str, metrics: latech.core.tfm.Tfm }
     TrueType { path: Option<str>, data: Vec<u8> }
 }

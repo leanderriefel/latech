@@ -54,9 +54,13 @@ test "source SFNT files retain glyph identity baseline original font bytes and s
 }
 
 priv fn single_metric_files() -> latech.core.project.MemoryFiles fails { latech.core.project.InputError } {
+    single_metric_width(1 << 19)?
+}
+
+priv fn single_metric_width(width_fix: u32) -> latech.core.project.MemoryFiles fails { latech.core.project.InputError } {
     let bytes: Vec<u8> = []
     let sizes: [u16; 12] = [14, 2, 65, 65, 2, 1, 1, 1, 0, 0, 0, 0]
-    let words: [u32; 8] = [5, 10 << 20, 1 << 24, 0, 1 << 19, 0, 0, 0]
+    let words: [u32; 8] = [5, 10 << 20, 1 << 24, 0, width_fix, 0, 0, 0]
     for v in sizes { bytes.push_u16_be(v) }
     for v in words { bytes.push_u32_be(v) }
     let files = latech.core.project.MemoryFiles.new()
@@ -158,4 +162,26 @@ test "scaled font meanings and fontname include the point unit" {
     let job = TexEngine.initialization_with_provider(source, "font.tex", single_metric_files()?)
     job.run_format_initialization()?
     assert job.source_map.warnings[0].message == "TeX message: select font single at 0.00041pt:single at 0.00041pt"
+}
+test "font snapshots preserve the unrounded TFM width across sizes and format capture" {
+    // The width of CMMI10 a maps to 528.6 in PDF text space. Integer
+    // Type 1 advances and TeX's size-dependent truncation lose precision.
+    let source = r"\catcode123=1 \catcode125=2 \font\normal=single at 10pt \font\small=single at 7pt \font\tiny=single at 1sp \dump"
+    let init = TexEngine.initialization_with_provider(source, "init.tex", single_metric_width(554267)?)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = fmt.start_job(r"\shipout\hbox{\normal A\small A\tiny A}\end", "job.tex")?
+    job.run_format_initialization()?
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.items.len() == 3
+    let expected: [i64; 3] = [346416, 242491, 0]
+    for i in 0..3 {
+        let .Glyph { font, advance_sp, .. } = page.items[i] else { fail NotFound {} }
+        assert advance_sp == expected[i]
+        let snapshot = job.font_snapshot(font) ?? fail NotFound {}
+        let .Metric { metrics, .. } = snapshot.source else { fail NotFound {} }
+        let glyph = metrics.glyph(65) ?? fail NotFound {}
+        assert glyph.width_fix == 554267 && metrics.glyph(66).is_none()
+    }
 }
