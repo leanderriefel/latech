@@ -131,7 +131,8 @@ priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: 
             box_dimensions(mut d.text, node.height, node.depth, node.width)
         }
         .MathBoundary(after) => {
-            d.text.push(if after { "mathoff" } else { "mathon" })
+            if node.direction is .Some(kind) { d.text.push(direction_marker(kind, after)) }
+            else { d.text.push(if after { "mathoff" } else { "mathon" }) }
             if node.width != 0 { d.text.push(", surrounded "); d.text.push(print_scaled(node.width)) }
         }
         .MarginKern(left) => {
@@ -379,6 +380,7 @@ priv fn report_packing_problem<P>(mut e: TexEngine<P>, id: u64, problem: Packing
             "Overfull $name (${print_scaled(excess)}pt too $dimension)"
         }
         .Tight(n) => "Tight $name (badness $n)"
+        .Directions(missing, extra) => "\\endL or \\endR problem ($missing missing, $extra extra)"
         .Stretched(n) => {
             let kind = if n > 100 { "Underfull" } else { "Loose" }
             "$kind $name (badness $n)"

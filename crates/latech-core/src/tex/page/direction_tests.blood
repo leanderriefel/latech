@@ -1,0 +1,141 @@
+namespace latech.core.tex
+
+test "disabled directions fail at the command or recover without emitting markers" {
+    let source = r"\catcode123=1 \catcode125=2 \shipout\hbox{\beginR\special{a}\special{b}\endR}\end"
+    let strict = TexEngine.new_initialization(source)
+    assert (try strict.run_format_initialization()) is .Err(err) && err.message == r"Improper \beginR"
+    let job = TexEngine.new_initialization(source)
+    job.enable_error_recovery(.Nonstop)?
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 2 && job.source_map.recovered_errors[0].diagnostic.message.contains(r"Improper \beginR")
+    assert job.shipped_pages()[0].items[0] is .Special { payload, .. } && payload == b"a"
+}
+
+test "nested directions reorder whole runs and preserve original source locations" {
+    let source = r"\catcode123=1 \catcode125=2 \font\f=lig \f\TeXXeTstate=1 \shipout\hbox{\beginR A\beginL AB\endL C\endR B}\end"
+    let job = TexEngine.initialization_with_provider(source, "nested.tex", ligature_files(0x80410042)?)
+    job.run_format_initialization()?
+    let items = job.shipped_pages()[0].display_list()
+    assert items.len() == 5
+    let expected: [u32; 5] = ['C', 'A', 'B', 'A', 'B']
+    for i in 0..5 {
+        let .Glyph { character, x_sp, origin, .. } = items[i] else { fail NotFound {} }
+        assert character == expected[i] && x_sp == i.to_i64() * 5 * UNITY
+        if i == 0 { assert job.source_map.source_slice(origin.span) == .Some("C") }
+    }
+}
+
+test "a saved box can be reused with different inherited directions and visual deferred writes" {
+    let source = r"\catcode123=1 \catcode125=2 \TeXXeTstate=1 \setbox0=\hbox{\write16{a}\kern1pt\write16{b}}"
+    source.push(r"\setbox1=\hbox{\beginR\copy0\kern3pt\special{right}\endR}\dump")
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let bytes = init.capture_format()?.to_bytes()?
+    let fmt = TexFormat.from_bytes(bytes)?
+    assert fmt.to_bytes()? == bytes
+    let job = fmt.start_job(r"\ifnum\TeXXeTstate=0 \shipout\copy1\shipout\box0\fi\end", "restore.tex")?
+    job.run_format_initialization()?
+    assert job.shipped_pages().len() == 2 && job.shipped_pages()[0].width_sp == 4 * UNITY
+    assert job.shipped_pages()[0].items[0] is .Special { x_sp, payload, .. } && payload == b"right" && x_sp == 0
+    assert job.source_map.warnings.len() == 4
+    for i in 0..4 {
+        let expected = if i == 0 || i == 3 { "b" } else { "a" }
+        assert job.source_map.warnings[i].message.ends_with(expected)
+    }
+}
+
+test "mispaired direction endings are repaired within their own box" {
+    let source = r"\catcode123=1 \catcode125=2 \TeXXeTstate=1 \tracingonline=1 \showboxdepth=2 \showboxbreadth=10 "
+    source.push(r"\shipout\hbox{\beginR\special{a}\endL\special{b}}\shipout\hbox{\special{a}\special{b}}\end")
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 0
+    let log = job.source_map.warnings[0].message.clone()
+    assert log.contains(r"\endL or \endR problem (1 missing, 1 extra)")
+    assert log.contains(r"\beginR") && log.contains(r"\endR") && log.contains(r"\kern 0.0")
+    assert job.shipped_pages()[0].items[0] is .Special { payload, .. } && payload == b"b"
+    assert job.shipped_pages()[1].items[0] is .Special { payload, .. } && payload == b"a"
+}
+
+test "direction spans reopen across forced lines and track discarded direction boundaries" {
+    let source = r"\catcode123=1 \catcode125=2 \TeXXeTstate=1 \hsize=12pt \parfillskip=0pt plus1fil "
+    source.push(r"\shipout\vbox{\beginR\special{a}\special{b}\hfil\penalty-10000 \special{c}\special{d}\hfil\penalty-10000 \endR\special{e}\special{f}\par}\end")
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert job.paragraph_statistics().lines == 3 && page.items.len() == 6
+    assert page.items[0] is .Special { payload, .. } && payload == b"b"
+    assert page.items[1] is .Special { payload, .. } && payload == b"a"
+    assert page.items[2] is .Special { payload, .. } && payload == b"d"
+    assert page.items[3] is .Special { payload, .. } && payload == b"c"
+    assert page.items[4] is .Special { payload, .. } && payload == b"e"
+    assert page.items[5] is .Special { payload, .. } && payload == b"f"
+    for warning in job.source_map.warnings { assert !warning.message.contains("missing,") }
+}
+
+test "display direction mirrors the number and resumes the interrupted direction after the display" {
+    let source = r"\f\TeXXeTstate=1 \hsize=50pt \parfillskip=0pt plus1fil \everydisplay{\message{\the\predisplaydirection}}"
+    source.push(r"\shipout\vbox{\noindent\beginR A$$A\eqno A$$\special{l}\special{r}\endR\par}\end")
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: -1"
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.items.len() == 5
+    assert page.items[1] is .Glyph { x_sp, .. } && x_sp == 0
+    assert page.items[2] is .Glyph { x_sp, .. } && x_sp == 22 * UNITY + UNITY / 2
+    assert page.items[3] is .Special { payload, .. } && payload == b"r"
+    assert page.items[4] is .Special { payload, .. } && payload == b"l"
+}
+
+test "nested RTL boxes right-align vertical contents and keep reflected leaders on the logical grid" {
+    let source = r"\catcode123=1 \catcode125=2 \TeXXeTstate=1 \shipout\hbox{\beginR\kern1pt\leaders\hbox{\vrule width2pt height1pt}\hskip6pt\endR}"
+    source.push(r"\shipout\hbox{\beginR\vbox{\hrule width10pt\moveright2pt\hbox{\vrule width3pt height1pt}}\endR}\end")
+    let job = TexEngine.new_initialization(source)
+    job.run_format_initialization()?
+    let pages = job.shipped_pages()
+    assert pages[0].items.len() == 2 && pages[0].width_sp == 7 * UNITY
+    assert pages[0].items[0] is .Rule { x_sp, .. } && x_sp == UNITY
+    assert pages[0].items[1] is .Rule { x_sp, .. } && x_sp == 3 * UNITY
+    assert pages[1].items[1] is .Rule { x_sp, .. } && x_sp == 5 * UNITY
+}
+
+
+test "the resident painter uses visual order and omits the zero-width text markers" {
+    let font = latech.core.font.Font.bundled()?
+    let engine = TexEngine.new(r"\TeXXeTstate=1 \hbox{T\beginR A\beginL BC\endL D\endR X}")
+    engine.configure_resident_font(font, 10 * UNITY)?
+    let _ = engine.next()? ?? fail NotFound {}
+    let id = engine.take_box_output() ?? fail NotFound {}
+    let work: u64 = 0
+    let rendered = latech.core.tex_box_render.render(id, engine, font, 10.0, mut work)?
+    assert rendered.text == "TDBCAX" && work == 10
+    assert rendered.pieces[1].x < rendered.pieces[2].x
+}
+
+
+test "effective tail removal sees through synthetic endM while an explicit endR remains a math node" {
+    let source = r"\f\TeXXeTstate=1 \hsize=50pt \parfillskip=0pt plus1fil \setbox0=\vbox{\noindent\beginR A$$A$$\par"
+    source.push(r"\unskip\unpenalty\global\setbox7=\lastbox}")
+    source.push(r"\shipout\hbox{\unhbox7\message{\the\lastkern}\unkern\setbox8=\lastbox\ifhbox8\message{found}\fi")
+    source.push(r"\unkern\message{\the\lastnodetype}\beginR\endR\message{\the\lastnodetype}}\end")
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    assert job.source_map.warnings[0].message == "TeX message: 22.5pt"
+    assert job.source_map.warnings[1].message == "TeX message: found"
+    assert job.source_map.warnings[2].message == "TeX message: -1"
+    assert job.source_map.warnings[3].message == "TeX message: 10"
+}
+
+test "ordinary inline math keeps logical order and surrounds inside an RTL span" {
+    let source = r"\TeXXeTstate=1 \mathsurround=2pt \shipout\hbox{\beginR\special{a}$\special{m}A\special{n}$\special{b}\endR}\end"
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    let page: view ShippedPage = job.shipped_pages()[0]
+    assert page.items.len() == 5 && page.width_sp == 9 * UNITY
+    assert page.items[0] is .Special { payload, x_sp, .. } && payload == b"b" && x_sp == 0
+    assert page.items[1] is .Special { payload, x_sp, .. } && payload == b"m" && x_sp == 2 * UNITY
+    assert page.items[2] is .Glyph { character, x_sp, .. } && character == 'A' && x_sp == 2 * UNITY
+    assert page.items[3] is .Special { payload, x_sp, .. } && payload == b"n" && x_sp == 7 * UNITY
+    assert page.items[4] is .Special { payload, x_sp, .. } && payload == b"a" && x_sp == 9 * UNITY
+}

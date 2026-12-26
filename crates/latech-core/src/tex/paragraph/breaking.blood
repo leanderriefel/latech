@@ -24,7 +24,7 @@ priv fn paragraph_candidates<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, mut r
     let automatic = true
     let replacement_end: u64 = 0
     for i in 0..nodes.len() {
-        if nodes[i].kind is .MathBoundary(after) { automatic = after }
+        if nodes[i].kind is .MathBoundary(after) && !(nodes[i].direction is .Some(.Left | .Right)) { automatic = after }
         let w = latech.core.tex.line_break.Widths { width: nodes[i].width }
         if nodes[i].kind is .Glue(plus, minus) {
             let finite = minus
@@ -96,7 +96,7 @@ priv fn solve_paragraph<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, initial: L
     fail e.source_map.error(at, "no feasible paragraph line breaks")
 }
 
-priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move list: Builder, display: bool, at: latech.core.source.Origin) -> Option<(u64, i64)> fails { latech.core.source.CompileError } {
+priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move list: Builder, mut directions: DirectionStack, display: bool, at: latech.core.source.Origin) -> Option<(u64, i64)> fails { latech.core.source.CompileError } {
     let context = list.context
     let initial = list.initial_language
     let nodes = list.nodes
@@ -136,6 +136,7 @@ priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P
     let post: Vec<Node> = []
     let protrude = slot_value(e, .Count(PDF_PROTRUDE_CHARS)) > 0
     let margin_work = MAX_NODE_WORK
+    let directional = slot_value(e, .Count(TEXXET_STATE)) > 0
     for i in 0..count {
         let line = result.lines[i]
         let b = breaks[line.breakpoint]
@@ -143,15 +144,23 @@ priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P
         let migrated = Adjustments {}
         if left.width != 0 || left.stretch.value != 0 || left.shrink.value != 0 { content.nodes.push(glue_node(left, at, 43_005)) }
         let left_edge = content.nodes.len()
+        if directional {
+            direction_markers(directions, mut e, mut content.nodes, false, at)?
+            for j in start..std.num.min(nodes.len(), b.at + 1) { let _ = accept_direction(mut directions, nodes[j]) }
+        }
         let prefix = std.mem.take(mut post)
         for node in move prefix { content.nodes.push(move node) }
-        let marker = b.at < nodes.len() && ((nodes[b.at].kind is .Penalty(_) && !choices.contains(line.breakpoint)) || nodes[b.at].kind is .Discretionary)
+        let marker = b.at < nodes.len() && ((nodes[b.at].kind is .Penalty(_) && !choices.contains(line.breakpoint)) || nodes[b.at].kind is .Discretionary | .MathBoundary(_))
         let stop = if marker { b.at + 1 } else { b.at }
         for j in start..stop {
             let n = std.mem.replace(mut nodes[j], Node { kind: .Kern, origin: at })
             content.nodes.push(n)
         }
-        if marker { content.nodes[content.nodes.len() - 1].discretionary = .None }
+        if marker {
+            let last_node = content.nodes.len() - 1
+            content.nodes[last_node].discretionary = .None
+            if content.nodes[last_node].kind is .MathBoundary(_) { content.nodes[last_node].width = 0 }
+        }
         let right_edge = content.nodes.len() - (stop - b.at)
         if b.final_break && b.at > start { right_edge -= 1 }
         let has_pre = false
@@ -163,6 +172,7 @@ priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P
         if protrude {
             insert_margin_kerns(mut e, mut content.nodes, left_edge, right_edge, has_pre, mut margin_work, at)?
         }
+        if directional { direction_markers(directions, mut e, mut content.nodes, true, at)? }
         content.nodes.push(glue_node(right, at, 43_006))
         extract_adjustments(mut content.nodes, mut migrated)
         let id = pack(mut e, move content, .Some(line.geometry.width), 0, at)?
@@ -172,6 +182,9 @@ priv fn break_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P
         emit_adjustments(mut e, move migrated.after)?
         if i + 1 < count {
             start = std.num.min(b.next, breaks[result.lines[i + 1].breakpoint].at)
+            if directional && start > b.at + 1 {
+                for j in (b.at + 1)..start { let _ = accept_direction(mut directions, nodes[j]) }
+            }
             let penalty = paragraph_penalty(e, .Interline, line.line_number)
             penalty += paragraph_penalty(e, .Club, i + 1)
             penalty += paragraph_penalty(e, if display { .DisplayWidow } else { .Widow }, count - i - 1)

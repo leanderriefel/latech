@@ -67,6 +67,8 @@ priv struct SourceMath {
 }
 
 priv struct MathFrame {
+    directions: DirectionStack = DirectionStack {}
+    prototype: Option<(u64, i64)> = .None
     alignment: Option<DisplayAlignment> = .None
     prefix: Vec<MathAtom> = []
     fraction: Option<IncompleteFraction> = .None

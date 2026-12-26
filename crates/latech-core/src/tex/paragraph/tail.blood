@@ -7,14 +7,37 @@ priv fn math_tail<P>(e: TexEngine<P>) -> Option<MathField> {
     .Some(list.atoms[list.atoms.len() - 1].nucleus)
 }
 
+// e-TeX's find_effective_tail looks through one synthetic endM.
+// Explicit endL/endR and ordinary mathoff are themselves visible tails.
+priv fn effective_length(nodes: [Node]) -> u64 {
+    let n = nodes.len()
+    if n > 0 && nodes[n - 1].direction == .Some(.Math) && nodes[n - 1].kind is .MathBoundary(true) {
+        return n - 1
+    }
+    n
+}
+
+priv fn discard_effective_tail(mut nodes: Vec<Node>, n: u64) {
+    if n == 0 || in_replacement(nodes[0..n]) { return }
+    if n == nodes.len() { nodes.truncate(n - 1); return }
+    let marker = nodes.pop() ?? return
+    if n >= 2 && nodes[n - 2].direction == .Some(.Math) && nodes[n - 2].kind is .MathBoundary(false) {
+        nodes.truncate(n - 2)
+    } else {
+        nodes.truncate(n - 1)
+        nodes.push(move marker)
+    }
+}
+
 priv fn last_node<P>(e: TexEngine<P>) -> Option<view Node> {
     if math_tail(e) is .Some(.Material(id)) { return e.page.math.material.get_view(id) }
     if e.builders.is_empty() && !e.page.contributions.is_empty() {
         return e.page.contributions.get_view(e.page.contributions.len() - 1)
     }
     let list: view Builder = if e.builders.is_empty() { e.page.pending } else { e.builders[e.builders.len() - 1] }
-    if list.nodes.is_empty() { return .None }
-    list.nodes.get_view(list.nodes.len() - 1)
+    let n = effective_length(list.nodes)
+    if n == 0 { return .None }
+    list.nodes.get_view(n - 1)
 }
 
 priv fn last_skip<P>(e: TexEngine<P>) -> Glue {
@@ -55,8 +78,8 @@ priv fn remove_last_node<P>(mut e: TexEngine<P>, cmd: latech.core.tex.boxes.Comm
         return
     }
     let i = e.builders.len() - 1
-    let n = e.builders[i].nodes.len()
-    if !in_replacement(e.builders[i].nodes) { e.builders[i].nodes.truncate(n - 1) }
+    let n = effective_length(e.builders[i].nodes)
+    discard_effective_tail(mut e.builders[i].nodes, n)
 }
 
 priv fn remove_last_box<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Option<u64> fails { latech.core.source.CompileError } {
@@ -71,9 +94,9 @@ priv fn remove_last_box<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -
     }
     if e.builders.is_empty() { fail e.source_map.error(at, r"You can't use `\lastbox' in vertical mode") }
     let i = e.builders.len() - 1
-    let n = e.builders[i].nodes.len()
-    if n > 0 && e.builders[i].nodes[n - 1].kind is .Box(id) && !in_replacement(e.builders[i].nodes) {
-        e.builders[i].nodes.truncate(n - 1)
+    let n = effective_length(e.builders[i].nodes)
+    if n > 0 && e.builders[i].nodes[n - 1].kind is .Box(id) && !in_replacement(e.builders[i].nodes[0..n]) {
+        discard_effective_tail(mut e.builders[i].nodes, n)
         return .Some(id)
     }
     .None

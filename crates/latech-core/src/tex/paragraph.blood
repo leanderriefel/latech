@@ -114,7 +114,7 @@ priv fn prepare_paragraph_token<P: latech.core.project.InputProvider>(mut e: Tex
     if count > 0 && !e.builders[count - 1].vertical { return false }
     if t.kind == .Space { return true }
     if m is .Character(_) | .Token(.Character(_, .Letter | .Other | .MathShift)) | .Primitive(.ExplicitSpace | .Character(.Accent) | .Extra(.Char) |
-        .Box(.Hskip | .Hfil | .Hfill | .Hfilneg | .Hss | .Vrule | .Unhbox | .Unhcopy | .Noboundary | .Discretionary | .DiscretionaryHyphen)) {
+        .Box(.Begin(_) | .End(_) | .Hskip | .Hfil | .Hfill | .Hfilneg | .Hss | .Vrule | .Unhbox | .Unhcopy | .Noboundary | .Discretionary | .DiscretionaryHyphen)) {
         unread(mut e, t)
         paragraph_indent(mut e, true, t.origin)?
         return true
@@ -124,7 +124,8 @@ priv fn prepare_paragraph_token<P: latech.core.project.InputProvider>(mut e: Tex
 
 priv fn finish_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     let list = e.builders.pop() ?? fail e.source_map.error(at, "missing paragraph builder")
-    if !list.nodes.is_empty() { let _ = break_paragraph(mut e, move list, false, at)? }
+    let directions = std.mem.replace(mut list.directions, DirectionStack {})
+    if !list.nodes.is_empty() { let _ = break_paragraph(mut e, move list, mut directions, false, at)? }
     build_contributions(mut e)?
     e.errors_since_paragraph = 0
     normal_paragraph(mut e)

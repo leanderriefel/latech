@@ -22,7 +22,7 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
     put_word(mut w, boxes.len())?
     for b in boxes {
         put_origin(mut w, b.origin)?
-        put_flag(mut w, b.vertical)?
+        if b.display { put_byte(mut w, 2)? } else { put_flag(mut w, b.vertical)? }
         put_signed(mut w, b.width)?
         put_signed(mut w, b.height)?
         put_signed(mut w, b.depth)?
@@ -122,7 +122,10 @@ priv fn encode_boxes(mut w: FormatWriter, boxes: [PackedBox]) fails { FormatErro
                 }
                 .Kern => put_byte(mut w, 4)?
                 .MathBoundary(after) => {
-                    put_byte(mut w, 17)?
+                    if node.direction is .Some(kind) {
+                        if node.width != 0 { fail bad_format("nonzero width on a direction marker") }
+                        put_byte(mut w, match kind { .Left => 31, .Right => 32, .Math => 33 })?
+                    } else { put_byte(mut w, 17)? }
                     put_flag(mut w, after)?
                 }
                 .FontKern => put_byte(mut w, 14)?
@@ -197,7 +200,10 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
     let fragment: Vec<bool> = []
     for i in 0..count {
         let origin = read_origin(mut r)?
-        let vertical = read_flag(mut r)?
+        let axis = read_byte(mut r)?
+        if axis > 2 { fail bad_format("invalid box kind") }
+        let vertical = axis == 1
+        let display = axis == 2
         let width = read_measure(mut r)?
         let height = read_measure(mut r)?
         let depth = read_measure(mut r)?
@@ -206,6 +212,7 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
         let nesting: u64 = 1
         let nodes: Vec<Node> = Vec.with_capacity(n)
         let valid = !vertical && n > 0
+        let directional = false
         let replacing: u64 = 0
         for _ in 0..n {
             let at = read_origin(mut r)?
@@ -222,10 +229,17 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
             let right_boundary_hit = false
             let expansion: i16 = 0
             let discretionary: Option<Box<Discretionary>> = .None
+            let direction: Option<latech.core.tex.boxes.Direction> = .None
             let tag = read_byte(mut r)?
             let kind: NodeKind = match tag {
                 0 => .Rule
                 17 => .MathBoundary(read_flag(mut r)?)
+                31 | 32 | 33 => {
+                    if w != 0 || vertical { fail bad_format("invalid direction marker") }
+                    directional = true
+                    direction = .Some(if tag == 31 { .Left } else if tag == 32 { .Right } else { .Math })
+                    .MathBoundary(read_flag(mut r)?)
+                }
                 14 => .FontKern
                 30 => .AccentKern
                 22 | 23 => .MarginKern(tag == 22)
@@ -393,12 +407,12 @@ priv fn decode_boxes(mut r: FormatReader, mut state: State) fails { FormatError 
             }
             if replacing > 0 { replacing -= 1 }
             if discretionary is .Some(info) { replacing = info.view().replace.to_u64() }
-            nodes.push(Node { kind, mark_class, leaders, discretionary, natural_width_sp, glue_parameter, expansion, components, left_boundary_hit, right_boundary_hit,
+            nodes.push(Node { kind, direction, mark_class, leaders, discretionary, natural_width_sp, glue_parameter, expansion, components, left_boundary_hit, right_boundary_hit,
                               origin: at, width: w, height: h, depth: d, shift })
         }
         if replacing != 0 { fail bad_format("incomplete stored discretionary replacement") }
         fragment.push(valid)
-        state.packed.push(PackedBox { origin, vertical, nodes, width, height, depth, nesting })
+        state.packed.push(PackedBox { origin, vertical, nodes, width, height, depth, nesting, directional, display })
     }
 }
 

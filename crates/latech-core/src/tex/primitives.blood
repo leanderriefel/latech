@@ -204,6 +204,8 @@ pub enum Command {
     Leaders
     Cleaders
     Xleaders
+    Begin(latech.core.tex.boxes.Direction)
+    End(latech.core.tex.boxes.Direction)
     Hfil
     Hfill
     Hss
@@ -631,6 +633,12 @@ priv fn primitive(name: str) -> Option<Primitive> {
         "dp" => .Box(.Dp)
         "vrule" => .Box(.Vrule)
         "hrule" => .Box(.Hrule)
+        "beginL" => .Box(.Begin(.Left))
+        "beginR" => .Box(.Begin(.Right))
+        "endL" => .Box(.End(.Left))
+        "endR" => .Box(.End(.Right))
+        "TeXXeTstate" => .Parameter(.Count(TEXXET_STATE))
+        "predisplaydirection" => .Parameter(.Count(PRE_DISPLAY_DIRECTION))
         "kern" => .Box(.Kern)
         "penalty" => .Box(.Penalty)
         "hskip" => .Box(.Hskip)

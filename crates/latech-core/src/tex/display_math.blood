@@ -9,7 +9,7 @@ priv fn outer_display<P>(e: TexEngine<P>) -> bool {
 // pre_display_size uses the last visible position, not the packed width.
 // Once glue of the active order is crossed, later positions are indeterminate
 // even if the adjustment of that particular glue rounded to zero.
-priv fn predisplay_size<P>(e: TexEngine<P>, line: PackedBox, shift: i64) -> i64 {
+priv fn predisplay_size<P>(e: TexEngine<P>, line: PackedBox, shift: i64, rtl: bool) -> i64 {
     let plus: [i64; 4] = [0; 4]
     let minus: [i64; 4] = [0; 4]
     let natural: i64 = 0
@@ -24,16 +24,27 @@ priv fn predisplay_size<P>(e: TexEngine<P>, line: PackedBox, shift: i64) -> i64 
     let totals = if line.width > natural { plus } else { minus }
     while order > 0 && totals[order] == 0 { order -= 1 }
     let setting = line.width != natural && totals[order] != 0
-    let advance = shift + 2 * (e.source_font_parameter(e.selected_font_identity(), 6) ?? 0)
+    if line.directional && slot_value(e, .Count(TEXXET_STATE)) <= 0 { return MAX_DIMENSION }
+    let edge = if rtl { -shift - line.width } else { shift }
+    let advance = edge + 2 * (e.source_font_parameter(e.selected_font_identity(), 6) ?? 0)
     let visible = -MAX_DIMENSION
     let flexible = false
-    for node in line.nodes {
+    // Measure from the leading edge, which is on the right in a reflected display.
+    let traversal = line.visual_order(false)
+    let backward: Vec<u64> = []
+    if rtl { while traversal.next() is .Some(entry) { backward.push(entry.index) } }
+    loop {
+        let i = if rtl { backward.pop() ?? break } else {
+            let .Some(entry) = traversal.next() else { break }
+            entry.index
+        }
+        let node: view Node = line.nodes[i]
         if setting && node.kind is .Glue(stretch, shrink) {
             let flex = if line.width > natural { stretch } else { shrink }
             if flex.order == order && flex.value != 0 { flexible = true }
         }
         advance += node.natural_width_sp ?? node.width
-        if node.leaders.is_some() || (node.kind is .Character { .. } | .Box(_) | .Rule) {
+        if node.leaders.is_some() || (node.kind is .Character { .. } | .Box(_) | .Rule | .Image(_)) {
             if flexible { return MAX_DIMENSION }
             visible = advance
         }
@@ -46,10 +57,20 @@ priv fn start_display<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
     // previous line count survive the display and its resumed paragraph.
     let paragraph = e.builders.pop() ?? fail e.source_map.error(at, "missing pre-display paragraph")
     let before = -MAX_DIMENSION
-    if !paragraph.nodes.is_empty() && break_paragraph(mut e, move paragraph, true, at)? is .Some((id, shift)) {
-        before = predisplay_size(e, e.state.packed[id], shift)
+    let directions = std.mem.replace(mut paragraph.directions, DirectionStack {})
+    let prototype: Option<(u64, i64)> = if paragraph.nodes.is_empty() { .None } else {
+        break_paragraph(mut e, move paragraph, mut directions, true, at)?
     }
+    let direction: i64 = if directions.open.is_empty() { 0 }
+        else if directions.open[directions.open.len() - 1] == .Right { -1 } else { 1 }
+    if prototype is .Some((id, shift)) { before = predisplay_size(e, e.state.packed[id], shift, direction < 0) }
     open_math_frame(mut e, .DisplayMath, at)?
+    let frame = e.page.math.frames.len() - 1
+    e.page.math.frames[frame].directions = move directions
+    e.page.math.frames[frame].prototype = prototype
+    if e.limits != .Tex82 || slot_value(e, .Count(TEXXET_STATE)) > 0 {
+        set_number(mut e.state, .Count(PRE_DISPLAY_DIRECTION), direction, false)
+    }
     set_number(mut e.state, .Count(MATH_FAMILY), -1, false)
     let geometry = paragraph_shape(e).at(prev_graf(e).to_u64() + 2) catch {
         _ => fail e.source_map.error(at, "display dimension overflow")
@@ -83,14 +104,14 @@ priv fn require_display_shift<P: latech.core.project.InputProvider>(mut e: TexEn
     report_diagnostic(mut e, t.origin, r"Display math should end with $$", .None, false, help)?
 }
 
-priv fn resume_display_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+priv fn resume_display_paragraph<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move directions: DirectionStack, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     if e.builders.len() >= MAX_BOX_DEPTH { fail e.source_map.error(at, "paragraph/box nesting limit exceeded") }
     let lines = prev_graf(e) + 3
     set_prev_graf(mut e, lines)
     let initial_language = source_language(e, slot_value(e, .Count(LANGUAGE)))
     let body_depth = e.group_depth()
     let context = PackingContext.Paragraph(input_line_number(e))
-    e.builders.push(Builder { vertical: false, paragraph: true, language: initial_language.language, initial_language, body_depth, context })
+    e.builders.push(Builder { vertical: false, paragraph: true, directions, language: initial_language.language, initial_language, body_depth, context })
     // The first expansion happens after unsave, in horizontal mode.
     if expanded(mut e)? is .Some(t) && (t.kind != .Space || e.raw_noexpand) { unread(mut e, t) }
 }
@@ -104,7 +125,7 @@ priv fn display_penalty<P: latech.core.project.InputProvider>(mut e: TexEngine<P
     append_node(mut e, Node { kind: .Penalty(value), origin: at })?
 }
 
-priv fn append_display_formula<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move nodes: Vec<Node>, number: Option<(u64, bool)>, valid: bool, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+priv fn append_display_formula<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move nodes: Vec<Node>, number: Option<(u64, bool)>, valid: bool, prototype: Option<(u64, i64)>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     let line = slot_value(e, .Dimen(42_010))
     let indent = slot_value(e, .Dimen(42_011))
     let before = slot_value(e, .Dimen(42_009))
@@ -135,6 +156,7 @@ priv fn append_display_formula<P: latech.core.project.InputProvider>(mut e: TexE
             width = e.state.packed[formula].width
         }
     }
+    e.state.packed[formula].display = true
     let offset = half_math_dimension(line - width)
     if number_width > 0 && offset < 2 * number_width {
         offset = if starts_with_glue { 0 } else { half_math_dimension(line - width - number_width) }
@@ -143,26 +165,25 @@ priv fn append_display_formula<P: latech.core.project.InputProvider>(mut e: TexE
     let pre = slot_value(e, .Count(41_011))
     display_penalty(mut e, pre, at)?
     if left && number_width == 0 && number is .Some((id, _)) {
-        emit_box(mut e, id, indent, at)?
+        emit_display_box(mut e, id, 0, prototype, at)?
         display_penalty(mut e, 10_000, at)?
     } else {
         display_skip(mut e, if normal { 43_001 } else { 43_003 }, at)?
     }
     if number_width != 0 && number is .Some((id, _)) {
         let gap = math_dimension(e, line - width - number_width - offset, at)?
-        let first = math_box_node(e, if left { id } else { formula }, at)
-        let last = math_box_node(e, if left { formula } else { id }, at)
+        let number_first = left != (slot_value(e, .Count(PRE_DISPLAY_DIRECTION)) < 0)
+        let first = math_box_node(e, if number_first { id } else { formula }, at)
+        let last = math_box_node(e, if number_first { formula } else { id }, at)
         let kern = Node { kind: .FontKern, width: gap, origin: at }
         if left { offset = 0 }
         formula = pack(mut e, Builder { vertical: false, nodes: [move first, move kern, move last] }, .None, MAX_DIMENSION, at)?
     }
-    let shift = math_dimension(e, indent + offset, at)?
-    emit_box(mut e, formula, shift, at)?
+    emit_display_box(mut e, formula, offset, prototype, at)?
     let separate = number.is_some() && number_width == 0 && !left
     if separate && number is .Some((id, _)) {
         display_penalty(mut e, 10_000, at)?
-        let placement = math_dimension(e, indent + line - e.state.packed[id].width, at)?
-        emit_box(mut e, id, placement, at)?
+        emit_display_box(mut e, id, line - e.state.packed[id].width, prototype, at)?
     }
     // after_math places pre-adjustments last, after any separate eqno.
     emit_adjustments(mut e, move migrated.after)?
@@ -195,6 +216,8 @@ priv fn finish_display<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
         outer
     } else { move frame }
     let saved_count = formula.saved_count
+    let directions = std.mem.replace(mut formula.directions, DirectionStack {})
+    let prototype = formula.prototype
     let list_start = formula.list_start
     let node_start = formula.node_start
     let valid = math_fonts_available(mut e, at)?
@@ -202,9 +225,9 @@ priv fn finish_display<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
     e.page.math.count = saved_count
     e.page.math.lists.truncate(list_start)
     e.page.math.material.truncate(node_start)
-    append_display_formula(mut e, move nodes, number, valid, origin)?
+    append_display_formula(mut e, move nodes, number, valid, prototype, origin)?
     end_group(mut e, at, .InlineMath)?
-    resume_display_paragraph(mut e, at)?
+    resume_display_paragraph(mut e, move directions, at)?
 }
 
 priv struct DisplayAlignment {
@@ -243,6 +266,7 @@ priv fn finish_alignment_display<P: latech.core.project.InputProvider>(mut e: Te
             "Displays can use special alignments (like \\eqalignno)\nonly if nothing but the alignment itself is between $$'s.")?
     }
     let frame = e.page.math.frames.pop() ?? fail e.source_map.error(at, "missing outer display math list")
+    let directions = frame.directions
     let .Some(display) = frame.alignment else { fail e.source_map.error(at, "missing display alignment") }
     e.builders.truncate(e.builders.len() - 1)
     e.page.math.count = frame.saved_count
@@ -257,5 +281,62 @@ priv fn finish_alignment_display<P: latech.core.project.InputProvider>(mut e: Te
     display_skip(mut e, 43_002, at)?
     set_prev_depth(mut e, display.previous_depth)
     end_group(mut e, at, .InlineMath)?
-    resume_display_paragraph(mut e, at)?
+    resume_display_paragraph(mut e, move directions, at)?
+}
+
+// Preserve the prototype line's already-set left and right skips. Each
+// matching inner skip cancels both its width and its flexible components,
+// so unpacking the display still exposes TeX's margin structure.
+priv fn display_margin<P>(e: TexEngine<P>, prototype: Option<(u64, i64)>, key: u32) -> Option<Node> {
+    let (id, _) = prototype?
+    let line: view PackedBox = e.state.packed[id]
+    if line.nodes.is_empty() { return .None }
+    let i = if key == 43_005 { 0 } else { line.nodes.len() - 1 }
+    let n: view Node = line.nodes[i]
+    if n.glue_parameter != .Some(key) { return .None }
+    let .Glue(plus, minus) = n.kind else { return .None }
+    if n.width == 0 && plus.value == 0 && minus.value == 0 { return .None }
+    .Some(e.state.packed[id].nodes[i].clone())
+}
+
+priv fn cancel_display_margin(margin: Option<Node>, width: i64, at: latech.core.source.Origin) -> Node {
+    if margin is .Some(node) && node.kind is .Glue(plus, minus) {
+        let natural = node.natural_width_sp ?? node.width
+        return Node { kind: .Glue(Flex { value: -plus.value, order: plus.order }, Flex { value: -minus.value, order: minus.order }),
+            glue_parameter: node.glue_parameter, width: width - node.width, natural_width_sp: .Some(width - natural), origin: at }
+    }
+    Node { kind: .FontKern, width, origin: at }
+}
+
+priv fn emit_display_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, id: u64, displacement: i64, prototype: Option<(u64, i64)>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let indent = slot_value(e, .Dimen(42_011))
+    let direction = slot_value(e, .Count(PRE_DISPLAY_DIRECTION))
+    if direction == 0 {
+        let shift = math_dimension(e, indent + displacement, at)?
+        emit_box(mut e, id, shift, at)?
+        return
+    }
+    let width = slot_value(e, .Dimen(42_010))
+    let gap = width - displacement - e.state.packed[id].width
+    let before = if direction < 0 { gap } else { displacement }
+    let after = if direction < 0 { displacement } else { gap }
+    let shift = indent
+    if prototype is .Some((line, delta)) {
+        shift = delta
+        before += indent - shift
+        after += e.state.packed[line].width - width - (indent - shift)
+    }
+    let left = display_margin(e, prototype, 43_005)
+    let right = display_margin(e, prototype, 43_006)
+    let nodes: Vec<Node> = []
+    if left is .Some(n) { nodes.push(n.clone()) }
+    nodes.push(Node { kind: .MathBoundary(false), direction: .Some(.Math), origin: at })
+    nodes.push(cancel_display_margin(left, math_dimension(e, before, at)?, at))
+    if e.state.packed[id].display { nodes.push(math_box_node(e, id, at)) }
+    else { for n in e.state.packed[id].nodes { nodes.push(n.clone()) } }
+    nodes.push(cancel_display_margin(right, math_dimension(e, after, at)?, at))
+    nodes.push(Node { kind: .MathBoundary(true), direction: .Some(.Math), origin: at })
+    if right is .Some(n) { nodes.push(n.clone()) }
+    let wrapper = pack(mut e, Builder { vertical: false, nodes }, .None, MAX_DIMENSION, at)?
+    emit_box(mut e, wrapper, shift, at)?
 }

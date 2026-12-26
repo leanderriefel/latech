@@ -66,6 +66,8 @@ pub fn TexEngine.capture_format<P>(e: TexEngine<P>) -> TexFormat fails { latech.
     map.recovered_errors = []
     map.expansions.freeze_format()
     let state = e.state.clone()
+    // e-TeX retains markers in saved lists but starts each new job with the feature disabled.
+    let _ = state.base.numbers.remove(.Count(TEXXET_STATE))
     // pdfTeX keeps font definitions but resets their microtype settings at dump.
     for params in mut state.fonts.parameters { params.microtype = Microtype {} }
     TexFormat {

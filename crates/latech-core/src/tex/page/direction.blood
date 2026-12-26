@@ -1,0 +1,174 @@
+namespace latech.core.tex.boxes
+
+@derive(Copy, Eq)
+pub enum Direction { Left, Right, Math }
+
+namespace latech.core.tex
+
+priv fn direction_marker(kind: latech.core.tex.boxes.Direction, after: bool) -> str {
+    match kind {
+        .Left => if after { "endL" } else { "beginL" }
+        .Right => if after { "endR" } else { "beginR" }
+        .Math => if after { "endM" } else { "beginM" }
+    }
+}
+
+priv fn emit_direction<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, kind: latech.core.tex.boxes.Direction, after: bool, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    if e.builders.is_empty() || e.builders[e.builders.len() - 1].vertical || in_source_math(e) {
+        fail e.source_map.error(origin, "direction marker requires horizontal mode")
+    }
+    if slot_value(e, .Count(TEXXET_STATE)) <= 0 {
+        let message = "Improper ${diagnostic_escape(e)}${direction_marker(kind, after)}"
+        if !recovery_active(e) { fail e.source_map.error(origin, message) }
+        report_diagnostic(mut e, origin, message, .None, false, "Sorry, this optional e-TeX feature has been disabled.")?
+        return
+    }
+    append_node(mut e, Node { kind: .MathBoundary(after), direction: .Some(kind), origin })?
+}
+
+priv struct DirectionStack {
+    open: Vec<latech.core.tex.boxes.Direction> = []
+}
+
+priv fn accept_direction(mut stack: DirectionStack, node: Node) -> bool {
+    let .MathBoundary(after) = node.kind else { return true }
+    let kind = node.direction ?? latech.core.tex.boxes.Direction.Math
+    if !after { stack.open.push(kind); return true }
+    if stack.open.is_empty() || stack.open[stack.open.len() - 1] != kind { return false }
+    let _ = stack.open.pop() ?? return false
+    true
+}
+
+priv fn direction_markers<P>(stack: DirectionStack, mut e: TexEngine<P>, mut nodes: Vec<Node>,
+                              after: bool, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let n = stack.open.len()
+    if n == 0 { return }
+    if nodes.len() + n > MAX_LIST_NODES || e.page.node_work + n > MAX_NODE_WORK {
+        fail e.source_map.error(origin, "box list node budget exceeded")
+    }
+    e.page.node_work += n
+    for i in 0..n {
+        let direction = stack.open[if after { n - i - 1 } else { i }]
+        nodes.push(Node { kind: .MathBoundary(after), direction: .Some(direction), origin })
+    }
+}
+
+priv fn repair_directions<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, at: latech.core.source.Origin) -> (u64, u64) fails { latech.core.source.CompileError } {
+    let stack = DirectionStack {}
+    let extra: u64 = 0
+    for node in mut nodes {
+        if !accept_direction(mut stack, node) {
+            node.kind = .Kern
+            node.direction = .None
+            extra += 1
+        }
+    }
+    direction_markers(stack, mut e, mut nodes, true, at)?
+    (stack.open.len(), extra)
+}
+
+// A run links its immediate children in visual order. A nested run is
+// spliced as a whole in constant time, even at large direction depths.
+@derive(Copy)
+priv struct DirectionRun {
+    kind: latech.core.tex.boxes.Direction
+    ends: Option<(u64, u64)> = .None
+}
+
+@derive(Copy)
+pub struct VisualItem {
+    pub index: u64
+    pub rtl: bool
+    logical: Option<i64> = .None
+    next: Option<u64> = .None
+}
+
+priv fn DirectionRun.join(mut run: DirectionRun, child: Option<(u64, u64)>, mut entries: Vec<VisualItem>) {
+    let .Some((a, b)) = child else { return }
+    let .Some((first, last)) = run.ends else { run.ends = child; return }
+    if run.kind == .Right {
+        entries[b].next = .Some(first)
+        run.ends = .Some((a, last))
+    } else {
+        entries[last].next = .Some(a)
+        run.ends = .Some((first, b))
+    }
+}
+
+pub struct VisualOrder {
+    pub offset: i64 = 0
+    plain: u64 = 0
+    rtl: bool = false
+    cursor: Option<u64> = .None
+    entries: Vec<VisualItem> = []
+}
+
+pub fn VisualOrder.next(mut order: VisualOrder) -> Option<VisualItem> {
+    let i = order.cursor?
+    if order.plain != 0 {
+        order.cursor = if i + 1 == order.plain { .None } else { .Some(i + 1) }
+        return .Some(VisualItem { index: i, rtl: order.rtl })
+    }
+    let entry = order.entries[i]
+    order.cursor = entry.next
+    .Some(entry)
+}
+
+/// Glue is already set in logical order. Keep the aligned grid in that
+/// coordinate system and mirror the 10sp fit tolerance for a right-to-left run.
+pub fn VisualItem.leader_positions(item: VisualItem, kind: latech.core.tex.leaders.LeaderKind, position: i64, anchor: i64,
+                                   width: i64, extent: i64, sources: latech.core.source.SourceMap, at: latech.core.source.Origin) -> latech.core.tex.leaders.LeaderPositions fails { latech.core.source.CompileError } {
+    if item.logical is .Some(pen) {
+        let start = if item.rtl { position - 10 } else { position }
+        let grid = if item.rtl { start + pen + width + 10 } else { start - pen }
+        return latech.core.tex.leaders.positions(kind, start, grid, width, extent, sources, at)?
+    }
+    latech.core.tex.leaders.positions(kind, position, anchor, width, extent, sources, at)?
+}
+
+/// Resolve visual order without mutating a shared or copied TeX box.
+/// Ordinary left-to-right lists use an allocation-free sequential cursor.
+pub fn PackedBox.visual_order(value: PackedBox, inherited_rtl: bool) -> VisualOrder {
+    let count = value.nodes.len()
+    if count == 0 { return VisualOrder {} }
+    let rtl = inherited_rtl && !value.display
+    if value.vertical || (!rtl && !value.directional) {
+        return VisualOrder { plain: count, rtl, cursor: .Some(0) }
+    }
+    let runs: Vec<DirectionRun> = []
+    let run = DirectionRun { kind: if rtl { .Right } else { .Left } }
+    let order = VisualOrder {}
+    let pen: i64 = 0
+    for i in 0..count {
+        let node: view Node = value.nodes[i]
+        let close = false
+        if node.kind is .MathBoundary(after) {
+            let kind = node.direction ?? latech.core.tex.boxes.Direction.Math
+            if after { close = kind == run.kind && !runs.is_empty() }
+            else {
+                runs.push(run)
+                run = DirectionRun { kind }
+            }
+        }
+        let width = if node.width == RUNNING { value.width } else { node.width }
+        // Keep zero-width markers in the traversal so they consume the
+        // same bounded work as every other node, even in an empty run.
+        let j = order.entries.len()
+        order.entries.push(VisualItem { index: i, rtl: run.kind == .Right, logical: .Some(pen) })
+        run.join(.Some((j, j)), mut order.entries)
+        pen += width
+        if close {
+            let parent = runs.pop() ?? break
+            parent.join(run.ends, mut order.entries)
+            run = parent
+        }
+    }
+    while !runs.is_empty() {
+        let parent = runs.pop() ?? break
+        parent.join(run.ends, mut order.entries)
+        run = parent
+    }
+    if rtl { order.offset = value.width - pen }
+    if run.ends is .Some(ends) { order.cursor = .Some(ends.0) }
+    order
+}

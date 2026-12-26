@@ -43,6 +43,7 @@ pub enum NodeKind {
 
 pub struct Node {
     pub kind: NodeKind
+    pub direction: Option<latech.core.tex.boxes.Direction> = .None
     pub mark_class: u32 = 0
     pub discretionary: Option<Box<Discretionary>> = .None
     pub leaders: Option<Box<latech.core.tex.leaders.Leaders>> = .None
@@ -70,6 +71,7 @@ priv struct Builder {
     spread: i64 = 0
     vertical: bool = true
     paragraph: bool = false
+    directions: DirectionStack = DirectionStack {}
     word: Vec<ShippedGlyphComponent> = []
     word_font: u16 = 0
     left_boundary: bool = true
@@ -92,6 +94,8 @@ pub struct PackedBox {
     pub depth: i64
     nesting: u64
     adjusted: bool = false
+    directional: bool = false
+    display: bool = false
 }
 
 priv fn store_box(mut state: State, index: u32, id: Option<u64>, global: bool) {
@@ -205,7 +209,9 @@ priv fn pack<P>(mut e: TexEngine<P>, move list: Builder, target: Option<i64>, ma
     let nesting: u64 = 1
     let vertical = list.vertical
     let nodes = list.nodes
+    let directional = false
     for node in nodes {
+        if node.direction.is_some() { directional = true }
         if node.discretionary is .Some(info) {
             if info.view().pre is .Some(id) { nesting = std.num.max(nesting, e.state.packed[id].nesting + 1) }
             if info.view().post is .Some(id) { nesting = std.num.max(nesting, e.state.packed[id].nesting + 1) }
@@ -266,9 +272,13 @@ priv fn pack<P>(mut e: TexEngine<P>, move list: Builder, target: Option<i64>, ma
         fail e.source_map.error(at, "box dimension too large")
     }
     let warning = packing_problem(mut e, mut nodes, vertical, list.context, delta, order, available, at)?
+    let (missing, extra): (u64, u64) = if directional && slot_value(e, .Count(TEXXET_STATE)) > 0 {
+        repair_directions(mut e, mut nodes, at)?
+    } else { (0, 0) }
     let id = e.state.packed.len()
-    e.state.packed.push(PackedBox { origin: at, vertical, nodes, width, height, depth, nesting })
+    e.state.packed.push(PackedBox { origin: at, vertical, nodes, width, height, depth, nesting, directional })
     if warning is .Some(problem) { report_packing_problem(mut e, id, problem, list.context, at)? }
+    if missing != 0 || extra != 0 { report_packing_problem(mut e, id, .Directions(missing, extra), list.context, at)? }
     id
 }
 
@@ -375,6 +385,7 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
             if vertical { set_prev_depth(mut e, IGNORE_DEPTH) }
             append_node(mut e, move node)?
         }
+        .Begin(kind) | .End(kind) => emit_direction(mut e, kind, op is .End(_), origin)?
         .Leaders | .Cleaders | .Xleaders => execute_leaders(mut e, op, origin)?
         .Hfil | .Hfill | .Hss | .Hfilneg | .Vfil | .Vfill | .Vss | .Vfilneg => {
             let horizontal = op is .Hfil | .Hfill | .Hss | .Hfilneg
@@ -623,7 +634,7 @@ priv fn assign_box_measurement<P: latech.core.project.InputProvider>(mut e: TexE
 }
 
 @derive(Copy)
-priv enum PackingProblem { Overfull(i64), Tight(i64), Stretched(i64) }
+priv enum PackingProblem { Overfull(i64), Tight(i64), Stretched(i64), Directions(u64, u64) }
 
 priv fn packing_problem<P>(mut e: TexEngine<P>, mut nodes: Vec<Node>, vertical: bool, context: PackingContext,
                            delta: i64, order: u64, available: i64, at: latech.core.source.Origin) -> Option<PackingProblem> fails { latech.core.source.CompileError } {
