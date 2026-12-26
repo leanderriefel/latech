@@ -85,6 +85,7 @@ priv struct Report {
     versions: Map<str, str>
     tools_sha256: Map<str, str>
     pymupdf: str
+    @std.Json(omit_empty) preview_renderer: Option<str> = .None
     rounds: u64
     cases: Map<str, Case>
     first_use: Option<FirstUse>

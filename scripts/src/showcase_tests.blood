@@ -78,3 +78,52 @@ test "gallery PDF screening detects local paths even amid arbitrary binary bytes
     assert has_local_path(b"/Users/name")?
     assert !has_local_path(b"regular internal link /D (figure.1)")?
 }
+
+namespace latech.scripts.showcase
+
+test "portrait gallery previews use ink with bounded margins and retain whole slides" {
+    let pixels: Vec<u8> = []
+    for _ in 0..240000u64 { pixels.push(255) }
+    let portrait = image.Image { w: 200, h: 300, pixels }
+    assert (try frame(portrait)).is_err()
+    portrait.pixels[(8*200+2)*4] = 254
+    portrait.pixels[(299*200+150)*4] = 0
+    let (left, top, right, bottom) = frame(portrait)?
+    assert left == 0 && top == 1 && right == 158 && bottom == 300
+    portrait.w = 300
+    portrait.h = 200
+    let (x, y, w, h) = frame(portrait)?
+    assert x == 0 && y == 0 && w == 300 && h == 200
+}
+
+test "gallery publication rolls back a failed batch and preserves unrelated files" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-publish")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.join("site")?
+        let stage = tmp.join("stage")?
+        for p in gallery() {
+            for root in [dir.clone(), stage.clone()] {
+                std.sys.Fs.make_dir_all("$root/${p.id}")?
+                for engine in engines() {
+                    for ext in ["pdf", "png"] {
+                        std.sys.Fs.write_atomic("$root/${p.id}/$engine.$ext", root)?
+                    }
+                }
+            }
+        }
+        std.sys.Fs.write_atomic("$dir/unrelated", "mine")?
+        std.sys.Fs.write_atomic("$dir/README.md", "old")?
+        std.sys.Fs.write_atomic("$dir/results.json", "old")?
+        std.sys.Fs.write_atomic("$stage/results.json", "new")?
+        let failed: Option<()> = try install_gallery(stage, dir)
+        assert failed.is_none()
+        assert std.sys.Fs.read_text("$dir/charging-curve/latech.pdf")? == dir
+        assert std.sys.Fs.read_text("$dir/results.json")? == "old"
+        std.sys.Fs.write_atomic("$stage/README.md", "new")?
+        install_gallery(stage, dir)?
+        assert std.sys.Fs.read_text("$dir/charging-curve/latech.pdf")? == stage
+        assert std.sys.Fs.read_text("$dir/results.json")? == "new"
+        assert std.sys.Fs.read_text("$dir/unrelated")? == "mine"
+    }
+}

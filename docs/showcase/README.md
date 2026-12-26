@@ -118,13 +118,31 @@ Windows-10-10.0.26300-SP0, AMD Ryzen 9 3900X 12-Core Processor, 24 logical CPUs.
 
 ### Refresh locally
 
-Use the pinned Rust toolchain, a complete TeX Live installation on PATH, Python 3.10+ and PyMuPDF. Start on the clean revision you want to measure. Pick a new working directory for each run. On Windows append `.exe` to the CLI path.
+Verify the dated gallery with Blood. To inspect newly rendered previews in
+a separate directory, select a local Poppler `pdftoppm` binary. The renderer
+reads private copies of the fixture PDFs. The new gallery records its version,
+keeps full slide frames and trims white space around portrait pages. This
+leaves the measured revision, timing data and original PDF hashes intact.
 
 ```sh
-cargo build --release --locked -p latech-cli
+blood run latech.scripts.showcase.main -- --artifacts-only
+blood run latech.scripts.showcase.main -- --artifacts-only \
+  --preview-dir target/gallery-previews --renderer /usr/bin/pdftoppm
+blood run latech.scripts.showcase.main -- --artifacts-only --directory target/gallery-previews
+```
+
+For new measurements, use a clean revision, a complete TeX Live installation
+on PATH and a fresh run directory. The four-engine timing and full-page
+comparison step still uses Python 3.10+ and PyMuPDF. Blood verifies the
+recorded runs, including stable PDF bytes, before publishing. On Windows
+append `.exe` to the compiler path and supply the local renderer path.
+
+```sh
+blood build latech.cli.main -o target/release/latech
 python scripts/showcase.py --cli target/release/latech --output target/gallery-run
-python scripts/publish-showcase.py --from-run target/gallery-run
-python scripts/publish-showcase.py --check
+blood run latech.scripts.showcase.main -- --verify-run target/gallery-run
+blood run latech.scripts.showcase.main -- --from-run target/gallery-run --renderer /usr/bin/pdftoppm
+blood run latech.scripts.showcase.main -- --check
 ```
 
 The publish command only updates local gallery files. Review them before committing. Run the check after changes to detect stale compiler inputs, modified examples or missing artifacts. For other native workloads see [performance notes](../PERFORMANCE.md).

@@ -3,6 +3,7 @@ namespace latech.scripts.showcase
 // The old measurement is the provenance for every cached preview. Never carry
 // one forward across a change in the PDF, observed pages or featured page.
 priv fn reuse_previews(mut report: Report, previous: Report) fails { Error, NotFound } {
+    report.preview_renderer = previous.preview_renderer.clone()
     for p in gallery() {
         let item = report.cases.get(p.id)?
         let prior = previous.cases.get(p.id)?
@@ -12,7 +13,7 @@ priv fn reuse_previews(mut report: Report, previous: Report) fails { Error, NotF
             if item.preview_page != prior.preview_page || row.pdf_sha256 != old.pdf_sha256
                 || std.json.encode(row.pdf) != std.json.encode(old.pdf)
                 || !hash_ok(old.preview_sha256 ?? "") {
-                fail Error { reason: "${p.id}/$engine needs a new preview. Blood PDF rasterization is unavailable." }
+                fail Error { reason: "${p.id}/$engine needs a new preview. Select --renderer <pdftoppm>." }
             }
             row.preview_sha256 = old.preview_sha256
             item.engines.insert(engine.clone(), move row)
@@ -29,8 +30,9 @@ priv fn gallery_path(dir: str, name: str) -> str needs { std.sys.Fs } fails { Er
     path
 }
 
-priv fn publish_run(source: str, directory: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
-    fails { Error, NotFound, std.sys.IoError, std.Malformed, std.json.Bad } {
+priv fn publish_run(source: str, directory: str, renderer: Option<str>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock }
+    fails { Error, NotFound, std.sys.IoError, std.Malformed, std.json.Bad, latech.scripts.conformance.RenderError } {
     let report = std.json.decode_bytes<Report>(std.sys.Fs.read("$source/results.json")?)?
     validate(report)?
     check_revision(report.revision)?
@@ -39,6 +41,16 @@ priv fn publish_run(source: str, directory: str) needs { std.sys.Fs, std.sys.Pro
     let dir = std.path.normalize(std.path.join(std.path.resolve(".")?, directory))
     let results = gallery_path(dir, "results.json")?
     let readme = gallery_path(dir, "README.md")?
+    if renderer is .Some(path) {
+        let scratch = std.r#test.TempDir.with_prefix("latech-gallery-")?
+        defer std.r#test.TempDir.close_quiet(move scratch)
+        let stage = scratch.join("output")?
+        let text = std.sys.Fs.read_text(readme)?.replace("\r\n", "\n")
+        stage_previews(source, stage, false, path, text, mut report)?
+        install_gallery(stage, dir)?
+        std.sys.Stdio.write_out("Updated gallery at ${report.revision} using ${report.preview_renderer ?? ""}\n")?
+        return
+    }
     let original = std.sys.Fs.read(results)?
     let previous = std.json.decode_bytes<Report>(original)?
     reuse_previews(mut report, previous)?
@@ -68,4 +80,68 @@ priv fn publish_run(source: str, directory: str) needs { std.sys.Fs, std.sys.Pro
         }
     }
     std.sys.Stdio.write_out("Updated local gallery measurements at ${report.revision} using 16 unchanged previews.\n")?
+}
+
+priv fn stage_previews(source: str, stage: str, archived: bool, path: str, readme: str, mut report: Report)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { Error, NotFound, std.sys.IoError, std.Malformed, std.json.Bad, latech.scripts.conformance.RenderError } {
+    let renderer = latech.scripts.conformance.FixtureRenderer.probe(path)?
+    report.preview_renderer = .Some("${renderer.version} (${renderer.capability})")
+    std.sys.Fs.create_dir(stage)?
+    for p in gallery() {
+        let item = report.cases.get(p.id)?
+        std.sys.Fs.create_dir("$stage/${p.id}")?
+        for engine in engines() {
+            let row = item.engines.get(engine)?
+            let input = if archived { "$source/${p.id}/$engine.pdf" } else { "$source/${p.id}/0/$engine/main.pdf" }
+            let stem = "$stage/${p.id}/$engine"
+            let data = std.sys.Fs.read_regular_bounded_nofollow(input, 134217728)?
+            std.sys.Fs.write_atomic("$stem.pdf", data)?
+            gallery_file("$stem.pdf", row)?
+            let page = renderer.page(data, item.preview_page, 144)?
+            let png = preview(page)?
+            row.preview_sha256 = .Some(latech.scripts.archive.digest(png))
+            std.sys.Fs.write_atomic("$stem.png", png)?
+            item.engines.insert(engine.clone(), move row)
+        }
+        report.cases.insert(p.id.clone(), move item)
+    }
+    let marker = "### Refresh locally\n"
+    let split = readme.find(marker) catch { _ => fail Error { reason: "missing gallery refresh instructions" } }
+    let updated = "${markdown(report)?}${readme[split + marker.len()..]}"
+    std.sys.Fs.write_atomic("$stage/README.md", updated)?
+    std.sys.Fs.write_atomic("$stage/results.json", "${std.json.encode_pretty(report)}\n")?
+    let staged = std.json.decode_bytes<Report>(std.sys.Fs.read("$stage/results.json")?)?
+    validate(staged)?
+    check_files(stage, staged)?
+    if !updated.starts_with(markdown(staged)?) { fail Error { reason: "unstable generated gallery text" } }
+}
+
+// Only replace known files. Keep byte-for-byte copies until every replacement
+// succeeds so a write failure can restore previously published evidence.
+priv fn install_gallery(stage: str, dir: str) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let names: Vec<str> = []
+    for p in gallery() {
+        for engine in engines() {
+            names.push("${p.id}/$engine.pdf")
+            names.push("${p.id}/$engine.png")
+        }
+    }
+    names.push("results.json")
+    names.push("README.md")
+    let backup: Vec<std.bytes.Bytes> = []
+    for name in names {
+        backup.push(std.sys.Fs.read_regular_bounded_nofollow(gallery_path(dir, name)?, 134217728)?)
+    }
+    let done: u64 = 0
+    try {
+        for name in names {
+            let dest = gallery_path(dir, name)?
+            std.sys.Fs.write_atomic(dest, std.sys.Fs.read("$stage/$name")?)?
+            done += 1
+        }
+    } catch { failure => {
+        for i in 0..done { std.sys.Fs.write_atomic(gallery_path(dir, names[i])?, backup[i])? }
+        fail failure
+    } }
 }

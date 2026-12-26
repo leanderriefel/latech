@@ -1,0 +1,96 @@
+namespace latech.scripts.conformance
+
+// Only verification commands use this adapter. Each invocation sees a fresh
+// fixture copy and writes a single page inside its private working directory.
+pub struct FixtureRenderer {
+    program: str
+    pub version: str
+    pub capability: str
+}
+
+pub struct RenderError { pub reason: str }
+
+priv fn require_success(result: ProcessLog) fails { RenderError } {
+    if result.timed_out || result.log_limit { fail RenderError { reason: "PDF renderer exceeded its resource bound" } }
+    if result.exit != 0 { fail RenderError { reason: "PDF renderer failed with exit ${result.exit}" } }
+}
+
+pub fn FixtureRenderer.probe(path: str) -> FixtureRenderer
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { RenderError, std.sys.IoError } {
+    let .Some(program) = baseline_program(.Some(path.clone()), "pdftoppm")? else {
+        fail RenderError { reason: "missing pdftoppm renderer: $path" }
+    }
+    let scratch = std.r#test.TempDir.with_prefix("latech-renderer-")?
+    defer std.r#test.TempDir.close_quiet(move scratch)
+    let dir = std.path.resolve(scratch.path())?
+    let record = check_process([program.clone(), "-v"], dir, dir, "renderer-version", 10.0)?
+    require_success(record)?
+    let identity = renderer_version(record) catch {
+        Problem { message } => fail RenderError { reason: message.clone() },
+        _ => ?
+    }
+    FixtureRenderer { program, version: identity.version, capability: identity.capability }
+}
+
+pub fn FixtureRenderer.page(renderer: FixtureRenderer, data: [u8], page: u64, dpi: u64) -> image.Image
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { RenderError, std.sys.IoError } {
+    if page == 0 || page > 100000 || dpi == 0 || dpi > 1200 || data.len() > 134217728 {
+        fail RenderError { reason: "invalid fixture PDF, page number or DPI" }
+    }
+    let scratch = std.r#test.TempDir.with_prefix("latech-render-")?
+    defer std.r#test.TempDir.close_quiet(move scratch)
+    let dir = std.path.resolve(scratch.path())?
+    std.sys.Fs.write_atomic(std.path.join(dir, "fixture.pdf"), data)?
+    let argv: Vec<str> = [renderer.program.clone(), "-f", "$page", "-l", "$page", "-r", "$dpi",
+        "-cropbox", "-png", "-singlefile", "fixture.pdf", "page"]
+    require_success(check_process(argv, dir, dir, "render", 30.0)?)?
+    let png = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(dir, "page.png"), 134217728)?
+    decode_renderer_png(png) catch { Problem { message } => fail RenderError { reason: message.clone() } }
+}
+
+namespace latech.scripts.showcase
+
+// The frame covers the full slide, or the ink on a portrait page plus a
+// 3.5 percent margin on each side. Coordinates are half-open pixel bounds.
+priv fn frame(source: view image.Image) -> (u64, u64, u64, u64) fails { Error } {
+    let w = source.w.to_u64()
+    let h = source.h.to_u64()
+    let left = w
+    let top = h
+    let right: u64 = 0
+    let bottom: u64 = 0
+    let data = source.pixels.view_of()
+    for y in 0..h {
+        for x in 0..w {
+            let at = (y * w + x) * 4
+            if data[at] == 255 && data[at+1] == 255 && data[at+2] == 255 { continue }
+            left = std.num.min(left, x)
+            top = std.num.min(top, y)
+            right = std.num.max(right, x+1)
+            bottom = y+1
+        }
+    }
+    if bottom == 0 { fail Error { reason: "blank preview page" } }
+    if w >= h { return (0, 0, w, h) }
+    let margin = (w * 35 + 999) / 1000
+    (left - std.num.min(left, margin), top - std.num.min(top, margin),
+        std.num.min(w, right + margin), std.num.min(h, bottom + margin))
+}
+
+priv fn preview(source: view image.Image) -> Vec<u8> fails { Error } {
+    let (left, top, right, bottom) = frame(source)?
+    let width = right - left
+    let height = bottom - top
+    let scaled = std.num.max(1, (height * 1000 + width / 2) / width)
+    if scaled > 25000 { fail Error { reason: "preview too tall" } }
+    let bytes = std.bytes.Bytes.with_capacity(width * height * 4)
+    for y in top..bottom {
+        let start = (y * source.w.to_u64() + left) * 4
+        bytes.push_bytes(source.pixels.view_of()[start..start + width * 4])
+    }
+    let trimmed = image.Image { w: width.to_u32(), h: height.to_u32(), pixels: bytes.into_vec() }
+    let sized = image.resample(trimmed, 1000, scaled.to_u32(), .Lanczos) catch {
+        e => fail Error { reason: "cannot resize preview: $e" }
+    }
+    image.png_encode(sized) catch { e => fail Error { reason: "cannot encode preview: $e" } }
+}

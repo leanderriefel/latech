@@ -114,6 +114,9 @@ priv fn markdown(report: Report) -> str fails { Error, NotFound } {
     out.push("- Wall time includes process startup, all passes and writing the PDF. It excludes source copying, inspecting outputs, first-time format creation and package installation. The reference commands ran with shell escape disabled. REVTeX used three TeX passes and two BibTeX runs to mirror the native driver. The other jobs used two TeX passes. Only projects listed in the timing table ran measured rounds.\n")
     out.push("- Every timed build had to reproduce its engine’s untimed page sizes, text, links, outlines and RGB hashes. A failed command or unstable result stops publication. Downloads come from the untimed runs.\n")
     out.push("- PyMuPDF ${report.pymupdf} compared each full page at 144 dpi. Portrait previews trim outer white space. Text comparison preserves extraction order. Links include positions and destinations returned by `get_links()`. Viewer commands outside that API are excluded. Object IDs and timestamps are ignored.\n")
+    if report.preview_renderer is .Some(renderer) {
+        out.push("- Previews use $renderer. Full-page comparisons remain those of the measured run.\n")
+    }
     out.push("- Pixel differences can come from different default fonts or positioning. Visual agreement alone cannot establish accessibility, metadata or full TeX compatibility.\n\n### Versions\n\n")
     for id in report.versions.keys_view() { out.push("- ${report.versions.get(id)?}\n") }
     out.push("\n### Refresh locally\n")
@@ -126,17 +129,25 @@ priv struct Args {
     @cli.Command(help: "Also require the compiler to match the measured revision") check: bool
     @cli.Command(help: "Verify the historical snapshot without claiming compiler parity") artifacts_only: bool
     @cli.Command(help: "Check a private run directory, including logs, copied sources, first use and byte-stable PDFs") verify_run: Option<str>
-    @cli.Command(help: "Publish a verified run locally when its PDFs and page observations match the existing previews") from_run: Option<str>
+    @cli.Command(help: "Publish a verified run locally. Use --renderer to create new previews.") from_run: Option<str>
+    @cli.Command(help: "Write an independent copy of the archived gallery with new PNG previews") preview_dir: Option<str>
+    @cli.Command(help: "Path to pdftoppm for --preview-dir or --from-run") renderer: Option<str>
     @cli.Command(default: "docs/showcase", help: "Directory containing the published gallery") directory: str
 }
 
-priv fn run(args: Args) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
-    fails { Error, NotFound, std.sys.IoError, std.Malformed, std.json.Bad } {
+priv fn run(args: Args) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock }
+    fails { Error, NotFound, std.sys.IoError, std.Malformed, std.json.Bad, latech.scripts.conformance.RenderError } {
+    if args.preview_dir.is_some() && (!args.artifacts_only || args.renderer.is_none()) {
+        fail Error { reason: "--preview-dir requires --artifacts-only and --renderer <pdftoppm>" }
+    }
+    if args.renderer.is_some() && args.preview_dir.is_none() && args.from_run.is_none() {
+        fail Error { reason: "--renderer requires --preview-dir or --from-run" }
+    }
     if args.from_run is .Some(root) {
         if args.check || args.artifacts_only || args.verify_run.is_some() {
             fail Error { reason: "select only one verification mode" }
         }
-        publish_run(root, args.directory)?
+        publish_run(root, args.directory, args.renderer)?
         return
     }
     if args.verify_run is .Some(root) {
@@ -154,17 +165,29 @@ priv fn run(args: Args) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
     check_files(dir, report)?
     let actual = std.sys.Fs.read_text("$dir/README.md")?.replace("\r\n", "\n")
     if !actual.starts_with(markdown(report)?) { fail Error { reason: "gallery text is stale" } }
+    if args.preview_dir is .Some(target) && args.renderer is .Some(renderer) {
+        if std.sys.Fs.exists(target)? { fail Error { reason: "choose a new preview directory" } }
+        let parent = std.path.parent(target) ?? "."
+        std.sys.Fs.make_dir_all(parent)?
+        let scratch = std.r#test.TempDir.new_in(std.path.resolve(parent)?, "gallery-")?
+        defer std.r#test.TempDir.close_quiet(move scratch)
+        let stage = scratch.join("output")?
+        stage_previews(dir, stage, true, renderer, actual, mut report)?
+        std.sys.Fs.rename(stage, target)?
+        std.sys.Stdio.write_out("Generated 16 previews in $target using ${report.preview_renderer ?? ""}\n")?
+    }
     let label = if args.check { "Verified" } else { "Verified archived artifacts for" }
     std.sys.Stdio.write_out("$label 4 projects on 4 engines at ${report.revision}\n")?
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let args = cli.parse<Args>(std.os.args()) catch { usage => { return cli.report(usage) } }
     let reason = try {
         run(args)?
         return 0
     } catch {
         Error { reason } => reason.clone(),
+        latech.scripts.conformance.RenderError { reason } => reason.clone(),
         std.sys.IoError { path, kind } => "$path: $kind",
         std.Malformed { .. } => "invalid UTF-8",
         std.json.Bad { .. } => "invalid results.json",
