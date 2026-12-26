@@ -78,8 +78,26 @@ pub fn ShippedObjects.new() -> ShippedObjects { ShippedObjects {} }
 /// Only referenced forms join the document's indirect resource graph.
 pub fn ShippedObjects.capture(move emitted: Vec<latech.core.tex.ShippedPdfObject>,
     form_ids: [(u32, u64)], forms: [latech.core.tex.ShippedForm]) -> ShippedObjects fails { latech.pdf.Error } {
+    ShippedObjects.capture_with_pages(move emitted, form_ids, forms, [])?
+}
+
+priv fn check_references(refs: [u32], origin: Option<latech.core.source.Origin>, ids: Set<u32>,
+    available: Map<u32, u64>, mut used: Set<u32>) fails { latech.pdf.Error } {
+    for id in refs {
+        if ids.contains(id) { continue }
+        if !available.contains(id) {
+            fail latech.pdf.Error { message: "PDF reference $id 0 R has no emitted source object", origin }
+        }
+        let _ = used.insert(id)
+    }
+}
+
+/// A page may be the only reference to an immediate form. Resolve its
+/// source ID before collecting physical fonts and planning object numbers.
+pub fn ShippedObjects.capture_with_pages(move emitted: Vec<latech.core.tex.ShippedPdfObject>,
+    form_ids: [(u32, u64)], forms: [latech.core.tex.ShippedForm], pages: [latech.core.tex.ShippedPage])
+    -> ShippedObjects fails { latech.pdf.Error } {
     let objects = ShippedObjects.new()
-    if emitted.is_empty() && form_ids.is_empty() { return objects }
     // TeX shares the 4096 registration slots between raw objects and forms.
     if form_ids.len() + emitted.len() > 4096 {
         let origin: Option<latech.core.source.Origin> = if emitted.is_empty() { .None } else { .Some(emitted[0].origin) }
@@ -109,12 +127,16 @@ pub fn ShippedObjects.capture(move emitted: Vec<latech.core.tex.ShippedPdfObject
     // emitted IDs is visible, independently of the order of definitions.
     let used: Set<u32> = []
     for object in objects.bodies {
-        for id in object.body.references() {
-            if ids.contains(id) { continue }
-            if !available.contains(id) {
-                fail latech.pdf.Error { message: "PDF reference $id 0 R has no emitted source object", origin: object.origin }
-            }
-            let _ = used.insert(id)
+        check_references(object.body.references(), object.origin, ids, available, mut used)?
+    }
+    for page in pages {
+        if page.pdf_attributes is .Some(attrs) {
+            let origin: Option<latech.core.source.Origin> = .Some(attrs.origin() ?? page.origin)
+            check_attributes(attrs, false) catch { e => fail e.with_origin(origin) }
+            check_references(attrs.references(), origin, ids, available, mut used)?
+        }
+        if page.pdf_resources is .Some(resources) {
+            check_references(resources.references(), .Some(resources.origin() ?? page.origin), ids, available, mut used)?
         }
     }
     for form in forms {
@@ -490,6 +512,36 @@ pub fn SourceObjects.page_resources(objects: SourceObjects, index: u64) -> Optio
 
 priv fn page_resource(page: PageEntries) -> Option<view latech.core.pdf_input.objects.PdfEntries> {
     if page.resources is .Some(resources) { return .Some(resources) }
+    .None
+}
+
+// A caller may supply one dictionary while TeX supplies the other. Avoid
+// quietly replacing parsed fields or writing the same key twice.
+pub fn SourceObjects.resources_for_page(objects: SourceObjects, index: u64, page: latech.core.tex.ShippedPage)
+    -> Option<view latech.core.pdf_input.objects.PdfEntries> from { objects, page } fails { latech.pdf.Error } {
+    if page.pdf_resources is .Some(entries) {
+        if objects.page_resources(index) is .Some(other) && !entries.same_fields(other) {
+            fail latech.pdf.Error { message: "conflicting source PDF page resources", origin: .Some(entries.origin() ?? page.origin) }
+        }
+        return .Some(entries)
+    }
+    objects.page_resources(index)
+}
+
+pub fn SourceObjects.attributes_for_page(objects: SourceObjects, index: u64, pages: [latech.core.tex.ShippedPage])
+    -> Option<view latech.core.pdf_input.objects.PdfEntries> from { objects, pages } fails { latech.pdf.Error } {
+    if index < pages.len() && pages[index].pdf_attributes is .Some(entries) {
+        if objects.page(index) is .Some(extra) && extra.attributes is .Some(other) && !entries.same_fields(other) {
+            fail latech.pdf.Error { message: "conflicting source PDF page attributes", origin: .Some(entries.origin() ?? pages[index].origin) }
+        }
+        return .Some(entries)
+    }
+    if objects.page(index) is .Some(extra) { return page_attribute(extra) }
+    .None
+}
+
+priv fn page_attribute(page: PageEntries) -> Option<view latech.core.pdf_input.objects.PdfEntries> {
+    if page.attributes is .Some(attributes) { return .Some(attributes) }
     .None
 }
 

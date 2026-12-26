@@ -194,6 +194,7 @@ pub struct SourcePdfPages {
     priv pdftex_compatibility: bool = false
     priv data: SourceRenderData = SourceRenderData {}
     priv forms: Vec<latech.core.tex.ShippedForm> = []
+    priv pdf_unicode: PdfUnicode = PdfUnicode {}
     priv pdf_objects: latech.pdf.source_objects.ShippedObjects = latech.pdf.source_objects.ShippedObjects.new()
     priv settings: PdfSettings = PdfSettings {}
 }
@@ -572,7 +573,7 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
         }
         let entries: Option<view latech.core.pdf_input.objects.PdfEntries> = match surface {
             .Form { index, .. } => .Some(forms[index].pdf_resources)
-            .Page(index) => definitions.page_resources(index)
+            .Page(index) => definitions.resources_for_page(index, pages[index])?
         }
         let graphics = latech.pdf.source_graphics.PdfGraphicsState.new()
         let count = operation_count + placements.len() + (if data.packets.is_none() { raw.len() } else { 0 })
@@ -709,15 +710,13 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
                     latech.pdf.source_objects.check_resources(dictionary, !used_fonts.is_empty(), images)?
                     objects.ids().append(mut resources, dictionary)?
                 }
-                if definitions.page(index) is .Some(page) {
-                    if page.attributes is .Some(attrs) {
-                        location = .Some(attrs.origin() ?? owner)
-                        latech.pdf.source_objects.check_attributes(attrs, false)?
-                        if images.has_group() && attrs.contains("Group") {
-                            fail Error { message: "source PDF entry /Group conflicts with a generated dictionary entry" }
-                        }
-                        objects.ids().append(mut attributes, attrs)?
+                if definitions.attributes_for_page(index, pages)? is .Some(attrs) {
+                    location = .Some(attrs.origin() ?? owner)
+                    latech.pdf.source_objects.check_attributes(attrs, false)?
+                    if images.has_group() && attrs.contains("Group") {
+                        fail Error { message: "source PDF entry /Group conflicts with a generated dictionary entry" }
                     }
+                    objects.ids().append(mut attributes, attrs)?
                 }
                 location = .Some(owner)
                 images.write_group(mut attributes)
@@ -732,7 +731,7 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     }
     location = .None
     objects.write(mut doc)?
-    latech.pdf.source.links.write(mut doc, definitions, objects, plan.page_ids, sizes, next)?
+    latech.pdf.source.links.write_shipped(mut doc, definitions, objects, plan.page_ids, sizes, next, pages)?
     let info = definitions.write_info(mut doc, settings.final_compression)?
     PaintedSourcePages { pdf: doc.finish_with_info(info)?, notices, first_page_size_bp: [sizes[0].width, sizes[0].height] }
 }

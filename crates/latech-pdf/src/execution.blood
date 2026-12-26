@@ -96,7 +96,11 @@ pub fn execute_source<P: latech.core.project.InputProvider>(mut engine: latech.c
     pages.dvi = output_mode is .Some(lock) && lock.0 == .Dvi
     let form_ids = engine.shipped_pdf_forms()
     pages.forms = engine.take_shipped_forms()
-    pages.pdf_objects = latech.pdf.source_objects.ShippedObjects.capture(engine.take_pdf_objects(), form_ids, pages.forms) catch {
+    let setting = engine.pdf_gen_to_unicode()
+    let mappings = engine.take_pdf_glyph_to_unicode()
+    pages.pdf_unicode = pdf_unicode_policy(setting, move mappings, engine.take_pdf_no_builtin_to_unicode())
+    pages.pdf_objects = latech.pdf.source_objects.ShippedObjects.capture_with_pages(
+        engine.take_pdf_objects(), form_ids, pages.forms, pages.shipped) catch {
         e => {
             let map = engine.take_source_map()
             let error = map.error(e.origin ?? map.main_origin(), e.message)
@@ -248,6 +252,14 @@ pub fn prepare_render_data<P>(pages: SourcePdfPages, engine: latech.core.tex.Tex
     data
 }
 
+priv fn page_dictionary_origin(pages: [latech.core.tex.ShippedPage]) -> Option<latech.core.source.Origin> {
+    for page in pages {
+        if page.pdf_attributes is .Some(attrs) { return .Some(attrs.origin() ?? page.origin) }
+        if page.pdf_resources is .Some(resources) { return .Some(resources.origin() ?? page.origin) }
+    }
+    .None
+}
+
 /// Captured metrics allow export even after the caller has reused the engine.
 pub fn SourceExecution.render_dvi(job: SourceExecution) -> Vec<u8> fails { latech.core.source.CompileError } {
     if job.output_mode is .Some(mode) && mode.0 == .Pdf {
@@ -258,6 +270,9 @@ pub fn SourceExecution.render_dvi(job: SourceExecution) -> Vec<u8> fails { latec
     }
     if job.pages.pdf_objects.first_origin() is .Some(origin) {
         fail job.map.error(origin, "classic DVI cannot encode PDF objects")
+    }
+    if page_dictionary_origin(job.pages.pages()) is .Some(origin) {
+        fail job.map.error(origin, "classic DVI cannot encode PDF page attributes or resources")
     }
     for form in job.pages.forms() {
         fail job.map.error(form.origin, "classic DVI cannot encode shipped PDF forms")

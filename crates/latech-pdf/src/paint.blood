@@ -55,6 +55,9 @@ pub fn SourceExecution.check_backend(job: SourceExecution, backend: SourceBacken
             fail job.map.error(mode.1, "positive \\pdfoutput requires the native PDF backend")
         }
     }
+    if backend is .Dvips { .. } && page_dictionary_origin(job.pages.pages()) is .Some(origin) {
+        fail job.map.error(origin, "pdfTeX dictionaries require the native PDF backend")
+    }
     if backend is .Dvips { .. } && job.pages.pdf_objects.first_origin() is .Some(origin) {
         fail job.map.error(origin, "pdfTeX objects require the native PDF backend")
     }
@@ -136,7 +139,7 @@ priv fn embed_source_fonts(mut doc: Pdf, plan: Surfaces, pages: [latech.core.tex
             continue
         }
         let font_id = data.faces[i].snapshot.id
-        let generate = !fields.external.contains(font_id)
+        let generate = !fields.omit_cmap.contains(font_id)
         if data.faces[i].bitmap is .Some(bitmap) {
             let ordered = keys[i].items()
             ordered.sort()
@@ -209,6 +212,20 @@ priv fn paint_glyph(face: PaintedFace, mut output: std.bytes.Bytes, g: Geometry,
     else { hex_u16(mut output, code) }
     output.push_str("> Tj ET\n")
     if marked { output.push_str("EMC\n") }
+}
+
+// The final pdfTeX setting and table apply even to pages shipped before the
+// last definition. Without either input, retain automatic text extraction.
+priv struct PdfUnicode {
+    enabled: bool = true
+    mappings: Map<str, str> = []
+    no_builtin: Set<u16> = []
+}
+
+priv fn pdf_unicode_policy(setting: Option<i64>, move mappings: Map<str, str>, move no_builtin: Set<u16>) -> PdfUnicode {
+    if setting.is_none() && mappings.is_empty() { return PdfUnicode { no_builtin } }
+    if (setting ?? 0) <= 0 || mappings.is_empty() { return PdfUnicode { enabled: false } }
+    PdfUnicode { mappings, no_builtin }
 }
 
 /// Resolve a byte-encoded TFM against an explicit visual program.
@@ -297,28 +314,36 @@ priv fn builtin_unicode(font: str, name: str, pdftex_unicode: bool) -> Option<st
     latech.pdf.paint.computer_modern.lookup(font, name)
 }
 
-priv fn type1_unicode(mapping: Type1Mapping, tfm: str, font: str, name: str) -> (str, bool) fails { Error } {
-    if mapping.overrides.get_cloned(name) is .Some(text) {
+// A glyph table entry may be much larger than a single CMap destination.
+priv fn append_unicode(mut text: str, value: str) fails { Error } {
+    if value.len() > 1024 - text.len() { fail Error { message: "Unicode map sequence exceeds 1024 UTF-8 bytes" } }
+    text.push(value)
+}
+
+priv fn type1_unicode(mapping: Type1Mapping, table: Map<str, str>, tfm: str, font: str, name: str)
+    -> (str, bool) fails { Error } {
+    if mapping.overrides.get_view(name) is .Some(text) {
         if text.len() > 1024 { fail Error { message: "Unicode map sequence exceeds 1024 UTF-8 bytes" } }
-        return (text, true)
+        return (text.to_owned(), true)
     }
-    if !mapping.mappings.is_empty() {
+    let names: view Map<str, str> = if mapping.mappings.is_empty() { table } else { mapping.mappings }
+    if !names.is_empty() {
         let base = name[..name.find(".") ?? name.len()].clone()
         let text = ""
         let mapped = false
         for part in base.split("_") {
-            if mapping.mappings.get_view("tfm:$tfm/$part") is .Some(value) {
-                text.push(value)
+            if names.get_view("tfm:$tfm/$part") is .Some(value) {
+                append_unicode(mut text, value)?
                 mapped = true
-            } else if mapping.mappings.get_view(part) is .Some(value) {
-                text.push(value)
+            } else if names.get_view(part) is .Some(value) {
+                append_unicode(mut text, value)?
                 mapped = true
             } else if part == base {
                 break
             } else {
-                text.push(builtin_unicode(font, part, mapping.pdftex_unicode) ?? fail Error { message: "font $tfm, glyph $name: Unicode mapping is unavailable for $part" })
+                let fallback = builtin_unicode(font, part, mapping.pdftex_unicode) ?? fail Error { message: "font $tfm, glyph $name: Unicode mapping is unavailable for $part" }
+                append_unicode(mut text, fallback)?
             }
-            if text.len() > 1024 { fail Error { message: "Unicode map sequence exceeds 1024 UTF-8 bytes" } }
         }
         if mapped { return (text, true) }
     }
@@ -332,7 +357,12 @@ priv struct Type1Slot {
     mapped: bool
 }
 
+@derive(Copy, Eq)
+priv enum UnicodeMapSource { Disabled, Builtin, Explicit }
+
 priv struct Type1Binding {
+    unicode: UnicodeMapSource
+    no_builtin: bool
     explicit: bool = true
     encoding_path: Option<str> = .None
     program: u64
@@ -341,7 +371,7 @@ priv struct Type1Binding {
 }
 
 priv fn resolve_type1(face: SourceFace, program: u64, font: latech.core.type1.Type1Font,
-    mapping: Type1Mapping, encoding: latech.core.type1.Type1Encoding) -> Type1Binding fails { Error } {
+    mapping: Type1Mapping, encoding: latech.core.type1.Type1Encoding, policy: PdfUnicode) -> Type1Binding fails { Error } {
     let name: view str = face.snapshot.name
     let .Metric { metrics, .. } = face.snapshot.source else {
         fail Error { message: "font $name does not use a font-local TFM encoding" }
@@ -349,7 +379,10 @@ priv fn resolve_type1(face: SourceFace, program: u64, font: latech.core.type1.Ty
     if encoding is .Unknown(reason) {
         fail Error { message: "font $name needs an explicit supported encoding: $reason" }
     }
-    let binding = Type1Binding { program, pdftex_unicode: mapping.pdftex_unicode }
+    let unicode: UnicodeMapSource = if !mapping.overrides.is_empty() { .Explicit }
+        else if policy.enabled { .Builtin } else { .Disabled }
+    let binding = Type1Binding { program, pdftex_unicode: mapping.pdftex_unicode, unicode,
+        no_builtin: !face.local && policy.no_builtin.contains(face.snapshot.id) }
     for key in face.needed.items_view() {
         let code = key.character
         if binding.slots.contains(code) { continue }
@@ -358,7 +391,7 @@ priv fn resolve_type1(face: SourceFace, program: u64, font: latech.core.type1.Ty
         if glyph.is_empty() || glyph == ".notdef" {
             fail Error { message: "font $name has no glyph for TeX slot $code" }
         }
-        let (unicode, mapped) = type1_unicode(mapping, name, font.postscript_name(), glyph)?
+        let (unicode, mapped) = type1_unicode(mapping, policy.mappings, name, font.postscript_name(), glyph)?
         binding.slots.insert(code, Type1Slot { name: glyph, unicode, mapped })
     }
     if !binding.slots.contains(32) && encoding.glyph_name(32) == .Some("space") && metrics.glyph(32).is_some() {
@@ -382,7 +415,7 @@ pub fn SourcePdfPages.bind_type1(mut source: SourcePdfPages, ids: [u16], move fo
         let face: view SourceFace = source.data.faces[index]
         if seen.contains(id) || face.type1.is_some() || face.bitmap.is_some() { fail Error { message: "multiple bindings for source font $id" } }
         seen.insert(id)
-        pending.push((index, resolve_type1(face, source.data.programs.len(), font, mapping, encoding)?))
+        pending.push((index, resolve_type1(face, source.data.programs.len(), font, mapping, encoding, source.pdf_unicode)?))
     }
     source.data.program_bytes += size
     source.data.programs.push(move font)
@@ -415,7 +448,7 @@ priv fn first_page_id(data: SourceRenderData, fields: FontAttributes) -> u32 fai
     let count = 3 + data.programs.len() * 2
     for face in data.faces {
         if face.embedded.is_empty() { continue }
-        let generate = !fields.external.contains(face.snapshot.id)
+        let generate = !fields.omit_cmap.contains(face.snapshot.id)
         if face.bitmap is .Some(bitmap) { count += bitmap.objects_with_cmap(generate) }
         else if face.type1.is_some() { count += if generate { 2 } else { 1 } }
         else { count += EMBEDDED_FONT_OBJECTS.to_u64() }
@@ -698,14 +731,16 @@ pub fn SourceFontResources.supply(mut pending: SourceFontResources, move loaded:
 /// leave a mixture of bound and unbound faces in the caller's display list.
 pub fn SourceFontResources.bind(move pending: SourceFontResources, mut pages: SourcePdfPages) fails { Error } {
     if pending.cursor != pending.requests.len() { fail Error { message: "missing requested PDF font resources" } }
+    let automatic = PdfUnicode {}
+    let policy: view PdfUnicode = if pending.native { pages.pdf_unicode } else { automatic }
     if pending.resolver.active() {
         let physical = physical_faces(pending.resolver, pages.data)?
         let digits = pages.pages()[0].pdf_precision ?? 3
-        bind_physical(pending, mut physical, digits)?
+        bind_physical(pending, mut physical, digits, policy)?
         pages.physical = .Some(physical)
     } else {
         let digits: u8 = if pages.pages().is_empty() { 3 } else { pages.pages()[0].pdf_precision ?? 3 }
-        bind_physical(pending, mut pages.data, digits)?
+        bind_physical(pending, mut pages.data, digits, policy)?
     }
 }
 
@@ -735,7 +770,7 @@ priv fn physical_faces(resolver: latech.pdf.paint.virtual_fonts.Resolver, roots:
     physical
 }
 
-priv fn bind_physical(pending: SourceFontResources, mut data: SourceRenderData, digits: u8) fails { Error } {
+priv fn bind_physical(pending: SourceFontResources, mut data: SourceRenderData, digits: u8, policy: PdfUnicode) fails { Error } {
     if pending.size > 268435456 - data.program_bytes { fail Error { message: "source PDF embedded font programs exceed 256 MiB" } }
     let resolved: Vec<(u64, Type1Binding)> = []
     let bitmaps: Vec<(u64, latech.pdf.source.bitmap.PreparedBitmap)> = []
@@ -759,7 +794,7 @@ priv fn bind_physical(pending: SourceFontResources, mut data: SourceRenderData, 
         let id = request.program ?? fail Error { message: "missing visual program for ${request.name}" }
         let font: view latech.core.type1.Type1Font = pending.programs[id]
         let encoding: view latech.core.type1.Type1Encoding = if request.mapping.encoding is .Some(e) { e } else { font.encoding() }
-        let binding = resolve_type1(face, data.programs.len() + id, font, request.mapping, encoding)?
+        let binding = resolve_type1(face, data.programs.len() + id, font, request.mapping, encoding, policy)?
         binding.explicit = request.program_path.is_some()
         binding.encoding_path = request.encoding_path.clone()
         resolved.push((index, binding))

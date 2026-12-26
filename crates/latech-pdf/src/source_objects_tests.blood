@@ -231,3 +231,79 @@ test "deferred references in nested forms materialize once after the enclosing p
     let reader = pdf.parse_doc(d)?
     assert pdf.check_doc(d, mut reader)?.pages == 2
 }
+
+test "the page's resource table validates named state and relocates its late definition" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfobj reserveobjnum "
+    source.push(r"\begingroup\def\temp{/ExtGState 1 0 R}\expandafter\global\expandafter\pdfpageresources\expandafter{\temp}\endgroup")
+    source.push(r"\pdfpageattr{/Rotate 90 /Foo [1 0 R (1 0 R)]}\count0=\pdfcolorstackinit page direct{/Half gs 1 0 0 rg}")
+    source.push(r"\shipout\hbox{\vrule width30bp height20bp}\immediate\pdfobj useobjnum1 {<< /Half << /ca .5 >> >>}\end")
+    let job = form_job(source)?
+    let result = job.pages.render(square_page())?
+    let d = result.view_of()
+    verify_xref(d, 6)
+    assert d.find(0, d.len(), "/Foo [5 0 R <3120302052>] /Rotate 90 /Resources << /ExtGState 5 0 R") < d.len()
+    assert d.find(0, d.len(), "5 0 obj\n<< /Half << /ca .5 >> >>") < d.len()
+    assert d.find(0, d.len(), "/Half gs\n1 0 0 rg\n") < d.len()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 1
+}
+
+test "page dictionaries reject missing objects, duplicate generated fields and incompatible backends at the entry" {
+    let job = graphics_job()?
+    let budget = latech.core.pdf_input.Budget.new()
+    let origin = job.map.main_origin()
+    job.pages.shipped[0].pdf_resources = .Some(latech.core.pdf_input.objects.PdfEntries.parse_with_budget(
+        "/ExtGState 45 0 R", mut budget, .Some(origin))?)
+    assert (try latech.pdf.source_objects.ShippedObjects.capture_with_pages([], [], [], job.pages.pages())) is .Err(e) &&
+        e.origin == .Some(origin) && e.message.contains("45 0 R has no emitted source object")
+    job.output_mode = .None
+    assert (try job.render_dvi()) is .Err(e) && e.span == origin.span && e.message.contains("PDF page attributes or resources")
+    assert (try job.check_backend(.Dvips { headers: [], eps: [] })) is .Err(e) && e.span == origin.span && e.message.contains("dictionaries")
+    job.pages.shipped[0].pdf_resources = .None
+    job.pages.shipped[0].pdf_attributes = .Some(latech.core.pdf_input.objects.PdfEntries.parse_with_budget(
+        "/Contents 7", mut budget, .Some(origin))?)
+    assert (try job.pages.render(square_page())) is .Err(e) && e.origin == .Some(origin) && e.message.contains("/Contents conflicts")
+    job.pages.shipped[0].pdf_attributes = .Some(latech.core.pdf_input.objects.PdfEntries.parse_with_budget(
+        "/Annots []", mut budget, .Some(origin))?)
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.set_marks(0, [source_link(origin, 90, .GoTo(b"target"))])?
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.origin == .Some(origin) && e.message.contains("/Annots conflicts")
+}
+
+test "shipped and supplied page fields complement each other without overriding a register" {
+    let job = graphics_job()?
+    job.pages.shipped[0].pdf_resources = .Some(latech.core.pdf_input.objects.PdfEntries.parse("/ProcSet [/PDF]")?)
+    let objects = latech.pdf.source_objects.SourceObjects.new()
+    objects.set_page(0, .{ attributes: .Some(latech.core.pdf_input.objects.PdfEntries.parse("/Rotate 90")?) })?
+    let result = job.pages.paint_with_objects(square_page(), objects)?
+    let d = result.pdf.view_of()
+    assert d.find(0, d.len(), "/Rotate 90 /Resources << /ProcSet [/PDF]") < d.len()
+    job.pages.shipped[0].pdf_attributes = .Some(latech.core.pdf_input.objects.PdfEntries.parse("/Rotate 180")?)
+    assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.message.contains("conflicting source PDF page attributes")
+}
+
+test "a form referenced solely from one page register is emitted exactly once" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \setbox0=\hbox{\vrule width5bp height10bp}\immediate\pdfxform0 "
+    source.push(r"\begingroup\pdfpageresources{/XObject << /Ref 1 0 R >>}\pdfpageattr{/Rotate 180}\shipout\hbox{}\endgroup")
+    source.push(r"\shipout\hbox{}\end")
+    let job = form_job(source)?
+    let result = job.pages.render(square_page())?
+    let d = result.view_of()
+    verify_xref(d, 8)
+    let ref = d.find(0, d.len(), "/Rotate 180 /Resources << /XObject << /Ref 7 0 R >>")
+    assert ref < d.len() && d.find(ref + 1, d.len(), "/Rotate 180") == d.len()
+    let form = d.find(0, d.len(), "7 0 obj\n")
+    assert form < d.len() && d.find(form, d.len(), "/Type /XObject /Subtype /Form") < d.find(form, d.len(), "endobj")
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 2
+}
+
+test "a reference in a page register does not materialize a deferred object" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfobj{<< >>}\pdfpageresources{/Pattern 1 0 R}\shipout\hbox{}\end"
+    let engine = latech.core.tex.TexEngine.new_initialization(source)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let .Err(failure) = try execute_source(mut engine) else { fail NotFound {} }
+    assert failure.error.message.contains("PDF reference 1 0 R has no emitted source object")
+    assert failure.source_map.view().source_slice(failure.error.span) == .Some("/")
+}

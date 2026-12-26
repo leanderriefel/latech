@@ -25,10 +25,10 @@ test "Unicode overrides retain scalar sequences and reject duplicate or invalid 
         assert (try unicode_overrides(invalid)).is_err()
     }
     let mapping = Type1Mapping { mappings: unicode_overrides("A;0061\ntfm:test/A;0042")? }
-    let overridden = type1_unicode(mapping, "test", "CMR10", "A_C.alt")?
+    let overridden = type1_unicode(mapping, [], "test", "CMR10", "A_C.alt")?
     assert overridden.0 == "BC" && overridden.1
-    assert type1_unicode(mapping, "other", "CMR10", "A")?.0 == "a"
-    assert (try type1_unicode(mapping, "other", "CMR10", "A_noSuchGlyph")).is_err()
+    assert type1_unicode(mapping, [], "other", "CMR10", "A")?.0 == "a"
+    assert (try type1_unicode(mapping, [], "other", "CMR10", "A_noSuchGlyph")).is_err()
 }
 
 priv fn metric_file() -> Vec<u8> {
@@ -210,4 +210,112 @@ test "nonadjacent logical histories for one Type 1 slot share its width and use 
     assert d.find(0, d.len(), "/FirstChar 65 /LastChar 66 /Widths [ 750.00000000 708.00000000 ]") < d.len()
     assert d.find(0, d.len(), "/Differences [65 /A /B]") < d.len()
     assert d.find(0, d.len(), "/ActualText <FEFF00420041>") < d.len()
+}
+
+test "the final pdfTeX glyph policy suppresses implicit CMaps unless enabled with definitions" {
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let settings: [Option<i64>; 4] = [.None, .Some(0), .Some(-1), .Some(1)]
+    for setting in settings {
+        let job = paired_job()?
+        let names: Map<str, str> = if setting == .Some(1) { [] } else { unicode_overrides("A;0061")? }
+        job.pages.pdf_unicode = pdf_unicode_policy(setting, move names, [])
+        let fonts = SourceFontResources.new(job.render_data(), .{})?
+        fonts.supply(loaded("pdftex.map", "single CMR10 <cmr10.pfb"))?
+        fonts.supply(loaded("cmr10.pfb", program))?
+        fonts.bind(mut job.pages)?
+        let result = job.pages.render(.{})?
+        let d = result.view_of()
+        verify_xref(d, 9)
+        assert d.find(0, d.len(), "/ToUnicode") == d.len()
+        assert d.find(0, d.len(), "/Differences [65 /A]") < d.len()
+        let reader = pdf.parse_doc(d)?
+        assert pdf.check_doc(d, mut reader)?.pages == 1
+    }
+}
+
+test "font-specific and compound glyph mappings preserve the encoded Type 1 glyph" {
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let names = unicode_overrides("A;0061\ntfm:single/A;1D400 0301")?
+    assert type1_unicode(.{}, names, "single", "CMR10", "A_C.alt")?.0 == "𝐀́C"
+    names.insert("D", std.text.repeat("A", 1024))
+    assert (try type1_unicode(.{}, names, "single", "CMR10", "C_D")) is .Err(e) && e.message.contains("1024")
+    let job = paired_job()?
+    job.pages.pdf_unicode = pdf_unicode_policy(.Some(1), move names, [])
+    let fonts = SourceFontResources.new(job.render_data(), .{})?
+    fonts.supply(loaded("pdftex.map", "single CMR10 <cmr10.pfb"))?
+    fonts.supply(loaded("cmr10.pfb", program))?
+    fonts.bind(mut job.pages)?
+    let result = job.pages.render(.{})?
+    let d = result.view_of()
+    verify_xref(d, 11)
+    assert d.find(0, d.len(), "/Differences [65 /A]") < d.len()
+    assert d.find(0, d.len(), "<41> <D835DC000301>") < d.len()
+    assert d.find(0, d.len(), "<42> <0042>") < d.len()
+}
+
+test "the first size controls builtin CMaps while explicit Unicode files win per font" {
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let job = paired_job()?
+    let .Glyph { font: a, .. } = job.pages.display_list(0)[0] else { fail NotFound {} }
+    let .Glyph { font: b, .. } = job.pages.display_list(0)[1] else { fail NotFound {} }
+    let first: Set<u16> = [a]
+    job.pages.pdf_unicode = pdf_unicode_policy(.Some(1), unicode_overrides("A;0061\nB;0062")?, move first)
+    let options = SourcePaintOptions {}
+    options.unicode_map.insert("@$b", "letters.unicode")
+    let fonts = SourceFontResources.new(job.render_data(), options)?
+    fonts.supply(loaded("pdftex.map", "single CMR10 <cmr10.pfb"))?
+    fonts.supply(loaded("cmr10.pfb", program))?
+    fonts.supply(loaded("letters.unicode", "B;03A9"))?
+    fonts.bind(mut job.pages)?
+    let result = job.pages.render(.{})?
+    let d = result.view_of()
+    verify_xref(d, 10)
+    assert d.find(0, d.len(), "<41> <0061>") == d.len()
+    assert d.find(0, d.len(), "<42> <03A9>") < d.len()
+    let second = paired_job()?
+    let last: Set<u16> = [b]
+    second.pages.pdf_unicode = pdf_unicode_policy(.None, [], move last)
+    second.pages.bind_type1([a, b], latech.core.type1.Type1Font.parse_pfb(program)?, .{})?
+    let both = second.pages.render(.{})?
+    verify_xref(both, 11)
+}
+
+test "the final pdfgentounicode value reaches native map downloads without replacing a supplied map" {
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    for supplied in [false, true] {
+        let files = latech.core.project.MemoryFiles.new()
+        files.insert_binary("single.tfm", metric_file())?
+        let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfmapfile{pdftex.map}\font\a=single at 10pt \shipout\hbox{\a A}\pdfgentounicode=0 \end"
+        let engine = latech.core.tex.TexEngine.initialization_with_provider(source, "doc.tex", move files)
+        engine.set_input_mode(.ClassicBytes)?
+        engine.enable_pdftex_compatibility()?
+        let job = execute_source(mut engine)?
+        let options = SourcePaintOptions {}
+        if supplied {
+            options.dvips_maps.push("local.map")
+            options.unicode_map.insert("single", "letters.unicode")
+        }
+        let fonts = SourceFontResources.new(job.render_data(), options)?
+        if supplied {
+            assert fonts.next() == .Some(.Explicit("local.map"))
+            fonts.supply(loaded("local.map", "single CMR10 <local.pfb"))?
+            assert fonts.next() == .Some(.LocalOrIndexed(.FontProgram("local.pfb")))
+            fonts.supply(loaded("local.pfb", program))?
+            fonts.supply(loaded("letters.unicode", "A;03A9"))?
+        } else {
+            assert fonts.next() == .Some(.Indexed(.PdftexMap))
+            fonts.supply(loaded("pdftex.map", "single CMR10 <cmr10.pfb"))?
+            fonts.supply(loaded("cmr10.pfb", program))?
+        }
+        fonts.bind(mut job.pages)?
+        let data = job.pages.render(.{})?
+        let d = data.view_of()
+        if supplied {
+            assert d.find(0, d.len(), "<41> <03A9>") < d.len()
+        } else {
+            assert d.find(0, d.len(), "/ToUnicode") == d.len()
+        }
+        let reader = pdf.parse_doc(d)?
+        assert pdf.check_doc(d, mut reader)?.pages == 1
+    }
 }
