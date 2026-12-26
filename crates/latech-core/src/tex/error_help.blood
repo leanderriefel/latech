@@ -36,5 +36,5 @@ priv fn explicit_error<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, me
         fail failure
     }
     let help: Option<(latech.core.source.Origin, str)> = if e.errors_since_paragraph < 99 { error_help(e) } else { .None }
-    report_diagnostic(mut e, at, message, help, true)?
+    report_diagnostic(mut e, at, message, help, true, "")?
 }

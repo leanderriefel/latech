@@ -121,16 +121,16 @@ priv fn collect_list<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, 
     let previous = e.scanner
     e.scanner = .Some(.Absorbing(at))
     defer { e.scanner = previous }
-    collect_body(mut e, at, expand, false)?
+    collect_body(mut e, at, expand, .None)?
 }
 
-priv fn collect_body<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, expand: bool, definition: bool) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+priv fn collect_body<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, expand: bool, definition: Option<(Key, u64)>) -> Vec<TexToken> fails { latech.core.source.CompileError } {
     // Only the scanner collecting this list suppresses protected macros. A
     // nested numeric scan or explicit expandafter still performs expansion.
     let previous = e.literal_depth
     let defining = e.defining_tokens
     e.literal_depth = if expand { e.expansion_depth + 1 } else { 0 }
-    e.defining_tokens = definition
+    e.defining_tokens = definition.is_some()
     defer {
         e.literal_depth = previous
         e.defining_tokens = defining
@@ -140,6 +140,30 @@ priv fn collect_body<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, 
     loop {
         let next = if expand { expanded(mut e)? } else { read_raw(mut e)? }
         let .Some(t) = next else { fail e.source_map.error(at, "unclosed token list") }
+        if t.kind is .Character(_, .Parameter) && definition is .Some((key, arity)) && recovery_active(e) {
+            if tokens.len() + 2 > MAX_WHATSIT_TOKENS { fail e.source_map.error(at, "token list budget exceeded") }
+            let following = if expand { expanded(mut e)? } else { read_raw(mut e)? }
+            let item = following ?? fail e.source_map.error(at, "unclosed token list")
+            if item.kind is .Character(_, .Parameter) {
+                tokens.push(item)
+                tokens.push(item)
+            } else if digit(item.kind, 10) is .Some(n) && n > 0 && n.to_u64() <= arity {
+                tokens.push(t)
+                tokens.push(item)
+            } else {
+                // TeX assumes a doubled marker and scans the offending token
+                // again, including a closing brace that terminates the body.
+                unread(mut e, item)
+                let name = ""
+                let target: TexTokenKind = match key { .Control(id) => .Control(id), .Active(ch) => .Active(ch) }
+                append_token_text(mut name, e, target, false)
+                report_diagnostic(mut e, item.origin, "Illegal parameter number in definition of $name", .None, false,
+                    "You meant to type ## instead of #, right?\nOr maybe a } was forgotten somewhere earlier, and things\nare all screwed up? I'm going to assume that you meant ##.")?
+                tokens.push(t)
+                tokens.push(t)
+            }
+            continue
+        }
         match t.kind {
             .Character(_, .BeginGroup) => depth += 1
             .Character(_, .EndGroup) => {

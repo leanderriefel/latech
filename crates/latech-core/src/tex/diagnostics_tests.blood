@@ -97,3 +97,38 @@ test "errmessage with no errhelp gives the full explanation just once" {
     assert job.source_map.recovered_errors[0].diagnostic.message.contains("Hercule Poirot")
     assert job.source_map.recovered_errors[1].diagnostic.message.ends_with("(That was another \\errmessage.)\n")
 }
+
+test "a macro prefix mismatch consumes the mismatching token then resumes inside the argument" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \errorcontextlines=-1 \def\pass#1{#1}\def\a1{X}\pass{\a2tail}\end"
+    let job = TexEngine.new_initialization(source)
+    job.enable_error_recovery(.Nonstop)?
+    assert drain(mut job)? == "tail"
+    assert job.source_map.recovered_errors.len() == 1
+    let report = job.source_map.recovered_errors[0].diagnostic.message.clone()
+    assert report.contains("! Use of \\a doesn't match its definition.\n<argument> \\a 2\n")
+    assert report.ends_with("followed by the required stuff, so I'm ignoring it.\n")
+    let strict = TexEngine.new(r"\def\a1{X}\a2tail")
+    assert (try strict.next()) is .Err(err) && err.message == "macro prefix mismatch"
+}
+
+test "invalid parameter recovery inserts literal markers and backs up the next token" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \def\foo#1{#1#2}\foo{A}\edef\bar{#}\bar\end"
+    let job = TexEngine.new_initialization(source)
+    job.enable_error_recovery(.Scroll)?
+    assert drain(mut job)? == "A#2#"
+    assert job.source_map.recovered_errors.len() == 2
+    let report = job.source_map.recovered_errors[0].diagnostic.message.clone()
+    assert report.contains("! Illegal parameter number in definition of \\foo.\n<to be read again> \n                   2")
+    assert report.contains("You meant to type ## instead of #, right?")
+    assert job.source_map.recovered_errors[1].diagnostic.message.contains("Illegal parameter number in definition of \\bar")
+}
+
+test "macro parameter text recovers missing digits and discards parameters beyond nine" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \def\a#2{#1}\a X2\def\b#1#2#3#4#5#6#7#8#9#0{#9}\b123456789\end"
+    let job = TexEngine.new_initialization(source)
+    job.enable_error_recovery(.Nonstop)?
+    assert drain(mut job)? == "X9"
+    assert job.source_map.recovered_errors.len() == 2
+    assert job.source_map.recovered_errors[0].diagnostic.message.contains("Parameters must be numbered consecutively")
+    assert job.source_map.recovered_errors[1].diagnostic.message.contains("You already have nine parameters")
+}

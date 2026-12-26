@@ -74,7 +74,7 @@ priv fn conversion_list<P: latech.core.project.InputProvider>(mut e: TexEngine<P
     e.scanner = .Some(.Absorbing(origin))
     defer { e.scanner = previous }
     scan_conversion_open(mut e, origin)?
-    collect_body(mut e, origin, expand, false)?
+    collect_body(mut e, origin, expand, .None)?
 }
 
 priv fn scan_pseudo_text<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, origin: latech.core.source.Origin) -> latech.core.source.SourceText fails { latech.core.source.CompileError } {

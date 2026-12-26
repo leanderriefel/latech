@@ -33,14 +33,22 @@ priv fn define<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: la
                 break
             }
             if count == 9 || n.kind != .Character(49 + count.to_u32(), .Other) {
-                fail e.source_map.error(n.origin, "macro parameters must be numbered consecutively")
+                if !recovery_active(e) { fail e.source_map.error(n.origin, "macro parameters must be numbered consecutively") }
+                if count == 9 {
+                    report_diagnostic(mut e, n.origin, "You already have nine parameters", .None, false,
+                        "I'm going to ignore the # sign you just used,\nas well as the token that followed it.")?
+                    continue
+                }
+                unread(mut e, n)
+                report_diagnostic(mut e, n.origin, "Parameters must be numbered consecutively", .None, false,
+                    "I've inserted the digit you should have used after the #.\nType `1' to delete what you did use.")?
             }
             m.parameter_chars[count] = marker
             m.delimiters.push([])
         } else if count == 0 { m.prefix.push(t.kind) }
         else { m.delimiters[count - 1].push(t.kind) }
     }
-    m.body = collect_body(mut e, at, expand, true)?
+    m.body = collect_body(mut e, at, expand, .Some((key, m.delimiters.len())))?
     if brace is .Some(open) { m.body.push(open) }
     if invalid_macro_parameter(m) is .Some((origin, message)) {
         fail e.source_map.error(origin, message)
@@ -134,7 +142,13 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
     let prefix = e.state.definitions[id].prefix.clone()
     for kind in prefix {
         let t = read_raw(mut e)? ?? fail argument_eof(e, e.source_map.main_source, at)
-        if t.kind != kind { fail e.source_map.error(t.origin, "macro prefix mismatch") }
+        if t.kind != kind {
+            if !recovery_active(e) { fail e.source_map.error(t.origin, "macro prefix mismatch") }
+            let name = token_text(e, [token], false)
+            report_diagnostic(mut e, t.origin, "Use of $name doesn't match its definition", .None, false,
+                "If you say, e.g., `\\def\\a1{...}', then you must always\nput `1' after `\\a', since control sequence names are\nmade up of letters only. The macro here has not been\nfollowed by the required stuff, so I'm ignoring it.")?
+            return
+        }
     }
     let args: Vec<Vec<TexToken>> = []
     let delimiters = e.state.definitions[id].delimiters.clone()
