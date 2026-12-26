@@ -40,6 +40,7 @@ test "private showcase runs reject unsettled references and missing tool provena
         assert (try settled("Log\n$warning.\n", "round")).is_err()
     }
     settled("Output written on main.pdf", "round")?
+    assert (try check_gallery_reference("lualatex", "Error in luaotfload: reverting to OT1", "round")).is_err()
     provide { std.sys.Host } {
         let report = published()?
         report.tools_sha256.insert("pdflatex", "bad")
@@ -185,5 +186,178 @@ test "gallery publication rolls back a failed batch and preserves unrelated file
         assert std.sys.Fs.read_text("$dir/charging-curve/latech.pdf")? == stage
         assert std.sys.Fs.read_text("$dir/results.json")? == "new"
         assert std.sys.Fs.read_text("$dir/unrelated")? == "mine"
+    }
+}
+
+test "live gallery accepts only complete tool selection and reviewed benchmark names" {
+    let argv: Vec<str> = ["--output", "fresh", "--texlive-bin", "bin", "--cli", "release",
+        "--renderer", "pdftoppm", "--pdftotext", "pdftotext", "--benchmark", "charging-curve", "thermal-ring",
+        "--rounds", "5", "--private-xelatex", "--timeout", "150"]
+    let args = cli.parse<Args>(multi_values(argv, "--benchmark"))?
+    assert valid_gallery_args(args)
+    assert args.benchmark == ["charging-curve", "thermal-ring"]
+    args.references_only = true
+    assert !valid_gallery_args(args)
+    args.references_only = false
+    args.rounds = .Some(4)
+    assert !valid_gallery_args(args)
+    args.rounds = .Some(6)
+    args.timeout = .Some(301)
+    assert !valid_gallery_args(args)
+    args.timeout = .Some(100)
+    args.check = true
+    assert !valid_gallery_args(args)
+    args.check = false
+    args.benchmark = ["main"]
+    assert !valid_gallery_args(args)
+    args.benchmark = []
+    args.rounds = .None
+    args.references_only = true
+    assert valid_gallery_args(args)
+    args.texlive_bin = .None
+    assert !valid_gallery_args(args)
+    assert !valid_gallery_args(cli.parse<Args>(["--verify-run", "saved", "--private-xelatex"])?)
+}
+
+test "all gallery sources are independently pinned before staging for the four engines" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-gallery-stage-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for p in gallery() {
+            let item = gallery_plan(p)?
+            let dir = tmp.join(p.id)?
+            stage_gallery_inputs(dir, p, item.inputs)?
+            check_sources(p, dir, item.inputs)?
+            assert item.bibtex_runs == (if p.id == "thermal-ring" { 2 } else { 0 })
+            let collision: Option<()> = try stage_gallery_inputs(dir, p, item.inputs)
+            assert collision.is_none()
+        }
+        let p = project("charging-curve")?
+        let bad = gallery_plan(p)?
+        bad.inputs.insert("charging.csv", "bad")
+        let path = tmp.join("changed")?
+        let changed: Option<()> = try stage_gallery_inputs(path, p, bad.inputs)
+        assert changed.is_none()
+        assert !std.sys.Fs.exists("$path/charging.csv")?
+    }
+}
+
+test "gallery schedules each selected TeX executable and private XDV conversion in pass order" {
+    let tools: Map<str, str> = []
+    for id in ["pdflatex", "xelatex", "lualatex", "bibtex", "xdvipdfmx"] { tools.insert(id.clone(), "bin/$id") }
+    let p = project("thermal-ring")?
+    for id in ["pdflatex", "lualatex"] {
+        let commands = schedule(p, tools, id, false)?
+        assert commands.len() == 5
+        for i in [0u64, 2u64, 4u64] {
+            assert commands[i] == ["bin/$id", "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "main.tex"]
+        }
+        assert commands[1] == ["bin/bibtex", "main"] && commands[1] == commands[3]
+    }
+    let installed = schedule(p, tools, "xelatex", false)?
+    assert installed.len() == 8 && installed[0][0] == "bin/xelatex" && installed[0][1] == "-no-pdf"
+    assert installed[1] == ["bin/xdvipdfmx", "-q", "-o", "main.pdf", "main.xdv"]
+    tools.insert("xelatex", "bin/xetex")
+    tools.insert("xelatex.fmt", "scratch/xelatex.fmt")
+    let xe = schedule(p, tools, "xelatex", false)?
+    assert xe.len() == 8
+    for i in [0u64, 3u64, 6u64] {
+        assert xe[i][0] == "bin/xetex" && xe[i].contains("-no-pdf") && xe[i].contains("-no-shell-escape")
+        assert xe[i].contains("-fmt=scratch/xelatex.fmt")
+        assert xe[i+1] == ["bin/xdvipdfmx", "-q", "-o", "main.pdf", "main.xdv"]
+    }
+    assert xe[2] == ["bin/bibtex", "main"] && xe[2] == xe[5]
+    assert schedule(p, tools, "pdflatex", false)?.len() == 5
+}
+
+test "new gallery measurements retain sizes, text, destinations and per-page raster identities" {
+    let hash = latech.scripts.archive.digest(b"fixture")
+    let obs = latech.scripts.conformance.GalleryObservation {
+        structure_sha256: hash.clone(), layout_sha256: hash.clone(), text_chars: 12, links: 2, bookmarks: 3,
+        links_sha256: hash.clone(), outline_sha256: hash.clone(), sizes: [[10.0, 20.0]],
+        pages: [.{ width: 20, height: 40, sha256: hash.clone() }]
+    }
+    let measured = gallery_pdf(obs)?
+    validate_pdf(measured, "one")?
+    assert measured.pages == 1 && measured.page_details[0].size_pt == [10.0, 20.0]
+    assert measured.links == 2 && measured.bookmarks == 3 && measured.text_chars == 12
+    assert measured.structure_sha256 == .Some(hash.clone()) && measured.text_sha256 == hash
+    obs.sizes = []
+    assert (try gallery_pdf(obs)).is_err()
+    provide { std.sys.Host } {
+        let report = published()?
+        report.inspection = .Some(GALLERY_METHOD.clone())
+        let mixed: Option<()> = try validate(report)
+        assert mixed.is_none()
+        report.pymupdf = .None
+        let incomplete: Option<()> = try validate(report)
+        assert incomplete.is_none()
+    }
+}
+
+test "Blood replay checks private commands, exit, measured sample and recorded observations without running anything" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-gallery-log-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = project("charging-curve")?
+        let row = published()?.cases.get(p.id)?.engines.get("pdflatex")?
+        let tools: Map<str, str> = []
+        tools.insert("pdflatex", "nonexistent/replay-only")
+        let log = Timing { engine: "pdflatex", commands: schedule(p, tools, "pdflatex", false)?, ms: 14.5, exit: 0 }
+        let timing = tmp.join("timing.json")?
+        let output = tmp.join("output.json")?
+        std.sys.Fs.write_atomic(timing, std.json.encode(log))?
+        std.sys.Fs.write_atomic(output, std.json.encode(row.pdf))?
+        check_gallery_attempt(tmp.path(), p, "pdflatex", row, tools, .Some(14.5))?
+        let duration: Option<()> = try check_gallery_attempt(tmp.path(), p, "pdflatex", row, tools, .Some(12.0))
+        assert duration.is_none()
+        log.exit = 1
+        std.sys.Fs.write_atomic(timing, std.json.encode(log))?
+        let nonzero: Option<()> = try check_gallery_attempt(tmp.path(), p, "pdflatex", row, tools, .None)
+        assert nonzero.is_none()
+        log.exit = 0
+        log.commands[0].push("another.tex")
+        std.sys.Fs.write_atomic(timing, std.json.encode(log))?
+        let extra: Option<()> = try check_gallery_attempt(tmp.path(), p, "pdflatex", row, tools, .None)
+        assert extra.is_none()
+        log.commands = schedule(p, tools, "pdflatex", false)?
+        std.sys.Fs.write_atomic(timing, std.json.encode(log))?
+        row.pdf.links += 1
+        let different: Option<()> = try check_gallery_attempt(tmp.path(), p, "pdflatex", row, tools, .None)
+        assert different.is_none()
+    }
+}
+
+test "Blood gallery publication distinguishes private tool provenance and independent observations" {
+    provide { std.sys.Host } {
+        let report = published()?
+        report.inspection = .Some(GALLERY_METHOD.clone())
+        report.pymupdf = .None
+        let hash = latech.scripts.archive.digest(b"fixture")
+        for id in ["latech", "kpsewhich", "pdftotext", "pdftoppm", "xdvipdfmx", "xetex", "xelatex"] {
+            report.tools_sha256.insert(id.clone(), hash.clone())
+            report.versions.insert(id.clone(), "$id fixture")
+        }
+        report.tools_sha256.insert("xelatex.ini", latech.scripts.conformance.XELATEX_INI.clone())
+        report.tools_sha256.insert("xelatex.fmt", hash.clone())
+        for p in gallery() {
+            let item = report.cases.get(p.id)?
+            for id in engines() {
+                let row = item.engines.get(id)?
+                row.pdf.structure_sha256 = .Some(hash.clone())
+                item.engines.insert(id.clone(), row)
+            }
+            report.cases.insert(p.id.clone(), item)
+        }
+        let restored = std.json.decode<Report>(std.json.encode(report))?
+        validate(restored)?
+        let generated = markdown(restored)?
+        assert generated.contains("Blood inspected page boxes") && generated.contains("private format")
+        assert !generated.contains("PyMuPDF")
+        restored.tools_sha256.insert("xelatex.ini", hash.clone())
+        let bad: Option<()> = try validate(restored)
+        assert bad.is_none()
+        let absent: Option<()> = try check_run("no-replay-tools", report, .None)
+        assert absent.is_none()
     }
 }

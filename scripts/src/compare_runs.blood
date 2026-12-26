@@ -53,14 +53,16 @@ priv fn checked_inputs(p: Project) -> Map<str, str> needs { std.sys.Fs } fails {
 priv const ORACLE: str = "Blood pdf and Poppler, PDF-space destinations and boxes, 72 and 144 dpi RGB"
 
 // The historical CLI accepts --projects main book as well as repeated flags.
-priv fn comparison_args(argv: Vec<str>) -> Vec<str> {
+priv fn comparison_args(argv: Vec<str>) -> Vec<str> { multi_values(argv, "--projects") }
+
+priv fn multi_values(argv: Vec<str>, flag: str) -> Vec<str> {
     let result: Vec<str> = []
     let projects = false
     for word in argv {
         if word.starts_with("-") { projects = false }
-        if projects && result[result.len()-1] != "--projects" { result.push("--projects") }
+        if projects && result[result.len()-1] != flag { result.push(flag.clone()) }
         result.push(word.clone())
-        if word == "--projects" { projects = true }
+        if word == flag { projects = true }
     }
     result
 }

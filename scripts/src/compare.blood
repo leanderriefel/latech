@@ -92,7 +92,13 @@ priv fn schedule(p: Project, tools: Map<str, str>, engine: str, warmup: bool)
     if engine == "latech" {
         return [[tools.get("latech")?, "build", file, "--texlive-root", tools.get("tree")?]]
     }
-    let latex: Vec<str> = [tools.get("pdflatex")?]
+    let latex: Vec<str> = [tools.get(engine)?]
+    let xdv = engine == "xelatex"
+    if xdv && tools.contains("xelatex.fmt") {
+        latex.push("-progname=xelatex")
+        latex.push("-fmt=${tools.get("xelatex.fmt")?}")
+    }
+    if xdv { latex.push("-no-pdf") }
     if warmup { latex.push("-recorder") }
     latex.push("-no-shell-escape")
     latex.push("-interaction=nonstopmode")
@@ -101,6 +107,10 @@ priv fn schedule(p: Project, tools: Map<str, str>, engine: str, warmup: bool)
     let commands: Vec<Vec<str>> = []
     for i in 0..p.passes {
         commands.push(latex.clone())
+        if xdv {
+            let stem = main_stem(p)
+            commands.push([tools.get("xdvipdfmx")?, "-q", "-o", "$stem.pdf", "$stem.xdv"])
+        }
         if has_bibliography(p) && i + 1 < p.passes {
             commands.push([tools.get("bibtex")?, main_stem(p)])
         }

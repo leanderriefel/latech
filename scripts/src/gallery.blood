@@ -113,7 +113,14 @@ priv fn markdown(report: Report) -> str fails { Error, NotFound } {
     out.push("## Method\n\n- All engines read identical files with LF line endings. Each build started a new process in a fresh directory. TeX formats and font caches were warm. Each project had one untimed build per engine, then the starting engine rotated.\n")
     out.push("- Wall time includes process startup, all passes and writing the PDF. It excludes source copying, inspecting outputs, first-time format creation and package installation. The reference commands ran with shell escape disabled. REVTeX used three TeX passes and two BibTeX runs to mirror the native driver. The other jobs used two TeX passes. Only projects listed in the timing table ran measured rounds.\n")
     out.push("- Every timed build had to reproduce its engine’s untimed page sizes, text, links, outlines and RGB hashes. A failed command or unstable result stops publication. Downloads come from the untimed runs.\n")
-    out.push("- PyMuPDF ${report.pymupdf} compared each full page at 144 dpi. Portrait previews trim outer white space. Text comparison preserves extraction order. Links include positions and destinations returned by `get_links()`. Viewer commands outside that API are excluded. Object IDs and timestamps are ignored.\n")
+    if report.pymupdf is .Some(version) {
+        out.push("- PyMuPDF $version compared each full page at 144 dpi. Portrait previews trim outer white space. Text comparison preserves extraction order. Links include positions and destinations returned by `get_links()`. Viewer commands outside that API are excluded. Object IDs and timestamps are ignored.\n")
+    } else {
+        out.push("- Blood inspected page boxes, fonts, links (including viewer commands) and outlines. Poppler extracted text in layout order and rendered each CropBox in RGB at 144 dpi. Portrait previews trim outer white space.\n")
+        out.push("- Each XeTeX pass includes a separate xdvipdfmx conversion.")
+        if report.tools_sha256.contains("xelatex.fmt") { out.push(" XeLaTeX used a private format built before timing.") }
+        out.push("\n")
+    }
     if report.preview_renderer is .Some(renderer) {
         out.push("- Previews use $renderer. Full-page comparisons remain those of the measured run.\n")
     }
@@ -126,6 +133,14 @@ priv fn markdown(report: Report) -> str fails { Error, NotFound } {
 @derive(cli.Command)
 @cli.Command(name: "showcase", about: "Verify gallery artifacts or update local measurements for unchanged renderings.")
 priv struct Args {
+    @cli.Command(help: "Optimized Latech CLI for a new four-engine gallery run") cli: Option<str>
+    @cli.Command(help: "New private directory for a live gallery run") output: Option<str>
+    @cli.Command(help: "TeX Live bin directory for the explicit reference tools") texlive_bin: Option<str>
+    @cli.Command(help: "Prepare a scratch XeLaTeX format and use explicit xetex and xdvipdfmx") private_xelatex: bool
+    @cli.Command(help: "Check only the 12 reference warmups, without timing rounds or publication") references_only: bool
+    @cli.Command(help: "Measured rounds per benchmark, at least 5 (default 5)") rounds: Option<u64>
+    @cli.Command(help: "Time selected gallery projects (defaults to charging-curve and charging-slides)") benchmark: Vec<str>
+    @cli.Command(help: "Seconds allowed per live command, 1..300 (default 300)") timeout: Option<u64>
     @cli.Command(help: "Also require the compiler to match the measured revision") check: bool
     @cli.Command(help: "Verify the historical snapshot without claiming compiler parity") artifacts_only: bool
     @cli.Command(help: "Check archived logs, copied sources, first use and repetitions against their warmup PDFs") verify_run: Option<str>
@@ -138,6 +153,10 @@ priv struct Args {
 
 priv fn run(args: Args) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock }
     fails { Error, NotFound, std.sys.IoError, std.Malformed, std.json.Bad, latech.scripts.conformance.RenderError } {
+    if args.cli.is_some() {
+        measure_gallery(args)?
+        return
+    }
     if args.preview_dir.is_some() && (!args.artifacts_only || args.renderer.is_none()) {
         fail Error { reason: "--preview-dir requires --artifacts-only and --renderer <pdftoppm>" }
     }
@@ -182,7 +201,11 @@ priv fn run(args: Args) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
-    let args = cli.parse<Args>(std.os.args()) catch { usage => { return cli.report(usage) } }
+    let args = cli.parse<Args>(multi_values(std.os.args(), "--benchmark")) catch { usage => { return cli.report(usage) } }
+    if !valid_gallery_args(args) {
+        std.sys.Stdio.eprintln("showcase: use --cli --output --texlive-bin --renderer --pdftotext with --rounds >= 5, --timeout 1..300 and known --benchmark projects")
+        return 2
+    }
     let reason = try {
         run(args)?
         return 0

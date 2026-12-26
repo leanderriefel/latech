@@ -1,10 +1,15 @@
 namespace latech.scripts.conformance
 
-@derive(Eq)
 pub struct GalleryObservation {
     pub structure_sha256: str
     pub layout_sha256: str
     pub pages: Vec<RGB>
+    pub sizes: Vec<Vec<f64>> = []
+    pub text_chars: u64 = 0
+    pub links: u64 = 0
+    pub bookmarks: u64 = 0
+    pub links_sha256: str = ""
+    pub outline_sha256: str = ""
 }
 
 priv fn gallery_text(pages: Vec<str>) fails { RenderError } {
@@ -32,16 +37,32 @@ pub fn observe_gallery(data: [u8], renderer: FixtureRenderer, layout: FixtureLay
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
     fails { std.sys.IoError, std.json.Bad, RenderError } {
     let structure = inspect_document(data)?
+    let geometry = gallery_geometry(data, false) catch {
+        Problem { message } => fail RenderError { reason: message.clone() },
+        e => fail RenderError { reason: pdf.format_pdf_error(e) }
+    }
     let pages = structure.pages.len()
     let text = layout.extract(data, pages)?
     gallery_text(text.pages)?
     let signatures: Vec<RGB> = []
+    let links: Vec<Vec<std.json.Value>> = []
+    let count: u64 = 0
+    let chars: u64 = 0
     for i in 0..pages {
+        chars += text.pages[i].char_count()
+        count += structure.pages[i].links.len()
+        links.push(structure.pages[i].links.clone())
         let page = renderer.page(data, i+1, 144)?
         signatures.push(gallery_rgb(page, i+1)?)
     }
+    if count != geometry.total_links || structure.outlines.len() != geometry.bookmarks || pages != geometry.sizes.len() {
+        fail RenderError { reason: "incomplete gallery PDF observations" }
+    }
     GalleryObservation {
         structure_sha256: std.enc.hex_32(std.crypto.sha256(std.json.encode(structure))),
-        layout_sha256: text.sha256, pages: signatures
+        layout_sha256: text.sha256, pages: signatures, sizes: geometry.sizes, text_chars: chars,
+        links: count, bookmarks: geometry.bookmarks,
+        links_sha256: std.enc.hex_32(std.crypto.sha256(std.json.encode(links))),
+        outline_sha256: std.enc.hex_32(std.crypto.sha256(std.json.encode(structure.outlines)))
     }
 }

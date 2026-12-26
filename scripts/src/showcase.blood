@@ -36,6 +36,7 @@ priv struct Page {
 
 @derive(std.Json)
 priv struct Pdf {
+    @std.Json(omit_empty) structure_sha256: Option<str> = .None
     pages: u64
     links: u64
     bookmarks: u64
@@ -84,7 +85,8 @@ priv struct Report {
     machine: Machine
     versions: Map<str, str>
     tools_sha256: Map<str, str>
-    pymupdf: str
+    @std.Json(omit_empty) pymupdf: Option<str> = .None
+    @std.Json(omit_empty) inspection: Option<str> = .None
     @std.Json(omit_empty) preview_renderer: Option<str> = .None
     rounds: u64
     cases: Map<str, Case>
@@ -165,6 +167,28 @@ priv fn validate(report: Report) needs { std.sys.Fs } fails { Error, std.sys.IoE
         fail Error { reason: "expected the full commit hash of the measured compiler" }
     }
     if report.cases.len() != 4 || report.rounds < 5 { fail Error { reason: "incomplete showcase run" } }
+    if report.inspection is .Some(method) {
+        if method != GALLERY_METHOD || report.pymupdf.is_some() {
+            fail Error { reason: "unknown or mixed gallery inspection methods" }
+        }
+        for id in ["latech", "kpsewhich", "pdftotext", "pdftoppm", "xdvipdfmx"] {
+            if !hash_ok(report.tools_sha256.get(id) ?? "") || (report.versions.get(id) ?? "").is_empty() {
+                fail Error { reason: "missing provenance for $id" }
+            }
+        }
+        if report.first_use.is_none() { fail Error { reason: "missing gallery first use" } }
+        if report.tools_sha256.contains("xelatex.fmt") || report.tools_sha256.contains("xetex") ||
+            report.tools_sha256.contains("xelatex.ini") {
+            if (report.tools_sha256.get("xelatex.ini") ?? "") != latech.scripts.conformance.XELATEX_INI ||
+                !hash_ok(report.tools_sha256.get("xelatex.fmt") ?? "") ||
+                (report.tools_sha256.get("xetex") ?? "") != (report.tools_sha256.get("xelatex") ?? "") ||
+                (report.versions.get("xetex") ?? "").is_empty() {
+                fail Error { reason: "invalid private XeLaTeX provenance" }
+            }
+        }
+    } else if (report.pymupdf ?? "").is_empty() {
+        fail Error { reason: "missing gallery inspection method" }
+    }
     for engine in ["latech", "pdflatex", "xelatex", "lualatex", "bibtex"] {
         if !hash_ok(report.tools_sha256.get(engine) ?? "")
             || (engine != "latech" && (report.versions.get(engine) ?? "").is_empty()) {
@@ -177,6 +201,13 @@ priv fn validate(report: Report) needs { std.sys.Fs } fails { Error, std.sys.IoE
     for p in gallery() {
         let .Some(item) = report.cases.get_view(p.id) else { fail Error { reason: "missing project ${p.id}" } }
         validate_case(p, item, report.rounds)?
+        for row in item.engines.values_view() {
+            if report.inspection.is_some() {
+                if !hash_ok(row.pdf.structure_sha256 ?? "") { fail Error { reason: "missing PDF structure digest" } }
+            } else if row.pdf.structure_sha256.is_some() {
+                fail Error { reason: "mixed gallery PDF observations" }
+            }
+        }
     }
 }
 
@@ -212,7 +243,7 @@ priv fn check_files(dir: str, report: Report, move audit: Option<GalleryAudit>)
 priv fn gallery_bytes(path: str, data: [u8], row: Run) fails { Error } {
     let sizes: Vec<Vec<f64>> = []
     for page in row.pdf.page_details { sizes.push(page.size_pt.clone()) }
-    latech.scripts.conformance.check_gallery_pdf(data, sizes, row.pdf.links, row.pdf.bookmarks) catch {
+    latech.scripts.conformance.check_gallery_pdf(data, sizes, row.pdf.links, row.pdf.bookmarks, row.pdf.structure_sha256.is_none()) catch {
         e => fail Error { reason: "$path: ${e.reason}" }
     }
 }

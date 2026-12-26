@@ -1,5 +1,21 @@
 namespace latech.scripts.showcase
 
+priv const GALLERY_METHOD: str = "Blood pdf, pdftotext -layout, pdftoppm -cropbox 144 dpi RGB"
+
+priv fn gallery_pdf(obs: latech.scripts.conformance.GalleryObservation) -> Pdf fails { Error } {
+    if obs.sizes.len() != obs.pages.len() { fail Error { reason: "missing gallery page sizes" } }
+    let details: Vec<Page> = []
+    for i in 0..obs.pages.len() {
+        let rgb = obs.pages[i]
+        details.push(Page { size_pt: obs.sizes[i].clone(), width: rgb.width, height: rgb.height, rgb_sha256: rgb.sha256.clone() })
+    }
+    Pdf {
+        pages: details.len(), links: obs.links, bookmarks: obs.bookmarks, text_chars: obs.text_chars, dpi: 144,
+        structure_sha256: .Some(obs.structure_sha256.clone()), text_sha256: obs.layout_sha256.clone(),
+        links_sha256: obs.links_sha256.clone(), outline_sha256: obs.outline_sha256.clone(), page_details: details
+    }
+}
+
 priv struct GalleryAudit {
     renderer: latech.scripts.conformance.FixtureRenderer
     layout: latech.scripts.conformance.FixtureLayout
@@ -38,7 +54,7 @@ priv fn GalleryAudit.inspect(mut audit: GalleryAudit, path: str, data: [u8], has
 
 priv fn compare_repetition(path: str, expected: latech.scripts.conformance.GalleryObservation,
     actual: latech.scripts.conformance.GalleryObservation) fails { Error } {
-    if expected.structure_sha256 != actual.structure_sha256 {
+    if expected.structure_sha256 != actual.structure_sha256 || expected.sizes != actual.sizes {
         fail Error { reason: "page structure, fonts, links or outlines changed in $path" }
     }
     if expected.layout_sha256 != actual.layout_sha256 { fail Error { reason: "text layout changed in $path" } }
@@ -61,6 +77,12 @@ priv fn verify_gallery_file(path: str, data: [u8], row: Run, repeated: bool, mut
     gallery_bytes(path, data, row)?
     if audit.take() is .Some(live) {
         live.inspect(path, data, hash, row.pdf_sha256)?
+        if row.pdf.structure_sha256.is_some() {
+            let .Some(obs) = live.observed.get_view(hash) else { fail Error { reason: "missing observations for $path" } }
+            if std.json.encode(gallery_pdf(obs)?) != std.json.encode(row.pdf) {
+                fail Error { reason: "recorded gallery observations differ from $path" }
+            }
+        }
         audit = .Some(move live)
     }
 }

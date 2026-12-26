@@ -1,0 +1,81 @@
+namespace latech.scripts.conformance
+
+// A private XeLaTeX format is useful with a split installation that ships
+// xetex and xdvipdfmx, but omits the xelatex launcher and prebuilt format.
+pub const XELATEX_INI: str = "f5899dd0570a114b89e6e78f48b885e78fe26857376c26cc4c394eb5c607e6bc"
+
+priv fn gallery_environment(private: str, cache: str) -> Vec<str> needs { std.sys.Env } {
+    let env = configured_benchmark_env(private)
+    let result: Vec<str> = []
+    for value in env {
+        let key = value.split("=")[0].ascii_upper_str()
+        if key != "LATECH_CACHE_DIR" && key != "TEXMFCACHE" { result.push(value.clone()) }
+    }
+    result.push("LATECH_CACHE_DIR=$cache")
+    result.push("TEXMFCACHE=$private")
+    result
+}
+
+pub fn ComparisonTools.first_use(mut context: ComparisonTools, root: str)
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let cache = std.path.join(root, "empty-cache")
+    std.sys.Fs.create_dir(cache)?
+    context.env = gallery_environment(std.path.join(root, "empty-texmf"), cache)
+}
+
+priv fn prepare_xelatex(mut context: ComparisonTools, root: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { RenderError, std.sys.IoError, NotFound } {
+    let dir = std.path.join(root, "xelatex-format")
+    std.sys.Fs.create_dir(dir)?
+    let source = std.path.join(context.tools.get("tree")?, "texmf-dist/tex/latex/tex-ini-files/xelatex.ini")
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(source, 1048576)?
+    if std.enc.hex_32(std.crypto.sha256(bytes)) != XELATEX_INI {
+        fail RenderError { reason: "unreviewed xelatex.ini in selected TeX Live tree" }
+    }
+    std.sys.Fs.write_atomic(std.path.join(dir, "xelatex.ini"), bytes)?
+    let argv: Vec<str> = [context.tools.get("xetex")?, "-ini", "-no-shell-escape", "-no-pdf",
+        "-interaction=nonstopmode", "-halt-on-error", "-progname=xelatex", "-jobname=xelatex", "-etex", "xelatex.ini"]
+    let run = recorded_process(argv, dir, dir, "init", context.timeout, context.env)?
+    if run.exit != 0 || run.timed_out || run.log_limit {
+        fail RenderError { reason: "could not prepare private XeLaTeX format in $dir" }
+    }
+    let format = std.path.join(dir, "xelatex.fmt")
+    context.hashes.insert("xelatex.ini", XELATEX_INI.clone())
+    context.hashes.insert("xelatex.fmt", sha(format)?)
+    context.tools.insert("xelatex.fmt", format)
+    context.tools.insert("xelatex", context.tools.get("xetex")?)
+    context.hashes.insert("xelatex", context.hashes.get("xetex")?)
+    context.versions.insert("xelatex", "${context.versions.get("xetex")?} (private XeLaTeX format)")
+}
+
+pub fn ComparisonTools.enable_gallery(mut context: ComparisonTools, bin: str, root: str, private_format: bool) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    fails { RenderError, std.sys.IoError, NotFound } {
+    let dir = std.path.resolve(bin)?
+    let cache = std.path.join(root, "warm-cache")
+    std.sys.Fs.create_dir(cache)?
+    context.env = gallery_environment(std.path.join(root, "empty-texmf"), cache)
+    let names: Vec<str> = if private_format { ["lualatex", "xetex", "xdvipdfmx"] } else { ["lualatex", "xelatex", "xdvipdfmx"] }
+    for name in names {
+        let .Some(path) = baseline_program(.Some(dir.clone()), name)? else { fail RenderError { reason: "missing program $name in $dir" } }
+        if !under(std.path.resolve(path)?, dir) { fail RenderError { reason: "$name outside selected TeX Live bin" } }
+        let version = probe_comparison([path.clone(), "--version"], root, "$name-version", context.env)?
+        let lower = version.lower()
+        let recognized = match name {
+            "lualatex" => lower.starts_with("this is luahbtex") || lower.starts_with("this is luatex"),
+            "xdvipdfmx" => lower.contains("xdvipdfmx"),
+            _ => lower.starts_with("xetex ")
+        }
+        if !recognized { fail RenderError { reason: "unexpected $name version: $version" } }
+        context.tools.insert(name.clone(), path.clone())
+        context.versions.insert(name.clone(), version)
+        context.hashes.insert(name.clone(), sha(path)?)
+    }
+    if private_format { prepare_xelatex(mut context, root)? }
+    let .Some(git) = std.sys.which("git", .BinaryOnly) else { fail RenderError { reason: "git unavailable for gallery revision check" } }
+    let run = recorded_process([git, "rev-parse", "--verify", "HEAD"], std.path.resolve(".")?, root, "revision", 10.0, context.env)?
+    if run.exit != 0 || run.timed_out || run.log_limit { fail RenderError { reason: "cannot read measured revision" } }
+    let revision = std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow(run.stdout_path, 256)?).trim().clone()
+    if revision.len() != 40 || !std.enc.is_lower_hex(revision) { fail RenderError { reason: "invalid measured revision" } }
+    revision
+}

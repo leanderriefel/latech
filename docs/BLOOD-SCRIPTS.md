@@ -49,11 +49,35 @@ A skipped or unsupported case cannot establish compatibility.
 | `conformance.py` | `conformance` | The older process tests import this module. Blood covers local contracts, reference comparisons, PNG signatures, plain l3build and [one- to four-pass format suites](CONFORMANCE.md#running-the-format-suites-in-blood). |
 | `verify_conformance.py` | `verify_conformance_tests.blood`, `l3build_tests.blood`, `raster_tests.blood` | Native process ownership tests including failed Windows Job Object assignment |
 | `check-document-matrix.py` | `check_document_matrix` | Original PyMuPDF extraction and pixel baseline. Blood runs [reference jobs and full-page comparisons](DOCUMENT-MATRIX.md) with explicit local tools. |
-| `showcase.py` | `showcase` | New four-engine timing runs. Use `--verify-run` for a stored run. |
-| `showcase_pdf.py` | `showcase` | Live measurement with PyMuPDF. Blood can replay full structure, text layout and RGB checks with `--renderer` and `--pdftotext` and generate previews with `--preview-dir`. |
+| `showcase.py` | `showcase` | [Four-engine runs](showcase/README.md#run-the-four-engines) are wired in Blood. Native gallery jobs still block a full measured run and publication. |
+| `showcase_pdf.py` | `showcase` | Historical PyMuPDF measurements. Blood records a separate structure, text layout and RGB baseline with `--renderer` and `--pdftotext` and generates previews with `--preview-dir`. |
 | `publish-showcase.py` | `showcase` | Independent verification of historic PyMuPDF hashes. Blood can verify and publish archived repetitions with byte changes after matching fresh observations to each recorded warmup. |
 | `check-memory.py` | `check_memory` | Windows-only fallback for peak working set and private commit counters. Use Blood for Linux and macOS memory measurements. |
 
 See [conformance](CONFORMANCE.md), [pinned corpus inputs](../conformance/UPSTREAMS.md),
 [gallery refresh](showcase/README.md#refresh-locally) and [package checks](PACKAGES.md)
 for tool-specific setup and evidence requirements.
+
+## Gallery reference verification
+
+The Linux `--references-only --private-xelatex` run verified all 12 reference
+warmups on the four pinned projects. Each engine produced 1, 5, 1 and 2
+pages respectively for the PGFPlots paper, Beamer slides, ACM paper and
+REVTeX paper. The 42 commands included 27 TeX passes, six BibTeX passes
+and nine XDV conversions. These checks cover the references only. The
+native CLI at `e6eb217b` stopped during stock format initialization at
+`glyphtounicode.tex` line 7. The published timings remain unchanged.
+
+The verification used TeX Live 2025, pdfTeX 1.40.28, XeTeX 0.999997,
+xdvipdfmx 20250410, LuaHBTeX 1.22.0, BibTeX 0.99d and Poppler 26.01.0.
+Blood records executable hashes and versions in the private run report.
+The installed distribution lacked the XeLaTeX format and Lua font loader.
+The private format used `xelatex.ini` with SHA-256
+`f5899dd0570a114b89e6e78f48b885e78fe26857376c26cc4c394eb5c607e6bc`.
+The Lua reference used data extracted from the signed-index Ubuntu package
+`texlive-luatex=2025.20260124-1` (36,639,996 bytes, SHA-256
+`e4f16717b3a249eb5d6e5cec0a2a63120367172a9b1e7404581b8b642a835059`).
+The verification ran as an unprivileged user in a temporary TeX tree.
+The gallery command never downloads or installs a package. These external
+programs and data serve only as explicit local comparisons, outside the
+compiler and document libraries.

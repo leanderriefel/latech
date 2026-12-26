@@ -45,15 +45,21 @@ priv fn viewer_commands(data: [u8], mut doc: pdf.Doc, pages: Vec<pdf.PageInfo>) 
     ignored
 }
 
-priv fn gallery_geometry(data: [u8], sizes: Vec<Vec<f64>>, links: u64, bookmarks: u64)
-    fails { Problem, pdf.Error } {
+priv fn gallery_geometry(data: [u8], legacy: bool) -> PageMeasurements fails { Problem, pdf.Error } {
+    if has_local_path(data)? { fail Problem { message: "local path in gallery PDF" } }
     let doc = pdf.parse_doc(data)?
     let _ = pdf.check_doc(data, mut doc)?
     let pages = pdf.collect_pages_strict(data, mut doc)?
     let actual = page_measurements(data, mut doc, pages)?
-    let destinations = actual.total_links - viewer_commands(data, mut doc, pages)?
-    if actual.sizes.len() != sizes.len() || actual.bookmarks != bookmarks || destinations != links {
-        fail Problem { message: "observed ${pages.len()} pages, $destinations links, ${actual.bookmarks} bookmarks. Expected ${sizes.len()}, $links, $bookmarks" }
+    let ignored = viewer_commands(data, mut doc, pages)?
+    if legacy { actual.total_links -= ignored }
+    actual
+}
+
+priv fn compare_geometry(actual: PageMeasurements, sizes: Vec<Vec<f64>>, links: u64, bookmarks: u64)
+    fails { Problem } {
+    if actual.sizes.len() != sizes.len() || actual.bookmarks != bookmarks || actual.total_links != links {
+        fail Problem { message: "observed ${actual.sizes.len()} pages, ${actual.total_links} links, ${actual.bookmarks} bookmarks. Expected ${sizes.len()}, $links, $bookmarks" }
     }
     for i in 0..sizes.len() {
         // MuPDF reports page bounds at single precision.
@@ -69,11 +75,10 @@ priv fn has_local_path(data: [u8]) -> bool fails { Problem } {
     pattern.is_match_bytes_at(data, 0)
 }
 
-pub fn check_gallery_pdf(data: [u8], sizes: Vec<Vec<f64>>, links: u64, bookmarks: u64)
+pub fn check_gallery_pdf(data: [u8], sizes: Vec<Vec<f64>>, links: u64, bookmarks: u64, legacy: bool)
     fails { GalleryPdfError } {
     try {
-        if has_local_path(data)? { fail Problem { message: "local path in gallery PDF" } }
-        gallery_geometry(data, sizes, links, bookmarks)?
+        compare_geometry(gallery_geometry(data, legacy)?, sizes, links, bookmarks)?
     } catch {
         Problem { message } => fail GalleryPdfError { reason: message.clone() },
         e => fail GalleryPdfError { reason: "invalid gallery PDF: $e" },

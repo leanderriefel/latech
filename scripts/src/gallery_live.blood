@@ -1,0 +1,169 @@
+namespace latech.scripts.showcase
+
+priv fn valid_gallery_args(args: Args) -> bool {
+    if args.cli.is_none() {
+        return args.output.is_none() && args.texlive_bin.is_none() && args.rounds.is_none() &&
+            args.benchmark.is_empty() && args.timeout.is_none() && !args.private_xelatex && !args.references_only
+    }
+    if args.references_only && (!args.benchmark.is_empty() || args.rounds.is_some()) { return false }
+    for id in args.benchmark {
+        let known = false
+        for p in gallery() { if p.id == id { known = true } }
+        if !known { return false }
+    }
+    let timeout = args.timeout ?? 300
+    args.output.is_some() && args.texlive_bin.is_some() && args.renderer.is_some() && args.pdftotext.is_some() &&
+        !args.check && !args.artifacts_only && args.from_run.is_none() && args.verify_run.is_none() &&
+        args.preview_dir.is_none() && (args.rounds ?? 5) >= 5 && (args.rounds ?? 5) < 18446744073709551615 &&
+        timeout > 0 && timeout <= 300
+}
+
+priv fn gallery_plan(p: Project) -> Case needs { std.sys.Fs } fails { Error, std.sys.IoError, std.Malformed } {
+    let inputs: Map<str, str> = []
+    for file in p.files {
+        let path = "examples/${p.id}/$file"
+        inputs.insert(file.clone(), pinned_source(path)?)
+    }
+    verify_inputs(p, inputs)?
+    Case { inputs, passes: p.passes, preview_page: p.preview, engines: [],
+        bibtex_runs: if has_bibliography(p) { p.passes - 1 } else { 0 } }
+}
+
+priv fn stage_gallery_inputs(dir: str, p: Project, inputs: Map<str, str>)
+    needs { std.sys.Fs } fails { Error, std.sys.IoError, std.Malformed, NotFound } {
+    std.sys.Fs.make_dir_all(std.path.parent(dir)?)?
+    std.sys.Fs.create_dir(dir)?
+    for file in p.files {
+        let path = "examples/${p.id}/$file"
+        let text = std.sys.Fs.read_regular_bounded_nofollow(path, 8388608)?.to_str()?.replace("\r\n", "\n")
+        if latech.scripts.archive.digest(text) != inputs.get(file)? { fail Error { reason: "changed input $path" } }
+        std.sys.Fs.write_atomic(std.path.join(dir, file), text)?
+    }
+}
+
+priv struct GalleryJob {
+    root: str
+    tools: latech.scripts.conformance.ComparisonTools
+    renderer: latech.scripts.conformance.FixtureRenderer
+    layout: latech.scripts.conformance.FixtureLayout
+}
+
+priv fn gallery_cpu() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if std.os.target() is .Linux {
+        let info = std.sys.Fs.read_text("/proc/cpuinfo") ?? return .None
+        for line in info.lines() {
+            let parts = line.split(":")
+            if parts.len() == 2 && parts[0].trim() == "model name" { return .Some(parts[1].trim().clone()) }
+        }
+    }
+    std.sys.Env.var_non_empty("PROCESSOR_IDENTIFIER")
+}
+
+priv fn sample(job: GalleryJob, p: Project, item: Case, engine: str, round: u64, setup: bool) -> (Run, f64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio }
+    fails { Error, std.sys.IoError, std.Malformed, NotFound, std.json.Bad, latech.scripts.conformance.RenderError } {
+    let dir = if setup { "${job.root}/setup" } else { "${job.root}/${p.id}/$round/$engine" }
+    stage_gallery_inputs(dir, p, item.inputs)?
+    let commands = schedule(p, job.tools.tools, engine, false)?
+    let run = job.tools.timed(commands, dir)?
+    std.sys.Fs.write_atomic("$dir/console.txt", run.log)?
+    let timing = Timing { engine: engine.clone(), ms: run.ms, commands, exit: run.exit }
+    std.sys.Fs.write_atomic("$dir/timing.json", std.json.encode_pretty(timing))?
+    if run.failure is .Some(reason) { fail Error { reason: "$reason in $dir" } }
+    check_sources(p, dir, item.inputs)?
+    if engine == "latech" {
+        check_console(p, round == 0, run.log)?
+        if setup && !run.log.contains("Preparing LaTeX from") { fail Error { reason: "missing format preparation in $dir" } }
+    } else {
+        check_gallery_reference(engine, run.log, dir)?
+        settled(std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$dir/main.log", 16777216)?), dir)?
+    }
+    let pdf = std.sys.Fs.read_regular_bounded_nofollow("$dir/main.pdf", 134217728)?
+    let observed = gallery_pdf(latech.scripts.conformance.observe_gallery(pdf, job.renderer, job.layout)?)?
+    validate_pdf(observed, dir)?
+    if observed.pages < p.preview || ((engine == "latech" || engine == "pdflatex") && observed.pages != p.pages) {
+        fail Error { reason: "unexpected page count in $dir" }
+    }
+    std.sys.Fs.write_atomic("$dir/output.json", std.json.encode_pretty(observed))?
+    std.sys.Stdio.write_out("${p.id} $engine ${std.text.fmt_f64_fixed_ties_even(run.ms, 0)} ms ${observed.pages} pages\n")?
+    if round == 0 && !setup {
+        return (Run { pdf: observed, pdf_sha256: latech.scripts.archive.digest(pdf), samples_ms: [], median_ms: .None, preview_sha256: .None }, run.ms)
+    }
+    let row = item.engines.get(engine)?
+    if std.json.encode(row.pdf) != std.json.encode(observed) { fail Error { reason: "output changed across runs in $dir" } }
+    if !setup {
+        row.samples_ms.push(run.ms)
+        let median = summarize(row.samples_ms)?.median
+        row.median_ms = .Some(std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(median, 3)) ?? 0.0)
+    }
+    (row, run.ms)
+}
+
+priv fn measure_gallery(args: Args)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio }
+    fails { Error, std.sys.IoError, std.Malformed, NotFound, std.json.Bad, latech.scripts.conformance.RenderError } {
+    let plans: Map<str, Case> = []
+    for p in gallery() { plans.insert(p.id.clone(), gallery_plan(p)?) }
+    let .Some(audit) = gallery_audit(args.renderer, args.pdftotext)? else { fail Error { reason: "missing gallery inspection tools" } }
+    let output = args.output ?? ""
+    let bin = args.texlive_bin ?? ""
+    let parent = std.path.parent(output) ?? ""
+    if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.Fs.create_dir(output)?
+    let root = std.path.resolve(output)?
+    let tools = latech.scripts.conformance.comparison_tools(args.cli ?? "", bin, root,
+        (args.timeout ?? 300).to_f64(), audit.renderer, audit.layout)?
+    let revision = tools.enable_gallery(bin, root, args.private_xelatex)?
+    check_revision(revision)?
+    // Executable paths are private. Publication includes only hashes and versions.
+    std.sys.Fs.write_atomic("$root/tools.json", std.json.encode_pretty(tools.tools))?
+    let date = std.time.format_rfc3339(std.sys.Clock.wall())
+    let report = Report {
+        revision, date: date[..10].clone(), rounds: args.rounds ?? 5, cases: [], first_use: .None,
+        machine: Machine { os: tools.system.clone(), arch: .Some(tools.cpu.clone()), cpu: tools.cpu.clone(),
+            logical_cpus: tools.cores, model: gallery_cpu() },
+        versions: tools.versions.clone(), tools_sha256: tools.hashes.clone(), inspection: .Some(GALLERY_METHOD.clone())
+    }
+    let job = GalleryJob { root: root.clone(), tools, renderer: audit.renderer, layout: audit.layout }
+    let ids = engines()
+    let timed: Vec<str> = if args.benchmark.is_empty() { ["charging-curve", "charging-slides"] } else { args.benchmark.clone() }
+    let failed = false
+    for p in gallery() {
+        let item = plans.get(p.id)?
+        let n: u64 = if !args.references_only && timed.contains(p.id) { report.rounds } else { 0 }
+        for round in 0..n+1 {
+            for j in 0..ids.len() {
+                let engine = ids[(round + j) % ids.len()]
+                if args.references_only && engine == "latech" { continue }
+                // Keep independent warmup failures visible. Never time a partial run.
+                try {
+                    let (row, _) = sample(job, p, item, engine, round, false)?
+                    item.engines.insert(engine.clone(), row)
+                } catch {
+                    Error { reason } | latech.scripts.conformance.RenderError { reason } => {
+                        std.sys.Stdio.eprintln("${p.id} $engine: $reason")
+                        failed = true
+                    },
+                    _ => ?
+                }
+                if failed && round > 0 { break }
+            }
+            if failed { break }
+        }
+        report.cases.insert(p.id.clone(), item)
+        std.sys.Fs.write_atomic("$root/partial.json", std.json.encode_pretty(report))?
+    }
+    if failed { fail Error { reason: "incomplete gallery run. See $root/partial.json and individual build logs" } }
+    if args.references_only {
+        std.sys.Stdio.write_out("Verified 12 gallery reference warmups. No native builds or measured rounds.\n")?
+        return
+    }
+    job.tools.first_use(root)?
+    let first = gallery()[0].clone()
+    let (_, ms) = sample(job, first, report.cases.get(first.id)?, "latech", 0, true)?
+    check_cache(root)?
+    report.first_use = .Some(FirstUse { project: first.id.clone(), ms })
+    validate(report)?
+    check_revision(report.revision)?
+    std.sys.Fs.write_atomic("$root/results.json", std.json.encode_pretty(report))?
+}

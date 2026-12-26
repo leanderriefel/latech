@@ -139,11 +139,53 @@ outlines and captures `pdftotext -layout` output and full-page RGB at 144 dpi.
 These observations use the same local tools for each warmup and its
 repetitions. Historical PyMuPDF measurements stay unchanged.
 
+#### Run the four engines
+
+Use an unprivileged Linux account for Latech's private format cache. Select a
+TeX Live bin directory with `kpsewhich`, `bibtex`, `pdflatex`, `xelatex`,
+`xdvipdfmx` and `lualatex`. The matching TeX Live root needs indexed
+`texmf-var` and `texmf-dist` trees, the project packages, Lua font loader
+and fonts. Run from a clean compiler revision and choose a new output directory.
+
+```sh
+blood build --release latech.cli.main -o target/gallery-latech
+blood run latech.scripts.showcase.main -- --cli target/gallery-latech \
+  --output target/gallery-run --texlive-bin /usr/bin \
+  --renderer /usr/bin/pdftoppm --pdftotext /usr/bin/pdftotext \
+  --rounds 5 --benchmark charging-curve charging-slides --timeout 150
+```
+
+For split installations without an `xelatex` launcher, add
+`--private-xelatex`. Blood prepares a private format with `xetex -ini`
+from the reviewed [initialization file](../../scripts/src/conformance/gallery_tools.blood).
+Both XeLaTeX modes produce XDV and explicitly run `xdvipdfmx` after
+each pass. The format is built outside the measured rounds.
+
+To check the reference installation while a native build is blocked, replace
+`--rounds 5 --benchmark charging-curve charging-slides` with
+`--references-only`. This still records the selected compiler version and
+hash. It runs only the twelve reference warmups, writes `partial.json` and
+cannot publish measurements.
+
+Only the four pinned example projects can run here. Blood normalizes sources
+to LF, creates fresh directories, disables shell escape and bounds each
+process's time and log size. The timeout defaults to 300 seconds. All engines
+warm up once for each project. The selected benchmarks then rotate the
+starting engine across at least five measured rounds. A separate first-use
+build must create a reusable format from an empty cache. Missing programs,
+Lua font-loader fallback, changed output or a failed build stop a refresh.
+Inspect `partial.json` and the per-build logs for failed warmups. Only a
+complete `results.json` can be published.
+
+#### Verify and publish locally
+
 Every warmup must match its recorded SHA-256.
-By default, repeated builds and first use must reproduce the warmup bytes.
-With both tools selected, different PDF bytes are accepted only when the
-fresh structure, layout and pixels all match that engine's warmup. On
-Windows append `.exe` to the compiler path and supply local tool paths.
+Private Blood runs require both Poppler tools during verification and publication.
+The verifier rechecks the recorded measurements, pass schedules and sample
+times. Different PDF bytes are accepted only when the fresh structure,
+layout and pixels all match that engine's warmup. Historical runs can also
+be verified without the tools when all repetitions reproduce the warmup
+bytes. On Windows append `.exe` to the compiler path and supply local tool paths.
 
 ```sh
 blood run latech.scripts.showcase.main -- --verify-run target/gallery-run \
