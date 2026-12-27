@@ -1,0 +1,68 @@
+namespace latech.pdf.postscript
+
+test "OutputIntents pdfmark writes a named array and exact ICC bytes after forward references" {
+    let profile = latech.pdf.raster.srgb.profile(false)
+    let vm = mark_vm()
+    vm.run("[{Catalog} << /OutputIntents {intents} >> /PUT pdfmark
+        [/_objdef {intents} /type /array /OBJ pdfmark
+        [{intents} {rgb} /APPEND pdfmark
+        [/_objdef {rgb} /type /dict /OBJ pdfmark
+        [{rgb} << /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB)
+            /DestOutputProfile {icc} >> /PUT pdfmark
+        [/_objdef {icc} /type /stream /OBJ pdfmark
+        [{icc} <${std.enc.hex_str_in(profile, .Upper)}> /PUT pdfmark
+        [{icc} << /N 3 /Alternate /DeviceRGB >> /PUT pdfmark")?
+    let bytes = marks_pdf(vm.take_pdf_marks(), "")?
+    let d = bytes.view_of()
+    assert d.find(0, d.len(), "/OutputIntents 5 0 R") < d.len()
+    assert d.find(0, d.len(), "5 0 obj\n[ 6 0 R ]") < d.len()
+    assert d.find(0, d.len(), "/DestOutputProfile 7 0 R") < d.len()
+    assert d.find(0, d.len(), "7 0 obj\n<< /Length ${profile.len()}") < d.len()
+    assert d.find(0, d.len(), profile) < d.len()
+}
+
+test "OutputIntents pdfmark accepts a direct intent with split profile data and explicit XMP" {
+    let profile = latech.pdf.raster.srgb.profile(true)
+    let hex = std.enc.hex_str_in(profile, .Upper)
+    let (writer, content) = dvips_marks("ps:
+        [/_objdef {icc} /type /stream /OBJ pdfmark
+        [{icc} << /N 1 >> /PUT pdfmark
+        [{icc} <${hex[..128]}> /PUT pdfmark [{icc} <${hex[128..]}> /PUT pdfmark
+        [/_objdef {xmp} /type /stream /OBJ pdfmark
+        [{xmp} << /Type /Metadata /Subtype /XML >> /PUT pdfmark
+        [{xmp} (<x/>) /PUT pdfmark
+        [{Catalog} << /OutputIntents [<< /S /GTS_PDFA1 /OutputConditionIdentifier (Gray)
+            /OutputCondition (screen) /Info (monitor) /RegistryName (custom) /DestOutputProfile {icc} >>]
+            /Metadata {xmp} >> /PUT pdfmark")?
+    let old = latech.pdf.Pdf.new(.{ version: .Some(.V1_6) })?
+    old.page_tree([3], "")?
+    assert (try writer.clone().finish(move old, [3], latech.pdf.source_objects.ObjectIds.new())) is .Err(e) && e.message.contains("requires PDF 1.7")
+    let bytes = marks_pdf(move writer, content)?
+    let d = bytes.view_of()
+    let doc = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut doc)?.pages == 1
+    assert d.find(0, d.len(), "/Metadata 6 0 R /OutputIntents [ <<") < d.len()
+    assert d.find(0, d.len(), "/DestOutputProfile 5 0 R") < d.len()
+    assert d.find(0, d.len(), profile) < d.len() && d.find(0, d.len(), "<x/>") < d.len()
+}
+
+test "OutputIntents pdfmark rejects malformed intent dictionaries and non-ICC streams" {
+    let fields = "/S /GTS_PDFA1 /OutputConditionIdentifier (sRGB) /DestOutputProfile {icc}"
+    for value in ["[]", "[{a} {b}]", "[true]", "[<< /S /GTS_PDFX >>]", "[<< /S /GTS_PDFA1 >>]",
+        "[<< $fields /Unknown 0 >>]", "[<< $fields /Info 1 >>]", "[<< $fields /Type /Other >>]",
+        "[<< /S /GTS_PDFA1 /OutputConditionIdentifier (x) /DestOutputProfile (file) >>]"] {
+        let vm = mark_vm()
+        assert (try vm.run("[{Catalog} << /OutputIntents $value >> /PUT pdfmark")).is_err()
+    }
+    for attrs in ["/N 2", "/N (3)", "/N 3 /Alternate /DeviceGray", "/N 3 /Length 1", "/N 1 /Filter /FlateDecode"] {
+        let vm = mark_vm()
+        assert (try vm.run("[/_objdef {icc} /type /stream /OBJ pdfmark [{icc} << $attrs >> /PUT pdfmark")).is_err()
+    }
+    for code in ["", "[/_objdef {icc} /type /array /OBJ pdfmark",
+        "[/_objdef {icc} /type /stream /OBJ pdfmark [{icc} << /N 3 >> /PUT pdfmark [{icc} (fake) /PUT pdfmark",
+        "[/_objdef {icc} /type /stream /OBJ pdfmark [{icc} << /Type /Metadata /Subtype /XML >> /PUT pdfmark"] {
+        let vm = mark_vm()
+        vm.run("[{Catalog} << /OutputIntents [<< $fields >>] >> /PUT pdfmark $code")?
+        assert (try marks_pdf(vm.take_pdf_marks(), "")).is_err()
+    }
+}

@@ -19,6 +19,10 @@ pub fn check_stream(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
         d.check(["Type", "Subtype", "Params"], "/PUT pdfmark dictionary")?
         return
     }
+    if d.has("N") || d.has("Alternate") {
+        let _ = latech.pdf.pdfmark.catalog.profile_space(d)?
+        return
+    }
     if !d.is_name("Type", "Metadata") { fail latech.pdf.pdfmark.error("unsupported /PUT pdfmark stream attributes: expected /Type /Metadata") }
     d.check(["Type", "Subtype"], "/PUT pdfmark dictionary")?
     if !d.is_name("Subtype", "XML") { fail latech.pdf.pdfmark.error("unsupported /PUT pdfmark metadata /Subtype: expected /XML") }
@@ -75,6 +79,7 @@ pub fn check_attributes(o: latech.pdf.pdfmark.structure.Object, d: latech.pdf.pd
         return
     }
     if !o.defined { return }
+    if d.has("N") || o.fields.has("N") { fail latech.pdf.pdfmark.error("conflicting ICC stream attributes for $name") }
     let form = d.is_name("Type","XObject")
     if form && o.fields.is_name("Type","XObject") { fail latech.pdf.pdfmark.error("duplicate form XObject attribute /PUT for $name") }
     if !form && o.fields.is_name("Type","Metadata") { fail latech.pdf.pdfmark.error("duplicate metadata attribute /PUT for $name") }

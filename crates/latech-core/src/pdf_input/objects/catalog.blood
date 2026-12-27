@@ -52,11 +52,11 @@ pub fn validate(key: latech.core.pdf_input.catalog.CatalogKey, id: u32, has_root
 namespace latech.core.pdf_input.objects
 
 pub fn PdfObject.plain_value(obj: PdfObject) -> Option<view latech.core.pdf_input.syntax.Value> {
-    if obj.stream { .None } else { .Some(obj.value) }
+    if obj.is_stream() { .None } else { .Some(obj.value) }
 }
 
 pub fn PdfObject.stream_dictionary(obj: PdfObject) -> Option<view latech.core.pdf_input.syntax.Dictionary> {
-    if obj.stream && obj.value is .Dict(d) { return .Some(d) }
+    if obj.is_stream() && obj.value is .Dict(d) { return .Some(d) }
     .None
 }
 

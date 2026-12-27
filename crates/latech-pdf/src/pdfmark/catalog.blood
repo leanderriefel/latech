@@ -72,6 +72,9 @@ pub fn validate(d: latech.pdf.pdfmark.Fields, tree: latech.pdf.pdfmark.structure
         if !o.fields.is_name("Type", "Metadata") { fail latech.pdf.pdfmark.error("catalog /Metadata stream $n requires /Type /Metadata and /Subtype /XML") }
         if o.data.is_empty() { fail latech.pdf.pdfmark.error("catalog /Metadata stream $n has no data") }
     }
+    if d.get("OutputIntents") is .Some(v) {
+        doc.require_version(output_version(tree, v)?, "pdfmark /OutputIntents")?
+    }
     if d.get("MarkInfo") is .Some(v) {
         let info = mark_info(tree.resolve(v)?)?
         doc.require_version(info.minimum_version(), "pdfmark /MarkInfo")?

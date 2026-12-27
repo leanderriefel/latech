@@ -40,7 +40,7 @@ priv fn Encoding.encode(e: Encoding, resolve: u32 -> Result<u32, latech.core.pdf
 
 pub struct PdfObject {
     priv value: latech.core.pdf_input.syntax.Value
-    priv stream: bool
+    priv stream: Option<latech.core.pdf_input.xref.Range>
     priv empty: bool
     priv encoding: Encoding
 }
@@ -58,7 +58,7 @@ pub fn PdfObject.parse_with_budget(bytes: [u8], mut budget: latech.core.pdf_inpu
         let body = latech.core.pdf_input.form.Template.new()
         body.value(value)
         let encoding = Encoding.new(move body, mut budget)?
-        return PdfObject { value, stream: false, empty: false, encoding }
+        return PdfObject { value, stream: .None, empty: false, encoding }
     }
     if !s.exact_keyword("stream") { fail s.error("unexpected data after PDF value") }
     let .Dict(d) = value else { fail s.error("PDF stream requires a dictionary") }
@@ -74,11 +74,13 @@ priv fn from_stream(d: latech.core.pdf_input.syntax.Dictionary, bytes: [u8], emp
     let body = latech.core.pdf_input.form.Template.new()
     body.value(.Dict(d.clone()))
     body.bytes.push_str("\nstream\n")
+    let start = body.bytes.len()
     body.bytes.push_bytes(bytes)
+    let stream = latech.core.pdf_input.xref.Range { start, end: body.bytes.len() }
     body.bytes.push_str("\nendstream")
     body.bound += 18 + bytes.len()
     let encoding = Encoding.new(move body, mut budget)?
-    PdfObject { value: .Dict(d.clone()), stream: true, empty, encoding }
+    PdfObject { value: .Dict(d.clone()), stream: .Some(stream), empty, encoding }
 }
 
 pub fn PdfObject.stream(attributes: [u8], data: [u8]) -> PdfObject fails { latech.core.pdf_input.Error } {
@@ -106,19 +108,19 @@ pub fn PdfObject.stream_with_budget(attributes: [u8], data: [u8], compression: l
     from_stream(d, bytes, data.is_empty(), mut budget)?
 }
 
-pub fn PdfObject.is_stream(obj: PdfObject) -> bool { obj.stream }
+pub fn PdfObject.is_stream(obj: PdfObject) -> bool { obj.stream.is_some() }
 pub fn PdfObject.references(obj: PdfObject) -> [u32] { obj.encoding.references.view_of() }
 pub fn PdfObject.encode(obj: PdfObject, resolve: u32 -> Result<u32, latech.core.pdf_input.Error>) -> Vec<u8> fails { latech.core.pdf_input.Error } {
     obj.encoding.encode(resolve)?
 }
 
 pub fn PdfObject.dictionary(obj: PdfObject, context: str) -> latech.core.pdf_input.syntax.Dictionary fails { latech.core.pdf_input.Error } {
-    if !obj.stream && obj.value is .Dict(d) { return d.clone() }
+    if !obj.is_stream() && obj.value is .Dict(d) { return d.clone() }
     fail error("$context requires a dictionary")
 }
 
 pub fn PdfObject.check_metadata(obj: PdfObject) fails { latech.core.pdf_input.Error } {
-    if !obj.stream { fail error("must reference a stream") }
+    if !obj.is_stream() { fail error("must reference a stream") }
     if !(obj.value is .Dict(d) && d.is_name("Type", "Metadata") && d.is_name("Subtype", "XML")) {
         fail error("requires /Type /Metadata and /Subtype /XML")
     }
@@ -126,16 +128,16 @@ pub fn PdfObject.check_metadata(obj: PdfObject) fails { latech.core.pdf_input.Er
 }
 
 pub fn PdfObject.is_structure_element(obj: PdfObject) -> bool {
-    !obj.stream && obj.value is .Dict(d) && d.is_name("Type", "StructElem") &&
+    !obj.is_stream() && obj.value is .Dict(d) && d.is_name("Type", "StructElem") &&
         d.get("S") is .Some(.Name(_)) && d.get("P") is .Some(.Ref(_))
 }
 
 pub fn PdfObject.javascript(obj: PdfObject) fails { latech.core.pdf_input.Error } {
-    if !obj.stream && !(obj.value is .String(_)) { fail error("PDF JavaScript object requires a string or stream") }
+    if !obj.is_stream() && !(obj.value is .String(_)) { fail error("PDF JavaScript object requires a string or stream") }
 }
 
 pub fn PdfObject.version_requirement(obj: PdfObject) -> Option<(latech.core.pdf_version.PdfVersion, str)> {
-    if !obj.stream && obj.value is .Dict(d) {
+    if !obj.is_stream() && obj.value is .Dict(d) {
         if d.is_name("Type", "OCMD") && d.get("VE").is_some() { return .Some((.V1_6, "PDF optional content /VE")) }
         if d.get("Fields").is_some() && d.get("XFA").is_some() { return .Some((.V1_5, "PDF AcroForm /XFA")) }
     }
@@ -331,7 +333,7 @@ pub fn PdfObject.acro_form_field(obj: PdfObject) -> PdfAcroFormField fails { lat
 }
 
 pub fn PdfObject.acro_form_xfa(obj: PdfObject) -> PdfAcroFormXfaObject fails { latech.core.pdf_input.Error } {
-    if obj.stream { return .Stream }
+    if obj.is_stream() { return .Stream }
     let .Array(items) = obj.value else { fail error("PDF AcroForm /XFA object requires a stream or an array of name/stream pairs") }
     let packets = latech.core.pdf_input.catalog.parse_acro_form_xfa_packets(items, "PDF AcroForm /XFA object")?
     let streams: Vec<u32> = []
@@ -372,7 +374,7 @@ pub fn PdfObject.oc_configuration(obj: PdfObject) -> latech.core.pdf_input.catal
 }
 
 priv fn oc_array(obj: PdfObject, field: str) -> [latech.core.pdf_input.syntax.Value] fails { latech.core.pdf_input.Error } {
-    if !obj.stream && obj.value is .Array(items) { return items.view_of() }
+    if !obj.is_stream() && obj.value is .Array(items) { return items.view_of() }
     fail error("$field requires an array")
 }
 

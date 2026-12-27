@@ -1,0 +1,80 @@
+namespace latech.pdf
+
+test "OutputIntents relocates the pdfx dictionary and its compressed ICC file stream" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfminorversion=7 \pdfobjcompresslevel=0 \pdfcompresslevel=6 "
+    source.push(r"\immediate\pdfobj stream attr{/N 3 /Alternate /DeviceRGB} file{screen.icc}")
+    source.push(r"\immediate\pdfobj{<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB) /DestOutputProfile 1 0 R /Info (screen) /RegistryName (https://color.org) >>}")
+    source.push(r"\pdfcatalog{/OutputIntents [2 0 R]}\shipout\hbox{\vrule width5bp height10bp}\end")
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("screen.icc", latech.pdf.raster.srgb.profile(false))?
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(source, "doc.tex", move files)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let job = execute_source(mut engine)?
+    let bytes = job.pages.render(.{})?
+    assert job.pages.render(.{})? == bytes
+    let d = bytes.view_of()
+    let reader = pdf.parse_doc(d)?
+    assert pdf.check_doc(d, mut reader)?.pages == 1
+    assert d.find(0, d.len(), "/OutputIntents [6 0 R]") < d.len()
+    assert d.find(0, d.len(), "6 0 obj\n<< /DestOutputProfile 5 0 R") < d.len()
+    assert d.find(0, d.len(), "5 0 obj\n<< /Alternate /DeviceRGB /Filter /FlateDecode") < d.len()
+    assert d.find(0, d.len(), "/OutputConditionIdentifier <73524742> /RegistryName") < d.len()
+}
+
+test "OutputIntents retains inline gray profiles and indirect arrays through renumbering and packing" {
+    let job = graphics_job()?
+    let profile = latech.pdf.raster.srgb.profile(true)
+    let array = "[<< /S /GTS_PDFA1 /OutputConditionIdentifier (Gray) /DestOutputProfile 45 0 R >>]"
+    for indirect in [false, true] {
+        let objects = latech.pdf.source_objects.SourceObjects.new()
+        objects.define(45, latech.core.pdf_input.objects.PdfObject.stream("/N 1 /Alternate /DeviceGray", profile)?, .{})?
+        if indirect {
+            objects.define(46, latech.core.pdf_input.objects.PdfObject.parse(array)?, .{})?
+            objects.catalog = .Some(native_catalog(job, "/OutputIntents 46 0 R")?)
+        } else { objects.catalog = .Some(native_catalog(job, "/OutputIntents $array")?) }
+        job.pages.settings.object_compression = 0
+        job.pages.settings.version = .Some(.V1_6)
+        assert (try job.pages.paint_with_objects(square_page(), objects)) is .Err(e) && e.message.contains("requires PDF 1.7")
+        job.pages.settings.version = .Some(.V1_7)
+        let plain = job.pages.paint_with_objects(square_page(), objects)?
+        let d = plain.pdf.view_of()
+        let key = if indirect { "/OutputIntents 6 0 R" } else { "/OutputIntents [<<" }
+        assert d.find(0, d.len(), key) < d.len() && d.find(0, d.len(), "/DestOutputProfile 5 0 R") < d.len()
+        assert d.find(0, d.len(), profile) < d.len()
+        job.pages.settings.object_compression = 3
+        let packed = job.pages.paint_with_objects(square_page(), objects)?
+        let reader = pdf.parse_doc(packed.pdf)?
+        assert pdf.check_doc(packed.pdf, mut reader)?.pages == 1
+    }
+}
+
+test "OutputIntents rejects bad ICC headers and tag offsets at the catalog source" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=1 \pdfcatalog{/OutputIntents [<< /S /GTS_PDFA1 /OutputConditionIdentifier (x) /DestOutputProfile 1 0 R >>]}"
+    source.push(r"\immediate\pdfobj stream attr{/N 3}{short}\shipout\hbox{}\end")
+    let job = form_job(source)?
+    let .Err(failure) = try job.pages.render(.{}) else { fail NotFound {} }
+    let origin = failure.origin ?? fail NotFound {}
+    assert job.map.source_slice(origin.span) == .Some(r"\pdfcatalog") && failure.message.contains("ICC profile header")
+    let space = latech.core.pdf_input.objects.ProfileSpace.Rgb
+    let corruptions: [(u64, str); 10] = [(0, "header"), (8, "version"), (12, "class"), (16, "/N"), (20, "connection"),
+        (36, "header"), (64, "header"), (128, "count"), (136, "offset"), (140, "length")]
+    for (index, reason) in corruptions {
+        let profile = latech.pdf.raster.srgb.profile(false)
+        profile[index] = 255
+        assert (try space.check(profile)) is .Err(e) && e.message.contains(reason)
+    }
+}
+
+test "OutputIntents gates ICC revisions at their minimum PDF version" {
+    let profile = latech.pdf.raster.srgb.profile(false)
+    let space = latech.core.pdf_input.objects.ProfileSpace.Rgb
+    let versions: [(u8, latech.core.pdf_version.PdfVersion); 3] = [(0, .V1_5), (16, .V1_6), (32, .V1_7)]
+    for (minor, version) in versions {
+        profile[9] = minor
+        assert space.check(profile)? == version
+    }
+    profile[8] = 2
+    assert space.check(profile)? == .V1_4
+    assert (try latech.core.pdf_input.objects.ProfileSpace.Gray.check(profile)) is .Err(e) && e.message.contains("/N")
+}

@@ -1306,6 +1306,55 @@ page-tree entries fail. Explicit DVI output ignores the parameter, while
 classic DVI rendering rejects nonempty page-tree attributes. Recapture older
 formats to add the binding.
 
+### Embed a PDF/A output intent
+
+Supply an RGB ICC profile as `screen.icc` alongside the source file. This
+example attaches the profile to the document catalog with `--pdftex-compat`.
+
+```tex
+\catcode123=1 \catcode125=2
+\pdfoutput=1 \pdfminorversion=7
+\def\space{ }
+\immediate\pdfobj stream attr{/N 3 /Alternate /DeviceRGB} file{screen.icc}
+\pdfcatalog{/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFA1
+  /OutputConditionIdentifier (sRGB) /Info (sRGB screen)
+  /DestOutputProfile \the\pdflastobj\space 0 R >>]}
+\shipout\hbox{\vrule width20bp height10bp}
+\end
+```
+
+In pdfmark, supply the ICC bytes as a PostScript string named `profile`.
+Successive string writes append to the stream.
+
+```postscript
+mark /_objdef {icc} /type /stream /OBJ pdfmark
+mark {icc} << /N 3 /Alternate /DeviceRGB >> /PUT pdfmark
+mark {icc} profile /PUT pdfmark
+mark {Catalog} << /OutputIntents [<< /S /GTS_PDFA1
+  /OutputConditionIdentifier (sRGB) /Info (sRGB screen)
+  /DestOutputProfile {icc} >>] >> /PUT pdfmark
+```
+
+Both backends accept one `/GTS_PDFA1` dictionary in `/OutputIntents`.
+The array and dictionary can each be direct or indirect. The dictionary
+requires a nonempty `/OutputConditionIdentifier` string and an indirect
+`/DestOutputProfile` stream. Optional entries are `/Type /OutputIntent`
+and the strings `/OutputCondition`, `/RegistryName`, and `/Info`.
+
+The stream requires `/N 1` for gray, `/N 3` for RGB, or `/N 4` for CMYK.
+An optional `/Alternate` must name the matching device color space.
+Native streams can be raw or Flate-compressed. The decoded limit is 16 MiB.
+Latech checks the ICC header, monitor or printer class, color space,
+connection space, and tag bounds. ICC 2.0 through 2.2 require PDF 1.4.
+ICC 2.3, 2.4, and 4.0 require PDF 1.5. ICC 4.1 requires PDF 1.6, and ICC
+4.2 requires PDF 1.7.
+
+Latech rejects other intent types, multiple intents, and unsupported keys.
+It does not evaluate ICC transforms, check page colors against the profile,
+or generate PDF/A or PDF/UA identification metadata. An output intent
+alone does not establish conformance to either standard. Importing pages
+from PDFs with `/OutputIntents` remains unsupported.
+
 ## Save positions
 
 With `--pdftex-compat` or a format captured with it, `\pdfsavepos` inserts a

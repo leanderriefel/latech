@@ -73,6 +73,13 @@ priv fn write_catalog(mut doc: latech.pdf.Pdf, catalog: latech.core.pdf_input.ca
         object.check_metadata() catch { e => fail error("\\pdfcatalog: /Metadata ${metadata.object} 0 R ${e.message}").with_origin(.Some(metadata.origin)) }
         body.push_str(" /Metadata ${reference(objects, metadata.object)?}")
     }
+    if catalog.output_intents is .Some(intents) {
+        let version = intents.check({ id => objects.source_object(id) }) catch {
+            e => fail error("\\pdfcatalog: /OutputIntents ${e.message}").with_origin(intents.entries.origin())
+        }
+        doc.require_version(version, r"\pdfcatalog /OutputIntents") catch { e => fail e.with_origin(intents.entries.origin()) }
+        objects.ids().append(mut body, intents.entries)?
+    }
     if catalog.page_mode is .Some(mode) { body.push_str(" /PageMode /${mode.name()}") }
     if catalog.language is .Some(bytes) {
         let language = latech.pdf.pdfmark.catalog.language(bytes)?
@@ -110,7 +117,8 @@ pub fn finish_dvips(move doc: latech.pdf.Pdf, move marks: latech.pdf.pdfmark.Mar
         for (key, present) in [("PageMode", catalog.page_mode.is_some()), ("Lang", catalog.language.is_some()),
             ("MarkInfo", catalog.has_direct("MarkInfo") || catalog.has_link(.MarkInfo)),
             ("StructTreeRoot", catalog.has_link(.StructTreeRoot)), ("ViewerPreferences", catalog.has_direct("ViewerPreferences")),
-            ("Metadata", catalog.metadata.is_some()), ("PageLabels", catalog.page_labels.is_some()),
+            ("Metadata", catalog.metadata.is_some()), ("OutputIntents", catalog.output_intents.is_some()),
+            ("PageLabels", catalog.page_labels.is_some()),
             ("OpenAction", catalog.open_action.is_some()), ("OCProperties", catalog.optional_content.is_some()),
             ("AcroForm", catalog.acro_form.is_some())] {
             if present && marks.catalog.has(key) { fail error("duplicate catalog /$key") }

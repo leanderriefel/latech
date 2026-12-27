@@ -1,0 +1,41 @@
+namespace latech.core.pdf_input
+
+test "OutputIntents rejects invalid dictionaries and references before emitting the catalog" {
+    let fields = "/S /GTS_PDFA1 /OutputConditionIdentifier (sRGB) /DestOutputProfile 9 0 R"
+    for (value, reason) in [("[]", "exactly one"), ("[1 0 R 2 0 R]", "exactly one"),
+        ("<< >>", "array"), ("2 1 R", "generation zero"), ("[0 0 R]", "object number out of range"),
+        ("[9 2 R]", "generation zero"), ("[123]", "reference"),
+        ("[<< $fields /Type /Other >>]", "/Type"), ("[<< $fields /Info 2 >>]", "/Info"),
+        ("[<< $fields /RegistryName /A >>]", "/RegistryName"), ("[<< $fields /OutputCondition [] >>]", "/OutputCondition"),
+        ("[<< $fields /Extra true >>]", "/Extra"), ("[<< $fields /DestOutputProfile 8 0 R >>]", "duplicate"),
+        ("[<< /S /GTS_PDFX >>]", "/S"), ("[<< /S /GTS_PDFA1 /OutputConditionIdentifier () >>]", "/OutputConditionIdentifier"),
+        ("[<< /S /GTS_PDFA1 /OutputConditionIdentifier (x) >>]", "/DestOutputProfile"),
+        ("[<< /S /GTS_PDFA1 /OutputConditionIdentifier (x) /DestOutputProfile 1 1 R >>]", "generation zero")] {
+        assert (try catalog_from("/OutputIntents $value")) is .Err(e) && e.message.contains(reason)
+    }
+    let c = catalog_from("/OutputIntents [<< $fields /OutputCondition (screen) >>]")?
+    let b = Budget.new()
+    assert c.minimum_version() == .V1_4
+    assert (try c.append("/OutputIntents 42 0 R", test_origin(), mut b)) is .Err(e) && e.message.contains("duplicate")
+}
+
+test "OutputIntents checks indirect arrays, dictionary bodies and ICC stream attributes" {
+    let c = catalog_from("/OutputIntents 1 0 R")?
+    let intents = c.output_intents ?? fail NotFound {}
+    let objects: Map<u32, latech.core.pdf_input.objects.PdfObject> = []
+    objects.insert(1, latech.core.pdf_input.objects.PdfObject.parse("[2 0 R]")?)
+    assert (try intents.check({ id => objects.get_view(id) })) is .Err(e) && e.message.contains("2 0 R")
+    for (body, reason) in [("[2 0 R]", "dictionary"), ("<< /S /GTS_PDFA1 >>", "/OutputConditionIdentifier"),
+        ("<< /S /GTS_PDFA1 /OutputConditionIdentifier (x) /DestOutputProfile 2 0 R >>", "ICC stream")] {
+        objects.insert(2, latech.core.pdf_input.objects.PdfObject.parse(body)?)
+        assert (try intents.check({ id => objects.get_view(id) })) is .Err(e) && e.message.contains(reason)
+    }
+    objects.insert(2, latech.core.pdf_input.objects.PdfObject.parse("<< /S /GTS_PDFA1 /OutputConditionIdentifier (x) /DestOutputProfile 3 0 R >>")?)
+    for (fields, reason) in [("", "/N"), ("/N 2", "/N"), ("/N (3)", "/N"), ("/N 3 /Alternate /DeviceGray", "/Alternate"),
+        ("/N 3 /Alternate true", "/Alternate"), ("/N 3 /Filter /LZWDecode", "/Filter"),
+        ("/N 3 /Filter /FlateDecode", "/FlateDecode"), ("/N 3 /DecodeParms << >>", "/DecodeParms"),
+        ("/N 3 /F (external)", "/F"), ("/N 4 /Alternate /DeviceCMYK", "header")] {
+        objects.insert(3, latech.core.pdf_input.objects.PdfObject.stream(fields, "bad")?)
+        assert (try intents.check({ id => objects.get_view(id) })) is .Err(e) && e.message.contains(reason)
+    }
+}

@@ -68,10 +68,11 @@ priv fn check_open_action(v: latech.pdf.pdfmark.Operand) fails { latech.pdf.Erro
 }
 
 priv fn catalog_put(mut vm: Vm, move d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
-    d.check(["StructTreeRoot", "MarkInfo", "Metadata", "AF", "Lang", "ViewerPreferences", "PageMode", "OpenAction", "PageLabels", "OCProperties", "AcroForm"], "/PUT pdfmark dictionary")?
+    d.check(["StructTreeRoot", "MarkInfo", "Metadata", "OutputIntents", "AF", "Lang", "ViewerPreferences", "PageMode", "OpenAction", "PageLabels", "OCProperties", "AcroForm"], "/PUT pdfmark dictionary")?
     for p in mut d.pairs {
         match p.0 {
             "PageMode" => page_mode(p.1)?
+            "OutputIntents" => latech.pdf.pdfmark.catalog.check_output_intents(p.1)?
             "Lang" => { let _ = latech.pdf.pdfmark.catalog.language(p.1.string()?)? }
             "OpenAction" => {
                 check_open_action(p.1)?
@@ -162,6 +163,10 @@ priv fn named_dictionary(mut fields: latech.pdf.pdfmark.Fields, stream: bool) fa
         if fields.is_name("Type", "EmbeddedFile") { embedded_file(fields)? }
         else if fields.is_name("Type", "XObject") { check_form_stream(fields)? }
         latech.pdf.pdfmark.structure.associated_files.check_stream(fields)?
+        return
+    }
+    if fields.is_name("Type", "OutputIntent") || fields.is_name("S", "GTS_PDFA1") {
+        let _ = latech.pdf.pdfmark.catalog.profile_reference(fields)?
         return
     }
     if fields.has("FS") { file_spec(fields)?; return }

@@ -1,0 +1,127 @@
+namespace latech.core.pdf_input.objects
+
+@derive(Copy)
+priv enum IntentTarget { Array(u32), Dictionary(u32), Profile(u32) }
+
+pub struct OutputIntents {
+    pub entries: PdfEntries
+    priv target: IntentTarget
+}
+
+priv fn profile_reference(d: latech.core.pdf_input.syntax.Dictionary) -> u32 fails { latech.core.pdf_input.Error } {
+    if !d.is_name("S", "GTS_PDFA1") { fail error("/OutputIntent /S requires /GTS_PDFA1") }
+    if !(d.get("OutputConditionIdentifier") is .Some(.String(s)) && !s.is_empty()) {
+        fail error("/OutputIntent requires a nonempty /OutputConditionIdentifier string")
+    }
+    for entry in d.entries {
+        let key = std.text.from_utf8_lossy(entry.key)
+        match key {
+            "S" | "OutputConditionIdentifier" | "DestOutputProfile" => ()
+            "Type" if d.is_name("Type", "OutputIntent") => ()
+            "Info" | "OutputCondition" | "RegistryName" if entry.value is .String(_) => ()
+            _ => fail error("unsupported or invalid /OutputIntent key /$key")
+        }
+    }
+    let profile = d.get("DestOutputProfile") ?? fail error("/OutputIntent requires /DestOutputProfile")
+    latech.core.pdf_input.catalog.source_reference(profile, "/OutputIntent /DestOutputProfile")?
+}
+
+priv fn intent_target(value: latech.core.pdf_input.syntax.Value) -> IntentTarget fails { latech.core.pdf_input.Error } {
+    let .Array(items) = value else { fail error("/OutputIntents requires an array") }
+    if items.len() != 1 { fail error("/OutputIntents supports exactly one output intent") }
+    if items[0] is .Dict(d) { return .Profile(profile_reference(d)?) }
+    .Dictionary(latech.core.pdf_input.catalog.source_reference(items[0], "/OutputIntents dictionary")?)
+}
+
+pub fn OutputIntents.parse(entry: latech.core.pdf_input.syntax.Entry, origin: latech.core.source.Origin,
+    mut b: latech.core.pdf_input.Budget) -> OutputIntents fails { latech.core.pdf_input.Error } {
+    let target: IntentTarget = if entry.value is .Ref(_) {
+        .Array(latech.core.pdf_input.catalog.source_reference(entry.value, "/OutputIntents")?)
+    } else { intent_target(entry.value)? }
+    let entries = PdfEntries.from_dictionary(.{ entries: [entry.clone()] }, .Some(origin), mut b)?
+    OutputIntents { entries, target }
+}
+
+pub fn OutputIntents.check(intents: OutputIntents, lookup: |u32| -> Option<view PdfObject> from { lookup })
+    -> latech.core.pdf_version.PdfVersion fails { latech.core.pdf_input.Error } {
+    let target = intents.target
+    if target is .Array(id) {
+        let array = lookup(id) ?? fail error("$id 0 R has no emitted source object")
+        target = intent_target(array.plain_value() ?? fail error("$id 0 R must reference an array"))?
+    }
+    if target is .Dictionary(id) {
+        let object = lookup(id) ?? fail error("$id 0 R has no emitted source object")
+        let .Some(.Dict(d)) = object.plain_value() else { fail error("$id 0 R must reference an output intent dictionary") }
+        target = .Profile(profile_reference(d)?)
+    }
+    let .Profile(id) = target else { fail error("missing /DestOutputProfile") }
+    let profile = lookup(id) ?? fail error("/DestOutputProfile $id 0 R has no emitted source object")
+    profile.check_profile() catch { e => fail error("/DestOutputProfile $id 0 R ${e.message}") }
+}
+
+priv fn PdfObject.check_profile(obj: PdfObject) -> latech.core.pdf_version.PdfVersion fails { latech.core.pdf_input.Error } {
+    let .Some(range) = obj.stream else { fail error("must reference an ICC stream") }
+    let d = obj.stream_dictionary() ?? fail error("requires an ICC stream dictionary")
+    for entry in d.entries {
+        let key = std.text.from_utf8_lossy(entry.key)
+        if !(key is "Length" | "N" | "Alternate" | "Filter") { fail error("unsupported ICC stream key /$key") }
+    }
+    let .Some(.Integer(n)) = d.get("N") else { fail error("requires an integer /N") }
+    let alternate: Option<str> = .None
+    if d.get("Alternate") is .Some(value) {
+        let .Name(name) = value else { fail error("/Alternate requires a device color space name") }
+        alternate = .Some(std.text.from_utf8_lossy(name))
+    }
+    let space = ProfileSpace.parse(n, alternate)?
+    let data = obj.encoding.body.bytes.view_range(range.start, range.end)
+    if d.get("Filter").is_none() { return space.check(data)? }
+    if !d.is_name("Filter", "FlateDecode") { fail error("unsupported ICC stream /Filter, expected /FlateDecode") }
+    let limit = latech.core.deflate.OutputSize.bounded(latech.core.pdf_input.MAX_DECODED_STREAM_BYTES)
+    let bytes = latech.core.deflate.inflate_zlib(data, limit, false) catch {
+        latech.core.deflate.InflateError.Overrun => fail error("ICC profile exceeds 16 MiB")
+        e => fail error("invalid ICC /FlateDecode stream")
+    }
+    space.check(bytes)?
+}
+
+@derive(Copy)
+pub enum ProfileSpace { Gray, Rgb, Cmyk }
+
+pub fn ProfileSpace.parse(n: i64, alternate: Option<str>) -> ProfileSpace fails { latech.core.pdf_input.Error } {
+    let (space, device) = match n {
+        1 => (ProfileSpace.Gray, "DeviceGray")
+        3 => (ProfileSpace.Rgb, "DeviceRGB")
+        4 => (ProfileSpace.Cmyk, "DeviceCMYK")
+        _ => fail error("ICC stream /N requires 1, 3 or 4")
+    }
+    if alternate is .Some(name) && name != device { fail error("ICC stream /N $n requires /Alternate /$device when present") }
+    space
+}
+
+pub fn ProfileSpace.check(space: ProfileSpace, data: [u8]) -> latech.core.pdf_version.PdfVersion fails { latech.core.pdf_input.Error } {
+    if data.len() > latech.core.pdf_input.MAX_DECODED_STREAM_BYTES { fail error("ICC profile exceeds 16 MiB") }
+    if data.len() < 132 || data.load_u32_be(0).to_u64() != data.len() || !data[36..40].eq("acsp") || data.load_u32_be(64) > 3 {
+        fail error("invalid ICC profile header")
+    }
+    if !(data[12..16].eq("mntr") || data[12..16].eq("prtr")) || !(data[20..24].eq("XYZ ") || data[20..24].eq("Lab ")) {
+        fail error("unsupported ICC output profile class or connection space")
+    }
+    let signature = match space { .Gray => "GRAY", .Rgb => "RGB ", .Cmyk => "CMYK" }
+    if !data[16..20].eq(signature) { fail error("ICC color space does not match /N") }
+    let count = data.load_u32_be(128).to_u64()
+    if count == 0 || count > (data.len() - 132) / 12 { fail error("invalid ICC tag count") }
+    for i in 0..count {
+        let offset = data.load_u32_be(136 + i * 12).to_u64()
+        let size = data.load_u32_be(140 + i * 12).to_u64()
+        if offset < 132 + count * 12 || offset % 4 != 0 || size < 8 || offset + size > data.len() {
+            fail error("invalid ICC tag offset or length")
+        }
+    }
+    match data.load_u32_be(8) {
+        0x02000000 | 0x02100000 | 0x02200000 => .V1_4
+        0x02300000 | 0x02400000 | 0x04000000 => .V1_5
+        0x04100000 => .V1_6
+        0x04200000 => .V1_7
+        _ => fail error("unsupported ICC profile version")
+    }
+}

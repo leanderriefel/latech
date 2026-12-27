@@ -78,6 +78,9 @@ pub fn StructureTree.data(mut t: StructureTree, name: str, data: [u8]) fails { l
     let i = target(t, name, "PUT")?
     if t.objects[i].kind != .Stream { fail latech.pdf.pdfmark.error("byte-string /PUT for $name requires a /stream object") }
     if t.objects[i].fields.is_name("Type", "EmbeddedFile") { fail latech.pdf.pdfmark.error("byte-string /PUT is unsupported for embedded file $name") }
+    if t.objects[i].fields.has("N") && t.objects[i].data.len() + data.len() > latech.core.pdf_input.MAX_DECODED_STREAM_BYTES {
+        fail latech.pdf.pdfmark.error("pdfmark ICC profile $name exceeds 16 MiB")
+    }
     for b in data { t.objects[i].data.push(b) }
 }
 
@@ -337,6 +340,9 @@ priv fn unreachable_object(o: Object) -> str {
     let n = o.name
     let d = o.fields
     if d.is_name("Type","EmbeddedFile") || d.is_name("Type","Filespec") { return "pdfmark attachment $n is unreachable from catalog /AF" }
+    if d.is_name("S", "GTS_PDFA1") || (o.kind == .Stream && d.has("N")) {
+        return "pdfmark object $n is unreachable from catalog /OutputIntents"
+    }
     if o.kind == .Stream {
         if d.is_name("Subtype","Form") { return "pdfmark form XObject stream $n is unreachable from widget /AP appearances" }
         return "pdfmark stream $n is unreachable from catalog /Metadata"

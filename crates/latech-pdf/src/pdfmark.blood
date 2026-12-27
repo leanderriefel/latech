@@ -382,7 +382,7 @@ pub fn MarkWriter.write(mut w: MarkWriter, mut doc: latech.pdf.Pdf, pages: [u32]
         let root = latech.pdf.pdfmark.outline.write(w.outlines, mut doc, refs)?
         catalog.push(" /Outlines $root 0 R")
     }
-    catalog.push(w.catalog.ordered_entries(refs, ["StructTreeRoot", "MarkInfo", "Metadata", "AF", "PageLabels", "AcroForm", "OCProperties", "PageMode", "Lang", "ViewerPreferences", "OpenAction"])?)
+    catalog.push(w.catalog.ordered_entries(refs, ["StructTreeRoot", "MarkInfo", "Metadata", "OutputIntents", "AF", "PageLabels", "AcroForm", "OCProperties", "PageMode", "Lang", "ViewerPreferences", "OpenAction"])?)
     doc.extend_object(1, catalog)?
     if w.info.pairs.is_empty() { return .None }
     w.info.sort()

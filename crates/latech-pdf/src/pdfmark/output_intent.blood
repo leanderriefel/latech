@@ -1,0 +1,46 @@
+namespace latech.pdf.pdfmark.catalog
+
+pub fn profile_space(d: latech.pdf.pdfmark.Fields) -> latech.core.pdf_input.objects.ProfileSpace fails { latech.pdf.Error } {
+    d.check(["N", "Alternate"], "pdfmark ICC stream")?
+    let .Some(.Int(n)) = d.get("N") else { fail latech.pdf.pdfmark.error("pdfmark ICC stream requires an integer /N") }
+    let alternate: Option<str> = .None
+    if d.get("Alternate") is .Some(value) {
+        let .Name(name) = value else { fail latech.pdf.pdfmark.error("pdfmark ICC /Alternate requires a device color space name") }
+        alternate = .Some(name.clone())
+    }
+    latech.core.pdf_input.objects.ProfileSpace.parse(n.to_i64(), alternate) catch {
+        e => fail latech.pdf.pdfmark.error("pdfmark ${e.message}")
+    }
+}
+
+pub fn profile_reference(d: latech.pdf.pdfmark.Fields) -> str fails { latech.pdf.Error } {
+    d.check(["Type", "S", "OutputConditionIdentifier", "OutputCondition", "RegistryName", "Info", "DestOutputProfile"], "pdfmark /OutputIntent")?
+    if d.has("Type") && !d.is_name("Type", "OutputIntent") { fail latech.pdf.pdfmark.error("pdfmark /OutputIntent requires /Type /OutputIntent when present") }
+    if !d.is_name("S", "GTS_PDFA1") { fail latech.pdf.pdfmark.error("pdfmark /OutputIntent /S requires /GTS_PDFA1") }
+    if !(d.get("OutputConditionIdentifier") is .Some(.String(s)) && !s.is_empty()) {
+        fail latech.pdf.pdfmark.error("pdfmark /OutputIntent requires a nonempty /OutputConditionIdentifier string")
+    }
+    for key in ["Info", "OutputCondition", "RegistryName"] {
+        if d.get(key) is .Some(value) && !(value is .String(_)) { fail latech.pdf.pdfmark.error("pdfmark /OutputIntent /$key requires a string") }
+    }
+    d.require("DestOutputProfile")?.reference() ?? fail latech.pdf.pdfmark.error("pdfmark /DestOutputProfile requires a named ICC stream")
+}
+
+pub fn check_output_intents(value: latech.pdf.pdfmark.Operand) fails { latech.pdf.Error } {
+    if value is .Array(items) {
+        if items.len() != 1 { fail latech.pdf.pdfmark.error("pdfmark /OutputIntents supports exactly one output intent") }
+        if items[0] is .Dict(d) { let _ = profile_reference(d)? }
+        else { let _ = items[0].reference()? }
+    } else { let _ = value.reference()? }
+}
+
+priv fn output_version(tree: latech.pdf.pdfmark.structure.StructureTree, value: latech.pdf.pdfmark.Operand)
+    -> latech.core.pdf_version.PdfVersion fails { latech.pdf.Error } {
+    let items = tree.list(value, "pdfmark /OutputIntents")?
+    if items.len() != 1 { fail latech.pdf.pdfmark.error("pdfmark /OutputIntents supports exactly one output intent") }
+    let name = profile_reference(tree.resolve(items[0])?)?
+    let profile = tree.object(name)?
+    if profile.kind != .Stream { fail latech.pdf.pdfmark.error("pdfmark /DestOutputProfile $name must reference a /stream object") }
+    let space = profile_space(profile.fields)?
+    space.check(profile.data) catch { e => fail latech.pdf.pdfmark.error("pdfmark /DestOutputProfile $name ${e.message}") }
+}

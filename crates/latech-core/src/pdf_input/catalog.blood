@@ -296,6 +296,7 @@ pub struct PdfCatalog {
     pub page_mode: Option<PageMode> = .None
     pub language: Option<Vec<u8>> = .None
     pub metadata: Option<MetadataRef> = .None
+    pub output_intents: Option<latech.core.pdf_input.objects.OutputIntents> = .None
     pub page_labels: Option<Vec<PageLabel>> = .None
     pub open_action: Option<OpenAction> = .None
     pub open_action_origin: Option<latech.core.source.Origin> = .None
@@ -488,6 +489,11 @@ pub fn PdfCatalog.append(mut c: PdfCatalog, text: [u8], origin: latech.core.sour
                 let .String(language) = entry.value else { fail error(invalid) }
                 if c.language.is_some() { fail error(duplicate) }
                 c.language = .Some(language.clone())
+                continue
+            }
+            "OutputIntents" => {
+                if c.output_intents.is_some() { fail error(duplicate) }
+                c.output_intents = .Some(latech.core.pdf_input.objects.OutputIntents.parse(entry, origin, mut b)?)
                 continue
             }
             "Metadata" | "AF" | "MarkInfo" | "StructTreeRoot" => {
