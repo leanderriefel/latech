@@ -53,48 +53,48 @@ Median wall time in milliseconds. **Ratio** divides the competitor’s median by
 
 ### Complete gallery builds
 
-Latech `2825ac8a` · 2026-12-27 · [Raw samples](docs/showcase/results.json) · [PDFs and method](docs/showcase/README.md#method)
+Latech `d14ed7c3` · 2026-12-27 · [Raw samples](docs/showcase/results.json) · [PDFs and method](docs/showcase/README.md#method)
 
 | Task | Competitor | Competitor ms | Latech ms | Ratio | Latech wins |
 | --- | --- | ---: | ---: | ---: | ---: |
-| PGFPlots | pdfLaTeX | 1169.34 | 3129.32 | 0.374× | 0/5 |
-| PGFPlots | XeLaTeX | 1348.65 | 3129.32 | 0.431× | 0/5 |
-| PGFPlots | LuaLaTeX | 1998.62 | 3129.32 | 0.639× | 0/5 |
-| Beamer | pdfLaTeX | 1438.90 | 4194.60 | 0.343× | 0/5 |
-| Beamer | XeLaTeX | 1603.17 | 4194.60 | 0.382× | 0/5 |
-| Beamer | LuaLaTeX | 2385.35 | 4194.60 | 0.569× | 0/5 |
-| ACM | pdfLaTeX | 1143.15 | 2186.24 | 0.523× | 0/5 |
-| ACM | XeLaTeX | 6057.62 | 2186.24 | 2.771× | 5/5 |
-| ACM | LuaLaTeX | 7209.63 | 2186.24 | 3.298× | 5/5 |
-| REVTeX | pdfLaTeX | 850.17 | 1692.16 | 0.502× | 0/5 |
-| REVTeX | XeLaTeX | 1176.65 | 1692.16 | 0.695× | 0/5 |
-| REVTeX | LuaLaTeX | 2413.52 | 1692.16 | 1.426× | 5/5 |
+| PGFPlots | pdfLaTeX | 1095.73 | 2627.85 | 0.417× | 0/5 |
+| PGFPlots | XeLaTeX | 1332.31 | 2627.85 | 0.507× | 0/5 |
+| PGFPlots | LuaLaTeX | 1961.96 | 2627.85 | 0.747× | 0/5 |
+| Beamer | pdfLaTeX | 1405.93 | 3429.16 | 0.410× | 0/5 |
+| Beamer | XeLaTeX | 1567.15 | 3429.16 | 0.457× | 0/5 |
+| Beamer | LuaLaTeX | 2392.73 | 3429.16 | 0.698× | 0/5 |
+| ACM | pdfLaTeX | 1101.27 | 1917.70 | 0.574× | 0/5 |
+| ACM | XeLaTeX | 5864.48 | 1917.70 | 3.058× | 5/5 |
+| ACM | LuaLaTeX | 7261.31 | 1917.70 | 3.786× | 5/5 |
+| REVTeX | pdfLaTeX | 865.20 | 1480.29 | 0.584× | 0/5 |
+| REVTeX | XeLaTeX | 1201.52 | 1480.29 | 0.812× | 0/5 |
+| REVTeX | LuaLaTeX | 2505.38 | 1480.29 | 1.692× | 5/5 |
 
-**First use.** With an empty Latech format cache, the PGFPlots paper took 31.11 seconds in a separate build. All timed rounds above used warm formats.
+**First use.** With an empty Latech format cache, the PGFPlots paper took 23.39 seconds in a separate build. All timed rounds above used warm formats.
 
 ### Paper builds and resource use
 
-Latech `2825ac8a` and pdfLaTeX · 2026-12-27 · [Raw samples](benchmarks/compiler-2825ac8a.json) · [Commands and checks](benchmarks/compiler-2825ac8a.md)
+Latech `d14ed7c3` and pdfLaTeX · 2026-12-27 · [Raw samples](benchmarks/compiler-d14ed7c3.json) · [Commands and checks](benchmarks/compiler-d14ed7c3.md)
 
 Single passes read identical settled auxiliary files. Complete builds start without project outputs. Both use warm formats and run on one logical CPU.
 
 | Task | Competitor | Competitor ms | Latech ms | Ratio | Latech wins |
 | --- | --- | ---: | ---: | ---: | ---: |
-| research-paper · settled single pass | pdfLaTeX | 347.00 | 957.09 | 0.363× | 0/6 |
-| research-paper · complete build | pdfLaTeX | 1095.70 | 1475.15 | 0.743× | 0/6 |
-| lost-sample · settled single pass | pdfLaTeX | 581.52 | 1615.65 | 0.360× | 0/6 |
-| lost-sample · complete build | pdfLaTeX | 1116.87 | 2200.97 | 0.507× | 0/6 |
+| research-paper · settled single pass | pdfLaTeX | 368.69 | 766.41 | 0.481× | 0/6 |
+| research-paper · complete build | pdfLaTeX | 1090.03 | 1240.02 | 0.879× | 0/6 |
+| lost-sample · settled single pass | pdfLaTeX | 580.16 | 1392.76 | 0.417× | 0/6 |
+| lost-sample · complete build | pdfLaTeX | 1160.81 | 1907.90 | 0.608× | 0/6 |
 
-**First use.** Starting with an empty format cache, the research paper took 29.89 seconds and 206.18 MiB peak RSS in Latech. The distribution supplied a prebuilt pdfLaTeX format.
+**First use.** Starting with an empty format cache, the research paper took 22.05 seconds and 206.69 MiB peak RSS in Latech. The distribution supplied a prebuilt pdfLaTeX format.
 
 Resource pairs show **Latech / pdfLaTeX** medians.
 
 | Task | CPU ms | Peak RSS MiB | Disk writes KiB |
 | --- | ---: | ---: | ---: |
-| research-paper · settled single pass | 940.00 / 340.00 | 86.68 / 31.06 | 988.00 / 168.00 |
-| research-paper · complete build | 1460.00 / 1040.00 | 181.46 / 31.13 | 132.00 / 532.00 |
-| lost-sample · settled single pass | 1600.00 / 570.00 | 101.68 / 32.74 | 1728.00 / 208.00 |
-| lost-sample · complete build | 2180.00 / 1090.00 | 211.48 / 32.77 | 164.00 / 420.00 |
+| research-paper · settled single pass | 750.00 / 350.00 | 87.00 / 30.93 | 960.00 / 168.00 |
+| research-paper · complete build | 1225.00 / 1030.00 | 182.74 / 31.01 | 132.00 / 532.00 |
+| lost-sample · settled single pass | 1375.00 / 565.00 | 101.66 / 32.67 | 1668.00 / 208.00 |
+| lost-sample · complete build | 1890.00 / 1135.00 | 211.00 / 32.67 | 164.00 / 420.00 |
 
 ### Editor sessions
 
@@ -130,7 +130,7 @@ across identical builds. Editing the body runs TeX again. Use
 `LATECH_TIMINGS=1` to see where time goes.
 
 **Render gallery.** Compare [16 PDFs from four engines](docs/showcase/README.md).
-On 2026-12-27, [Latech `2825ac8a`](https://github.com/leanderriefel/latech/commit/2825ac8ac01330d8aabeeb46bbe2be2be2f98ea4)
+On 2026-12-27, [Latech `d14ed7c3`](https://github.com/leanderriefel/latech/commit/d14ed7c3b0f77cf3d6e89851c8e366a24f24450b)
 matched pdfLaTeX pixel for pixel on all nine pages at 144 dpi. All 124
 links and 14 bookmarks matched. [REVTeX text extraction](docs/DOCUMENT-MATRIX.md#revtex-text-extraction)
 differed.

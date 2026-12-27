@@ -305,6 +305,36 @@ These peaks cover the checker's fixtures only.
 ### Linux x86-64
 
 On 2026-12-27, Blood 0.0.23 built the release CLI and companion language
+server at [`d14ed7c3`](https://github.com/leanderriefel/latech/commit/d14ed7c3b0f77cf3d6e89851c8e366a24f24450b)
+for `x86_64-unknown-linux-gnu`. The [gallery and paper benchmarks](BENCHMARKS.md)
+used this CLI. The archive contains only `latech`, `manifest.json` and
+`SHA256SUMS`. The language server is a separate executable.
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `latech-0.1.0-x86_64-unknown-linux-gnu.tar.gz` | 5,032,841 | `c922f86eb785fa4da50a341c77b6778a115b643dd12de34068d8922ff8e8d0e6` |
+| `latech` | 10,381,896 | `99b7cb70d87facbcb6a4b199b150a7b2056b8e1c301fe0498153ef540f099ca0` |
+| Separate `latech-lsp` | 7,251,928 | `bfe74df1c9cb770f2106c370a4cef2137721414364b7b33f949a96a230f27ac6` |
+| Two-page project PDF | 133,261 | `867dbc32ff8f97312571da2fb23202e9ff3e4b849e6518f4c61cafa21128e77e` |
+
+Packaging to a relative path and an absolute path with spaces produced
+byte-identical archives. After fresh extraction with `tar`, both checksums
+passed and the CLI matched its recorded size, digest and mode (0755).
+It printed help, reported `latech 0.1.0` and compiled the
+[sample project](../examples/project/main.tex) to the same two-page A4
+PDF as the original CLI.
+
+All 92 runnable native tests passed across the CLI (41), language server
+(38), packager (7) and frontend checks (6). Linux skipped one Windows
+format storage test. All seven framed language server checks also passed.
+They covered background reads, unsaved dependencies, output preservation
+on failure, UTF-16 diagnostics, completion and hover, closing an overlay
+and clean shutdown. Closing the overlay restored the PDF and journal
+produced by the native CLI.
+
+#### Earlier Linux runs
+
+On 2026-12-27, Blood 0.0.23 built the release CLI and companion language
 server at [`2825ac8a`](https://github.com/leanderriefel/latech/commit/2825ac8ac01330d8aabeeb46bbe2be2be2f98ea4)
 for `x86_64-unknown-linux-gnu`. These hashes identify the local artifacts.
 

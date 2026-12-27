@@ -193,21 +193,31 @@ compares those digests with reports from the same inspection method.
 ### Four-engine run on 2026-12-27
 
 The [published gallery](showcase/README.md) contains 16 PDFs and previews
-from the release CLI at `2825ac8ac01330d8aabeeb46bbe2be2be2f98ea4` and
-three TeX Live engines. Blood 0.0.23 (build `304e45c1`, store `ce5d0f30`)
-built both release binaries from tree `33510922afe055d9d1436d0fda08a2076b3e3ea2`.
+from the [Linux release CLI](RELEASES.md#linux-x86-64) at
+[`d14ed7c3`](https://github.com/leanderriefel/latech/commit/d14ed7c3b0f77cf3d6e89851c8e366a24f24450b)
+and three TeX Live engines. Blood 0.0.23 (build `304e45c1`, store `ce5d0f30`)
+built the CLI and gallery runner from tree `ee088c9a0c0d5d94e8fa56e5b37dfe0e2398d6d6`.
 
 | Program | SHA-256 |
 | --- | --- |
-| Latech | `a767940513f41102fbccb0cb81fec6788e41a14b9a392b8a0b06144be73dc16f` |
+| Latech | `99b7cb70d87facbcb6a4b199b150a7b2056b8e1c301fe0498153ef540f099ca0` |
 | Gallery runner | `63cc3812e43a5700d7f21c3a0a7795c2e4ad8fca14d9331de390f1d182b2981e` |
 
 The [raw results](showcase/results.json) include executable hashes, six
-input hashes, page observations and every measured build time.
+input hashes, page observations and every measured build time. The table
+shows median wall time in milliseconds across five complete builds per
+engine and project. The starting engine rotated each round.
+
+| Project | Latech | pdfLaTeX | XeLaTeX | LuaLaTeX |
+| --- | ---: | ---: | ---: | ---: |
+| `charging-curve` | 2627.847 | 1095.731 | 1332.308 | 1961.959 |
+| `charging-slides` | 3429.161 | 1405.926 | 1567.151 | 2392.732 |
+| `lost-sample` | 1917.700 | 1101.272 | 5864.478 | 7261.310 |
+| `thermal-ring` | 1480.295 | 865.201 | 1201.521 | 2505.381 |
 
 All 97 builds succeeded. The runner verified 16 warmups, 80 measured
 builds and a separate first use with an empty Latech format cache. The
-PGFPlots first use took 31.11 seconds and produced the same format bytes
+PGFPlots first use took 23.39 seconds and produced the same format bytes
 as the initial warmup. We cleared `LATECH_BUILD_CACHE` for the whole run.
 `--verify-run` inspected 81 distinct PDFs, including
 65 that differed in bytes from their warmup. Each repeated build matched
@@ -227,29 +237,37 @@ Latech and pdfLaTeX used Computer Modern. XeLaTeX and LuaLaTeX used
 Latin Modern for text.
 
 pdfLaTeX had the shortest [build times](showcase/README.md#build-times)
-on each project. After the warmups the runner rotated the starting engine
-across five rounds. The Linux runner and its children shared vCPU 5 at nice 19 on
+on each project. The Linux runner and its children shared vCPU 5 at nice 19 on
 an eight-vCPU AMD EPYC-Rome KVM guest with 15.2 GiB of RAM, Ubuntu
 26.04.1 LTS and Linux 7.0.0-38-generic. Other work ran on the host.
-One-minute load went from 2.52 to 2.36 over 01:03:59–01:09:49 UTC.
-GNU Time reported 99% of one CPU, 269.81 MiB peak RSS and 108 major
-page faults for the whole run. The [paper benchmarks](BENCHMARKS.md#paper-builds-and-resource-use)
-measure Latech and pdfLaTeX separately.
+One-minute load went from 0.61 to 1.13 over 03:56:01–04:01:23 UTC.
+GNU Time reported 322.16 seconds elapsed, 99% of one CPU, 270.14 MiB
+peak RSS and 43 major page faults for the whole run.
 
-A separate warm Beamer profile with `LATECH_TIMINGS=1` measured 4.08 seconds
-inside Latech. The two TeX passes took 2.53 and 1.43 seconds, accounting
-for 97.1% of the total. The second pass validated the preamble in 11 ms.
-Setup took 79 ms and rendering and publication took 13 ms. The profile
-reproduced the five page renders and text layout of the warmup.
+### Paired paper builds on 2026-12-27
 
-In the earlier `e260d363` run, the Beamer profile attributed 9.45 of
-9.62 seconds to the two execution passes (98.3%). Setup took 109 ms
-and rendering and publication took 14 ms. Latech and pdfLaTeX each used
-99% of one CPU and reproduced their warmup layout and all five rasters.
-The [historical Windows run](https://github.com/leanderriefel/latech/tree/2b7a526f9bfb12d4ea802ffcea203a1fbaa6cf5a/docs/showcase)
-used another host, TeX Live 2026 and PyMuPDF.
+The [paper harness](../benchmarks/compiler-d14ed7c3.md) used the same
+CLI and CPU from 03:51:48.680334908 to 03:53:38.005334079 UTC. It measured
+Latech and pdfLaTeX separately on the research and ACM papers. Each task
+used one warmup pair and six scored pairs with alternating launch order.
+The [resource tables](BENCHMARKS.md#paper-builds-and-resource-use) separate
+settled single passes from complete builds. pdfLaTeX finished sooner in
+all 24 scored pairs. With an empty format cache, the separate first use
+on the research paper took Latech 22.05 seconds.
+
+All 57 builds matched the reference page sizes, text in layout order,
+links, outlines and RGB at 144 dpi. An independent check reconciled
+92 command receipts with the [recorded runs](../benchmarks/compiler-d14ed7c3.json)
+and verified unchanged auxiliary files across all 28 single passes.
 
 ### Earlier compatibility checks
+
+The [previous Linux gallery](https://github.com/leanderriefel/latech/tree/d14ed7c3b0f77cf3d6e89851c8e366a24f24450b/docs/showcase)
+and [paper measurements](../benchmarks/compiler-2825ac8a.md) used the
+earlier `2825ac8a` CLI. The [Beamer profiles](https://github.com/leanderriefel/latech/blob/d14ed7c3b0f77cf3d6e89851c8e366a24f24450b/docs/BLOOD-SCRIPTS.md#four-engine-run-on-2026-12-27)
+cover `2825ac8a` and `e260d363`.
+The [historical Windows run](https://github.com/leanderriefel/latech/tree/2b7a526f9bfb12d4ea802ffcea203a1fbaa6cf5a/docs/showcase)
+used another host, TeX Live 2026 and PyMuPDF.
 
 The Linux `--references-only --private-xelatex` run verified all 12 reference
 warmups on the four pinned projects. Each engine produced 1, 5, 1 and 2
