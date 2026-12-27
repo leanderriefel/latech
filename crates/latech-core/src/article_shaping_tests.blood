@@ -144,6 +144,50 @@ priv fn mark_lookup(kind: u16, flags: u16, marks: [(u16,u16,u16)], bases: [(u16,
     d
 }
 
+test "article contextual positioning stacks nested mark anchors and follows later base movement" {
+    let gpos = feature("mark", [0], [
+        lookup(9,0,[1,7,0,8, 3,3,3,24,30,36, 1,1,2,2,0,3, 1,1,2, 1,1,3, 1,1,4]),
+        mark_lookup(4,0,[(3,50,20)],[(2,300,700)]),
+        mark_lookup(6,0,[(4,60,80)],[(3,60,200)]),
+        lookup(1,0,[1,12,7,10,20,30, 1,1,2])
+    ])
+    let f = fixture([500,250,600,0,0],[(113,113,2),(769,769,3),(776,776,4)],[("GPOS",gpos)])?
+    assert matches_runs(f, "q́̈q", [(.None,0,1,10,20),(.None,1,3,260,700),(.None,3,5,260,820),(.None,5,6,630,0)])?
+    let .Err(error) = try compile(article_source("q́"), f) else { fail NotFound {} }
+    assert error.message.contains("no matching GPOS attachment")
+}
+
+test "article contextual glyph and class rules position pairs at nested input slots" {
+    let contexts = [
+        lookup(7,0,[1,22,1,8, 1,4, 2,1,3,1,1, 1,1,2]),
+        lookup(7,0,[2,24,30,1,10, 1,4, 2,1,1,1,1, 1,1,2, 1,3,1,1])
+    ]
+    let chains = [
+        lookup(8,0,[1,30,1,8, 1,4, 1,2,2,4,1,5,1,0,2, 1,1,3]),
+        lookup(8,0,[2,38,44,52,62,2,0,16, 1,4, 1,3,2,2,1,4,1,0,2, 1,1,3, 1,2,1,3, 1,3,2,1,2, 1,5,1,4])
+    ]
+    for context in contexts {
+        for chain in chains {
+            let gpos = feature("kern",[0],[context.clone(),chain.clone(),
+                lookup(2,0,[1,20,4,1,1,12, 1,4,65516,15, 1,1,3])])
+            let f = fixture([500,250,400,500,600,700],[(65,68,2)],[("GPOS",gpos)])?
+            assert matches_runs(f, "ABCD", [(.None,0,1,0,0),(.None,1,2,400,0),(.None,2,3,895,0),(.None,3,4,1480,0)])?
+            assert matches_runs(f, "ABC", [])? && matches_runs(f, "BCD", [])?
+        }
+    }
+}
+
+test "article nested contextual records apply in order to repeated slots without crossing spaces" {
+    let gpos = feature("kern", [0], [
+        lookup(8,0,[3,1,22,2,28,34,1,40,1,1,1, 1,1,2, 1,1,3, 1,1,4, 1,1,5]),
+        lookup(9,0,[1,7,0,8, 3,1,2,16,0,2,0,2, 1,1,4]),
+        lookup(9,0,[1,1,0,8, 1,12,7,12,65529,65516, 1,1,4])
+    ])
+    let f = fixture([500,250,400,500,600,700],[(65,68,2)],[("GPOS",gpos)])?
+    assert matches_runs(f, "ABCD", [(.None,0,1,0,0),(.None,1,2,400,0),(.None,2,3,924,-14),(.None,3,4,1460,0)])?
+    assert matches_runs(f, "ABC D", [])? && matches_runs(f, "A BCD", [])?
+}
+
 test "article SinglePos after attachment moves the base and mark and cancels the mark advance" {
     let gpos = feature("mark", [0,1], [
         mark_lookup(4,0,[(4,50,20)],[(2,300,700)]),

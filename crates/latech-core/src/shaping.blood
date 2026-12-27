@@ -145,7 +145,9 @@ priv fn subtable(d: [u8], lookup: Lookup, i: u64, ext: u64) -> Option<(u64, u64)
     let t = child(d, lookup.at, 6 + i * 2)?
     if lookup.kind != ext { return .Some((lookup.kind, t)) }
     if word(d, t)? != 1 { return .None }
-    .Some((word(d, t + 2)?, t + latech.core.font.u32_at(d, t + 4)?.to_u64()))
+    let offset = latech.core.font.u32_at(d, t + 4)?.to_u64()
+    if offset < 8 || t + offset + 2 > d.len() { return .None }
+    .Some((word(d, t + 2)?, t + offset))
 }
 priv fn value_size(mask: u64) -> u64 {
     let n: u64 = 0
@@ -185,7 +187,8 @@ priv fn coverage_count(d: [u8], at: u64) -> Option<u64> {
         if at + 4 + 2 * n > d.len() { return .None }
         return .Some(n)
     }
-    if word(d, at)? != 2 || n == 0 { return .None }
+    if word(d, at)? != 2 { return .None }
+    if n == 0 { return .Some(0) }
     let last = at + 4 + 6 * (n - 1)
     let first_id = word(d, last)?
     let last_id = word(d, last + 2)?
@@ -294,74 +297,143 @@ priv fn cursive(d: [u8], t: u64, previous: u16, current: u16) -> Option<(i64,i64
 @derive(Copy)
 priv struct MarkLink { parent: Option<u64> = .None, pen: i64 = 0 }
 
+priv struct Positioning {
+    work: u64 = 8000000
+    marks: Vec<MarkLink> = []
+    cursive: Vec<(u64,u64,i64,bool)> = []
+    path: [(u64,u64);8]
+}
+
+priv fn check_nested_position(d: [u8], kind: u64, t: u64) fails { Error } {
+    if kind < 1 || kind > 6 { fail Error { message: "unsupported nested GPOS lookup type $kind" } }
+    let size: u64 = if kind == 2 { 10 } else if kind >= 4 { 12 } else { 6 }
+    if t+size > d.len() { fail Error { message: "truncated nested GPOS subtable" } }
+    let format = d.load_u16_be(t)
+    if format != 1 && !(format == 2 && kind <= 2) {
+        fail Error { message: "unsupported nested GPOS type $kind format $format" }
+    }
+    let cov = child(d,t,2) ?? fail Error { message: "invalid nested GPOS coverage offset" }
+    if coverage_count(d,cov).is_none() { fail Error { message: "invalid nested GPOS coverage" } }
+}
+
+priv fn position_records(d: [u8], gdef: Option<[u8]>, op: Lookup, ctx: Context, mut gs: Vec<ShapedGlyph>,
+    depth: u64, mut state: Positioning) fails { Error } {
+    let i = ctx.slots[0]
+    for level in 0..depth {
+        if state.path[level] == (op.at,i) { fail Error { message: "GPOS contextual lookup cycle" } }
+    }
+    state.path[depth] = (op.at,i)
+    charge(mut state.work,ctx.count)?
+    for k in 0..ctx.count {
+        let p = ctx.records+4*k
+        let index = d.load_u16_be(p).to_u64()
+        if index >= ctx.slots.len() { fail Error { message: "invalid GPOS sequence index $index" } }
+        let target = d.load_u16_be(p+2).to_u64()
+        let nested = lookup_at(d,target) ?? fail Error { message: "invalid GPOS lookup index $target" }
+        if depth+1 >= state.path.len() { fail Error { message: "GPOS contextual lookup depth limit exceeded" } }
+        let inner = filter(gdef,d,nested)
+        let _ = position_at(d,gdef,nested,inner,mut gs,ctx.slots[index],depth+1,mut state)?
+    }
+}
+
+priv fn position_at(d: [u8], gdef: Option<[u8]>, op: Lookup, guard: Filter, mut gs: Vec<ShapedGlyph>,
+    i: u64, depth: u64, mut state: Positioning) -> u64 fails { Error } {
+    let n = word(d,op.at+4) ?? fail Error { message: "truncated GPOS lookup" }
+    charge(mut state.work,1+n)?
+    if ignores(guard,gs[i].id) { return i+1 }
+    if n == 0 || op.at+6+2*n > d.len() { fail Error { message: "invalid GPOS subtable array" } }
+    for j in 0..n {
+        let (kind,t) = subtable(d,op,j,9) ?? fail Error { message: "invalid GPOS subtable offset" }
+        if t+2 > d.len() { fail Error { message: "truncated GPOS subtable" } }
+        if kind is 7 | 8 {
+            let .Some(ctx) = context(d,t,kind == 8,gs,guard,i,mut state.work)? else { continue }
+            position_records(d,gdef,op,ctx,mut gs,depth,mut state)?
+            return ctx.slots[ctx.slots.len()-1]+1
+        }
+        if depth != 0 { check_nested_position(d,kind,t)? }
+        if kind == 1 {
+            let .Some(a) = single(d,t,gs[i].id)? else { continue }
+            a.apply(mut gs[i])
+        } else if kind == 2 {
+            let .Some(next) = visible(gs,guard,i,false,mut state.work)? else { break }
+            let .Some((first,second)) = pair(d,t,gs[i].id,gs[next].id) else { continue }
+            first.apply(mut gs[i])
+            second.apply(mut gs[next])
+            if d.load_u16_be(t+6) != 0 { return next+1 }
+        } else if kind == 3 {
+            let .Some(base) = visible(gs,guard,i,true,mut state.work)? else { break }
+            let .Some((x,u,dy)) = cursive(d,t,gs[base].id,gs[i].id) else { continue }
+            gs[base].advance = x + gs[base].x_offset
+            gs[i].advance -= u + gs[i].x_offset
+            gs[i].x_offset = -u
+            state.cursive.push((base,i,dy,(op.flags & 1) != 0))
+        } else if kind is 4 | 5 | 6 {
+            if !gs[i].mark { break }
+            let .Some(base) = visible(gs,guard,i,true,mut state.work)? else { break }
+            if kind == 6 {
+                if !gs[base].mark { break }
+            } else {
+                while gs[base].mark {
+                    let .Some(prev) = visible(gs,guard,base,true,mut state.work)? else { return i+1 }
+                    base = prev
+                }
+            }
+            let component: Option<u64> = if kind == 5 { .Some(gs[i].component) } else { .None }
+            let .Some((x,y)) = attachment(d,t,gs[base].id,gs[i].id,component) else { continue }
+            if state.marks.is_empty() {
+                charge(mut state.work,gs.len())?
+                state.marks = Vec.filled<MarkLink>(gs.len(),MarkLink {})
+            }
+            state.marks[i].parent = .Some(base)
+            gs[i].x_offset = x
+            gs[i].y_offset = y
+        }
+        break
+    }
+    i+1
+}
+
 priv fn positions(d: [u8], tag: u32, gdef: Option<[u8]>, mut gs: Vec<ShapedGlyph>) fails { Error } {
     let .Some(ops) = lookups(d, tag, false) else { return }
-    let work: u64 = 8000000
-    let marks: Vec<MarkLink> = []
+    let state = Positioning { path: [(0,0);8] }
+    let has_context = false
     for op in ops {
-        let n = word(d, op.at + 4) ?? 0
-        if n == 0 { continue }
-        let .Some((kind, _)) = subtable(d, op, 0, 9) else { continue }
-        if kind < 1 || kind > 6 { continue }
-        let guard = filter(gdef, d, op)
-        let rtl = (op.flags & 1) != 0
-        let links: Vec<(u64,u64,i64)> = []
-        let base: u64 = 0
-        let start: u64 = if kind == 1 { 0 } else { 1 }
-        for i in start..gs.len() {
-            charge(mut work, n + 1)?
-            if kind != 1 {
-                if kind is 4 | 5 {
-                    if !gs[i - 1].mark { base = i - 1 }
-                } else {
-                    if !ignores(guard, gs[i - 1].id) { base = i - 1 }
-                    if ignores(guard, gs[base].id) { continue }
-                }
-                if kind > 3 && (!gs[i].mark || gs[base].mark != (kind == 6)) { continue }
-            }
-            if ignores(guard, gs[i].id) { continue }
-            for j in 0..n {
-                let .Some((actual, t)) = subtable(d, op, j, 9) else { continue }
-                if actual != kind { continue }
-                if kind == 1 {
-                    let .Some(a) = single(d, t, gs[i].id)? else { continue }
-                    a.apply(mut gs[i])
-                } else if kind == 2 {
-                    let .Some((first, second)) = pair(d, t, gs[base].id, gs[i].id) else { continue }
-                    first.apply(mut gs[base])
-                    second.apply(mut gs[i])
-                } else if kind == 3 {
-                    let .Some((x, u, dy)) = cursive(d, t, gs[base].id, gs[i].id) else { continue }
-                    gs[base].advance = x + gs[base].x_offset
-                    gs[i].advance -= u + gs[i].x_offset
-                    gs[i].x_offset = -u
-                    links.push((base, i, dy))
-                } else {
-                    let component: Option<u64> = if kind == 5 { .Some(gs[i].component) } else { .None }
-                    let .Some((x, y)) = attachment(d, t, gs[base].id, gs[i].id, component) else { continue }
-                    if marks.is_empty() {
-                        charge(mut work, gs.len())?
-                        marks = Vec.filled<MarkLink>(gs.len(), MarkLink {})
-                    }
-                    marks[i].parent = .Some(base)
-                    gs[i].x_offset = x
-                    gs[i].y_offset = y
-                }
-                break
-            }
+        if contextual(d,op) { has_context = true }
+        let guard = filter(gdef,d,op)
+        let i: u64 = 0
+        while i < gs.len() {
+            i = position_at(d,gdef,op,guard,mut gs,i,0,mut state)?
         }
-        for i in 0..links.len() {
-            let (a,b,dy) = links[if rtl { links.len()-i-1 } else { i }]
+        for (a,b,dy,rtl) in state.cursive {
+            if !rtl { gs[b].y_offset = gs[a].y_offset + dy }
+        }
+        for j in 0..state.cursive.len() {
+            let (a,b,dy,rtl) = state.cursive[state.cursive.len()-1-j]
             if rtl { gs[a].y_offset = gs[b].y_offset - dy }
-            else { gs[b].y_offset = gs[a].y_offset + dy }
+        }
+        state.cursive.clear()
+    }
+    if has_context {
+        let base: u64 = 0
+        for i in 1..gs.len() {
+            if !gs[i].mark {
+                base = i
+                continue
+            }
+            if gs[i].order == 0 || gs[i].glyph_id.is_some() { continue }
+            if !state.marks.is_empty() && state.marks[i].parent.is_some() { continue }
+            let pair = (gs[base].id,gs[i].id)
+            if mark_support(d,ops,gdef,.Some(pair),mut state.work)? is .Contextual {
+                fail Error { message: "combining mark at byte ${gs[i].byte_start} has no matching GPOS attachment" }
+            }
         }
     }
     // A later SinglePos can move a base or change the pen between two anchors.
     let pen: i64 = 0
-    for i in 0..marks.len() {
-        marks[i].pen = pen
-        if marks[i].parent is .Some(base) {
-            gs[i].x_offset += gs[base].x_offset + marks[base].pen - pen
+    for i in 0..state.marks.len() {
+        state.marks[i].pen = pen
+        if state.marks[i].parent is .Some(base) {
+            gs[i].x_offset += gs[base].x_offset + state.marks[base].pen - pen
             gs[i].y_offset += gs[base].y_offset
         }
         pen += gs[i].advance
@@ -417,18 +489,50 @@ pub fn Font.shape_text(f: Font, text: str) -> latech.core.shaping.ShapedText fai
 
 namespace latech.core.shaping
 
+priv fn mark_lookup_matches(d: [u8], op: Lookup, gdef: Option<[u8]>, pair: Option<(u16,u16)>, nested: bool, mut work: u64) -> bool fails { Error } {
+    let n = word(d,op.at+4) ?? 0
+    charge(mut work,n+1)?
+    if pair is .Some((_,mark)) && ignores(filter(gdef,d,op),mark) { return false }
+    for j in 0..n {
+        let .Some((kind,t)) = subtable(d,op,j,9) else { continue }
+        if !(kind is 4 | 5 | 6) || word(d,t) != .Some(1) { continue }
+        let .Some((base,mark)) = pair else { return true }
+        if kind == 4 && attachment(d,t,base,mark,.None).is_some() { return true }
+        if nested && (kind is 5 | 6) && child(d,t,2) is .Some(cov) && coverage(d,cov,mark).is_some() { return true }
+    }
+    false
+}
+
+priv fn contextual(d: [u8], op: Lookup) -> bool {
+    if op.kind == 9 && subtable(d,op,0,9) is .Some((kind,_)) { return kind is 7 | 8 }
+    op.kind is 7 | 8
+}
+
+@derive(Copy, Eq)
+priv enum MarkSupport { Missing, Direct, Contextual }
+priv fn mark_support(d: [u8], ops: [Lookup], gdef: Option<[u8]>, pair: Option<(u16,u16)>, mut work: u64) -> MarkSupport fails { Error } {
+    let has_context = false
+    for op in ops {
+        if contextual(d,op) { has_context = true }
+        if mark_lookup_matches(d,op,gdef,pair,false,mut work)? { return .Direct }
+    }
+    // Decoding sees only a base and one mark. The complete word decides whether the rule fires.
+    if has_context && child(d,0,8) is .Some(list) {
+        for i in 0..(word(d,list) ?? 0) {
+            charge(mut work,1)?
+            if lookup_at(d,i) is .Some(op) && mark_lookup_matches(d,op,gdef,pair,true,mut work)? { return .Contextual }
+        }
+    }
+    .Missing
+}
+
 pub fn can_attach_mark(f: latech.core.font.Font, base: u32, mark: u32) -> bool {
     let .Some(a) = f.glyph(base) else { return false }
     let .Some(b) = f.glyph(mark) else { return false }
     let .Some(d) = f.table_bytes("GPOS") else { return false }
     let .Some(ops) = lookups(d, script(base), false) else { return false }
-    for op in ops {
-        if ignores(filter(f.table_bytes("GDEF"),d,op),b.id) { continue }
-        for j in 0..(word(d, op.at + 4) ?? 0) {
-            if subtable(d, op, j, 9) is .Some((4, t)) && attachment(d, t, a.id, b.id, .None).is_some() { return true }
-        }
-    }
-    false
+    let work: u64 = 131072
+    (mark_support(d,ops,f.table_bytes("GDEF"),.Some((a.id,b.id)),mut work) ?? .Missing) != .Missing
 }
 
 namespace latech.core.font
@@ -446,11 +550,8 @@ pub fn has_mark_positioning(d: [u8]) -> bool {
     let scripts: [u32; 7] = [0x44464c54, 0x6c61746e, 0x6772656b, 0x6379726c, 0x68656272, 0x61726162, 0x64657661]
     for tag in scripts {
         let .Some(ops) = lookups(d, tag, false) else { continue }
-        for op in ops {
-            for j in 0..(word(d, op.at + 4) ?? 0) {
-                if subtable(d, op, j, 9) is .Some((kind, t)) && (kind is 4 | 5 | 6) && word(d, t) == .Some(1) { return true }
-            }
-        }
+        let work: u64 = 131072
+        if (mark_support(d,ops,.None,.None,mut work) ?? .Missing) != .Missing { return true }
     }
     false
 }
@@ -490,10 +591,10 @@ priv fn ignores(f: Filter, id: u16) -> bool {
         _ => false
     }
 }
-priv fn visible(gs: [ShapedGlyph], f: Filter, current: u64, back: bool, mut work: u64) -> Option<u64> {
+priv fn visible(gs: [ShapedGlyph], f: Filter, current: u64, back: bool, mut work: u64) -> Option<u64> fails { Error } {
     let i = current
-    while work != 0 {
-        work -= 1
+    loop {
+        charge(mut work,1)?
         if back {
             if i == 0 { return .None }
             i -= 1
@@ -503,7 +604,6 @@ priv fn visible(gs: [ShapedGlyph], f: Filter, current: u64, back: bool, mut work
         }
         if !ignores(f,gs[i].id) { return .Some(i) }
     }
-    .None
 }
 priv fn lookup_at(d: [u8], index: u64) -> Option<Lookup> {
     let list = child(d,0,8)?
@@ -515,33 +615,50 @@ priv fn lookup_at(d: [u8], index: u64) -> Option<Lookup> {
 priv struct Context { slots: Vec<u64>, records: u64, count: u64 }
 @derive(Copy)
 priv struct Matcher { format: u64, table: u64, classes: [u64;3] = [0;3] }
-priv fn Matcher.accepts(m: Matcher, d: [u8], p: u64, axis: u64, id: u16) -> Option<bool> {
-    let key = word(d,p)?
-    if m.format == 1 { return .Some(id.to_u64() == key) }
-    if m.format == 2 { return .Some(glyph_class(d,m.classes[axis],id)? == key) }
-    .Some(key != 0 && coverage(d,m.table+key,id).is_some())
+
+priv fn context_word(d: [u8], p: u64) -> u64 fails { Error } {
+    word(d,p) ?? fail Error { message: "truncated OpenType context rule" }
 }
-priv fn surroundings(d: [u8], mut p: u64, matcher: Matcher, gs: [ShapedGlyph], f: Filter, i: u64, backwards: bool, mut work: u64) -> Option<bool> {
-    let n = word(d,p)?
+priv fn context_coverage(d: [u8], t: u64, off: u64, id: u16) -> Option<u64> fails { Error } {
+    let at = child(d,t,off) ?? fail Error { message: "invalid OpenType context coverage offset" }
+    if coverage_count(d,at).is_none() { fail Error { message: "invalid OpenType context coverage" } }
+    coverage(d,at,id)
+}
+priv fn context_class(d: [u8], at: u64, id: u16) -> u64 fails { Error } {
+    if at == 0 { fail Error { message: "missing OpenType context class definition" } }
+    let end = if word(d,at) == .Some(1) { at+6+2*context_word(d,at+4)? }
+        else { at+4+6*context_word(d,at+2)? }
+    if end > d.len() { fail Error { message: "truncated OpenType context class definition" } }
+    glyph_class(d,at,id) ?? fail Error { message: "invalid OpenType context class definition" }
+}
+priv fn Matcher.accepts(m: Matcher, d: [u8], p: u64, axis: u64, id: u16) -> bool fails { Error } {
+    if m.format == 3 { return context_coverage(d,m.table,p-m.table,id)?.is_some() }
+    let key = context_word(d,p)?
+    if m.format == 1 { return id.to_u64() == key }
+    context_class(d,m.classes[axis],id)? == key
+}
+priv fn surroundings(d: [u8], mut p: u64, matcher: Matcher, gs: [ShapedGlyph], f: Filter, i: u64, backwards: bool, mut work: u64) -> bool fails { Error } {
+    let n = context_word(d,p)?
     p += 2
-    if n > 64 { return .None }
+    if n > 64 || p + 2*n > d.len() { fail Error { message: "invalid OpenType context backtrack or lookahead" } }
     let cursor = i
     for _ in 0..n {
-        cursor = visible(gs,f,cursor,backwards,mut work)?
-        if !matcher.accepts(d,p,if backwards { 0 } else { 2 },gs[cursor].id)? { return .Some(false) }
+        let .Some(next) = visible(gs,f,cursor,backwards,mut work)? else { return false }
+        cursor = next
+        if !matcher.accepts(d,p,if backwards { 0 } else { 2 },gs[cursor].id)? { return false }
         p += 2
     }
-    .Some(true)
+    true
 }
-priv fn context_rule(d: [u8], start: u64, m: Matcher, chain: bool, gs: [ShapedGlyph], f: Filter, i: u64, mut work: u64) -> Option<Context> {
+priv fn context_rule(d: [u8], start: u64, m: Matcher, chain: bool, gs: [ShapedGlyph], f: Filter, i: u64, mut work: u64) -> Option<Context> fails { Error } {
     let p = start
     if chain && !surroundings(d,mut p,m,gs,f,i,true,mut work)? { return .None }
-    let n = word(d,p)?
+    let n = context_word(d,p)?
     p += 2
-    if n == 0 || n > 64 { return .None }
+    if n == 0 || n > 64 { fail Error { message: "invalid OpenType context input count" } }
     let count: u64 = 0
     if !chain {
-        count = word(d,p)?
+        count = context_word(d,p)?
         p += 2
     }
     if m.format == 3 {
@@ -551,45 +668,49 @@ priv fn context_rule(d: [u8], start: u64, m: Matcher, chain: bool, gs: [ShapedGl
     let slots: Vec<u64> = [i]
     let cursor = i
     for _ in 1..n {
-        cursor = visible(gs,f,cursor,false,mut work)?
+        let .Some(next) = visible(gs,f,cursor,false,mut work)? else { return .None }
+        cursor = next
         if !m.accepts(d,p,1,gs[cursor].id)? { return .None }
         p += 2
         slots.push(cursor)
     }
     if chain {
         if !surroundings(d,mut p,m,gs,f,cursor,false,mut work)? { return .None }
-        count = word(d,p)?
+        count = context_word(d,p)?
         p += 2
     }
-    if count > 64 || p + 4*count > d.len() { return .None }
+    if count > 64 || p + 4*count > d.len() { fail Error { message: "invalid OpenType context lookup record array" } }
     .Some(Context { slots,records: p,count })
 }
-priv fn context(d: [u8], t: u64, chain: bool, gs: [ShapedGlyph], f: Filter, i: u64, mut work: u64) -> Option<Context> {
-    let format = word(d,t)?
+priv fn context(d: [u8], t: u64, chain: bool, gs: [ShapedGlyph], f: Filter, i: u64, mut work: u64) -> Option<Context> fails { Error } {
+    let format = context_word(d,t)?
     let m = Matcher { format, table:t }
-    if format == 3 { return context_rule(d,t+2,m,chain,gs,f,i,mut work) }
+    if format == 3 { return context_rule(d,t+2,m,chain,gs,f,i,mut work)? }
+    if format != 1 && format != 2 { fail Error { message: "unsupported OpenType context format $format" } }
     let id = gs[i].id
-    let idx = coverage(d,child(d,t,2)?,id)?
+    let .Some(idx) = context_coverage(d,t,2,id)? else { return .None }
     let p = t + 4
     if format == 2 {
         if chain {
-            m.classes = [child(d,t,4)?,child(d,t,6)?,child(d,t,8)?]
+            m.classes = [child(d,t,4) ?? 0,child(d,t,6) ?? 0,child(d,t,8) ?? 0]
             p += 6
         } else {
-            m.classes[1] = child(d,t,4)?
+            m.classes[1] = child(d,t,4) ?? 0
             p += 2
         }
-        idx = glyph_class(d,m.classes[1],id)?
-    } else if format != 1 { return .None }
-    if idx >= word(d,p)? { return .None }
-    let set = child(d,t,p-t+2+2*idx)?
-    let n = word(d,set)?
-    if n > work { work = 0
-        return .None }
-    work -= n
+        idx = context_class(d,m.classes[1],id)?
+    }
+    let sets = context_word(d,p)?
+    if idx >= sets || p + 2 + 2*sets > d.len() { fail Error { message: "invalid OpenType context rule set array" } }
+    let offset = context_word(d,p+2+2*idx)?
+    if offset == 0 { return .None }
+    let set = t + offset
+    let n = word(d,set) ?? fail Error { message: "invalid OpenType context rule set offset" }
+    if set + 2 + 2*n > d.len() { fail Error { message: "truncated OpenType context rule set" } }
+    charge(mut work,n)?
     for j in 0..n {
-        let rule = child(d,set,2+2*j)?
-        if context_rule(d,rule,m,chain,gs,f,i,mut work) is .Some(result) { return .Some(result) }
+        let rule = child(d,set,2+2*j) ?? fail Error { message: "invalid OpenType context rule offset" }
+        if context_rule(d,rule,m,chain,gs,f,i,mut work)? is .Some(result) { return .Some(result) }
     }
     .None
 }
@@ -598,7 +719,8 @@ priv fn reverse(d: [u8], t: u64, gs: [ShapedGlyph], f: Filter, i: u64, mut work:
     let idx = coverage(d,child(d,t,2)?,gs[i].id)?
     let m = Matcher { format:3, table:t }
     let p = t + 4
-    if !surroundings(d,mut p,m,gs,f,i,true,mut work)? || !surroundings(d,mut p,m,gs,f,i,false,mut work)? { return .None }
+    if !(surroundings(d,mut p,m,gs,f,i,true,mut work) ?? false)
+        || !(surroundings(d,mut p,m,gs,f,i,false,mut work) ?? false) { return .None }
     if idx >= word(d,p)? { return .None }
     .Some(word(d,p+2+idx*2)?.to_u16())
 }
@@ -635,7 +757,7 @@ priv fn replacement(d: [u8], t: u64, kind: u64, gs: [ShapedGlyph], f: Filter, i:
         let slots: Vec<u64> = [i]
         let cursor = i
         for k in 1..len {
-            let .Some(pos) = visible(gs,f,cursor,false,mut work) else { break }
+            let .Some(pos) = (visible(gs,f,cursor,false,mut work) ?? .None) else { break }
             if gs[pos].id.to_u64() != word(d,rule+2+2*k)? { break }
             slots.push(pos)
             cursor = pos
@@ -659,7 +781,8 @@ priv fn apply(f: latech.core.font.Font, d: [u8], op: Lookup, mut gs: Vec<ShapedG
     for j in 0..n {
         let .Some((kind,t)) = subtable(d,op,j,7) else { continue }
         if kind is 5 | 6 {
-            let .Some(ctx) = context(d,t,kind == 6,gs,filter,i,mut work) else { continue }
+            let matched = context(d,t,kind == 6,gs,filter,i,mut work) ?? .None
+            let .Some(ctx) = matched else { continue }
             let end = ctx.slots[ctx.slots.len()-1] + 1
             let before = end-i
             for k in 0..ctx.count {

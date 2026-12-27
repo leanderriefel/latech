@@ -84,16 +84,24 @@ glyphs and are rejected when painting is requested.
   glyph. Reverse-chaining lookups substitute one covered glyph per position and
   process a lookup from the last glyph to the first, so a glyph's lookahead
   observes substitutions already made to its right while its backtrack sees
-  unsubstituted glyphs to the left. GPOS SinglePos format 1 and format 2 subtables (including lookup type 9
-  wrapping type 1), GPOS `kern`
-  PairPos format 1 and format 2 subtables (including lookup type 9 wrapping
-  type 2) and GPOS `curs` CursivePos format 1 subtables (including lookup type
-  9 wrapping type 3) are applied in lookup-index order on the substituted
-  glyph sequence. SinglePos and PairPos apply signed x and y placement and
-  horizontal advance adjustments in font design units, mark attachments follow
-  the final base position and intervening advances, and SinglePos reports
-  unsupported device and variation adjustments explicitly. PairPos adjusts horizontal `xPlacement` and `xAdvance` in
-  font design units; CursivePos connects a covered glyph's entry anchor to the
+  unsubstituted glyphs to the left. GPOS applies `kern`, `curs`, `mark`, `mkmk`
+  and the required feature in lookup-index order after substitution. Extension
+  lookup type 9 can wrap any supported positioning type. ContextPos (type 7)
+  and ChainContextPos (type 8) match glyph IDs, classes or coverage tables
+  in formats 1, 2 and 3, respectively. Chaining rules also test preceding
+  and following glyphs. The first matching rule applies its `PosLookupRecord`
+  entries in table order. Each sequence index selects a glyph in the input
+  after GDEF filtering. Nested lookups use their own flags. A match consumes
+  the input even when the rule has no records. Each input, backtrack and
+  lookahead sequence can contain up to 64 glyphs. Rules allow 64 records
+  and eight lookup levels including the outer lookup. Invalid contextual
+  offsets, counts or indices, unsupported nested lookups, cycles and work
+  limit violations produce shaping errors.
+  SinglePos and PairPos formats 1 and 2 apply signed x and y placement and
+  horizontal advance adjustments in font design units. Mark attachments follow
+  the final base position and intervening advances. SinglePos reports
+  unsupported device and variation adjustments explicitly.
+  CursivePos format 1 connects a covered glyph's entry anchor to the
   nearest preceding visible covered glyph's exit anchor, setting the preceding
   advance to the exit x anchor and applying the entry anchor as an x offset and
   advance reduction on the current glyph. Cursive cross-direction anchors
@@ -156,22 +164,23 @@ glyphs and are rejected when painting is requested.
   ligature glyph code to a multi-scalar ToUnicode destination;
   multiple-substitution clusters and alias-bearing CFF1 documents also emit
   bounded `/ActualText` spans. Other GSUB feature tags, device-table
-  adjustments, language-specific LangSys records, vertical values, the
-  remaining GPOS lookup types and features, bidi reordering, Arabic joining
+  adjustments, language-specific LangSys records, vertical values, other
+  GPOS features, bidi reordering, Arabic joining
   forms and Unicode normalization/composition are not applied. Cursive
   positioning is limited to horizontal LTR layout, the selected default
   LangSys, first-strong script selection and fonts without bidi reordering.
   Mark-to-ligature positioning uses the same default LangSys, single-style,
   space-delimited word scope and GSUB ligature component tracking.
   Canonical reordering covers only the accepted U+0300–036F marks before
-  shaping and attachment. Unsupported lookup types and malformed GSUB, GPOS or
-  GDEF data are ignored; malformed GDEF leaves glyph classes, mark classes and
-  mark sets unavailable, and a missing or out-of-range mark filtering set
-  ignores all marks for that lookup. Reserved lookup-flag bits are ignored.
+  shaping and attachment. Outside the GPOS errors described above, unsupported
+  lookups or malformed tables can be skipped. Malformed GDEF leaves glyph
+  classes, mark classes and mark sets unavailable. A missing or out-of-range
+  mark filtering set ignores all marks for that lookup. Reserved lookup-flag
+  bits are ignored.
   Ligature rules are capped at 32 components and 65,536 rules; a match spanning
   more than 64 source bytes is ignored. Multiple substitution allows up to 32
   outputs per source glyph, alternate sets up to 64 glyphs, substitution rules
-  and total outputs up to 65,536, contextual/chaining sequences up to 32 glyphs
+  and total outputs up to 65,536, contextual/chaining sequences up to 64 glyphs
   with 64 lookup records per rule, reverse-chaining backtrack/lookahead
   sequences up to 32 glyphs with matching input coverage and substitute
   counts, and nested contextual lookup application to 8 levels.
