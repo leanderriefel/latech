@@ -1,5 +1,9 @@
 namespace latech.core.math_render
 
+priv fn semantics(value: MathOutput) -> str {
+    value.mathml.split("<annotation")[0].clone()
+}
+
 test "fraction geometry and semantic order share source ranges" {
     let source = "\\frac{α}{b}"
     let font = latech.core.font.Font.bundled()?
@@ -85,6 +89,28 @@ test "text, custom operator names, dimensions and boxes use the shared renderer"
     assert b.mathml.contains("<mspace width=\"1.00000em\"/>") && b.mathml.contains("≠")
     assert b.svg.split("<rect ").len() == 5
     assert (try render_math("\\hspace{101em}", MathOptions {})) is .Err(e) && e.message.contains("within 100 em")
+}
+
+test "encoded TeX math characters render standard symbols and class overrides" {
+    let encoded = render_math(r#"\mathchardef\alpha="010B \mathchardef\times="2202 \mathchardef\sum="1350 \alpha\times\sum"#, MathOptions {})?
+    let direct = render_math(r"\alpha\times\sum", MathOptions {})?
+    assert semantics(encoded) == semantics(direct)
+    assert (encoded.width - direct.width).abs() < 0.00001 && (encoded.height - direct.height).abs() < 0.00001 &&
+        (encoded.depth - direct.depth).abs() < 0.00001
+    let chars = render_math(r#"\mathchar"010B\mathchar"2202\mathchar"1350"#, MathOptions {})?
+    assert semantics(chars) == semantics(direct)
+    let letter = render_math(r#"\mathchar"7141"#, MathOptions {})?
+    let plain = render_math("A", MathOptions {})?
+    assert semantics(letter) == semantics(plain)
+    let digit = render_math(r#"\mathchar"7030"#, MathOptions {})?
+    let plain_digit = render_math("0", MathOptions {})?
+    assert semantics(digit) == semantics(plain_digit)
+    let binary = render_math(r"\mathchardef\b=8513 A\b A", MathOptions {})?
+    let explicit = render_math(r"A\mathbin{A} A", MathOptions {})?
+    assert (binary.width - explicit.width).abs() < 0.00001
+    let font = latech.core.font.Font.bundled()?
+    let .Err(unknown) = try render_math_with_font(r#"\mathchar"7500"#, MathOptions {}, font) else { assert false; return }
+    assert unknown.message.contains("encoded TeX math character") && unknown.message.contains("family 5")
 }
 
 test "CFF1 glyphs use outline bounds with the same math geometry in both formats" {

@@ -207,6 +207,12 @@ priv fn class_of(c: u32) -> Class {
 
 priv fn digit(c: u32) -> bool { c >= '0' && c <= '9' }
 
+priv fn encoded_class(code: u16) -> Class {
+    match code >> 12 {
+        1 => .Op, 2 => .Bin, 3 => .Rel, 4 => .Open, 5 => .Close, 6 => .Punct, _ => .Ord
+    }
+}
+
 pub fn glyph_bounds(font: latech.core.font.Font, id: u16) -> Option<[f32; 4]> {
     let data = font.glyph_data(id)?
     let b: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
@@ -447,6 +453,21 @@ priv fn atom(mut p: Parser, floor: Option<u64>) -> Atom fails { latech.core.sour
             if floor is .Some(start) && (digit(c) || (c == '.' && decimal_tail(p))) {
                 number(mut p, c, t.origin, start)?
             } else { symbol(mut p, c, t.origin, class_of(c))? }
+        }
+        .MathCharacter(code) => {
+            let .Some(c) = latech.core.tex.encoded_math_character(code) else {
+                fail p.map.error(t.origin, "unsupported encoded TeX math character")
+            }
+            let family = ((code >> 8) & 15).to_u8()
+            if family == 0 && p.context.variant == .Normal && std.text.Char.check(c) is .Some(ch) && std.text.is_alphabetic(ch) {
+                p.context.variant = .Roman
+            }
+            let natural = class_of(c)
+            let class = encoded_class(code)
+            let result = symbol(mut p, c, t.origin, natural)?
+            result.class = class
+            if class == .Op && natural != .Op { result.limits = .Display }
+            result
         }
         .Control(_) => {
             let name = name_of(p, t)

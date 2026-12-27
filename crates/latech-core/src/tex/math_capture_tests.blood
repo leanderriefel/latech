@@ -31,6 +31,39 @@ test "capture validates scoped assignments before their group restores" {
     assert positions[0] == 38
 }
 
+test "encoded math characters decode standard TeX classes families and slots" {
+    assert encoded_math_character(0x010B) == .Some(0x03b1)
+    assert encoded_math_character(0x2202) == .Some(0x00d7)
+    assert encoded_math_character(0x1350) == .Some(0x2211)
+    assert encoded_math_character(0x7141) == .Some(0x0041)
+    assert encoded_math_character(0x7030) == .Some(0x0030)
+    assert encoded_math_character(0x4028) == .Some(0x0028)
+    assert encoded_math_character(0x026a) == .Some(0x007c)
+    assert encoded_math_character(0x326a) == .Some(0x2223)
+    assert encoded_math_character(0x7500).is_none()
+}
+
+test "capture accepts supported encoded math characters and rejects unknown family glyphs and active family overrides" {
+    let engine = TexEngine.new(r#"\mathchardef\alpha="010B \mathchardef\times="2202 \alpha\times"#)
+    let capture = NativeMathCapture.bare()
+    let codes: Vec<u16> = []
+    while engine.next_with_explicit_groups(true)? is .Some(t) {
+        capture.validate(engine, t)?
+        if t.kind is .MathCharacter(code) { codes.push(code) }
+    }
+    assert codes == [0x010B, 0x2202]
+    let unknown = TexEngine.new(r#"\mathchar"7500"#)
+    let unknown_capture = NativeMathCapture.bare()
+    let token = unknown.next_with_explicit_groups(true)? ?? fail NotFound {}
+    let .Err(error) = try unknown_capture.validate(unknown, token) else { assert false; return }
+    assert error.message.contains("encoded TeX math character") && error.message.contains("family 5")
+    let overridden = TexEngine.initialization_with_provider(r#"\fam=0 \mathchar"7141"#, "math.tex", latech.core.project.MemoryFiles.new())
+    let overridden_capture = NativeMathCapture.bare()
+    let overridden_token = overridden.next_with_explicit_groups(true)? ?? fail NotFound {}
+    let .Err(family) = try overridden_capture.validate(overridden, overridden_token) else { assert false; return }
+    assert family.message.contains("variable family \\fam=0")
+}
+
 test "measurement units come from the selected font and missing ex fails at use" {
     let engine = TexEngine.new(r"\dimen3=2em \the\dimen3")
     engine.set_measurement_font_optional(12 * UNITY, .None)?
