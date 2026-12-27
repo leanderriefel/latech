@@ -56,6 +56,7 @@ test "v1 export capabilities and buffer limits match the public wire contract" {
     assert abi_version() == 1 && projection_version() == 1 && font_version() == 1
     assert compile_font_version() == 1 && compile_source_version() == 1
     assert source_version() == 1 && source_capture_version() == 1 && source_format_version() == 1
+    assert source_dvi_version() == 1 && source_dvips_maps_version() == 1
     assert source_biber_version() == 1 && source_code_limits_version() == 1 && source_input_mode_version() == 1
     assert source_capture_interaction_version() == 1 && source_interaction_version() == 1 && format_upload_version() == 1
     assert max_input_len() == 1048576 && max_font_bytes() == 16777216

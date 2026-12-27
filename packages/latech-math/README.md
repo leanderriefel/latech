@@ -336,9 +336,9 @@ const { dvi, pageCount } = engine.compileSourceDvi({ format, source });
 For repeated jobs, call `handle.compileSourceDvi({ source })` on the handle
 from `engine.loadSourceFormat(format)`. Release it with `handle.dispose()`.
 The module-level `compileSourceDvi` uses the engine from `await init()`.
-Check `supportsSourceDvi` before using this API. The Blood build tested at
-`a1d27f66` reports `false` and throws a `ParseError` with code
-`sourceDviUnavailable` for this operation.
+Check `supportsSourceDvi` before using this API. The full Blood module
+supports classic DVI. Earlier modules without this capability throw a
+`ParseError` with code `sourceDviUnavailable`.
 
 The result includes an independent `dvi` byte array, `pageCount`, `pages`,
 `inputMode`, `diagnostics`, and `sourceMap`. Automatic builds also return

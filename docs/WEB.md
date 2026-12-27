@@ -139,6 +139,24 @@ Saved-format PDF and DVI jobs also accept `inputMode` (`unicode` or
 value from the format's saved mode fails with the native `options` error before
 TeX execution. The Workbench manifest does not expose that assertion field.
 
+### Select PDF or DVI output
+
+`engine.compileSourceDvi({ format, source })` writes classic DVI. A retained
+format offers the same method with just `{ source }`. Check
+`engine.supportsSourceDvi` when loading a module from an earlier release.
+PDF and DVI jobs share the virtual files, bibliography passes, diagnostics
+and page metrics. Only PDF accepts paper dimensions, font bindings and
+driver settings. A positive `\pdfoutput` at shipout rules out DVI. Zero or a
+negative value requires the dvips backend for PDF.
+
+For PDF jobs, use `engine.supportsSourceDvipsMaps` to check whether the
+module accepts explicit map files. Paths in `dvipsMaps` and the binding
+maps resolve from the project root. `searchRoots` can locate companion
+metrics, virtual fonts and bitmap fonts. It cannot grant access to font
+programs, map files or PostScript headers outside their named bindings.
+The final source map records loaded binary resources. A job that tries to
+overwrite one of those dependencies fails before it returns the PDF.
+
 ### Create a format from JavaScript
 
 To call the [TypeScript API](../packages/latech-math/README.md#create-and-save-a-tex-format)

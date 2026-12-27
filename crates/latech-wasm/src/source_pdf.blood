@@ -29,8 +29,9 @@ priv fn source_request(engine: Engine, object: latech.json.Object, name: str, co
             }
         }
     }
-    if name == "compileSourcePdf" { return source_job(engine, object, compact)? }
-    if name == "compileSourceDvi" { fail Error { code: "dvi", message: "Source DVI output is unavailable" } }
+    if name is "compileSourcePdf" | "compileSourceDvi" {
+        return source_job(engine, object, compact, name == "compileSourceDvi")?
+    }
     fail Error { code: "protocol", message: "Source input requires a source job, compilePdf or format request" }
 }
 
@@ -107,3 +108,9 @@ pub fn source_input_mode_version() -> u32 { 1 }
 
 @export("latech_source_interaction_abi_version")
 pub fn source_interaction_version() -> u32 { 1 }
+
+@export("latech_source_dvi_abi_version")
+pub fn source_dvi_version() -> u32 { 1 }
+
+@export("latech_source_dvips_maps_abi_version")
+pub fn source_dvips_maps_version() -> u32 { 1 }

@@ -1,0 +1,148 @@
+namespace latech.wasm
+
+priv fn resource_map(options: latech.json.Object, name: str) -> Map<str, str> fails { Error } {
+    let paths: Map<str, str> = []
+    let .Some(value) = options.get(name) else { return paths }
+    let bindings = value.as_object() ?? fail option_error("$name must be an object")
+    if bindings.len() > 256 { fail Error { code: "inputLimit", message: "$name exceeds the 256 binding limit" } }
+    for field in bindings.iter() {
+        if field.name.is_empty() { fail option_error("$name binding names must be nonempty") }
+        let path = field.value.as_str() ?? fail option_error("$name entry must be a virtual path string")
+        paths.insert(field.name.clone(), virtual_path(path)?)
+    }
+    paths
+}
+
+priv fn paint_options(options: latech.json.Object) -> latech.pdf.SourcePaintOptions fails { Error } {
+    let paint = latech.pdf.SourcePaintOptions {
+        paper: paper_options(options)?, font_map: resource_map(options, "fontMap")?,
+        encodings: resource_map(options, "encodings")?, unicode_map: resource_map(options, "unicodeMap")?
+    }
+    if options.get("dvipsMaps") is .Some(value) {
+        let paths = value.as_array() ?? fail option_error("dvipsMaps must be an array of strings")
+        if paths.len() > 16 { fail Error { code: "inputLimit", message: "dvipsMaps exceeds the 16 item limit" } }
+        for i in 0..paths.len() {
+            let path = paths[i].as_str() ?? fail option_error("dvipsMaps entry must be a virtual path string")
+            paint.dvips_maps.push(virtual_path(path)?)
+        }
+    }
+    let headers = resource_map(options, "psHeaders")?
+    let eps = resource_map(options, "eps")?
+    let backend = if options.get("backend") is .Some(value) { (value.as_str() ?? "").to_owned() } else { "native" }
+    if backend == "dvips" {
+        paint.backend = .Dvips { headers, eps }
+    } else if backend == "native" {
+        for name in ["psHeaders", "eps"] {
+            if options.contains_key(name) { fail option_error("$name requires the dvips backend") }
+        }
+    } else { fail option_error("backend must be native or dvips") }
+    paint
+}
+
+priv fn record_resource(mut map: latech.core.source.SourceMap, input: latech.core.project.BinaryInputSource) {
+    for index in map.binary_main..map.binary_sources.len() {
+        if map.binary_sources[index].path == input.path && !map.is_binary_query(index) { return }
+    }
+    let loaded_from = map.main_origin()
+    map.binary_sources.push(latech.core.source.BinarySource { path: input.path.clone(), byte_len: input.data.len(), loaded_from })
+}
+
+/// Explicit bindings resolve at the project root. Only local VF, PK and
+/// metric companions participate in the job's relative search.
+priv fn read_resource(mut files: latech.core.project.MemoryFiles, mut map: latech.core.source.SourceMap,
+    path: str, limit: u64) -> latech.core.project.BinaryInputSource fails { latech.pdf.Error } {
+    let size = files.file_size("", path) catch { e => fail latech.pdf.Error { message: e.message } }
+    if size is .Some(info) && info.byte_len > limit {
+        fail latech.pdf.Error { message: "Virtual resource ${std.json.encode(path)} exceeds $limit bytes" }
+    }
+    let input = files.load_binary("", path) catch { e => fail latech.pdf.Error { message: e.message } }
+    record_resource(mut map, input)
+    input
+}
+
+priv fn bind_fonts(mut job: latech.pdf.SourceExecution, mut files: SearchFiles, paint: latech.pdf.SourcePaintOptions)
+    fails { latech.pdf.Error } {
+    let fonts = latech.pdf.SourceFontResources.new(job.render_data(), paint)?
+    while fonts.next() is .Some(resource) {
+        let loaded: Option<latech.core.project.BinaryInputSource> = match resource {
+            .Indexed(_) => .None
+            .LocalOrIndexed(.VirtualFont(name) | .BitmapFont(name) | .FontMetric(name)) => {
+                let main = job.map.main_source() ?? fail latech.pdf.Error { message: "job source map has no main input" }
+                let found = files.try_load_binary(main.path, name) catch { e => fail latech.pdf.Error { message: e.message } }
+                if found is .Some(input) { record_resource(mut job.map, input) }
+                found
+            }
+            _ => .Some(read_resource(mut files.files, mut job.map, resource.filename(), MAX_SOURCE_INPUT)?)
+        }
+        fonts.supply(move loaded)?
+    }
+    fonts.bind(mut job.pages)?
+}
+
+priv fn generated_program(mut files: latech.core.project.MemoryFiles, mut map: latech.core.source.SourceMap,
+    name: str, origin: latech.core.source.Origin) -> str fails { latech.pdf.Error } {
+    let main = map.main_source() ?? fail latech.pdf.Error { message: "job source map has no main input" }
+    let managed = files.managed_output_path(main.path, name) catch { e => fail latech.pdf.Error { message: e.message } }
+    let path = managed ?? fail latech.pdf.Error { message: "no explicit named EPS resource capability" }
+    let index = map.generated_files.find_index { file => file.path == path }
+    let i = index ?? fail latech.pdf.Error { message: "managed output was not generated by this job" }
+    if map.generated_files[i].text.len() > latech.pdf.dvips.MAX_DVIPS_RESOURCE_BYTES {
+        fail latech.pdf.Error { message: "generated output exceeds 4 MiB" }
+    }
+    map.snapshot_generated_file(i, origin)
+}
+
+priv fn postscript_resources(mut files: latech.core.project.MemoryFiles, mut map: latech.core.source.SourceMap,
+    requests: [latech.pdf.DvipsResourceRequest], headers: Map<str, str>, eps: Map<str, str>)
+    -> latech.pdf.dvips.Resources fails { latech.pdf.Error } {
+    let resources = latech.pdf.dvips.Resources.new()
+    let bytes: u64 = 0
+    for request in requests {
+        match request {
+            .Header(name, origin) => {
+                if resources.headers.contains(name) { continue }
+                let path = headers.lookup(name) ?? fail latech.pdf.Error {
+                    message: "no explicit PostScript resource capability or indexed dvips header for ${std.json.encode(name)}", origin
+                }
+                let input = read_resource(mut files, mut map, path, latech.pdf.dvips.MAX_DVIPS_RESOURCE_BYTES) catch {
+                    e => fail latech.pdf.Error { message: "PostScript header ${std.json.encode(name)}: ${e.message}", origin }
+                }
+                bytes += input.data.len()
+                resources.headers.insert(name.clone(), input.data)
+            }
+            .Inclusion(name, origin) => {
+                if resources.eps_files.contains(name) || resources.generated.contains(name) { continue }
+                if eps.lookup(name) is .Some(path) {
+                    let input = read_resource(mut files, mut map, path, latech.pdf.dvips.MAX_DVIPS_RESOURCE_BYTES) catch {
+                        e => fail latech.pdf.Error { message: "PostScript EPS ${std.json.encode(name)}: ${e.message}", origin: .Some(origin) }
+                    }
+                    bytes += input.data.len()
+                    resources.eps_files.insert(name.clone(), input.data)
+                } else {
+                    let text = generated_program(mut files, mut map, name, origin) catch {
+                        e => fail latech.pdf.Error { message: "generated PostScript ${std.json.encode(name)}: ${e.message}", origin: .Some(origin) }
+                    }
+                    bytes += text.len()
+                    resources.generated.insert(name.clone(), move text)
+                }
+            }
+        }
+        if bytes > 16777216 { fail latech.pdf.Error { message: "PostScript resources exceed 16 MiB aggregate resource budget" } }
+    }
+    resources
+}
+
+priv fn render_pdf(mut job: latech.pdf.SourceExecution, mut files: latech.core.project.MemoryFiles,
+    settings: latech.pdf.SourcePaintOptions, requests: [latech.pdf.DvipsResourceRequest])
+    -> latech.pdf.PaintedSourcePages fails { latech.pdf.Error } {
+    match settings.backend {
+        .Native => job.pages.paint(settings.paper)?
+        .Dvips { headers, eps } => {
+            let inputs = postscript_resources(mut files, mut job.map, requests, headers, eps)?
+            let backend = latech.pdf.dvips.DvipsBackend.new(move inputs)
+            job.paint_dvips(settings.paper, mut backend) catch {
+                error => fail error.with_origin(backend.failure_origin())
+            }
+        }
+    }
+}

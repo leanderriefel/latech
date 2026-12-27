@@ -12,6 +12,14 @@ priv fn execute(json: str) -> std.json.Value fails { Error } {
     adapter(std.json.Value.parse(json) ?? .Null)?
 }
 
+test "capture validates the inferred format path before uploading source" {
+    let bad = r#"{"method":"makeSourceFormat","clock":{"year":2024,"month":1,"day":1,"time":0},"options":{"path":"a/..hidden","source":{"part":0,"byteLength":3,"text":true}}}"#
+    assert (try execute(bad)) is .Err(e) && e.code == "files" && e.message == "input path has no filename"
+    assert with_extension(".hidden", "ltf") == ".hidden.ltf"
+    assert with_extension("dir/file.tar.gz", "ltf") == "dir/file.tar.ltf"
+    assert with_extension("folder.no/ext", "ltf") == "folder.no/ext.ltf"
+}
+
 test "v1 render strips browser-only options from engine input" {
     let result = execute(r#"{"method":"renderToString","source":"α","options":{"displayMode":true,"output":"html","throwOnError":false,"macros":{"x":"y"}}}"#)?
     let req = result.get("request")?

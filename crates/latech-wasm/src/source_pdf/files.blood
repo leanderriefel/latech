@@ -127,7 +127,7 @@ priv fn project_files(options: latech.json.Object, bytes: [u8], main: str, forma
         for i in 0..names.len() {
             let name = names[i].as_str() ?? fail option_error("managedOutputs entry must be a virtual path string")
             let path = virtual_path(name)?
-            if !(project.supplied.get(path) ?? true) { fail files_error("Managed output $path refers to a protected input") }
+            if !(project.supplied.get(path) ?? true) { fail files_error("Managed output ${std.json.encode(path)} refers to a protected input") }
             project.files.manage_output(path) catch { error => fail files_error(error.message) }
             let _ = project.managed.insert(move path)
         }
@@ -155,7 +155,7 @@ priv fn output_error(supplied: Map<str, bool>, managed: Set<str>, map: latech.co
     }
     for file in map.generated_files {
         if protected.contains(file.path) || (supplied.contains(file.path) && !managed.contains(file.path)) {
-            return .Some(map.error(file.origin, "Generated output ${file.path} refers to an input dependency"))
+            return .Some(map.error(file.origin, "Generated output ${std.json.encode(file.path)} refers to an input dependency"))
         }
     }
     .None

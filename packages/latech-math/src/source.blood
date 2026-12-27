@@ -52,12 +52,15 @@ priv fn register(mut files: Map<str, bool>, path: str, writable: bool) fails { E
     files.insert(move name, writable)
 }
 
-priv fn format_path(path: str) -> str {
-    let start = (path.rfind("/") ?? 0)
-    if (try path.rfind(".")).ok() is .Some(dot) && dot > start && path.byte(dot - 1) != '/' {
-        return "${path[0..dot]}.ltf"
+pub fn with_extension(path: str, ext: str) -> str {
+    let start = if (try path.rfind("/")).ok() is .Some(slash) { slash + 1 } else { 0 }
+    if (try path.rfind(".")).ok() is .Some(dot) && dot > start {
+        let base: view str = path[..dot]
+        // The intermediate ".." component has no filename to extend.
+        if path[start..dot] == "." { return "$base." }
+        return "$base.$ext"
     }
-    "$path.ltf"
+    "$path.$ext"
 }
 
 pub fn pass_options(options: Fields) fails { Error } {
@@ -139,7 +142,7 @@ priv fn source_request(method: str, call: Fields, move options: Fields, mut plan
     let supplied: Map<str, bool> = []
     let upload = Upload {}
     if capture {
-        register(mut supplied, options.text("outputPath", format_path(main))?, false)?
+        register(mut supplied, options.text("outputPath", with_extension(main, "ltf"))?, false)?
     } else if retained.has("id") {
         register(mut supplied, retained.text("path", "")?, false)?
         let size = retained.get("byteLength").as_u64() ?? 0

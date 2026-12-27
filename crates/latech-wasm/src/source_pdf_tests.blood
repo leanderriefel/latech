@@ -15,7 +15,7 @@ test "source format capture isolates jobs, expands inputs, stages writes and rep
     let stored = saved_fixture()?
     assert stored.path == "base.ltf"
     let job = source_fixture(r#"{"source":"\\input body \\end","searchRoots":["lib"],"files":{"lib/body.tex":"\\message{run}\\immediate\\openout1=result.aux \\immediate\\write1{value}\\immediate\\closeout1 \\page"},"maxPasses":2}"#)?
-    let response = compile_source_pdf(job, [], stored)?
+    let response = compile_source(job, [], stored)?
     assert response.ok
     assert response.binary[..5] == b"%PDF-"
     let value = latech.json.parse(response.json, latech.json.Limits {})?
@@ -28,11 +28,22 @@ test "source format capture isolates jobs, expands inputs, stages writes and rep
     assert map.get("sources").get()?.get_index(2).get()?.get("path").get()?.as_str() == .Some("lib/body.tex")
     assert map.get("binarySources").get()?.get_index(0).get()?.get("path").get()?.as_str() == .Some("base.ltf")
     assert map.get("generatedFiles").get()?.get_index(0).get()?.get("text").get()?.as_str() == .Some("value\n")
-    assert map.get("warnings").get()?.get_index(0).get()?.get("message").get()?.as_str() == .Some("TeX message: run")
+    let warnings = map.get("warnings").get()?.as_array().get()?
+    assert warnings.len() == 3
+    assert warnings[0].get("message").get()?.as_str() == .Some("TeX input: (./lib/body.tex")
+    assert warnings[1].get("message").get()?.as_str() == .Some("TeX message: run")
+    assert warnings[2].get("message").get()?.as_str() == .Some("TeX input: )")
     let fresh = source_fixture(r#"{"source":"\\input body \\end"}"#)?
-    let failed = compile_source_pdf(fresh, [], stored)?
+    let failed = compile_source(fresh, [], stored)?
     assert !failed.ok && failed.binary.is_empty()
     assert failed.json.view_of().to_str()?.contains("main.tex")
+}
+
+test "capture validates the inferred format path and honors an explicit output" {
+    let invalid = source_fixture(r#"{"path":"a/..hidden","source":"\\dump"}"#)?
+    assert (try capture(invalid, [])) is .Err(e) && e.code == "files" && e.message == "input path has no filename"
+    let explicit = source_fixture(r#"{"path":"a/..hidden","outputPath":"a/ok.ltf","source":"\\dump"}"#)?
+    assert capture(explicit, [])? is .Ready(saved) && saved.path == "a/ok.ltf"
 }
 
 test "source jobs reject collisions, invalid descriptors, and excessive budgets before executing" {
@@ -49,7 +60,7 @@ test "source jobs reject collisions, invalid descriptors, and excessive budgets 
         r#"{"source":{"offset":1,"byteLength":18446744073709551615}}"#
     ] {
         let options = source_fixture(request)?
-        assert (try compile_source_pdf(options, b"x", stored)) is .Err(error) && error.code is "files" | "options"
+        assert (try compile_source(options, b"x", stored)) is .Err(error) && error.code is "files" | "options"
     }
     let small: u64 = 4
     let range = source_fixture(r#"{"offset":2,"byteLength":4}"#)?
@@ -124,7 +135,7 @@ test "BibTeX reads the staged AUX and publishes the BBL and log only with a succ
         "searchRoots":["lib"],
         "managedOutputs":["main.bbl"]
     }"#)?
-    let response = compile_source_pdf(options, [], stored)?
+    let response = compile_source(options, [], stored)?
     assert response.ok
     let wire = latech.json.parse(response.json, latech.json.Limits {})?
     let result = wire.get("result").get()?
@@ -132,11 +143,16 @@ test "BibTeX reads the staged AUX and publishes the BBL and log only with a succ
     let bib = result.get("bibliography").get()?
     assert bib.get("bbl").get()?.get("text").get()?.as_str() == .Some("\\message{staged}\n")
     assert bib.get("blg").get()?.get("path").get()?.as_str() == .Some("main.blg")
-    assert result.get("sourceMap").get()?.get("warnings").get()?.get_index(0).get()?.get("message").get()?.as_str() == .Some("TeX message: staged")
+    let warnings = result.get("sourceMap").get()?.get("warnings").get()?.as_array().get()?
+    assert warnings.len() == 3
+    assert warnings[0].get("message").get()?.as_str() == .Some("TeX input: (./main.bbl")
+    assert warnings[1].get("message").get()?.as_str() == .Some("TeX message: staged")
+    assert warnings[2].get("message").get()?.as_str() == .Some("TeX input: )")
     let conflict = source_fixture(r#"{"source":"\\page\\end","bibtex":true,"files":{"main.bbl":"protected"}}"#)?
-    assert (try compile_source_pdf(conflict, [], stored)) is .Err(error) && error.code == "files"
+    assert (try compile_source(conflict, [], stored)) is .Err(error) && error.code == "files"
     let no_bcf = source_fixture(r#"{"source":"\\page\\end","biber":true}"#)?
-    assert (try compile_source_pdf(no_bcf, [], stored)) is .Err(error) && error.code == "biber"
+    assert (try compile_source(no_bcf, [], stored)) is .Err(error) && error.code == "biber" &&
+        error.message == "Biber needs the generated BCF file main.bcf"
 }
 
 test "BibLaTeX resolves UTF-8 data sources through project search roots and returns generated bibliography bytes" {
@@ -160,7 +176,7 @@ test "BibLaTeX resolves UTF-8 data sources through project search roots and retu
         ("source", .String(move source)), ("biber", .Bool(true)), ("searchRoots", .Array([.String("lib")])),
         ("files", latech.json.Value.object([("lib/refs.bib", .String("@article{A,title={from virtual files}}"))]))
     ])
-    let response = compile_source_pdf(options, [], stored)?
+    let response = compile_source(options, [], stored)?
     assert response.ok
     let wire = latech.json.parse(response.json, latech.json.Limits {})?
     let result = wire.get("result").get()?
@@ -173,8 +189,8 @@ test "BibLaTeX resolves UTF-8 data sources through project search roots and retu
 test "the compact source ABI interns repeated messages and retains the expanded byte and UTF16 locations" {
     let stored = saved_fixture()?
     let options = source_fixture(r#"{"source":"\\message{😀}\\message{😀}\\page\\end"}"#)?
-    let full = compile_source_pdf(options, [], stored)?
-    let compact = compile_source_pdf(options, [], stored, true)?
+    let full = compile_source(options, [], stored)?
+    let compact = compile_source(options, [], stored, true)?
     assert full.ok && compact.ok && full.binary == compact.binary
     assert compact.json.len() < full.json.len()
     let wire = latech.json.parse(compact.json, latech.json.Limits {})?
@@ -188,4 +204,38 @@ test "the compact source ABI interns repeated messages and retains the expanded 
     assert places.len() == 20 && places[2].as_u64() == .Some(2)
     assert places[5].as_u64() == .Some(2)
     assert places[13].as_u64().get()? == places[17].as_u64().get()? + 2
+}
+
+test "DVI jobs share the format, pass journal and page metrics and reject PDF options or output mode" {
+    let stored = saved_fixture()?
+    let options = source_fixture(r#"{"source":"\\pdfoutput=0 \\immediate\\openout1=result.aux \\immediate\\write1{value}\\immediate\\closeout1 \\page\\end","maxPasses":2}"#)?
+    let response = compile_source(options, [], stored, false, true)?
+    assert response.ok && response.binary[0] == 247 && response.binary[1] == 2
+    let wire = latech.json.parse(response.json, latech.json.Limits {})?
+    let result = wire.get("result").get()?
+    assert result.get("pageWidth").is_none() && result.get("pageHeight").is_none()
+    assert result.get("pages").get()?.get_index(0).get()?.get("widthSp").get()?.as_u64() == .Some(196608)
+    assert result.get("passCount").get()?.as_u64() == .Some(2)
+    let outputs = result.get("sourceMap").get()?.get("generatedFiles").get()?.as_array().get()?
+    assert outputs.len() == 1 && outputs[0].get("text").get()?.as_str() == .Some("value\n")
+    let invalid = source_fixture(r#"{"source":"\\page\\end","fontMap":{}}"#)?
+    assert (try compile_source(invalid, [], stored, false, true)) is .Err(e) && e.code == "options"
+    let pdf = source_fixture(r#"{"source":"\\pdfoutput=1 \\page\\end"}"#)?
+    let failed = compile_source(pdf, [], stored, false, true)?
+    assert !failed.ok && failed.json.view_of().to_str()?.contains("requires the native PDF backend")
+}
+
+test "font map paths are explicit, tracked once and protected from generated writes" {
+    let stored = saved_fixture()?
+    let options = source_fixture(r#"{"source":"\\page\\end","files":{"fonts/f.map":"% map"},"dvipsMaps":["./fonts/f.map","fonts/f.map"]}"#)?
+    let response = compile_source(options, [], stored)?
+    assert response.ok
+    let wire = latech.json.parse(response.json, latech.json.Limits {})?
+    let binaries = wire.get("result").get()?.get("sourceMap").get()?.get("binarySources").get()?.as_array().get()?
+    assert binaries.len() == 2 && binaries[1].get("path").get()?.as_str() == .Some("fonts/f.map")
+    let search = source_fixture(r#"{"source":"\\page\\end","searchRoots":["fonts"],"files":{"fonts/f.map":"% map"},"dvipsMaps":["f.map"]}"#)?
+    assert (try compile_source(search, [], stored)) is .Err(e) && e.code == "font"
+    let conflict = source_fixture(r#"{"source":"\\immediate\\openout1=f.map \\immediate\\write1{new}\\immediate\\closeout1 \\page\\end","files":{"f.map":"% map"},"managedOutputs":["f.map"],"dvipsMaps":["f.map"]}"#)?
+    let failed = compile_source(conflict, [], stored)?
+    assert !failed.ok && failed.json.view_of().to_str()?.contains("refers to an input dependency")
 }
