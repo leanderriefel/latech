@@ -22,8 +22,22 @@ priv fn error(origin: latech.core.source.Origin, message: str) -> latech.core.te
 }
 
 priv struct Font {
-    metrics: latech.core.tfm.ScaledTfm
     definition: Vec<u8>
+}
+
+priv struct SourceFace {
+    metrics: latech.core.tfm.ScaledTfm
+    name: str
+    checksum: u32
+    design_size_sp: i64
+}
+
+priv struct Faces {
+    fonts: Map<u16, Font> = []
+    sources: Map<u16, SourceFace> = []
+    variants: Map<(u16, i16), u16> = []
+    reserved: Set<u16> = []
+    next_number: u32 = 0
 }
 
 priv fn font_number(mut w: std.bytes.Writer, opcode: u8, number: u16) {
@@ -36,25 +50,58 @@ priv fn font_number(mut w: std.bytes.Writer, opcode: u8, number: u16) {
     }
 }
 
-priv fn define_font(snapshot: latech.core.tex.TexFontSnapshot, number: u16, origin: latech.core.source.Origin) -> Font fails { latech.core.tex.ShippedLayoutError } {
+priv fn source_face(snapshot: latech.core.tex.TexFontSnapshot, source_id: u16, origin: latech.core.source.Origin) -> SourceFace fails { latech.core.tex.ShippedLayoutError } {
     let .Metric { metrics, .. } = snapshot.source else { fail error(origin, "classic DVI requires a TFM font") }
-    if snapshot.id != number + 1 || snapshot.design_size_sp != metrics.design_size_sp() {
+    if snapshot.id != source_id || snapshot.design_size_sp != metrics.design_size_sp() {
         fail error(origin, "DVI font snapshot does not match the requested font")
     }
-    let name: [u8] = snapshot.name
-    if name.is_empty() || name.len() > 255 || (name.any { c => c < 32 || c > 126 || c == '/' || c == '\\' }) {
+    let bytes: [u8] = snapshot.name
+    if bytes.is_empty() || bytes.len() > 255 || (bytes.any { c => c < 32 || c > 126 || c == '/' || c == '\\' }) {
         fail error(origin, "DVI requires a printable ASCII font name of 1..255 bytes")
     }
+    let name = snapshot.name.clone()
+    let checksum = metrics.checksum()
+    let design_size_sp = metrics.design_size_sp()
     let scaled = metrics.scaled(snapshot.size_sp) ?? fail error(origin, "invalid scaled TFM metrics for DVI")
+    SourceFace { metrics: scaled, name, checksum, design_size_sp }
+}
+
+priv fn expanded_width(width: i64, expansion: i16, origin: latech.core.source.Origin) -> i64 fails { latech.core.tex.ShippedLayoutError } {
+    if expansion <= -1000 { fail error(origin, "invalid DVI font expansion") }
+    if expansion == 0 { return width }
+    let scaled = width.checked_mul(1000 + expansion.to_i64()) ?? fail error(origin, "DVI character does not match its scaled TFM metrics")
+    let rounded = if scaled < 0 {
+        (scaled.checked_sub(500) ?? fail error(origin, "DVI character does not match its scaled TFM metrics")) / 1000
+    } else {
+        (scaled.checked_add(500) ?? fail error(origin, "DVI character does not match its scaled TFM metrics")) / 1000
+    }
+    rounded
+}
+
+priv fn new_font(sources: Map<u16, SourceFace>, font: u16, number: u16, expansion: i16, origin: latech.core.source.Origin) -> Font fails { latech.core.tex.ShippedLayoutError } {
+    let source = sources.get_view(font) ?? fail error(origin, "missing DVI font snapshot")
+    let face = define_font(source, number, expansion, origin)?
+    face
+}
+
+priv fn define_font(source: SourceFace, number: u16, expansion: i16, origin: latech.core.source.Origin) -> Font fails { latech.core.tex.ShippedLayoutError } {
+    let name = source.name.clone()
+    if expansion > 0 { name.push("+${expansion}") }
+    else if expansion < 0 { name.push("${expansion}") }
+    let bytes: [u8] = name
+    if bytes.is_empty() || bytes.len() > 255 || (bytes.any { c => c < 32 || c > 126 || c == '/' || c == '\\' }) {
+        fail error(origin, "DVI requires a printable ASCII font name of 1..255 bytes")
+    }
     let w = std.bytes.Writer.new()
     font_number(mut w, FNT_DEF1, number)
-    w.push_u32_be(metrics.checksum())
-    w.push_u32_be(scaled.size_sp().to_u32())
-    w.push_u32_be(metrics.design_size_sp().to_u32())
+    let checksum: u32 = if expansion == 0 { source.checksum } else { 0 }
+    w.push_u32_be(checksum)
+    w.push_u32_be(source.metrics.size_sp().to_u32())
+    w.push_u32_be(source.design_size_sp.to_u32())
     w.push_u8(0)
-    w.push_u8(name.len().to_u8())
-    w.push_bytes(name)
-    Font { metrics: scaled, definition: w.into_vec() }
+    w.push_u8(bytes.len().to_u8())
+    w.push_bytes(bytes)
+    Font { definition: w.into_vec() }
 }
 
 priv fn check_size(w: std.bytes.Writer, additional: u64, origin: latech.core.source.Origin) fails { latech.core.tex.ShippedLayoutError } {
@@ -104,7 +151,7 @@ priv fn units(mut w: std.bytes.Writer, mag: u32) {
     w.push_u32_be(mag)
 }
 
-priv fn write_page(mut w: std.bytes.Writer, mut fonts: Map<u16, Font>, page: latech.core.tex.ShippedPage, previous: u32,
+priv fn write_page(mut w: std.bytes.Writer, mut faces: Faces, page: latech.core.tex.ShippedPage, previous: u32,
     resolve: |u16| -> Option<latech.core.tex.TexFontSnapshot>) fails { latech.core.tex.ShippedLayoutError } {
     if !page.images.is_empty() { fail error(page.images[0].origin, "classic DVI cannot encode native images") }
     check_size(w, 45, page.origin)?
@@ -118,22 +165,43 @@ priv fn write_page(mut w: std.bytes.Writer, mut fonts: Map<u16, Font>, page: lat
     for item in page.display_list() {
         match item {
             .Glyph { font, character, x_sp, baseline_sp, advance_sp, size_sp, expansion, origin, .. } => {
-                if expansion != 0 { fail error(origin, "classic DVI export of auto-expanded fonts is not implemented") }
+                if expansion <= -1000 { fail error(origin, "invalid DVI font expansion") }
                 if character > 255 { fail error(origin, "classic DVI requires an eight-bit TFM character") }
                 if font == 0 { fail error(origin, "DVI cannot select the null font") }
                 let code = character.to_u8()
-                let number = font - 1
-                if !fonts.contains(number) {
+                if !faces.sources.contains(font) {
                     let snapshot = resolve(font) ?? fail error(origin, "missing DVI font snapshot")
-                    let face = define_font(snapshot, number, origin)?
+                    let source = source_face(snapshot, font, origin)?
+                    faces.sources.insert(font, source)
+                }
+                let number: u16 = if expansion == 0 {
+                    font - 1
+                } else if faces.variants.lookup((font, expansion)) is .Some(existing) {
+                    existing
+                } else {
+                    let candidate = faces.next_number
+                    while candidate <= 65535 {
+                        let value = candidate.to_u16()
+                        if !faces.reserved.contains(value) && !faces.fonts.contains(value) { break }
+                        candidate += 1
+                    }
+                    if candidate > 65535 { fail error(origin, "DVI font number limit exceeded") }
+                    let number = candidate.to_u16()
+                    faces.next_number = candidate + 1
+                    faces.variants.insert((font, expansion), number)
+                    number
+                }
+                if !faces.fonts.contains(number) {
+                    let face = new_font(faces.sources, font, number, expansion, origin)?
                     check_size(w, face.definition.len(), origin)?
                     w.push_bytes(face.definition)
-                    fonts.insert(number, face)
+                    faces.fonts.insert(number, face)
                 }
-                let face = fonts.get_view(number) ?? fail error(origin, "missing DVI font snapshot")
-                if face.metrics.size_sp() != size_sp || !(face.metrics.glyph(code) is .Some(g) && g.width_sp == advance_sp) {
-                    fail error(origin, "DVI character does not match its scaled TFM metrics")
-                }
+                let source = faces.sources.get_view(font) ?? fail error(origin, "missing DVI font snapshot")
+                if source.metrics.size_sp() != size_sp { fail error(origin, "DVI character does not match its scaled TFM metrics") }
+                let .Some(glyph) = source.metrics.glyph(code) else { fail error(origin, "DVI character does not match its scaled TFM metrics") }
+                let expected_width = expanded_width(glyph.width_sp, expansion, origin)?
+                if expected_width != advance_sp { fail error(origin, "DVI character does not match its scaled TFM metrics") }
                 check_size(w, 15, origin)?
                 position(mut w, mut pen, page, x_sp, baseline_sp, origin)?
                 if selected != .Some(number) {
@@ -175,7 +243,9 @@ priv fn write_page(mut w: std.bytes.Writer, mut fonts: Map<u16, Font>, page: lat
 }
 
 /// Serialize positioned pages as classic DVI. Resolve each used TeX font ID once,
-/// retaining its portable TFM name and checksum. Specials remain opaque bytes.
+/// retaining its portable TFM name and checksum; auto-expanded glyphs reference
+/// pdfTeX-style `name+N`/`name-N` metric variants with checksum zero. Specials
+/// remain opaque bytes.
 pub fn serialize_dvi(pages: [latech.core.tex.ShippedPage], font: |u16| -> Option<latech.core.tex.TexFontSnapshot>) -> Vec<u8> fails { latech.core.tex.ShippedLayoutError } {
     if pages.is_empty() {
         fail error(latech.core.source.Origin { span: latech.core.source.Span { start: 0, end: 0 } }, "DVI requires at least one shipped page")
@@ -184,7 +254,16 @@ pub fn serialize_dvi(pages: [latech.core.tex.ShippedPage], font: |u16| -> Option
     if pages.len() > 65535 { fail error(at, "DVI page count exceeds 65535") }
     let mag = pages[0].magnification
     let w = std.bytes.Writer.new()
-    let fonts: Map<u16, Font> = []
+    let faces = Faces {}
+    for page in pages {
+        for item in page.display_list() {
+            if item is .Glyph { font: source, .. } && source != 0 {
+                let number = source - 1
+                let _ = faces.reserved.insert(number)
+                faces.next_number = std.num.max(faces.next_number, number.to_u32() + 1)
+            }
+        }
+    }
     w.push_u8(PRE)
     w.push_u8(ID)
     units(mut w, mag)
@@ -202,12 +281,12 @@ pub fn serialize_dvi(pages: [latech.core.tex.ShippedPage], font: |u16| -> Option
         width = std.num.max(width, x)
         height = std.num.max(height, y)
         let bop = w.len().to_u32()
-        write_page(mut w, mut fonts, page, previous, font)?
+        write_page(mut w, mut faces, page, previous, font)?
         previous = bop
     }
     let post = w.len().to_u32()
     let required: u64 = 42
-    for face in fonts.values_view() { required += face.definition.len() }
+    for face in faces.fonts.values_view() { required += face.definition.len() }
     check_size(w, required, at)?
     w.push_u8(POST)
     w.push_u32_be(previous)
@@ -216,10 +295,10 @@ pub fn serialize_dvi(pages: [latech.core.tex.ShippedPage], font: |u16| -> Option
     w.push_u32_be(width.to_u32())
     w.push_u16_be(0)
     w.push_u16_be(pages.len().to_u16())
-    let ids = fonts.keys_view().to_vec()
+    let ids = faces.fonts.keys_view().to_vec()
     ids.sort_by { a, b => b.cmp(a) }
     for id in ids {
-        let face = fonts.get_view(id) ?? fail error(at, "missing DVI font snapshot")
+        let face = faces.fonts.get_view(id) ?? fail error(at, "missing DVI font snapshot")
         w.push_bytes(face.definition)
     }
     w.push_u8(POST_POST)

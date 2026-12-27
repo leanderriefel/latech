@@ -108,3 +108,72 @@ test "DVI rejects native image placements at the image origin" {
     pages[0].images.push(.{ origin, before: 1, source: 7, point_sp: [0, 0], size_sp: [65536, 65536] })
     assert (try serialize_dvi(pages, { _ => .None })) is .Err(err) && err.origin == origin && err.message.contains("native images")
 }
+
+test "classic DVI selects named metric variants for expanded glyphs and shares them in the postamble" {
+    let tfm: Vec<u8> = []
+    let sizes: [u16; 12] = [14, 2, 200, 200, 2, 1, 1, 1, 0, 0, 0, 0]
+    let words: [u32; 8] = [5, 10 << 20, 1 << 24, 0, 1 << 19, 0, 0, 0]
+    for v in sizes { tfm.push_u16_be(v) }
+    for v in words { tfm.push_u32_be(v) }
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", tfm)?
+    let source = r"\catcode123=1 \catcode125=2 \font\face=single scaled 1200 \face\count0=-1 \shipout\hbox{}\end"
+    let e = latech.core.tex.TexEngine.initialization_with_provider(source, "source.tex", move files)
+    e.set_input_mode(.ClassicBytes)?
+    e.run_format_initialization()?
+    let pages = e.take_shipped_pages()
+    let origin = pages[0].origin
+    let size: i64 = 12 * 65536
+    pages[0].items.push(.Glyph { font: 1, character: 200, x_sp: 0, baseline_sp: 0, size_sp: size, advance_sp: 403046, expansion: 25, components: .None, origin })
+    pages[0].items.push(.Glyph { font: 1, character: 200, x_sp: 403046, baseline_sp: 0, size_sp: size, advance_sp: 393216, expansion: 0, components: .None, origin })
+    pages[0].items.push(.Glyph { font: 1, character: 200, x_sp: 796262, baseline_sp: 0, size_sp: size, advance_sp: 383386, expansion: -25, components: .None, origin })
+    let bytes = serialize_dvi(pages, { id => e.font_snapshot(id) })?
+    let data = bytes.view_of()
+    let plus_def: u64 = 60
+    assert bytes[plus_def] == 243 && bytes[plus_def + 1] == 1
+    assert data.load_u32_be(plus_def + 2) == 0
+    assert data.load_u32_be(plus_def + 6) == size.to_u32() && data.load_u32_be(plus_def + 10) == 10 * 65536
+    assert bytes[plus_def + 14] == 0 && bytes[plus_def + 15] == 9
+    assert bytes[plus_def + 16..plus_def + 25].eq(b"single+25")
+    assert bytes[plus_def + 25] == 172 && bytes[plus_def + 26] == 128 && bytes[plus_def + 27] == 200
+    let base_def: u64 = plus_def + 28
+    assert bytes[base_def] == 243 && bytes[base_def + 1] == 0 && data.load_u32_be(base_def + 2) == 5
+    assert data.load_u32_be(base_def + 6) == size.to_u32() && data.load_u32_be(base_def + 10) == 10 * 65536
+    assert bytes[base_def + 14] == 0 && bytes[base_def + 15] == 6 && bytes[base_def + 16..base_def + 22].eq(b"single")
+    assert bytes[base_def + 22] == 171 && bytes[base_def + 23] == 128 && bytes[base_def + 24] == 200
+    let minus_def: u64 = base_def + 25
+    assert bytes[minus_def] == 243 && bytes[minus_def + 1] == 2 && data.load_u32_be(minus_def + 2) == 0
+    assert data.load_u32_be(minus_def + 6) == size.to_u32() && data.load_u32_be(minus_def + 10) == 10 * 65536
+    assert bytes[minus_def + 14] == 0 && bytes[minus_def + 15] == 9
+    assert bytes[minus_def + 16..minus_def + 25].eq(b"single-25")
+    assert bytes[minus_def + 25] == 173 && bytes[minus_def + 26] == 128 && bytes[minus_def + 27] == 200
+    assert bytes[minus_def + 28] == 140 && bytes[minus_def + 29] == 248
+    let post: u64 = minus_def + 29
+    assert data.load_u32_be(post + 1) == 15 && data.load_u16_be(post + 27) == 1
+    let fonts: u64 = post + 29
+    assert bytes[fonts..fonts + 25].eq(bytes[minus_def..minus_def + 25])
+    assert bytes[fonts + 25..fonts + 50].eq(bytes[plus_def..plus_def + 25])
+    assert bytes[fonts + 50..fonts + 72].eq(bytes[base_def..base_def + 22])
+    assert bytes[fonts + 72] == 249 && data.load_u32_be(fonts + 73) == post.to_u32()
+}
+
+test "classic DVI validates expanded glyph widths and rejects invalid expansion" {
+    let tfm: Vec<u8> = []
+    let sizes: [u16; 12] = [14, 2, 200, 200, 2, 1, 1, 1, 0, 0, 0, 0]
+    let words: [u32; 8] = [5, 10 << 20, 1 << 24, 0, 1 << 19, 0, 0, 0]
+    for v in sizes { tfm.push_u16_be(v) }
+    for v in words { tfm.push_u32_be(v) }
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", tfm)?
+    let source = r"\catcode123=1 \catcode125=2 \font\face=single scaled 1200 \face\count0=-1 \shipout\hbox{}\end"
+    let e = latech.core.tex.TexEngine.initialization_with_provider(source, "source.tex", move files)
+    e.set_input_mode(.ClassicBytes)?
+    e.run_format_initialization()?
+    let pages = e.take_shipped_pages()
+    let origin = pages[0].origin
+    let size: i64 = 12 * 65536
+    pages[0].items.push(.Glyph { font: 1, character: 200, x_sp: 0, baseline_sp: 0, size_sp: size, advance_sp: 393216, expansion: 25, components: .None, origin })
+    assert (try serialize_dvi(pages, { id => e.font_snapshot(id) })) is .Err(err) && err.origin == origin && err.message == "DVI character does not match its scaled TFM metrics"
+    pages[0].items[0] = .Glyph { font: 1, character: 200, x_sp: 0, baseline_sp: 0, size_sp: size, advance_sp: 0, expansion: -1000, components: .None, origin }
+    assert (try serialize_dvi(pages, { id => e.font_snapshot(id) })) is .Err(err) && err.origin == origin && err.message == "invalid DVI font expansion"
+}
