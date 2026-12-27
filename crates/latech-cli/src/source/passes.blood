@@ -142,9 +142,14 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
             .Some(latech.host.Initialization { map: init.map, first_output: first })
         } else { .None }
         let outputs = inputs.validate_pass(job.map, output, phase, extra)?
-        publish(outputs, job.map, .Some(.Last(data)))?
+        let primary: latech.host.PrimaryOutput = if options.dvi && job.pages.pages().is_empty() { .Preserve } else { .Last(data) }
+        publish(outputs, job.map, .Some(primary))?
         if options.started is .Some(start) {
             std.sys.Stdio.eprintln("Render and publish in ${phase_time(render)} ms, build total ${phase_time(start)} ms")
+        }
+        if primary is .Preserve {
+            std.sys.Stdio.write_out("No pages of output.\n")?
+            return if job.diagnostics == 0 { 0 } else { 1 }
         }
         if options.build && !options.verbose {
             let pages = job.pages.pages().len()

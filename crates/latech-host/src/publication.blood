@@ -150,7 +150,7 @@ pub fn BuildInputs.validate_pass(mut history: BuildInputs, map: latech.core.sour
 }
 
 @derive(Copy)
-pub enum PrimaryOutput { First([u8]), Last([u8]) }
+pub enum PrimaryOutput { First([u8]), Last([u8]), Preserve }
 
 @derive(Show)
 pub struct PublicationError {
@@ -166,19 +166,21 @@ priv fn invalid_payload() -> PublicationError {
 }
 
 priv fn payload(binding: Binding, map: latech.core.source.SourceMap, primary: Option<PrimaryOutput>, additional: [latech.core.project.InputSnapshot])
-    -> [u8] from { map, primary, additional } fails { PublicationError } {
+    -> Option<[u8]> from { map, primary, additional } fails { PublicationError } {
     match binding.batch {
         .Primary => match primary {
-            .Some(.First(bytes)) | .Some(.Last(bytes)) => bytes
+            .Some(.First(bytes)) | .Some(.Last(bytes)) => .Some(bytes)
+            .Some(.Preserve) => .None
             .None => fail invalid_payload()
         }
         .Document(i) | .Initialization(i) => {
             if map.generated_files[i].path != binding.target.requested { fail invalid_payload() }
-            map.generated_files[i].text
+            let bytes: [u8] = map.generated_files[i].text
+            .Some(bytes)
         }
         .Additional(i) => {
             if additional[i].path != binding.target.requested { fail invalid_payload() }
-            additional[i].text.as_bytes()
+            .Some(additional[i].text.as_bytes())
         }
     }
 }
@@ -191,7 +193,7 @@ pub fn ValidatedOutputs.publish(outputs: ValidatedOutputs, map: latech.core.sour
     for i in 0..n {
         let index = if primary is .Some(.Last(_)) { (i + 1) % n } else { i }
         let binding: view Binding = outputs.entries[index]
-        let bytes = payload(binding, map, primary, outputs.additional)?
+        let .Some(bytes) = payload(binding, map, primary, outputs.additional)? else { continue }
         entries.push(Payload { destination: binding.target.clone(), bytes })
     }
     publish(entries)?

@@ -97,6 +97,28 @@ test "multi-file publication binds names and installs primary last" {
     }
 }
 
+test "preserving the primary still validates and publishes generated files" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-preserve")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let aux = tmp.join("main.aux")?
+        let dvi = tmp.join("main.dvi")?
+        std.sys.write_text(dvi, "old dvi")?
+        let before = std.sys.Fs.lstat(dvi)?
+        let map = latech.core.source.SourceMap.new()
+        generate(mut map, aux, "new aux")
+        let outputs = validate_outputs(map, .Some(dvi.clone()))?
+        map.generated_files[0].path = dvi.clone()
+        assert (try outputs.publish(map, .Some(.Preserve))).is_err()
+        assert !std.sys.Fs.exists(aux)?
+        map.generated_files[0].path = aux.clone()
+        assert outputs.publish(map, .Some(.Preserve))?.is_empty()
+        assert std.sys.Fs.read_text(aux)? == "new aux"
+        assert std.sys.Fs.lstat(dvi)? == before
+        assert std.sys.Fs.read_text(dvi)? == "old dvi"
+    }
+}
+
 test "later installation failure restores changed and newly created outputs in reverse order" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("latech-publish")?

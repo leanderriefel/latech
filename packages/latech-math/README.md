@@ -324,8 +324,10 @@ native limits.
 Use a saved format with the same virtual inputs, pass controls, `codeLimits`
 and `inputMode` assertions, and upload limits as
 [source-format PDFs](#source-format-pdfs). Set
-`\pdfoutput` to zero or leave it unset. A positive value at shipout or a job
-with no pages fails.
+`\pdfoutput` to zero or leave it unset. A positive value at shipout fails.
+If TeX ships no pages, the call succeeds with an empty `dvi` byte array,
+`pageCount` set to zero, and an empty `pages` array. The source map still
+includes any generated files.
 
 ```typescript
 const format = engine.makeSourceFormat({ source: String.raw`\catcode123=1 \catcode125=2 \dump` });

@@ -208,6 +208,39 @@ test "classic source DVI serializes shipped rules and refuses positive PDF outpu
     }
 }
 
+test "zero-page source DVI jobs publish auxiliaries without creating or replacing the DVI" {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-dvi-empty")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("empty.tex")?
+        let dvi = tmp.join("empty.dvi")?
+        let aux = tmp.join("empty.aux")?
+        let source = r"\catcode123=1 \catcode125=2 \immediate\openout1=empty.aux \immediate\write1{aux-data}\immediate\closeout1 "
+        std.sys.write_text(path, "$source\\end")?
+        assert run(["source-dvi", path.clone()]) == 0
+        let fresh = Recording.take()
+        assert fresh.stdout == "No pages of output.\n" && fresh.stderr.is_empty()
+        assert !std.sys.Fs.exists(dvi)?
+        assert std.sys.Fs.read_text(aux)? == "aux-data\n"
+
+        std.sys.write_text(dvi, "previous dvi")?
+        std.sys.Fs.remove(aux)?
+        assert run(["source-dvi", path.clone()]) == 0
+        let existing = Recording.take()
+        assert existing.stdout == "No pages of output.\n" && existing.stderr.is_empty()
+        assert std.sys.Fs.read_text(dvi)? == "previous dvi"
+        assert std.sys.Fs.read_text(aux)? == "aux-data\n"
+
+        std.sys.write_text(path, "$source\\errmessage{recoverable}\\end")?
+        std.sys.Fs.remove(aux)?
+        assert run(["source-dvi", path, "--interaction=nonstopmode"]) == 1
+        let recovered = Recording.take()
+        assert recovered.stdout == "No pages of output.\n" && recovered.stderr.contains("TeX diagnostic: ! recoverable.")
+        assert std.sys.Fs.read_text(dvi)? == "previous dvi"
+        assert std.sys.Fs.read_text(aux)? == "aux-data\n"
+    }
+}
+
 test "stock format cache invalidates corrupt snapshots and changed installation inputs" {
     provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-snapshot")?

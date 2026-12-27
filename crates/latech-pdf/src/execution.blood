@@ -311,12 +311,10 @@ priv fn page_dictionary_origin(pages: [latech.core.tex.ShippedPage]) -> Option<l
 }
 
 /// Captured metrics allow export even after the caller has reused the engine.
+/// An empty result means TeX shipped no pages and the caller must leave the DVI file untouched.
 pub fn SourceExecution.render_dvi(job: SourceExecution) -> Vec<u8> fails { latech.core.source.CompileError } {
     if job.output_mode is .Some(mode) && mode.0 == .Pdf {
         fail job.map.error(mode.1, "positive \\pdfoutput requires the native PDF backend")
-    }
-    if job.pages.pages().is_empty() {
-        fail job.map.error(job.map.main_origin(), "source execution produced no shipped pages")
     }
     if job.pages.pdf_objects.images.first_origin() is .Some(origin) {
         fail job.map.error(origin, "DVI output cannot represent PDF images")
@@ -346,6 +344,7 @@ pub fn SourceExecution.render_dvi(job: SourceExecution) -> Vec<u8> fails { latec
     }
     let data = job.render_data()
     if has_inclusions(data) { fail job.map.error(job.map.main_origin(), "\\pdfincludechars is unavailable in DVI mode") }
+    if job.pages.pages().is_empty() { return [] }
     latech.core.dvi.serialize_dvi(job.pages.pages(), { id =>
         if data.font(id) is .Some(snapshot) { .Some(snapshot.to_owned()) } else { .None }
     }) catch { error => fail job.map.error(error.origin, error.message) }

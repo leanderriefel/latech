@@ -253,6 +253,28 @@ test "DVI jobs share the format, pass journal and page metrics and reject PDF op
     assert !failed.ok && failed.json.view_of().to_str()?.contains("requires the native PDF backend")
 }
 
+test "zero-page DVI requests return empty bytes and generated files while empty PDF requests fail" {
+    let stored = saved_fixture()?
+    let engine = Engine { upload: .Job, saved: .Some(Box.new(move stored)), last_format: 1 }
+    let request = r#"{"operation":"compileSourceDvi","format":1,"source":"\\pdfoutput=0 \\immediate\\openout1=result.aux \\immediate\\write1{value}\\immediate\\closeout1 \\end","maxPasses":2}"#
+    let response = respond(engine, request)
+    assert response.ok && response.binary.is_empty()
+    let wire = latech.json.parse(response.json, latech.json.Limits {})?
+    assert wire.get("ok").get()?.as_bool() == .Some(true)
+    let result = wire.get("result").get()?
+    assert result.get("pageCount").get()?.as_u64() == .Some(0)
+    assert result.get("pages").get()?.as_array().get()?.is_empty()
+    assert result.get("passCount").get()?.as_u64() == .Some(2)
+    let files = result.get("sourceMap").get()?.get("generatedFiles").get()?.as_array().get()?
+    assert files.len() == 1 && files[0].get("text").get()?.as_str() == .Some("value\n")
+    let pdf = respond(engine, r#"{"operation":"compileSourcePdf","format":1,"source":"\\end"}"#)
+    assert !pdf.ok && pdf.binary.is_empty()
+    let failure = latech.json.parse(pdf.json, latech.json.Limits {})?
+    let error = failure.get("error").get()?
+    assert error.get("code").get()?.as_str() == .Some("pdf")
+    assert error.get("message").get()?.as_str() == .Some("Source execution produced no shipped pages")
+}
+
 test "font map paths are explicit, tracked once and protected from generated writes" {
     let stored = saved_fixture()?
     let options = source_fixture(r#"{"source":"\\page\\end","files":{"fonts/f.map":"% map"},"dvipsMaps":["./fonts/f.map","fonts/f.map"]}"#)?

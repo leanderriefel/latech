@@ -162,9 +162,23 @@ test "DVI export uses captured TFM metrics and leaves opaque specials intact" {
     assert (try job.pages.render(.{})) is .Err(e) && e.message.contains("nonpositive")
 }
 
-test "DVI diagnostics preserve PDF lock, empty job and shipped form provenance" {
+test "zero-page jobs return no DVI bytes and still reject PDF output" {
     let empty = form_job(r"\end")?
-    assert (try empty.render_dvi()) is .Err(e) && e.message.contains("no shipped pages")
+    assert empty.render_dvi()?.is_empty()
+    assert (try empty.check_backend(.Native)) is .Err(e) && e.message.contains("no shipped pages")
+}
+
+test "zero-page DVI jobs still reject explicit PDF font inclusions" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert_binary("single.tfm", metric_file())?
+    let engine = latech.core.tex.TexEngine.initialization_with_provider(r"\font\a=single at 10pt \a\end", "doc.tex", move files)
+    let job = execute_source(mut engine)?
+    assert job.pages.pages().is_empty()
+    job.pages.include_chars(engine, engine.selected_font_identity(), "A")?
+    assert (try job.render_dvi()) is .Err(e) && e.message.contains(r"\pdfincludechars")
+}
+
+test "DVI diagnostics preserve PDF lock and shipped form provenance" {
     let locked = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=1 \shipout\hbox{}\end")?
     assert (try locked.render_dvi()) is .Err(e) && e.message.contains("positive") && locked.map.locate(e.span).is_some()
     let forms = form_job(r"\catcode123=1 \catcode125=2 \setbox0=\hbox{}\pdfxform0 \shipout\hbox{\pdfrefxform1}\end")?

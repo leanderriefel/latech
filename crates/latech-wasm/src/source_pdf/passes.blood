@@ -124,8 +124,8 @@ priv fn compile_source(options: latech.json.Object, bytes: [u8], stored: StoredF
                 continue
             }
         }
-        if job.pages.pages().is_empty() {
-            fail Error { code: if dvi { "dvi" } else { "pdf" }, message: "Source execution produced no shipped pages" }
+        if !dvi && job.pages.pages().is_empty() {
+            fail Error { code: "pdf", message: "Source execution produced no shipped pages" }
         }
         let loaded_from = job.map.main_origin()
         job.map.binary_sources.push(latech.core.source.BinarySource { path: stored.path.clone(), byte_len: stored.byte_len, loaded_from })
