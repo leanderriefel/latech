@@ -79,9 +79,12 @@ test "format jobs resolve unknown extensions through tex and preserve known pack
     files.insert("z.sty.tex", r"\message{SHOULD-NOT-LOAD}")?
     let job = fmt.start_job_with_provider(r"\input foo.ltd \input plain \end", "job.tex", move files)?
     while job.next()?.is_some() {}
-    assert job.source_map.warnings.len() == 2
-    assert job.source_map.warnings[0].message == "TeX message: INPUT-LTD"
-    assert job.source_map.warnings[1].message == "TeX message: INPUT-PLAIN"
+    assert job.source_map.warnings.len() == 5
+    assert job.source_map.warnings[0].message == "TeX input: (./foo.ltd.tex"
+    assert job.source_map.warnings[1].message == "TeX message: INPUT-LTD"
+    assert job.source_map.warnings[2].message == "TeX input: ) (./plain.tex"
+    assert job.source_map.warnings[3].message == "TeX message: INPUT-PLAIN"
+    assert job.source_map.warnings[4].message == "TeX input: )"
     let bad = fmt.start_job_with_provider(r"\input z.sty \end", "job.tex", move job.provider)?
     assert (try bad.next()) is .Err(err) && err.message.contains("z.sty")
 }
