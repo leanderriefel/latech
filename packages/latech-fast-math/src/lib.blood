@@ -35,6 +35,7 @@ priv struct Token {
     text: str
     pos: u64
     frozen: bool = false
+    dots_hint: Dots = .Low
     assigned: bool = false
     substituted: bool = false
     sentinel: bool = false

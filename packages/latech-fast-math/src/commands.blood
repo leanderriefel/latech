@@ -35,6 +35,13 @@ priv fn raw_argument(mut p: Parser) -> str fails { ParseError } {
     s
 }
 
+priv fn message_argument(mut p: Parser) fails { ParseError } {
+    skip(mut p)
+    if peek(p) == "" { fail error(p, "Incomplete macro or argument") }
+    if peek(p) == "}" { fail error(p, "Expected a macro argument") }
+    let _ = raw_argument(mut p)?
+}
+
 priv fn read_color(mut p: Parser) -> str fails { ParseError } {
     skip(mut p)
     if peek(p) == "" || peek(p) == "}" { fail error(p, "Expected a braced color") }
@@ -200,7 +207,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
             return plain(math_class(class, body))
         }
         "char" | "@char" => return plain(codepoint(mut p, name == "@char", font)?)
-        "dots" | "dotsb" | "dotsm" | "dotsi" | "dotso" | "dotsc" | "dotsx" | "cdots" => return plain(dots(mut p, name))
+        n if dot_command(n) => return plain(dots(mut p, name, scale, .List)?)
         "overset" | "underset" | "stackrel" => return plain(stack_markup(mut p, name, next, font, style)?)
         "html@mathml" => {
             let _ = flat(mut p, next, font, style)?
@@ -209,10 +216,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
             return plain(move value)
         }
         "message" | "errmessage" => {
-            skip(mut p)
-            if peek(p) == "" { fail error(p, "Incomplete macro or argument") }
-            if peek(p) == "}" { fail error(p, "Expected a macro argument") }
-            let _ = raw_argument(mut p)?
+            message_argument(mut p)?
             return plain("")
         }
         "textcolor" => {

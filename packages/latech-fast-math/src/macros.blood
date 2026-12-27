@@ -381,6 +381,14 @@ priv fn replacement(env: Expansion, t: Token) -> Option<Macro> {
     let (tokens, _) = lex(body, 0) ?? return .None
     for token in mut tokens {
         token.pos = t.pos
+        if t.expansion != 0 {
+            token.dots_hint = match n {
+                "DOTSB" => Dots.Centered
+                "DOTSI" => Dots.Integral
+                "DOTSX" => Dots.Spaced
+                _ => Dots.Low
+            }
+        }
         if token.text == "\\\u{e002}" { token.text = "\\:" }
         if token.text == "\\\u{e003}" { token.text = "\\;" }
     }

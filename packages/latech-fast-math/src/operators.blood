@@ -122,10 +122,22 @@ priv fn overlay(body: str, slashes: str) -> str {
 }
 
 priv fn stack_markup(mut p: Parser, name: str, depth: u64, font: str, style: u64) -> str fails { ParseError } {
+    let saved = p.spacing_style
+    let scale = spacing_style(p, style)
+    p.spacing_style = scale
     let label_text = argument(mut p, depth, font, script_style(style), false, "protected")?
-    let base = if eat(mut p, "\\nonumber") || eat(mut p, "\\notag") { "" } else { flat(mut p, depth, font, style)? }
+    p.spacing_style = saved
+    skip(mut p)
+    let token = peek(p).to_owned()
+    let ellipsis = token.starts_with("\\") && dot_command(token[1..])
+    let ordinary = token == "\\ldots" || token == "\\@cdots" || ellipsis
+    let base = if eat(mut p, "\\nonumber") || eat(mut p, "\\notag") { "" }
+        else if ellipsis {
+            p.at += 1
+            dots(mut p, token[1..], scale, .Protected)?
+        } else { flat(mut p, depth, font, style)? }
     let tag = if name == "underset" { "munder" } else { "mover" }
-    let outer = if name == "stackrel" || base.starts_with("<mo") { "mo" } else { "mi" }
+    let outer = if name == "stackrel" || (!ordinary && base.starts_with("<mo")) { "mo" } else { "mi" }
     "<$outer><$tag><mo>$base</mo>$label_text</$tag></$outer>"
 }
 
@@ -190,17 +202,84 @@ priv fn codepoint(mut p: Parser, internal: bool, font: str, text_mode: bool = fa
     variant("<mi mathvariant=\"normal\">$text</mi>", font)
 }
 
-priv fn dots(mut p: Parser, name: str) -> str {
-    skip(mut p)
-    let next = peek(p).to_owned()
-    if next == "." { p.tokens[p.at].substituted = true }
-    let centered = name == "cdots" || name == "dotsb" || name == "dotsm" || name == "dotsi" ||
-        (name == "dots" && (next == "+" || next == "-" || next == "=" || next == "*" ||
-        next == "\\times" || next == "\\cdot" || next == "\\sum" || next == "\\int" || next == "\\prod"))
-    let glyph = if centered { "⋯" } else { "…" }
-    let prefix = if name == "dotsi" || (name == "dots" && next == "\\int") { "<mtext> ⁣</mtext>" } else { "" }
-    let tail = if name == "dotsx" || next == ")" || next == "]" || next == "\\right" || next == "." { "<mtext> </mtext>" } else { "" }
-    "$prefix<mo stretchy=\"false\">$glyph</mo>$tail"
+priv fn dot_command(name: str) -> bool {
+    name is "dots" | "dotso" | "dotsc" | "cdots" | "dotsb" | "dotsm" | "dotsx" | "dotsi"
+}
+
+priv fn dots_gap(name: str, next: str) -> bool {
+    if next == "," { return name != "dotsc" && name != "dots" }
+    next is ";" | "." | ")" | "]" | "$$" | "\\rbrack" | "\\}" | "\\rbrace" | "\\rangle" |
+        "\\rceil" | "\\rfloor" | "\\rgroup" | "\\rmoustache" | "\\right" | "\\bigr" |
+        "\\biggr" | "\\Bigr" | "\\Biggr"
+}
+
+@derive(Copy)
+priv enum Dots { Low, Spaced, Centered, Integral }
+
+@derive(Copy)
+priv enum DotsContext { List, Argument, Protected }
+
+priv fn dots_kind(p: Parser, name: str, next: str) -> Dots {
+    if name is "cdots" | "dotsb" | "dotsm" { return .Centered }
+    if name == "dotsi" { return .Integral }
+    if name == "dotsx" { return .Spaced }
+    if name != "dots" { return .Low }
+    if next == "" { return .Low }
+    if next == "\\relax" { return p.tokens[p.at].dots_hint }
+    if next is "\\int" | "\\oint" | "\\iint" | "\\iiint" | "\\iiiint" | "\\idotsint" { return .Integral }
+    if next is "\\mathbin" | "\\mathrel" | "\\relbar" | "\\Relbar" | "\\xrightarrow" | "\\xleftarrow" |
+        "\\ordinarycolon" | "\\vcentcolon" | "\\minuso" | "\\liminf" | "\\limsup" | "\\argmin" |
+        "\\argmax" | "\\injlim" | "\\projlim" | "\\plim" | "\\varlimsup" | "\\varliminf" |
+        "\\varinjlim" | "\\varprojlim" { return .Centered }
+    if next.starts_with("\\") {
+        let control: view str = next[1..]
+        if control != "smallint" && control != "intop" && lookup(LARGE_MOVABLE, control) != "" { return .Centered }
+    } else if next.len() > 1 {
+        return if UNICODE_BINARY_RELATIONS.contains(next) { .Centered } else { .Low }
+    }
+    if (try std.slice.binary_search_by(BINARY_RELATIONS, { token => token.cmp(next) })).is_ok() { .Centered } else { .Low }
+}
+
+priv fn dots(mut p: Parser, name: str, style: u64, context: DotsContext) -> str fails { ParseError } {
+    let control = p.at - 1
+    if !(context is .Protected) {
+        skip(mut p)
+        if name == "dots" && (eat(mut p, "\\message") || eat(mut p, "\\errmessage")) {
+            message_argument(mut p)?
+            skip(mut p)
+        }
+    }
+    let next = if context is .Protected { "" } else { peek(p).to_owned() }
+    let kind = if name == "dots" && next == "\\not" && p.tokens[p.at].frozen {
+        p.at += 1
+        Dots.Centered
+    } else { dots_kind(p, name, next) }
+    if next == "." {
+        let i = p.at
+        while i < p.tokens.len() && p.tokens[i].text == "." {
+            p.tokens[i].substituted = true
+            i += 1
+        }
+    }
+    let glyph = if kind is .Low | .Spaced { "…" } else { "⋯" }
+    let body = "<mo stretchy=\"false\">$glyph</mo>"
+    let gap = kind is .Spaced || dots_gap(name, next)
+    if context is .Protected {
+        let prefix = if kind is .Integral { math_space("!", style) } else { "" }
+        let tail = if gap { math_space(",", style) } else { "" }
+        return "$prefix$body$tail"
+    }
+    if kind is .Integral && context is .Argument {
+        fail ParseError { message: "Got function '\\@dotsispacing' with no arguments as argument", position: p.tokens[control].pos }
+    }
+    // Outside a protected group the spacing and glyph are separate atoms.
+    // Reuse a consumed slot so a script or radical only takes its own atom.
+    if gap || kind is .Integral {
+        p.at -= 1
+        p.tokens[p.at].text = if kind is .Integral { "\\cdots" } else { "\\thinspace" }
+        if kind is .Integral { return math_space("!", style) }
+    }
+    body
 }
 
 priv fn tag(mut p: Parser, name: str, pos: u64, depth: u64) fails { ParseError } {

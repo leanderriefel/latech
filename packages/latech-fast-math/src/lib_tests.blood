@@ -44,6 +44,53 @@ test "matrices, tables and alignment errors" {
     assert_error(r"\begin{align}a&=b\end{align}", "{align} can be used only in display mode.", 0)
 }
 
+test "dots choose a math class from the following token" {
+    let low = "<mo stretchy=\"false\">…</mo>"
+    let high = "<mo stretchy=\"false\">⋯</mo>"
+    assert_body(r"\dots\alpha", "$low<mi>α</mi>")?
+    assert_body(r"\dots\neq", "$low<mo stretchy=\"false\">≠</mo>")?
+    assert_body(r"\dots\Rightarrow", "$high<mo stretchy=\"false\">⇒</mo>")?
+    assert_body(r"\dots\div", "$high<mo stretchy=\"false\">÷</mo>")?
+    assert_body(r"\dots≤", "$high<mo stretchy=\"false\">≤</mo>")?
+    assert_body(r"\dots\bigcup", "$high<mo form=\"prefix\" largeop=\"true\" movablelimits=\"false\">⋃</mo>")?
+    assert_body(r"\dots\iint", "<mtext> ⁣</mtext>$high<mo form=\"prefix\" largeop=\"true\" movablelimits=\"false\">∬</mo>")?
+    assert_body(r"\dots\iff", "$high<mtext>  </mtext><mo>⟺</mo><mtext>  </mtext>")?
+    assert_body(r"\dots\DOTSB", low)?
+    assert_body(r"\def\op{\DOTSB}\dots\op", high)?
+    assert_body(r"\def\op{\DOTSI}\dots\op", "<mtext> ⁣</mtext>$high")?
+    assert_body(r"\def\op{\DOTSX}\dots\op", "$low<mtext> </mtext>")?
+    assert_body(r"\def\op{\times}\dots\op", "$high<mo stretchy=\"false\">×</mo>")?
+}
+
+test "dots space punctuation and closing delimiters in the active style" {
+    let low = "<mo stretchy=\"false\">…</mo>"
+    let high = "<mo stretchy=\"false\">⋯</mo>"
+    let gap = "<mtext> </mtext>"
+    assert_body(r"\dots;", "$low$gap<mo>;</mo>")?
+    assert_body(r"\dots,", "$low<mo>,</mo>")?
+    assert_body(r"\dotsc,", "$low<mo>,</mo>")?
+    assert_body(r"\dotso,", "$low$gap<mo>,</mo>")?
+    assert_body(r"\cdots\rangle", "$high$gap<mo stretchy=\"false\" lspace=\"0\" rspace=\"0\">⟩</mo>")?
+    assert_body(r"\dots..", "$low$gap<mi mathvariant=\"normal\">.</mi><mi mathvariant=\"normal\">.</mi>")?
+    assert_body(r"\scriptstyle\cdots,", "<mstyle scriptlevel=\"1\" displaystyle=\"false\">$high<mspace width=\"0.1952em\"></mspace><mo>,</mo></mstyle>")?
+    assert_body(r"\text{a\dots. b}", "<mrow><mtext>a</mtext><mo>…</mo>$gap<mtext>.&#160;b</mtext></mrow>")?
+    assert_body(r"\text{\dotsx}", "<mrow><mo>…</mo>$gap</mrow>")?
+}
+
+test "dots respect protected argument boundaries" {
+    let low = "<mo stretchy=\"false\">…</mo>"
+    let high = "<mo stretchy=\"false\">⋯</mo>"
+    assert_body(r"\frac\dots+", "<mfrac><mrow>$low</mrow><mo>+</mo></mfrac>")?
+    assert_body(r"\frac\dotsb2", "<mfrac><mrow>$high</mrow><mn>2</mn></mfrac>")?
+    assert_body(r"x^\dotsx", "<msup><mi>x</mi>$low</msup><mtext> </mtext>")?
+    assert_body(r"x^\dots;", "<msup><mi>x</mi>$low</msup><mtext> </mtext><mo>;</mo>")?
+    assert_body(r"\dotsi^2", "<mtext> ⁣</mtext><msup>$high<mn>2</mn></msup>")?
+    assert_body(r"\hat\dotsx", "<mover accent=\"true\"><mrow>$low<mtext> </mtext></mrow><mo stretchy=\"false\">^</mo></mover>")?
+    assert_body(r"\overset{\dotsx}{a}", "<mi><mover><mo><mi>a</mi></mo><mrow>$low<mtext> </mtext></mrow></mover></mi>")?
+    assert_error(r"\sqrt\dotsi", r"Got function '\@dotsispacing' with no arguments as argument", 5)
+    assert_error(r"\sqrt\dots\int", r"Got function '\@dotsispacing' with no arguments as argument", 5)
+}
+
 test "text, spacing and inline escapes" {
     assert_body(r"\text{A \& B}", "<mtext>A&#160;&amp;&#160;B</mtext>")?
     assert_body(r"\textbf{a b}", "<mrow><mtext mathvariant=\"bold\">a</mtext><mtext> </mtext><mtext mathvariant=\"bold\">b</mtext></mrow>")?

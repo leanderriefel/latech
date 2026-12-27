@@ -291,13 +291,14 @@ priv fn argument(mut p: Parser, depth: u64, font: str, style: u64, simple: bool 
             return EMPTY_ROW.clone()
         }
         if !protected && (name == "nonumber" || name == "notag" || name == "enskip" ||
-            name == "negmedspace" || name == "@char" || name == "dotsi") {
-            let control = if name == "dotsi" { "\\@dotsispacing" } else { token }
-            fail error(p, "Got function '$control' with no arguments as argument")
+            name == "negmedspace" || name == "@char") {
+            fail error(p, "Got function '$token' with no arguments as argument")
         }
-        if protected && (name == "dots" || name == "cdots") {
+        if dot_command(name) {
             p.at += 1
-            return row(dots(mut p, name))
+            let scale = spacing_style(p, style)
+            if protected { return row(dots(mut p, name, scale, .Protected)?) }
+            return dots(mut p, name, scale, .Argument)?
         }
         if simple && infix(name) {
             p.at += 1

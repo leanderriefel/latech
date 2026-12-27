@@ -16,6 +16,7 @@ priv fn raw_control(control: str, text: bool) -> str {
         "\\quad" => "\\hskip1em\\relax"
         "\\qquad" => "\\hskip2em\\relax"
         "\\dots" | "\\dotso" | "\\dotsc" => "\\ldots"
+        "\\cdots" | "\\dotsb" | "\\dotsm" => "\\@cdots"
         "\\notag" | "\\nonumber" => "\\gdef\\@eqnsw{0}"
         _ => control.clone()
     }

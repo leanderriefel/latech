@@ -177,9 +177,16 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str, rest: bool = false, 
                 if is_text(name) {
                     let child = text_face(name, face)
                     parts.push(text_argument(mut p, depth + 1, child)?)
-                } else if name == "textellipsis" || name == "dots" || name == "dotso" || name == "dotsc" || name == "ldots" {
+                } else if name == "textellipsis" || name == "ldots" {
                     fragment_only = name == "textellipsis"
                     parts.push("<mo>…</mo>")
+                } else if name is "dots" | "dotso" | "dotsc" | "dotsx" {
+                    let kind = dots_kind(p, name, peek(p).to_owned())
+                    if kind is .Centered | .Integral {
+                        fail ParseError { message: "Unsupported text command \\@cdots", position: pos }
+                    }
+                    parts.push("<mo>…</mo>")
+                    if kind is .Spaced || dots_gap(name, peek(p)) { parts.push("<mtext> </mtext>") }
                 } else if name == "dotsb" || name == "dotsm" {
                     fail ParseError { message: "Unsupported text command \\@cdots", position: pos }
                 } else if name == "vdots" {
