@@ -59,6 +59,73 @@ priv fn layout(feature: str, kind: u16, flags: u16, sub: [u16]) -> Vec<u8> {
 priv fn segment(id: u16, at: u64, advance: i64) -> ShapedGlyph {
     ShapedGlyph { id,byte_start:at,byte_len:1,mark:false,order:0,advance }
 }
+
+test "GPOS extension SinglePos selects signed values by coverage index and obeys GDEF" {
+    let d = layout("kern", 9, 8, [
+        1,1,0,8, 2,20,7,2, 65526,40,65516, 25,65506,70, 2,1,3,4,0
+    ])
+    let gs: Vec<ShapedGlyph> = [segment(4,0,500), segment(3,1,600), segment(2,2,700)]
+    positions(d, 0, .None, mut gs)?
+    assert gs[0].x_offset == 25 && gs[0].y_offset == -30 && gs[0].advance == 570
+    assert gs[1].x_offset == -10 && gs[1].y_offset == 40 && gs[1].advance == 580
+    assert gs[2].x_offset == 0 && gs[2].y_offset == 0 && gs[2].advance == 700
+    let gdef = words([1,0,12,0,0,0, 1,3,2,3,1])
+    positions(d, 0, .Some(gdef.view_of()), mut gs)?
+    assert gs[0].advance == 640 && gs[1].advance == 580
+}
+
+test "GPOS SinglePos adjusts a lone glyph and cancels a monospaced mark advance" {
+    let d = layout("mark", 1, 0, [1,8,4,64303, 1,1,687])
+    let gs: Vec<ShapedGlyph> = [segment(687,0,1233)]
+    positions(d, 0, .None, mut gs)?
+    assert gs[0].advance == 0
+}
+
+test "GPOS pair value records share signed placements and skip vertical advances in horizontal text" {
+    let d = layout("kern", 2, 0, [
+        1,26,14,3,1,12, 1,4,65526,65506,70,12,31, 1,1,3
+    ])
+    let gs: Vec<ShapedGlyph> = [segment(3,0,500), segment(4,1,600)]
+    positions(d, 0, .None, mut gs)?
+    assert gs[0].x_offset == 0 && gs[0].y_offset == -10 && gs[0].advance == 470
+    assert gs[1].x_offset == 12 && gs[1].y_offset == 31 && gs[1].advance == 600
+}
+
+test "SinglePos uses only the first matching subtable and accepts null device offsets" {
+    let d = layout("kern", 1, 0, [
+        30, 1,14,30,65530,12,81,0, 1,1,3,
+        1,8,4,50, 1,2,3,4
+    ])
+    d.put_u16_be(52, 2)
+    d.put_u16_be(54, 10)
+    let gs: Vec<ShapedGlyph> = [segment(3,0,500), segment(4,1,400)]
+    positions(d, 0, .None, mut gs)?
+    assert gs[0].y_offset == -6 && gs[0].advance == 512
+    assert gs[1].y_offset == 0 && gs[1].advance == 450
+}
+
+test "SinglePos reports invalid arrays and unsupported adjustments only for covered glyphs" {
+    let cases: Vec<(Vec<u16>, str)> = [
+        ([2,8,4,0, 1,1,3], "value array"),
+        ([2,12,4,2, 30,40, 1,1,3], "value array"),
+        ([2,8,15,1, 1,1,3], "value array"),
+        ([1,6,15, 1,1,3], "truncated"),
+        ([3,6,0, 1,1,3], "unsupported GPOS SinglePos format"),
+        ([1,6,256, 1,1,3], "reserved"),
+        ([1,10,36,23,16, 1,1,3, 0,0,32768], "device and variation")
+    ]
+    for (sub, message) in cases {
+        let d = layout("kern", 1, 0, sub)
+        let gs: Vec<ShapedGlyph> = [segment(2,0,500)]
+        positions(d, 0, .None, mut gs)?
+        assert gs[0].advance == 500
+        gs[0] = segment(3,0,600)
+        let .Err(error) = try positions(d, 0, .None, mut gs) else { fail NotFound {} }
+        assert error.message.contains(message)
+        assert gs[0].advance == 600
+    }
+}
+
 test "GSUB contextual format 3 calls multiple substitution and preserves source ranges" {
     let f = latech.core.font.Font.bundled()?
     let d = layout("ccmp",5,0,[3,2,1,14,20,1,1, 1,1,3, 1,1,5])
@@ -108,4 +175,28 @@ test "GDEF mark filters retain skipped marks and component-specific ligature anc
     let table = words([1,12,18,1,24,36, 1,1,2, 1,1,3, 1,0,6,1,5,10, 1,4, 2,6,12,1,100,200,1,300,220])
     assert attachment(table,0,3,2,.Some(1)) == .Some((95,190))
     assert attachment(table,0,3,2,.Some(0)) == .Some((295,210))
+}
+
+namespace latech.core.font
+
+test "GPOS SinglePos adds Libertinus capital spacing to pair kerning only when selected" {
+    let f = Font.bundled()?
+    let run = f.shape_text("AV")?
+    assert run.width == 1235 && run.glyphs[0].x_offset == 0
+    // Retag cpsp as curs in this copy so both it and the original kern feature run.
+    let d = latech.core.bundled_font.bytes()?
+    let start = required(directory(d)?, "GPOS", 10)?.start
+    let features = start + d.view_of().load_u16_be(start + 6).to_u64()
+    for i in 0..d.view_of().load_u16_be(features).to_u64() {
+        let at = features + 2 + i * 6
+        if d.view_of()[at..at + 4].eq(b"cpsp") { d.put_u32_be(at, 0x63757273) }
+    }
+    let spaced = Font.from_bytes(move d)?
+    let one = spaced.shape_text("A")?
+    assert one.adjusted && one.width == 700 && one.glyphs[0].x_offset == 2
+    let pair = spaced.shape_text("AV")?
+    assert pair.glyphs[0].x_offset == 2 && pair.glyphs[0].advance == 588
+    assert pair.glyphs[1].x_offset == 2 && pair.glyphs[1].advance == 657
+    assert pair.width == 1245
+    assert !spaced.shape_text("q")?.adjusted
 }

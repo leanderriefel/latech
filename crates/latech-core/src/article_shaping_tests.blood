@@ -144,6 +144,17 @@ priv fn mark_lookup(kind: u16, flags: u16, marks: [(u16,u16,u16)], bases: [(u16,
     d
 }
 
+test "article SinglePos after attachment moves the base and mark and cancels the mark advance" {
+    let gpos = feature("mark", [0,1], [
+        mark_lookup(4,0,[(4,50,20)],[(2,300,700)]),
+        lookup(1,0,[2,20,7,2, 10,20,30, 40,65486,64303, 1,2,2,4])
+    ])
+    let f = fixture([500,250,1233,1233,1233], [(113,113,2),(120,120,3),(807,807,4)], [("GPOS",gpos)])?
+    let run = f.shape_text("q̧x")?
+    assert run.width == 2496 && run.glyphs[1].advance == 0
+    assert matches_runs(f, "q̧x", [(.None,0,1,10,20),(.None,1,3,300,650),(.None,3,4,1263,0)])?
+}
+
 test "article cursive chains retain vertical offsets, right-to-left anchors and adjusted advances" {
     let gdef = words([1,0,12,0,0,0, 2,2,2,10,1,11,11,3])
     let gpos = feature("mark", [0,1,2,3], [

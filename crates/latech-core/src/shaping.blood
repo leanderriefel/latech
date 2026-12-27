@@ -152,12 +152,75 @@ priv fn value_size(mask: u64) -> u64 {
     for i in 0..8 { n += 2 * ((mask >> i) & 1) }
     n
 }
-priv fn value(d: [u8], p: u64, mask: u64) -> Option<(i64, i64)> {
-    let x: i64 = if (mask & 1) != 0 { word(d, p)?.to_i16().to_i64() } else { 0 }
-    let adv: i64 = if (mask & 4) != 0 { word(d, p + value_size(mask & 3))?.to_i16().to_i64() } else { 0 }
-    .Some((x, adv))
+
+@derive(Copy)
+priv struct Adjustment { x: i64 = 0, y: i64 = 0, advance: i64 = 0 }
+
+priv fn Adjustment.apply(a: Adjustment, mut glyph: ShapedGlyph) {
+    glyph.x_offset += a.x
+    glyph.y_offset += a.y
+    glyph.advance += a.advance
 }
-priv fn pair(d: [u8], t: u64, a: u16, b: u16) -> Option<(i64, i64, i64, i64)> {
+
+priv fn value(d: [u8], p: u64, mask: u64) -> Option<Adjustment> {
+    if mask == 0 { return .Some(Adjustment {}) }
+    if p + value_size(mask) > d.len() { return .None }
+    let a = Adjustment {}
+    let at = p
+    if (mask & 1) != 0 {
+        a.x = d.load_u16_be(at).to_i16().to_i64()
+        at += 2
+    }
+    if (mask & 2) != 0 {
+        a.y = d.load_u16_be(at).to_i16().to_i64()
+        at += 2
+    }
+    if (mask & 4) != 0 { a.advance = d.load_u16_be(at).to_i16().to_i64() }
+    .Some(a)
+}
+
+priv fn coverage_count(d: [u8], at: u64) -> Option<u64> {
+    let n = word(d, at + 2)?
+    if word(d, at)? == 1 {
+        if at + 4 + 2 * n > d.len() { return .None }
+        return .Some(n)
+    }
+    if word(d, at)? != 2 || n == 0 { return .None }
+    let last = at + 4 + 6 * (n - 1)
+    let first_id = word(d, last)?
+    let last_id = word(d, last + 2)?
+    if first_id > last_id { return .None }
+    .Some(word(d, last + 4)? + last_id - first_id + 1)
+}
+
+priv fn single(d: [u8], t: u64, id: u16) -> Option<Adjustment> fails { Error } {
+    let .Some(cov) = child(d, t, 2) else { return .None }
+    let .Some(index) = coverage(d, cov, id) else { return .None }
+    let format = d.load_u16_be(t)
+    let mask = word(d, t + 4) ?? fail Error { message: "truncated GPOS SinglePos header" }
+    if mask > 255 { fail Error { message: "reserved GPOS SinglePos value format bits" } }
+    let p = t + 6
+    if format == 2 {
+        let count = word(d, p) ?? fail Error { message: "truncated GPOS SinglePos count" }
+        let size = value_size(mask)
+        if index >= count || coverage_count(d, cov) != .Some(count) || p + 2 + count * size > d.len() {
+            fail Error { message: "invalid GPOS SinglePos value array" }
+        }
+        p += 2 + index * size
+    } else if format != 1 { fail Error { message: "unsupported GPOS SinglePos format $format" } }
+    let a = value(d, p, mask) ?? fail Error { message: "truncated GPOS SinglePos value record" }
+    if (mask & 0x70) != 0 {
+        let start = p + value_size(mask & 15)
+        for i in 0..value_size(mask & 0x70) / 2 {
+            if d.load_u16_be(start + 2 * i) != 0 {
+                fail Error { message: "GPOS SinglePos device and variation adjustments are unsupported" }
+            }
+        }
+    }
+    .Some(a)
+}
+
+priv fn pair(d: [u8], t: u64, a: u16, b: u16) -> Option<(Adjustment, Adjustment)> {
     let index = coverage(d, child(d, t, 2)?, a)?
     let one = word(d, t + 4)?
     let two = word(d, t + 6)?
@@ -190,9 +253,7 @@ priv fn pair(d: [u8], t: u64, a: u16, b: u16) -> Option<(i64, i64, i64, i64)> {
         if left >= rows || right >= cols || rows * cols > 1000000 { return .None }
         p = t + 16 + (left * cols + right) * size
     } else { return .None }
-    let (x, dx) = value(d, p, one)?
-    let (y, dy) = value(d, p + value_size(one), two)?
-    .Some((x, dx, y, dy))
+    .Some((value(d, p, one)?, value(d, p + value_size(one), two)?))
 }
 
 priv fn anchor(d: [u8], p: u64) -> Option<(i64, i64)> {
@@ -229,58 +290,81 @@ priv fn cursive(d: [u8], t: u64, previous: u16, current: u16) -> Option<(i64,i64
     let (u,v) = anchor(d,child(d,t,6+b*4)?)?
     .Some((x,u,y-v))
 }
+
+@derive(Copy)
+priv struct MarkLink { parent: Option<u64> = .None, pen: i64 = 0 }
+
 priv fn positions(d: [u8], tag: u32, gdef: Option<[u8]>, mut gs: Vec<ShapedGlyph>) fails { Error } {
     let .Some(ops) = lookups(d, tag, false) else { return }
     let work: u64 = 8000000
-    let stages: [u64; 5] = [2, 3, 4, 5, 6]
-    for stage in stages {
-        for op in ops {
-            if op.kind != stage && op.kind != 9 { continue }
-            let n = word(d, op.at + 4) ?? 0
-            let guard = filter(gdef,d,op)
-            let rtl = (op.flags & 1) != 0
-            let links: Vec<(u64,u64,i64)> = []
-            let base: u64 = 0
-            let pen: i64 = 0
-            for i in 1..gs.len() {
-                charge(mut work,n+1)?
-                if ((stage is 4 | 5) && !gs[i-1].mark) || (!(stage is 4 | 5) && !ignores(guard,gs[i-1].id)) {
-                    base = i - 1
-                    pen = 0
+    let marks: Vec<MarkLink> = []
+    for op in ops {
+        let n = word(d, op.at + 4) ?? 0
+        if n == 0 { continue }
+        let .Some((kind, _)) = subtable(d, op, 0, 9) else { continue }
+        if kind < 1 || kind > 6 { continue }
+        let guard = filter(gdef, d, op)
+        let rtl = (op.flags & 1) != 0
+        let links: Vec<(u64,u64,i64)> = []
+        let base: u64 = 0
+        let start: u64 = if kind == 1 { 0 } else { 1 }
+        for i in start..gs.len() {
+            charge(mut work, n + 1)?
+            if kind != 1 {
+                if kind is 4 | 5 {
+                    if !gs[i - 1].mark { base = i - 1 }
+                } else {
+                    if !ignores(guard, gs[i - 1].id) { base = i - 1 }
+                    if ignores(guard, gs[base].id) { continue }
                 }
-                pen += gs[i - 1].advance
-                if ignores(guard,gs[i].id) || (!(stage is 4 | 5) && ignores(guard,gs[base].id)) { continue }
-                if stage > 3 && (!gs[i].mark || gs[base].mark != (stage == 6)) { continue }
-                for j in 0..n {
-                    let .Some((kind, t)) = subtable(d, op, j, 9) else { continue }
-                    if kind != stage { continue }
-                    if stage == 2 {
-                        let .Some((x, dx, y, dy)) = pair(d, t, gs[base].id, gs[i].id) else { continue }
-                        gs[base].x_offset += x
-                        gs[base].advance += dx
-                        gs[i].x_offset += y
-                        gs[i].advance += dy
-                    } else if stage == 3 {
-                        let .Some((x,u,dy)) = cursive(d,t,gs[base].id,gs[i].id) else { continue }
-                        gs[base].advance = x + gs[base].x_offset
-                        gs[i].advance -= u + gs[i].x_offset
-                        gs[i].x_offset = -u
-                        links.push((base,i,dy))
-                    } else {
-                        let component: Option<u64> = if stage == 5 { .Some(gs[i].component) } else { .None }
-                        let .Some((x, y)) = attachment(d, t, gs[base].id, gs[i].id,component) else { continue }
-                        gs[i].x_offset = gs[base].x_offset + x - pen
-                        gs[i].y_offset = gs[base].y_offset + y
-                    }
-                    break
-                }
+                if kind > 3 && (!gs[i].mark || gs[base].mark != (kind == 6)) { continue }
             }
-            for i in 0..links.len() {
-                let (a,b,dy) = links[if rtl { links.len()-i-1 } else { i }]
-                if rtl { gs[a].y_offset = gs[b].y_offset - dy }
-                else { gs[b].y_offset = gs[a].y_offset + dy }
+            if ignores(guard, gs[i].id) { continue }
+            for j in 0..n {
+                let .Some((actual, t)) = subtable(d, op, j, 9) else { continue }
+                if actual != kind { continue }
+                if kind == 1 {
+                    let .Some(a) = single(d, t, gs[i].id)? else { continue }
+                    a.apply(mut gs[i])
+                } else if kind == 2 {
+                    let .Some((first, second)) = pair(d, t, gs[base].id, gs[i].id) else { continue }
+                    first.apply(mut gs[base])
+                    second.apply(mut gs[i])
+                } else if kind == 3 {
+                    let .Some((x, u, dy)) = cursive(d, t, gs[base].id, gs[i].id) else { continue }
+                    gs[base].advance = x + gs[base].x_offset
+                    gs[i].advance -= u + gs[i].x_offset
+                    gs[i].x_offset = -u
+                    links.push((base, i, dy))
+                } else {
+                    let component: Option<u64> = if kind == 5 { .Some(gs[i].component) } else { .None }
+                    let .Some((x, y)) = attachment(d, t, gs[base].id, gs[i].id, component) else { continue }
+                    if marks.is_empty() {
+                        charge(mut work, gs.len())?
+                        marks = Vec.filled<MarkLink>(gs.len(), MarkLink {})
+                    }
+                    marks[i].parent = .Some(base)
+                    gs[i].x_offset = x
+                    gs[i].y_offset = y
+                }
+                break
             }
         }
+        for i in 0..links.len() {
+            let (a,b,dy) = links[if rtl { links.len()-i-1 } else { i }]
+            if rtl { gs[a].y_offset = gs[b].y_offset - dy }
+            else { gs[b].y_offset = gs[a].y_offset + dy }
+        }
+    }
+    // A later SinglePos can move a base or change the pen between two anchors.
+    let pen: i64 = 0
+    for i in 0..marks.len() {
+        marks[i].pen = pen
+        if marks[i].parent is .Some(base) {
+            gs[i].x_offset += gs[base].x_offset + marks[base].pen - pen
+            gs[i].y_offset += gs[base].y_offset
+        }
+        pen += gs[i].advance
     }
 }
 
@@ -314,7 +398,7 @@ pub fn shape_text(f: latech.core.font.Font, text: str) -> ShapedText fails { Err
             at += c.len
         }
         if !space && f.table_bytes("GSUB") is .Some(d) { substitutions(f, d, tag, mut gs)? }
-        if gs.len() > 1 && f.table_bytes("GPOS") is .Some(d) { positions(d, tag, gdef, mut gs)? }
+        if !space && !gs.is_empty() && f.table_bytes("GPOS") is .Some(d) { positions(d, tag, gdef, mut gs)? }
         for g in gs {
             result.width += g.advance
             if g.glyph_id.is_some() || g.x_offset != 0 || g.y_offset != 0 || (f.glyph_by_id(g.id) is .Some(orig) && g.advance != orig.advance.to_i64()) { result.adjusted = true }
