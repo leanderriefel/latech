@@ -1,5 +1,8 @@
 namespace latech.scripts.release
 
+priv const MAX_RELEASE_BINARY_BYTES: u64 = 64 * 1024 * 1024
+priv const MAX_VERIFIED_OUTPUT_BYTES: u64 = 64 * 1024 * 1024
+
 priv struct Target {
     name: str
     os: str
@@ -207,10 +210,15 @@ priv fn compile_hash(binary: str, job: CompileJob, stem: str) -> str
     needs { std.sys.Process, std.sys.Fs } fails { Error, std.sys.IoError } {
     let path = std.path.join_in(std.path.host_flavor(), job.dir, "$stem.pdf")
     let _ = execute(binary, ["compile", job.source.clone(), "-o", path.clone()], job.dir, "$stem compile verification")?
-    if !(std.sys.Fs.lstat(path)?.kind is .File) { fail Error { reason: "missing $stem PDF" } }
-    let bytes = std.sys.Fs.read(path)?
+    let metadata = std.sys.Fs.lstat(path)?
+    if !(metadata.kind is .File) { fail Error { reason: "missing $stem PDF" } }
+    if metadata.len > MAX_VERIFIED_OUTPUT_BYTES { fail Error { reason: "$stem compile output exceeds the 64 MiB verification limit" } }
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_VERIFIED_OUTPUT_BYTES) catch {
+        std.sys.IoError { kind: .Invalid, .. } => fail Error { reason: "$stem compile output exceeds the 64 MiB verification limit" }
+        _ => ?
+    }
     if !bytes.view_of().starts_with(b"%PDF-") { fail Error { reason: "$stem output is not a PDF" } }
-    latech.scripts.archive.digest(bytes)
+    latech.scripts.archive.digest(bytes.view_of())
 }
 
 priv fn extract(files: Map<str, Vec<u8>>, dir: str, exe: str)
@@ -305,8 +313,13 @@ priv fn package(args: Args, fixture: str) -> Report
     if !valid_version(args.version) { fail Error { reason: "invalid version ${args.version}" } }
     if !std.sys.Fs.exists(args.binary)? { fail Error { reason: "input binary does not exist: ${args.binary}" } }
     let input = std.path.resolve(args.binary)?
-    if !(std.sys.Fs.stat(input)?.kind is .File) { fail Error { reason: "input binary is not a regular file" } }
-    let binary = std.sys.Fs.read(input)?
+    let metadata = std.sys.Fs.stat(input)?
+    if !(metadata.kind is .File) { fail Error { reason: "input binary is not a regular file" } }
+    if metadata.len > MAX_RELEASE_BINARY_BYTES { fail Error { reason: "input binary exceeds the 64 MiB release binary limit" } }
+    let binary = std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded(input, MAX_RELEASE_BINARY_BYTES) catch {
+        std.sys.IoError { kind: .Invalid, .. } => fail Error { reason: "input binary exceeds the 64 MiB release binary limit" }
+        _ => ?
+    })
     validate_binary(binary, spec)?
     let host = match std.os.target() {
         .Linux => "linux", .MacOs => "macos", .Windows => "windows", .Wasm => "wasm"

@@ -79,6 +79,32 @@ test "malformed versions, unsupported architectures and truncated binaries are r
     assert (try detect(elf)).is_err()
 }
 
+priv fn create_sparse_file(path: str, length: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.truncate(fd, length)?
+}
+
+test "oversized input binaries are rejected before unbounded reads" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("latech-release-size")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let binary = temp.join("oversized-latech")?
+        let output = temp.join("out.tar.gz")?
+        create_sparse_file(binary, MAX_RELEASE_BINARY_BYTES + 1)?
+        let args = Args { binary: binary.clone(), version: "0.1.0", target: "x86_64-unknown-linux-gnu", output: output.clone() }
+        let reason = try {
+            let _ = package(args, "examples/project/main.tex")?
+            ""
+        } catch {
+            Error { reason } => reason.clone(),
+            e => fail e,
+        }
+        assert reason == "input binary exceeds the 64 MiB release binary limit"
+        assert !std.sys.Fs.exists(output)?
+    }
+}
+
 test "checksums and manifest are verified independently of container integrity" {
     let spec = target_spec("x86_64-unknown-linux-gnu")?
     let binary = stub(spec)
