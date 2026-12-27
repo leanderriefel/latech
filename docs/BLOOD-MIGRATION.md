@@ -131,12 +131,24 @@ PDF and DVI output from retained formats. The three bridge checks are a
 subset of those 23. Three standalone renderer checks and one optional
 large-format upload bring the total to 27 distinct checks.
 
-The npm adapter uses JSON dispatch. The full engine also exposes
-`latech_execute_analysis_v3` and `latech_execute_source_job_v1`.
-[check-wasm.mjs](../conformance/check-wasm.mjs) gates some comparisons on
-the older `latech_execute_source_v1` and `latech_execute_math_v1` exports.
-The current module lacks both, so a passing run skips those branches and
-cannot establish parity for the packed interfaces. Milestone 7 remains open.
+The npm adapter uses JSON dispatch. The five WASM checks in
+[check-wasm.mjs](../conformance/check-wasm.mjs) also require two direct
+exports from the full engine. The editor check reads
+`latech_execute_analysis_v3` rows and compares the syntax tree, tokens,
+diagnostics and symbols with JSON after Unicode edits, including name
+reuse and a stale name cache. The PDF check calls
+`latech_execute_source_job_v1` with a captured format and compares PDF
+bytes and expanded message tables with the bridge, including macro notes
+and UTF-16 ranges. These checks run independently of the optional legacy
+exports. Failed articles retain their staged journal in the error source
+map. Failed source jobs withhold generated files.
+
+On Linux, all five WASM checks and seven LSP checks passed with the rebuilt
+engine and the native release binaries from `2825ac8a`. The article PDFs
+matched byte for byte. Removing either packed export from a local copy or
+redirecting it to a legacy entry point failed the corresponding check in
+all four trials. These checks cover the fixtures. Milestone 7 remains open.
+
 The [web commands](WEB.md) and their
 [cross-platform checks](CONFORMANCE.md#cross-platform-regression-checks)
 now run directly in Blood.

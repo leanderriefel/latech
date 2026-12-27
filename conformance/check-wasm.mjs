@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Portable checks over the public TypeScript bridge, using Node built-ins only.
+// Portable checks over the public bridge and direct WASM exports, using Node built-ins only.
+import { deepStrictEqual } from 'node:assert';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { resolve, join, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -20,6 +21,192 @@ const record = async (id, action) => {
 };
 const expectedJournal = '\\def\\Generated{second snapshot DiskProbe}\n';
 const snapshotText = ['\\def\\Generated{first snapshot}\n', expectedJournal];
+
+// The npm bridge uses JSON dispatch. Exercise the packed exports on a
+// separate instance so a bridge fallback cannot pass these comparisons.
+function direct(module, entry, run) {
+  const abi = new WebAssembly.Instance(module).exports;
+  check(typeof abi[entry] === 'function', 'missing WASM export ' + entry);
+  abi.__wasm_call_ctors?.();
+  try { return run(abi); }
+  finally { abi.latech_reset(); }
+}
+
+function bytes(abi, ptr, length) {
+  check(ptr || !length, 'null WASM pointer for nonempty buffer');
+  return Buffer.from(abi.memory.buffer, ptr >>> 0, length);
+}
+
+function output(abi) {
+  // A leading U+FEFF can be part of an interned spelling.
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+    .decode(bytes(abi, abi.latech_output_ptr(), abi.latech_output_len()));
+}
+
+function packedAnalysis(abi, engine) {
+  check(abi.latech_analysis_tables() === 1, 'cannot read packed analysis tables');
+  const tables = JSON.parse(output(abi)).result;
+  const absent = 0xffffffff, named = 0x80000000;
+  let epoch = 0, names = [];
+  function analyze(source, flags, options) {
+    const expected = engine.analyze(source, options);
+    const input = Buffer.from(source);
+    const ptr = abi.latech_analysis_input(input.length);
+    bytes(abi, ptr, input.length).set(input);
+    const overhead = Buffer.byteLength(JSON.stringify({ operation: 'analyze', source: '', ...options }));
+    check(abi.latech_execute_analysis_v3(input.length, flags, overhead, epoch, names.length) === 1,
+      'packed analysis unexpectedly requested JSON fallback');
+    const readWords = (ptr, count) => {
+      const data = bytes(abi, ptr, 4 * count);
+      return Array.from({ length: count }, (_, i) => data.readUInt32LE(4 * i));
+    };
+    const words = readWords(abi.latech_analysis_words_ptr(), abi.latech_analysis_words_len());
+    const [root, nodes, tokens, diagnostics, symbols, strings, generation, first, added] = words;
+    const end = 9 + tokens + diagnostics * 9 + symbols * 12;
+    check(end + strings === words.length && added <= strings, 'invalid packed analysis header');
+    check(generation > 0 && (first === 0 || (generation === epoch && first === names.length)),
+      'invalid name table prefix');
+    const blob = output(abi);
+    let offset = 0;
+    const text = words.slice(end).map(length => {
+      const value = blob.slice(offset, offset + length);
+      offset += length;
+      return value;
+    });
+    check(offset === blob.length, 'string lengths do not cover the UTF-16 text');
+    names = names.slice(0, first).concat(text.slice(0, added));
+    epoch = generation;
+
+    const rows = readWords(abi.latech_analysis_nodes_ptr(), nodes * 7);
+    const kind = label => label >= named ? 'Environment' : tables.nodes[label];
+    const tree = [];
+    for (let i = 0; i < nodes; i++) {
+      const [label, start, end, parent, from, to, after] = rows.slice(i * 7, i * 7 + 7);
+      const node = {
+        kind: kind(label), span: { start, end }, parent: parent === absent ? null : parent,
+        children: [], tokenRange: { start: from, end: to },
+      };
+      if (label >= named) node.name = names[label - named];
+      if (parent !== absent) tree[parent].children.push(i);
+      check(after > i && after <= nodes, 'invalid subtree boundary');
+      tree.push(node);
+    }
+    for (const [i, node] of tree.entries()) {
+      const last = node.children.at(-1);
+      check(rows[7 * i + 6] === (last === undefined ? i + 1 : rows[last * 7 + 6]), 'wrong subtree end');
+    }
+    const result = { mode: 'raw-source', root, mathCommands: tables.mathCommands, nodes: tree, diagnostics: [], symbols: [] };
+    let at = 9, start = 0;
+    if (options.includeTokens) result.tokens = [];
+    for (let i = 0; i < tokens; i++) {
+      const value = words[at++], end = value >>> 4;
+      result.tokens.push({ kind: tables.tokens[value & 15], span: { start, end } });
+      start = end;
+    }
+    const location = () => {
+      const span = { start: words[at++], end: words[at++] };
+      const point = () => ({ line: words[at++], character: words[at++] });
+      const start = point(), end = point();
+      return { span, range: start.line === absent ? null : { start, end } };
+    };
+    for (let i = 0; i < diagnostics; i++) {
+      result.diagnostics.push({
+        ...location(), severity: ['warning', 'error'][words[at++]], code: text[words[at++]], message: text[words[at++]],
+      });
+    }
+    for (let i = 0; i < symbols; i++) {
+      const symbol = { ...location(), kind: tables.symbols[words[at++]], name: names[words[at++]], scope: words[at++] };
+      const target = words[at++];
+      symbol.target = target === absent ? null : target;
+      symbol.level = words[at++];
+      const scopeKind = kind(words[at++]);
+      if (nodes) check(scopeKind === tree[symbol.scope].kind, 'symbol scope disagrees with tree');
+      else symbol.scopeKind = scopeKind;
+      result.symbols.push(symbol);
+    }
+    deepStrictEqual(result, expected);
+    return { nodes, tokens, diagnostics, symbols, first, added };
+  }
+
+  const source = 'é😀}\r\n\\begin{α}\\label{a}\\ref{a}\\ref{missing}\\end{α}';
+  const initial = analyze(source, 1, { includeTokens: true });
+  check(initial.added && initial.nodes && initial.tokens && initial.diagnostics && initial.symbols,
+    'packed analysis fixture did not exercise every row type');
+  const moved = analyze('😀' + source, 1, { includeTokens: true });
+  check(moved.first === initial.added && moved.added === 0, 'unchanged names were not reused');
+  const edited = source.replaceAll('α', '\ufeffβ😀');
+  const renamed = analyze(edited, 0, {});
+  check(renamed.first === initial.added && renamed.added > 0, 'renamed environment lost the names prefix');
+  // Two bits per lint rule follow the token and node flags. L0011 is rule 2.
+  analyze(edited, 2 | (3 << 6), { includeNodes: false, lint: { L0011: 'error' } });
+  analyze(edited, 0x80000001, { includeTokens: true, includeSymbols: false });
+  // Keep the advertised count but invalidate its epoch. A new client must
+  // receive the complete table even if the previous source is unchanged.
+  epoch = 0;
+  const refreshed = analyze(edited, 1, { includeTokens: true });
+  check(refreshed.first === 0 && refreshed.added === initial.added + renamed.added, 'stale names were reused');
+  return { ...initial, reusedNames: moved.first, newNames: renamed.added };
+}
+
+function packedSourceJob(abi, engine, clock) {
+  const format = engine.makeSourceFormat({
+    path: 'base.ini', clock,
+    source: '\\catcode123=1 \\catcode125=2 \\def\\bad{\\errmessage{recovered}}\\dump',
+  });
+  const source = '\\message{café 😀}\\message{café 😀}\r\n\\bad\\shipout\\vbox{\\hrule width20pt height2pt}\\end';
+  const options = { path: 'main.tex', clock, interaction: 'nonstopmode' };
+  const { pdf, ...expected } = engine.compileSourcePdf({ ...options, source, format });
+  const upload = Buffer.concat([format.bytes, Buffer.from(source)]);
+  const request = Buffer.from(JSON.stringify({
+    operation: 'compileSourcePdf', ...options,
+    format: { path: format.path, offset: 0, byteLength: format.bytes.length },
+    source: { offset: format.bytes.length, byteLength: Buffer.byteLength(source) },
+  }));
+  check(abi.latech_input_begin(request.length) === 1 && abi.latech_source_input_begin(upload.length) === 1,
+    'source job allocation failed');
+  bytes(abi, abi.latech_input_ptr(), request.length).set(request);
+  bytes(abi, abi.latech_source_input_ptr(), upload.length).set(upload);
+  check(abi.latech_execute_source_job_v1() === 1, 'source job failed');
+  const { ok, result } = JSON.parse(output(abi));
+  check(ok && result.pageCount === 1, 'missing source job page');
+  const binary = bytes(abi, abi.latech_binary_ptr(), abi.latech_binary_len());
+  check(binary.subarray(0, 5).toString() === '%PDF-' && binary.equals(pdf), 'packed source job changed PDF bytes');
+  const map = result.sourceMap;
+  check(map.messageTables, 'source job did not pack repeated messages');
+  const { places, texts } = map.messageTables;
+  delete map.messageTables;
+  check(places.length % 10 === 0 && new Set(texts).size === texts.length, 'invalid message tables');
+  const note = (place, text) => {
+    const [start, end, file, localStart, localEnd, state, line, character, endLine, endCharacter] =
+      places.slice(10 * place, 10 * place + 10);
+    check(state === 2 && file > 0, 'expected a physical file and a known range');
+    return {
+      message: texts[text], path: map.sources[file - 1].path, span: { start, end },
+      localSpan: { start: localStart, end: localEnd },
+      range: { start: { line, character }, end: { line: endLine, character: endCharacter } },
+    };
+  };
+  for (const key of ['warnings', 'recoveredErrors', 'logMessages']) {
+    const rows = map[key];
+    map[key] = [];
+    for (let i = 0; i < rows.length;) {
+      const item = note(rows[i++], rows[i++]);
+      const count = rows[i++];
+      check(Number.isInteger(count) && count >= 0 && i + 2 * count <= rows.length, 'invalid note count');
+      item.notes = Array.from({ length: count }, () => note(rows[i++], rows[i++]));
+      map[key].push(item);
+    }
+  }
+  deepStrictEqual(result, expected);
+  const notes = map.recoveredErrors[0]?.notes.length;
+  check(notes > 0 && map.warnings.length === 2 && map.warnings[0].message === 'TeX message: café 😀' &&
+    map.warnings[1].localSpan.start === 20 && map.warnings[1].range.start.character === 17,
+    'missing macro notes or incorrect UTF-8/UTF-16 message locations');
+  check(abi.latech_execute_source_job_v1() === 0 && JSON.parse(output(abi)).error.code === 'protocol' &&
+    abi.latech_binary_len() === 0, 'source job reused a consumed upload');
+  return { sha256: hash(pdf), places: places.length / 10, texts: texts.length, notes };
+}
+
 let engine;
 try {
   await mkdir(artifacts, { recursive: true });
@@ -48,7 +235,8 @@ try {
     }
     check(document.sourceMap.generatedFiles.length === 1 && document.sourceMap.generatedFiles[0].text === expectedJournal, 'WASM journal does not contain the final staged rewrite');
     check(WebAssembly.Module.imports(module).length === 0, 'WASM unexpectedly requires host imports');
-    return { sha256: hash(document.pdf), bytes: document.pdf.length, pages: document.pageCount, journal: expectedJournal, imports: [] };
+    const packed = direct(module, 'latech_execute_source_job_v1', abi => packedSourceJob(abi, engine, options.clock));
+    return { sha256: hash(document.pdf), bytes: document.pdf.length, pages: document.pageCount, journal: expectedJournal, imports: [], packed };
   });
   await record('wasm-physical-origins-and-snapshots', async () => {
     check(document, 'PDF setup failed');
@@ -309,7 +497,8 @@ try {
     }
     const raw = engine.analyze('\\documentclass{article}\\def\\Saved{\\special{literal}}\\begin{document}Valid.\\end{document}', { includeTokens: true });
     check(raw.mode === 'raw-source' && raw.tokens?.length > 0 && !raw.diagnostics.some(diagnostic => diagnostic.severity === 'error'), 'raw editor analysis failed for a dormant macro body');
-    return { width: math.width, height: math.height, rawMode: raw.mode, rawTokens: raw.tokens.length };
+    const packed = direct(module, 'latech_execute_analysis_v3', abi => packedAnalysis(abi, engine));
+    return { width: math.width, height: math.height, rawMode: raw.mode, rawTokens: raw.tokens.length, packed };
   });
 } catch (error) {
   cases.push({ id: 'wasm-availability-or-setup', status: 'ERROR', reason: error.stack ?? String(error) });

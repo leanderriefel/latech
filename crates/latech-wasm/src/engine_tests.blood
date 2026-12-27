@@ -42,6 +42,27 @@ test "render and rasterize math with the same macro source map" {
     assert body.get("sourceMap").get()?.get("macroDefinitions").get()?.get_index(0).is_some()
 }
 
+test "failed articles retain staged writes while failed source jobs withhold them" {
+    let body = r"\immediate\openout1=result.aux \immediate\write1{staged}\immediate\closeout1 \errmessage{stop}"
+    let text = std.json.encode("\\documentclass{article}$body")
+    let article = run("{\"operation\":\"compilePdf\",\"source\":$text}")
+    let job = source_fixture("{\"source\":${std.json.encode(body)}}")?
+    let source = compile_source(job, [], saved_fixture()?)?
+    let cases: [(Response, u64); 2] = [(article, 1), (source, 0)]
+    for (response, expected) in cases {
+        assert !response.ok && response.binary.is_empty()
+        let wire = latech.json.parse(response.json, latech.json.Limits {})?
+        let error = wire.get("error").get()?
+        assert error.get("message").get()?.as_str().get()?.contains("stop")
+        let files = error.get("sourceMap").get()?.get("generatedFiles").get()?.as_array().get()?
+        assert files.len() == expected
+        if expected == 1 {
+            assert files[0].get("path").get()?.as_str() == .Some("result.aux")
+            assert files[0].get("text").get()?.as_str() == .Some("staged\n")
+        }
+    }
+}
+
 test "compilePdf emits a readable PDF, projected layout and macro provenance across virtual files" {
     let request = r#"{"operation":"compilePdf","path":"docs/main.tex","source":"\\documentclass{article}\\def\\greet{Hello}\\begin{document}\\input{part}\\newpage Next.\\end{document}","files":{"docs/part.tex":"\\greet\\begin{equation}\\frac{a}{b}\\end{equation}"},"includeLayout":true}"#
     let response = run(request)

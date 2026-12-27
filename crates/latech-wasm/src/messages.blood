@@ -58,7 +58,7 @@ priv fn execution_message(mut out: std.json.Writer, mut indexes: RangeIndexes, m
     check_size(out)?
 }
 
-priv fn compile_failure(map: latech.core.source.SourceMap, diagnostic: latech.core.source.CompileError, expansions: bool = false) -> Response fails { Error } {
+priv fn compile_failure(map: latech.core.source.SourceMap, diagnostic: latech.core.source.CompileError, article: bool = false) -> Response fails { Error } {
     let indexes = RangeIndexes {}
     let out = std.json.Writer.new()
     out.begin_object()
@@ -67,7 +67,9 @@ priv fn compile_failure(map: latech.core.source.SourceMap, diagnostic: latech.co
     out.begin_object()
     out.field_str("code", "compile")
     execution_message(mut out, mut indexes, map, diagnostic)?
-    source_map(mut out, map, false, expansions)?
+    // Article diagnostics retain the staged journal and expansion trace.
+    // Failed format and source jobs expose neither.
+    source_map(mut out, map, article, article)?
     let response = finish(move out)?
     response.ok = false
     response
