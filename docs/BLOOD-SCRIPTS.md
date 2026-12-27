@@ -178,23 +178,23 @@ The other seven runtime files matched byte for byte.
 
 ## Fast Math comparison
 
-The command declaration fix passed all 53 native tests and 2,228 feature
+The Unicode script fix passed all 55 native tests and 2,228 feature
 assertions. Comparing the rebuilt WASM module to the frozen package at
-`e66d5466` preserved all 38,972 differential results. The 12,468 successful
+`02d3985c` preserved all 38,972 differential results. The 12,468 successful
 renders had identical MathML and the 26,504 rejections had identical errors.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md)
-checks a larger corpus. It stops in inline mode on `x²%c` followed by `³`
-on the next line. Fast Math keeps only the last superscript digit, giving
-`3` where KaTeX gives `23`. A separate local diagnostic run
+checks a larger corpus. It stops in inline mode on `\text{a\verb a b}`.
+KaTeX accepts the spaces around `a` as delimiters. Fast Math reports an
+unterminated `\verb`. A separate local diagnostic run
 continued after each failed assertion and still exited unsuccessfully.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 53,411 | 3,251 | 56,662 |
+| Normalized MathML by expression and display mode | 53,413 | 3,249 | 56,662 |
 | Both engines reject the input | 5,393 | 974 | 6,367 |
 
-Of the 3,251 failures, 1,906 returned different trees and 1,345 failed
+Of the 3,249 failures, 1,904 returned different trees and 1,345 failed
 before a tree comparison. In the 974 rejection differences, Fast Math
 accepted an input KaTeX rejected. These results cover more cases than the
 160 expression and mode pairs used for browser timing.
@@ -222,15 +222,18 @@ when grouping a named operator fixed 46 pairs involving `\varlimsup` at
 style-dependent placement after `\nolimits` fixed another 14 pairs at
 `e824b2ce`. Recognizing built-in names such as `\colorbox` and `\mathbin`
 in declarations fixed 30 `\renewcommand` cases in both inline and display
-mode, adding 60 matches.
+mode, adding 60 matches at `02d3985c`. Keeping consecutive Unicode
+superscript digits together across a comment recovered two more matches.
 No previous matches were lost and the same 974 rejection differences remain.
 
 An independent XML check found no duplicate attributes in 10,340 generated
 cases covering nested classes, delimiters and numeric separators. The
 previous build at `979588a6` emitted duplicate spacing attributes in 2,220
 of those cases. An XML parser checked 68,759 rendered outputs across the
-comparison corpora. All 68,699 previously rendered outputs were byte-identical
-to `e66d5466`, including the 66 with characters XML disallows, such as NUL.
+comparison corpora. Only two outputs changed from `02d3985c`. For `x²%c`
+followed by `³` on the next line, the exponent changed from `3` to `23`
+in both modes. The same 66 outputs still contain characters XML disallows,
+including NUL.
 
 ## Gallery reference verification
 

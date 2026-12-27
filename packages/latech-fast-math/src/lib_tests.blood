@@ -161,6 +161,24 @@ test "text and number runs span group and script boundaries" {
     assert_body(r"\text{a}{\text{b}}", "<mtext>ab</mtext>")?
 }
 
+test "Unicode script runs continue across comments of one or more lines" {
+    assert_body("x²%c\n³", "<msup><mi>x</mi><mn>23</mn></msup>")?
+    assert_body("x₂%a\r\n%b\n₃", "<msub><mi>x</mi><mn>23</mn></msub>")?
+    assert render_to_string("x²%a\n⁺%b\n³")? == render_to_string("x²⁺³")?
+    assert render_to_string("x²%trailing")? == render_to_string("x²")?
+    assert render_to_string("x₂%a\r₃")? == render_to_string("x₂")?
+    assert_error("x²%c\n³^4", "Double superscript", 6)
+    assert_error("x₂%c\r\n₃_4", "Double subscript", 7)
+}
+
+test "Unicode script runs stop at whitespace, escaped percent and opposite scripts" {
+    for source in ["x² ³", "x²\t³", "x²\n³", "x² %c\n³", "x²%c\n ³", "x²%c\n\n³"] {
+        assert_body(source, "<msup><mi>x</mi><mn>3</mn></msup>")?
+    }
+    assert_body("x²%c\n₃", "<msubsup><mi>x</mi><mn>3</mn><mn>2</mn></msubsup>")?
+    assert_body(r"x²\%³", r#"<msup><mi>x</mi><mn>2</mn></msup><msup><mo stretchy="false">%</mo><mn>3</mn></msup>"#)?
+}
+
 test "operator names flatten single grouped tokens and preserve multi-token rows" {
     let open = r#"<mi mathvariant="normal" style="margin-inline-start:0.166667em">"#
     let close = r#"</mi><mo lspace="0" rspace="0.166667em">⁡</mo>"#

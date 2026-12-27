@@ -5,7 +5,7 @@ natively and in WebAssembly. The ES module loads its sibling WASM file once
 during import. Both render functions are synchronous after import. The browser
 handles layout and drawing using its available math fonts.
 
-The 53 native Blood tests compare exact MathML for 144 benchmark expressions
+The 55 native Blood tests compare exact MathML for 144 benchmark expressions
 and cover errors, macro expansion, text, tables and trust decisions. After building, run
 `npm test` in this package to run those tests and the original 2,228 feature
 assertions through the WebAssembly module. The port also matched the archived
@@ -353,6 +353,11 @@ a later same-kind Unicode script replaces an earlier one (`x^3 ²` gives `x^2`),
 while `^`, `_`, or a prime after an existing superscript or subscript raises a
 double-script `ParseError`. A leading script character is an ordinary token, so
 `²²` is a superscript 2 on `²`.
+
+Unicode script digits can span a line comment. With `x²%c` on one line and
+`³` at the start of the next, the exponent is `23`. A space before `³`
+starts a new script and leaves the exponent `3`. A backslash immediately
+before the line feed in a comment can still hide the next line.
 
 Precomposed Unicode letters with supported combining accents, such as `é`,
 `Ü`, `ά`, `ő`, and `ǘ`, decompose into their base symbol and accent marks in
@@ -1590,11 +1595,11 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-The first mismatch occurs in inline mode with `x²%c` on one line and `³`
-on the next. Fast Math gives the exponent `3` and KaTeX gives `23`. A separate
+The first mismatch occurs in inline mode with `\text{a\verb a b}`.
+Fast Math misses the space delimiter of `\verb` inside `\text`. A separate
 [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list after the command declaration fix.
-MathML matched after normalization for 53,411 of 56,662 expression
+continued through the full list after the Unicode script fix.
+MathML matched after normalization for 53,413 of 56,662 expression
 and mode pairs. Both renderers rejected 5,393 of 6,367 inputs expected
 to fail.
 

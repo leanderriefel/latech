@@ -109,6 +109,13 @@ priv fn scan_branch(mut p: Parser, select: bool) fails { ParseError } {
     }
 }
 
+// A comment consumes its terminating LF. Any following whitespace still separates tokens.
+priv fn skip_comments(mut p: Parser) {
+    while eat(mut p, "%") {
+        while p.at < p.tokens.len() && !eat(mut p, "\n") { p.at += 1 }
+    }
+}
+
 priv fn next_math_token(mut p: Parser) fails { ParseError } {
     skip(mut p)
     while eat(mut p, "\\TextOrMath") {
@@ -422,6 +429,7 @@ priv fn scripts(mut p: Parser, move atom: Atom, depth: u64, font: str, style: u6
             let mapped = code
             p.at += 1
             while true {
+                skip_comments(mut p)
                 let more = if under { lookup(SUBS, peek(p)) } else { lookup(SUPS, peek(p)) }
                 if more == "" { break }
                 mapped.push(more)

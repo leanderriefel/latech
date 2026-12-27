@@ -240,9 +240,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
             let internal = p.end
             skip(mut p)
             for i in 0..4 {
-                while eat(mut p, "%") {
-                    while p.at < p.tokens.len() && !eat(mut p, "\n") { p.at += 1 }
-                }
+                skip_comments(mut p)
                 if peek(p) == "\\relax" {
                     if i == style { internal = position(p) }
                     p.at += 1
