@@ -101,7 +101,7 @@ successful renders had identical MathML and the 26,504 rejections had
 identical errors.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md)
-checks a larger corpus. The unchanged command stops at the first mismatch,
+checks a larger corpus. At `4c3d02af` the command stopped at the first mismatch,
 `\operatorname{\mathbf{x}}` in inline mode. A separate local diagnostic
 run continued after each failed assertion and still exited unsuccessfully.
 
@@ -114,6 +114,13 @@ Of the 5,093 failures, 2,672 returned different trees and 2,421 failed
 before a tree comparison. In the 974 rejection differences, Fast Math
 accepted an input KaTeX rejected. These results cover more cases than the
 160 expression and mode pairs used for browser timing.
+
+A follow-up for grouped operator names fixed 26 expression and mode pairs
+without losing any previous matches. The same diagnostic run then counted
+51,595 matches and 5,067 failures. Rejection counts stayed unchanged.
+The optional command now stops at `\operatornamewithlimits{\text{lim}}_x`.
+The 27 native tests, 2,228 feature assertions and frozen differential
+comparison passed again.
 
 ## Gallery reference verification
 

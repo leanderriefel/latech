@@ -5,6 +5,13 @@ priv fn operator_label(body: str) -> str {
     let label_text = ""
     let i: u64 = 0
     while i < body.len() {
+        // A group can contribute one text token. If a sibling appears
+        // before any closing row, keep the full structured label.
+        let rows: u64 = 0
+        while body[i..].starts_with("<mrow>") {
+            rows += 1
+            i += 6
+        }
         let open = body.find_from(">", i) ?? return body.clone()
         let tag = body[i..open].clone()
         let close = body.find_from("<", open + 1) ?? return body.clone()
@@ -14,12 +21,17 @@ priv fn operator_label(body: str) -> str {
         if tag.starts_with("<mi") || tag.starts_with("<mn") || tag.starts_with("<mtext") {
             label_text.push(inner)
         } else if tag == "<mo" || tag.starts_with("<mo ") {
+            if inner.is_empty() { return body.clone() }
             label_text.push(inner.replace("−", "-").replace("∗", "*").replace("|", "∣"))
         } else if tag.starts_with("<mspace") {
             if tag.contains("0.333333em") { label_text.push(" ") }
             else if tag.contains("width=") && !tag.contains("width=\"-") { label_text.push(" ") }
         } else { return body.clone() }
         i = end + 1
+        for _ in 0..rows {
+            if !body[i..].starts_with("</mrow>") { return body.clone() }
+            i += 7
+        }
     }
     label_text
 }

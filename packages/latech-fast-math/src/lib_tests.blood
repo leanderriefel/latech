@@ -79,6 +79,19 @@ test "text and number runs span group and script boundaries" {
     assert_body(r"\text{a}{\text{b}}", "<mtext>ab</mtext>")?
 }
 
+test "operator names flatten single grouped tokens and preserve multi-token rows" {
+    let open = r#"<mi mathvariant="normal" style="margin-inline-start:0.166667em">"#
+    let close = r#"</mi><mo lspace="0" rspace="0.166667em">⁡</mo>"#
+    assert_body(r"\operatorname{\mathbf{x}}", "${open}x$close")?
+    assert_body(r"\operatorname{a{{b}}c}", "${open}abc$close")?
+    assert_body(r"\operatorname{−}", "${open}-$close")?
+    let group = r#"<mrow><mi mathvariant="normal">a</mi><mo>+</mo><mi mathvariant="normal">b</mi></mrow>"#
+    assert_body(r"\operatorname{{a+b}}", "$open$group$close")?
+    let spaced = render_to_string(r"\operatorname{a\colon b}")?
+    assert spaced.contains(r#"<mo lspace="0em" rspace="0.17em"></mo>"#)
+    assert spaced.contains("<mrow><mo>:</mo></mrow>")
+}
+
 test "unicode accents, operators and text boxes" {
     assert_body("î", "<mover accent=\"true\"><mi mathvariant=\"normal\">ı</mi><mo>^</mo></mover>")?
     assert_body("î", "<mover accent=\"true\"><mi mathvariant=\"normal\">ı</mi><mo>^</mo></mover>")?
