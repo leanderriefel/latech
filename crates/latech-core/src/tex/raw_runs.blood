@@ -72,3 +72,57 @@ priv fn scan_grouped_replay<P>(mut e: TexEngine<P>, mut output: Vec<TexToken>, d
     e.tokens += pos - start
     nesting
 }
+
+// In skipped text only primitive conditionals affect nesting. Return the
+// delimiter at depth zero, or the offending opener at the depth limit.
+@inline
+priv fn skip_boundary(op: Primitive, mut depth: u64) -> bool {
+    if op is .Conditional(.Fi | .Else | .Or) {
+        if depth == 0 { return true }
+        if op == .Conditional(.Fi) { depth -= 1 }
+    } else if conditional_code(op) != 0 {
+        if depth == MAX_EXPANSION_DEPTH { return true }
+        depth += 1
+    }
+    false
+}
+
+// Walk one plain replay, leaving outer macros, frame transitions and
+// charged checkpoints to read_raw. A skipped token never expands.
+priv fn scan_skipped_replay<P>(mut e: TexEngine<P>, mut depth: u64) -> Option<(Primitive, latech.core.source.Origin)> {
+    if !e.alignment.frames.is_empty() || e.replay.len() <= replay_floor(e) { return .None }
+    let last = e.replay.len() - 1
+    if e.replay[last].alignment.is_some() || e.replay[last].unread || e.replay[last].frozen || e.replay[last].noexpand { return .None }
+    let limit = std.num.min(e.next_cancel_check, e.budget)
+    if e.tokens == 0 || e.tokens >= limit { return .None }
+    let start = e.replay[last].pos
+    let tokens: [TexToken] = e.replay[last].tokens.view_of()
+    let end = start + std.num.min(tokens.len() - start, limit - e.tokens)
+    let pos = start
+    let result: Option<(Primitive, latech.core.source.Origin)> = .None
+    while pos < end {
+        let kind = tokens[pos].kind
+        if kind is .Control(_) | .Active(_) {
+            match meaning(e, kind) {
+                .Macro(i) => if e.state.outer_definitions != 0 && e.state.definitions[i].outer { break }
+                .Primitive(op) => if skip_boundary(op, mut depth) {
+                    let at = tokens[pos].origin
+                    if e.replay[last].body_trace is .Some(id) { at.expansion = .Some(id) }
+                    result = .Some((op, at))
+                    pos += 1
+                    break
+                }
+                _ => ()
+            }
+        }
+        pos += 1
+    }
+    if pos != start {
+        e.tokens += pos - start
+        e.replay[last].pos = pos
+        e.raw_noexpand = false
+        e.frozen = false
+        e.converted_alias = .None
+    }
+    result
+}

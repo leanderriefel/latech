@@ -52,40 +52,38 @@ priv fn skipping<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, save
     let depth: u64 = 0
     let left = branches
     let start = input_line_number(e)
-    while read_raw(mut e, .Inspect)? is .Some(t) {
-        if !e.raw_noexpand && !e.frozen && is_outer(e, t.kind) {
-            incomplete_conditional(mut e, t, start)?
-            return
-        }
-        let .Primitive(op) = current_raw_meaning(e, t.kind) else { continue }
-        if conditional_code(op) != 0 {
-            depth += 1
-            continue
-        }
-        if depth == 0 && op is .Conditional(.Fi | .Else | .Or) { trace_conditional(mut e, op, t.origin)? }
-        if op == .Conditional(.Fi) {
-            if depth > 0 {
-                depth -= 1
-                continue
+    loop {
+        let (op, at) = if scan_skipped_replay(mut e, mut depth) is .Some(found) { found } else {
+            let t = read_raw(mut e, .Inspect)? ?? fail e.source_map.error(e.conditionals[saved].origin, "unclosed TeX conditional")
+            let value = current_raw_meaning(e, t.kind)
+            if !e.frozen && e.state.outer_definitions != 0 && value is .Macro(i) && e.state.definitions[i].outer {
+                incomplete_conditional(mut e, t, start)?
+                return
             }
-            end_condition(mut e, t.origin)?
+            let .Primitive(command) = value else { continue }
+            if !skip_boundary(command, mut depth) { continue }
+            (command, t.origin)
+        }
+        if depth != 0 { fail e.source_map.error(at, "conditional nesting depth exceeded") }
+        trace_conditional(mut e, op, at)?
+        if op == .Conditional(.Fi) {
+            end_condition(mut e, at)?
             if e.conditionals.len() == saved { return }
         }
-        if depth != 0 || !accept_else || e.conditionals.len() != saved + 1 { continue }
+        if !accept_else || e.conditionals.len() != saved + 1 { continue }
         if op == .Conditional(.Else) {
             e.conditionals[saved].in_else = true
             return
         }
         if op == .Conditional(.Or) {
             if e.conditionals[saved].type_code != 17 {
-                extra_delimiter(mut e, t.origin, "or", "unexpected \\or in a boolean conditional")?
+                extra_delimiter(mut e, at, "or", "unexpected \\or in a boolean conditional")?
             } else if left > 0 {
                 left -= 1
                 if left == 0 { return }
             }
         }
     }
-    fail e.source_map.error(e.conditionals[saved].origin, "unclosed TeX conditional")
 }
 
 priv fn delimiter<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: Primitive, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
