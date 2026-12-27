@@ -6613,6 +6613,13 @@
           "diagnostics": true
         },
         {
+          "source": "l3kernel/testfiles/m3color001.lvt",
+          "diagnostics": true
+        },
+        {
+          "source": "l3kernel/testfiles/m3color007.lvt"
+        },
+        {
           "source": "l3kernel/testfiles/m3compare001.lvt",
           "diagnostics": true
         },
@@ -6687,6 +6694,10 @@
           "diagnostics": true
         },
         {
+          "source": "l3kernel/testfiles/m3fp-basics005.lvt",
+          "diagnostics": true
+        },
+        {
           "source": "l3kernel/testfiles/m3fp-convert001.lvt",
           "managed_outputs": [
             "m3fp-convert001.aux"
@@ -6704,10 +6715,28 @@
           "diagnostics": true
         },
         {
+          "source": "l3kernel/testfiles/m3fp-expo001.lvt",
+          "diagnostics": true
+        },
+        {
+          "source": "l3kernel/testfiles/m3fp-functions001.lvt"
+        },
+        {
+          "source": "l3kernel/testfiles/m3fp-logic001.lvt"
+        },
+        {
+          "source": "l3kernel/testfiles/m3fp-logic002.lvt",
+          "diagnostics": true
+        },
+        {
           "source": "l3kernel/testfiles/m3fp-logic003.lvt",
           "managed_outputs": [
             "m3fp-logic003.aux"
           ]
+        },
+        {
+          "source": "l3kernel/testfiles/m3fp-logic004.lvt",
+          "diagnostics": true
         },
         {
           "source": "l3kernel/testfiles/m3fp-round001.lvt",
@@ -6716,7 +6745,15 @@
           ]
         },
         {
+          "source": "l3kernel/testfiles/m3fp-round002.lvt",
+          "diagnostics": true
+        },
+        {
           "source": "l3kernel/testfiles/m3fp-traps001.lvt",
+          "diagnostics": true
+        },
+        {
+          "source": "l3kernel/testfiles/m3fp-trig001.lvt",
           "diagnostics": true
         },
         {
@@ -6776,6 +6813,10 @@
         },
         {
           "source": "l3kernel/testfiles/m3keys001.lvt",
+          "diagnostics": true
+        },
+        {
+          "source": "l3kernel/testfiles/m3keys002.lvt",
           "diagnostics": true
         },
         {
@@ -6866,6 +6907,10 @@
           "diagnostics": true
         },
         {
+          "source": "l3kernel/testfiles/m3msg004.lvt",
+          "diagnostics": true
+        },
+        {
           "source": "l3kernel/testfiles/m3peek002.lvt",
           "typeset": true,
           "diagnostics": true
@@ -6950,6 +6995,10 @@
         },
         {
           "source": "l3kernel/testfiles/m3quark002.lvt",
+          "diagnostics": true
+        },
+        {
+          "source": "l3kernel/testfiles/m3rand001.lvt",
           "diagnostics": true
         },
         {
@@ -7041,7 +7090,16 @@
           ]
         },
         {
+          "source": "l3kernel/testfiles/m3show001.lvt",
+          "diagnostics": true
+        },
+        {
           "source": "l3kernel/testfiles/m3show002.lvt",
+          "diagnostics": true
+        },
+        {
+          "source": "l3kernel/testfiles/m3show003.lvt",
+          "typeset": true,
           "diagnostics": true
         },
         {
@@ -7101,6 +7159,9 @@
             "m3str-format001.aux"
           ],
           "diagnostics": true
+        },
+        {
+          "source": "l3kernel/testfiles/m3str-format002.lvt"
         },
         {
           "source": "l3kernel/testfiles/m3str001.lvt",
@@ -7249,9 +7310,6 @@
           "managed_outputs": [
             "m3unicode001.aux"
           ]
-        },
-        {
-          "source": "l3kernel/testfiles/m3fp-functions001.lvt"
         }
       ]
     },

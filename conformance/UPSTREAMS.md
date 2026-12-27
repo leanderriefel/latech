@@ -31,8 +31,10 @@ lock digest, the allowed test paths, required runtime file patterns, pass
 counts and per-test options. Each suite's `trees` entries are zero-based
 indices into the top-level `trees` list. Review the plan when changing the
 lock. The catalog generator discovers inputs from the selected checkouts and
-computes all metadata and hashes from those files. To inspect one upstream
-without changing the checked-in catalog, use `--upstream latex2e --output target/latex2e.json`.
+computes all metadata and hashes from those files. It writes CRLF line endings
+to `upstream.json`. Git preserves those bytes on every platform. To inspect
+one upstream without changing the checked-in catalog, use
+`--upstream latex2e --output target/latex2e.json`.
 Allow for shared runtime inputs from the other pinned checkouts.
 
 LaTeX2e, LaTeX3 and l3build use the LPPL and individual source notices. TeX Live
@@ -87,11 +89,14 @@ reviewed macro cases add
 diagnostic-exit transcripts across the remaining macro families; 31 use no
 typesetting, `m3skip005` uses evaluated native typesetting, and all 32 match
 complete recovered-error baselines under the reviewed `max_print_line=9999`
-environment without managed outputs. The newest non-typeset `m3fp-functions001`
+environment without managed outputs. The non-typeset `m3fp-functions001`
 case covers user-defined floating-point functions and variables, exits zero,
 grants no managed outputs, and matches its complete original 30-line normalized
-`.tlg`. See the
-[local replay command](../docs/CONFORMANCE.md#pinned-upstream-inputs).
+`.tlg`. [Batch 26](../docs/CONFORMANCE.md#replay-the-15-latex3-kernel-cases-in-batch-26)
+adds 15 one-pass cases for floating-point arithmetic, color conversion, keys,
+messages, random numbers, variable inspection and formatting. Three require
+exit zero and 12 require intentional diagnostics. Only `m3show003` uses
+native typesetting. None grants permission to replace generated files.
 
 The reviewed LaTeX2e base cases use their pinned kernel, firstaid, expl3,
 Unicode, and validation support. The `l3build-latex2e-base` adapter verifies

@@ -204,7 +204,7 @@ The unchanged l3build `plain-pdftex.lvt` also has a reviewed, opt-in adapter for
 its complete 17-line `.tlg`, including its configuration-file check and both
 intentional diagnostic contexts. The LaTeX3 `m3plain002.lvt` adapter checks
 recovery from an explicit error and the five group-restoration records that
-follow it. One-pass source-format adapters cover 141 LaTeX3 macro cases,
+follow it. One-pass source-format adapters cover 156 LaTeX3 macro cases,
 and package-backed one-pass adapters cover ten xparse, seven xtemplate, one
 xfp, one l3keys2e and one xcoffins case, plus three LaTeX3 backend cases.
 Reviewed LaTeX2e adapters cover 338 base cases, one xparse-configured base
@@ -214,8 +214,8 @@ cases, one tools-legacy case, 19 graphics cases, one cyrillic case, one
 firstaid case and 85 latex-lab cases across fourteen profiles. Six
 l3build example cases and one l3build root test also replay
 from the pinned l3build repository. Together with the three source/protocol
-adapters above, 826 of the 1,961 upstream entries have reviewed execution
-adapters; the other 1,135 upstream entries still await adapters.
+adapters above, 841 of the 1,961 upstream entries have reviewed execution
+adapters. The other 1,120 upstream entries still await adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -426,7 +426,7 @@ error came from the extracted loader and that no document tokens remain.
 blood run latech.scripts.conformance.main -- --suite upstream --filter upstream.latex3.m3plain002 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 60 --binary target/release/latech.exe
 ```
 
-The `l3build-latex3-format` adapter selects from 141 reviewed macro tests in a
+The `l3build-latex3-format` adapter selects from 156 reviewed macro tests in a
 one-pass DVI source-format replay. It extracts expl3 with the pinned `l3.ins`
 and uses the LaTeX base, Unicode data, and regression support bundled in the
 same LaTeX3 revision. The live pdfTeX oracle loads the pinned `latex.ini`.
@@ -595,7 +595,7 @@ diagnostic-exit adapter that requires the complete original `.tlg`.
 
 ### Running the format suites in Blood
 
-The checked catalog contains 823 format cases. There are 255 one-pass,
+The checked catalog contains 838 format cases. There are 270 one-pass,
 467 two-pass, 92 three-pass and nine four-pass contracts. Of those, 133
 select PDF output mode during format initialization. These are log
 comparisons. They do not measure PDF compatibility. The other two l3build
@@ -657,6 +657,50 @@ With the release CLI at `709dba4f`, the two PDF bibliography cases advanced
 past object reservation. Both stopped on the first native pass at
 `\pdfmapfile{pdftex.map}` in `regression-test.tex` line 254. All eight live
 reference passes met their requirements. Neither native job passed.
+
+### Replay the 15 LaTeX3 kernel cases in batch 26
+
+The strict Linux run passed all 15 cases from LaTeX3 revision
+`519a404a45a9898ff9873959b517794794da5e91`. The release CLI at `5fded7d6`
+and pdfTeX 1.40.28 from TeX Live 2025 each built a fresh format. Both
+engines matched every complete normalized `.tlg` byte for byte. The 15
+baselines contain 143 test blocks and 4,765 lines totaling 157,527 bytes
+after line-ending normalization.
+
+Both engines exited zero for `m3color007`, `m3fp-logic001` and
+`m3str-format002`. Both exited 1 for the other 12 cases and completed
+the log through `END-TEST-LOG` after the intentional diagnostics. Only
+`m3show003` uses `--typeset` to evaluate boxes and coffins. No case grants
+managed outputs. A separate byte comparison matched all 14 pairs of
+generated `.aux` files. Neither engine emitted a DVI or PDF file.
+
+After fetching the [pinned inputs](#fetch-the-upstream-corpus), run these
+commands from the repository root.
+
+```sh
+blood build latech.cli.main -o target/release/latech
+blood run latech.scripts.conformance_corpus.main -- verify
+blood run latech.scripts.conformance_corpus.main -- catalog --output target/rebuilt-upstream.json
+cmp conformance/upstream.json target/rebuilt-upstream.json
+blood run latech.scripts.conformance.main -- --suite upstream --reference --strict \
+  --binary target/release/latech --timeout 150 \
+  --reference-bin /usr/bin --texmf-root /usr/share/texlive/texmf-dist \
+  --case upstream.latex3.m3color001.3c00e3329a8f \
+  --case upstream.latex3.m3color007.f573ab2523e5 \
+  --case upstream.latex3.m3fp-basics005.60e72e2a730a \
+  --case upstream.latex3.m3fp-expo001.e9c3bf160b19 \
+  --case upstream.latex3.m3fp-logic001.4408c278e87d \
+  --case upstream.latex3.m3fp-logic002.076a44a8aa22 \
+  --case upstream.latex3.m3fp-logic004.04b035ac4128 \
+  --case upstream.latex3.m3fp-round002.e1b350bfb337 \
+  --case upstream.latex3.m3fp-trig001.41cf87d60492 \
+  --case upstream.latex3.m3keys002.9a6eae595f92 \
+  --case upstream.latex3.m3msg004.8ae40b7d199b \
+  --case upstream.latex3.m3rand001.6b53f8c63f9f \
+  --case upstream.latex3.m3show001.9d8f08a07bc5 \
+  --case upstream.latex3.m3show003.6c854c2bbd0a \
+  --case upstream.latex3.m3str-format002.e3255045a0b7
+```
 
 ### Historical baseline and reviewed cases
 
