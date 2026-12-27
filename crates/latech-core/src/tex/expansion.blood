@@ -212,16 +212,16 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
     let count = e.state.definitions[id].delimiters.len()
     let starts: [u64; 9] = [0; 9]
     let lengths: [u32; 9] = [0; 9]
-    let source_frame: Option<u64> = .None
-    if !e.state.definitions[id].delimited && e.state.definitions[id].default_argument.is_none() {
-        if count > 0 { source_frame = replay_arguments(mut e, count, long, mut starts, mut lengths) }
-        if source_frame.is_none() {
-            for _ in 0..count {
-                let arg = scan_macro_argument(mut e, at, [], long, .Some(token))? ?? return
-                args.push(move arg)
-            }
+    let optional = e.state.definitions[id].default_argument.is_some()
+    let source_frame: Option<u64> = if count > 0 && !optional {
+        replay_arguments(mut e, id, mut starts, mut lengths)
+    } else { .None }
+    if source_frame.is_none() && !optional && !e.state.definitions[id].delimited {
+        for _ in 0..count {
+            let arg = scan_macro_argument(mut e, at, [], long, .Some(token))? ?? return
+            args.push(move arg)
         }
-    } else {
+    } else if source_frame.is_none() {
         let delimiters = e.state.definitions[id].delimiters.clone()
         for delimiter in delimiters {
             if args.is_empty() && e.state.definitions[id].default_argument is .Some(tokens) {

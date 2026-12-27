@@ -56,37 +56,52 @@ priv fn scan_name_replay<P>(mut e: TexEngine<P>, mut name: str) {
 }
 
 // An ordinary call can refer directly to the arguments of a single plain
-// replay until its replacement is built. Probe without consuming anything
-// so a frame boundary, diagnostic or scheduled check can use the full scanner.
-priv fn replay_arguments<P>(mut e: TexEngine<P>, count: u64, long: bool,
+// replay until its replacement is built. End spent callers before probing,
+// but leave all argument tokens untouched until the entire call matches.
+priv fn replay_arguments<P>(mut e: TexEngine<P>, id: u64,
                             mut starts: [u64; 9], mut lengths: [u32; 9]) -> Option<u64> {
-    if e.state.outer_definitions != 0 { return .None }
+    if e.state.outer_definitions != 0 || !e.alignment.frames.is_empty() { return .None }
+    if !e.replay.is_empty() {
+        let n = e.replay.len() - 1
+        if e.replay[n].pos == e.replay[n].tokens.len() { trim_replay(mut e) }
+    }
     let (last, start, end) = plain_replay_range(e) ?? return .None
     let tokens: [TexToken] = e.replay[last].tokens.view_of()
+    let m: view Macro = e.state.definitions[id]
     let pos = start
-    for i in 0..count {
-        while pos < end && tokens[pos].kind == .Space { pos += 1 }
+    for i in 0..m.delimiters.len() {
+        let delimiter: [TexTokenKind] = m.delimiters[i].tokens.view_of()
+        if delimiter.len() > 1 { return .None }
+        if delimiter.is_empty() {
+            while pos < end && tokens[pos].kind == .Space { pos += 1 }
+        } else if delimiter[0] is .Character(_, .BeginGroup) { return .None }
         let first = pos
         let depth: u64 = 0
+        let grouped = false
         loop {
             if pos == end || pos - first == MAX_WHATSIT_TOKENS { return .None }
             let kind = tokens[pos].kind
+            if depth == 0 {
+                // A matched delimiter, including \par, is not argument text.
+                if !delimiter.is_empty() && kind == delimiter[0] { break }
+                grouped = pos == first && kind is .Character(_, .BeginGroup)
+            }
             match kind {
                 .Character(_, .BeginGroup) => depth += 1
                 .Character(_, .EndGroup) => {
                     if depth == 0 { return .None }
                     depth -= 1
                 }
-                .Control(id) => if !long && e.name(id) == "par" { return .None }
+                .Control(name) => if !m.long && e.name(name) == "par" { return .None }
                 _ => ()
             }
             pos += 1
-            if depth == 0 { break }
+            if depth == 0 && delimiter.is_empty() { break }
         }
-        // Strip exactly one enclosing pair on grouped arguments.
-        let grouped = pos - first > 1
+        // Strip a pair only when it encloses the whole argument.
         starts[i] = if grouped { first + 1 } else { first }
-        lengths[i] = if grouped { (pos - first - 2).to_u32() } else { 1 }
+        lengths[i] = if grouped { (pos - first - 2).to_u32() } else { (pos - first).to_u32() }
+        pos += delimiter.len()
     }
     e.replay[last].pos = pos
     e.tokens += pos - start

@@ -174,3 +174,37 @@ test "partial replay argument matches restart before the first argument" {
     assert err.span.start == source.rfind(r"\run")?
     assert err.notes[0].span.start == source.find(r"\par ")?
 }
+
+test "a spent macro passes its caller's mixed arguments through a paragraph delimiter" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \def\mix#1;#2#3\par{#3:#1:#2}\def\call{\mix}\def\run{\call{A;B}; {}{C}\par}X\run\end"
+    let job = TexEngine.new_initialization(source)
+    assert job.next()? is .Some(x) && x.kind == .Character('X', .Letter)
+    let count = job.execution_token_count()
+    let first = job.next()? ?? fail NotFound {}
+    // Three macro calls, 13 tokens including both delimiters, one result.
+    assert job.execution_token_count() == count + 17
+    assert first.kind == .Character('C', .Letter)
+    assert first.origin.span.start == source.find("C")?
+    let trace = first.origin.expansion ?? fail NotFound {}
+    let call = job.source_map.expansions.get(trace.to_u64()) ?? fail NotFound {}
+    assert job.source_map.source_slice(call.call.span) == .Some(r"\mix")
+    assert call.call.expansion.is_some()
+    assert drain(mut job)? == ":A;B:"
+}
+
+test "single delimiters preserve empty arguments, leading spaces and partial groups" {
+    let job = TexEngine.new(r"\def\pick#1;{[#1]}\def\run{\pick{A;B};\pick{C}{D};\pick{E}F;\pick;;\pick{{G}};}\run")
+    assert drain(mut job)? == "[A;B][{C}{D}][{E}F][];[{G}]"
+    let spaces = TexEngine.new(r"\def\split#1;#2;{#2}\def\run{\split; x;}\run")
+    assert spaces.next()? is .Some(t) && t.kind == .Space
+    assert drain(mut spaces)? == "x"
+}
+
+test "delimited replay restarts across frames, overlapping matches and opening braces" {
+    let job = TexEngine.new(r"\def\pair#1;#2;{#2:#1}\def\start{\pair{A};BC}\start D;")
+    assert drain(mut job)? == "BCD:A"
+    let mixed = TexEngine.new(r"\def\pair#1;#2aab{#2:#1}\def\start{\pair{A};aaaab}\start")
+    assert drain(mut mixed)? == "aa:A"
+    let brace = TexEngine.new(r"\def\pick#1#{[#1]}\def\run{\pick x{y}}\run")
+    assert drain(mut brace)? == "[x]{y}"
+}
