@@ -109,6 +109,7 @@ priv fn slot_value<P>(e: TexEngine<P>, key: Slot) -> i64 {
         .Skip(_) => glue_value(e.state, key).width
         .Count(TOLERANCE) => number(e.state, key, 10000)
         .Count(HANG_AFTER) => number(e.state, key, 1)
+        .Count(SHOW_STREAM) => number(e.state, key, -1)
         .Count(MAX_DEAD_CYCLES) => number(e.state, key, 25)
         .Count(DEFAULT_HYPHEN_CHAR) if e.native_bootstrap => number(e.state, key, 45)
         .Count(DEFAULT_SKEW_CHAR) if e.native_bootstrap => number(e.state, key, -1)

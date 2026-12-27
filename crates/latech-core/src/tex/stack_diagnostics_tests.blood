@@ -22,8 +22,8 @@ test "showgroups captures box operands before local aliases, assignments and esc
     assert job.diagnostic_count() == 2 && job.source_map.log_messages.len() == 2
     let body = job.source_map.log_messages[0].diagnostic.message.clone()
     assert body.contains("\n### simple group (level 3) entered at line 2 ({)\n### semi simple group (level 2) entered at line 2 (!begingroup)")
-    assert body.ends_with("\n### hbox group (level 1) entered at line 1 (!global!setbox7=!hbox to13.0pt{)\n### bottom level")
-    assert job.source_map.log_messages[1].diagnostic.message.ends_with("\n### bottom level")
+    assert body.split_once("\n\n! OK.\n")?.before.ends_with("\n### hbox group (level 1) entered at line 1 (!global!setbox7=!hbox to13.0pt{)\n### bottom level")
+    assert job.source_map.log_messages[1].diagnostic.message.split_once("\n\n! OK.\n")?.before.ends_with("\n### bottom level")
 }
 
 test "showgroups identifies shipped boxes, signed shifts, leaders and discretionary fragments" {

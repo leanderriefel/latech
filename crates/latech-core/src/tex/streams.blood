@@ -88,7 +88,7 @@ priv fn open_out<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, inde
 
 priv fn write_out<P>(mut e: TexEngine<P>, index: i64, text: str, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     let .Some(i) = e.streams.open.lookup(index) else {
-        transcript(mut e, at, "write", text)?
+        transcript(mut e, at, "write", text, index < 0)?
         return
     }
     e.streams.bytes += text.len() + 1

@@ -8,7 +8,7 @@ test "showlists walks nested builders without consuming words, boxes or deferred
     let report = job.source_map.log_messages[0].diagnostic.message.clone()
     assert report.contains("\n### restricted horizontal mode entered at line 1\n\\f A\n\\f B\n\\write*{sent}\nspacefactor 999")
     assert report.contains("\n### internal vertical mode entered at line 1\n\\hbox(0.0+0.0)x1.0\n.\\kern 1.0")
-    assert report.ends_with("\n### vertical mode entered at line 0\nprevdepth ignored")
+    assert report.split_once("\n\n! OK.\n")?.before.ends_with("\n### vertical mode entered at line 0\nprevdepth ignored")
     assert job.source_map.warnings.len() == 2 && job.source_map.warnings[1].message.ends_with("sent")
     assert job.shipped_pages()[0].items.len() == 3
 }

@@ -1,8 +1,9 @@
 namespace latech.core.tex
 
-priv fn transcript<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, command: str, text: str) fails { latech.core.source.CompileError } {
+priv fn transcript<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, command: str, text: str,
+    log_only: bool = false) fails { latech.core.source.CompileError } {
     if text.len() > 16384 && command == "message" { fail e.source_map.error(at, "message byte budget exceeded") }
-    let log = e.limits != .Native && e.interaction == .Batch
+    let log = log_only || (e.limits != .Native && e.interaction == .Batch)
     let suffix = if log { " (log)" } else { "" }
     let message = e.source_map.error(at, "TeX $command$suffix: $text")
     e.notice_bytes += message.message.len()
@@ -150,6 +151,13 @@ priv fn ShowPrinter.write(mut p: ShowPrinter, text: str) {
     }
 }
 
+priv fn page_boundary<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, marker: str, opening: bool) fails { latech.core.source.CompileError } {
+    let prefix = if e.interaction == .Batch { "TeX message (log): " } else { "TeX message: " }
+    let p = ShowPrinter { newline: number(e.state, .NewLineChar, -1), bytes: true, width: std.u64.MAX }
+    p.write(marker)
+    progress_boundary(mut e, at, prefix, p.text, opening, true)?
+}
+
 priv fn diagnostic_tokens<P>(e: TexEngine<P>, list: [TexToken], at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
     let text = ""
     for item in list {
@@ -192,8 +200,15 @@ priv fn show_internal_value<P: latech.core.project.InputProvider>(mut e: TexEngi
     diagnostic_tokens(e, list, at)?
 }
 
+priv fn show_stream<P>(e: TexEngine<P>) -> Option<i64> {
+    let index = slot_value(e, .Count(SHOW_STREAM))
+    if e.streams.open.contains(index) { .Some(index) } else { .None }
+}
+
 priv fn execute_show<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, op: latech.core.tex.primitives.Command, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
-    let p = ShowPrinter { newline: number(e.state, .NewLineChar, -1), bytes: !e.native_bootstrap || e.mode == .ClassicBytes, width: e.max_print_line }
+    let stream = show_stream(e)
+    let width = if stream.is_some() { std.u64.MAX } else { e.max_print_line }
+    let p = ShowPrinter { newline: number(e.state, .NewLineChar, -1), bytes: !e.native_bootstrap || e.mode == .ClassicBytes, width }
     p.write("> ")
     match op {
         .Show => {
@@ -210,6 +225,11 @@ priv fn execute_show<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, 
         .Showtokens => p.write(show_tokens(mut e, at)?)
         .Showthe => p.write(show_internal_value(mut e, at)?)
         _ => fail e.source_map.error(at, "invalid diagnostic command")
+    }
+    if stream is .Some(index) {
+        if p.text.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(at, "TeX diagnostic exceeds 1 MiB") }
+        write_out(mut e, index, "\n${p.text}", at)?
+        return
     }
     p.write(".")
     p.line()
@@ -418,14 +438,18 @@ priv fn report_nesting<P>(mut e: TexEngine<P>, message: str, tracing: i64, at: l
     queue_diagnostic(mut e, at, move p.text, log)?
 }
 
-priv fn report_box<P>(mut e: TexEngine<P>, body: str, at: latech.core.source.Origin, show: bool) fails { latech.core.source.CompileError } {
+@derive(Copy)
+priv enum ListReport { Trace, VoidBox, Box, State }
+
+priv fn report_box<P>(mut e: TexEngine<P>, body: str, at: latech.core.source.Origin, report: ListReport) fails { latech.core.source.CompileError } {
     let log = e.interaction == .Batch || slot_value(e, .Count(TRACING_ONLINE)) <= 0
-    queue_box_report(mut e, body, at, show, log)?
+    queue_box_report(mut e, body, at, report, log)?
 }
 
-priv fn queue_box_report<P>(mut e: TexEngine<P>, body: str, at: latech.core.source.Origin, show: bool, log: bool) fails { latech.core.source.CompileError } {
-    let p = ShowPrinter { newline: number(e.state, .NewLineChar, -1), bytes: !e.native_bootstrap || e.mode == .ClassicBytes, width: e.max_print_line }
-    let batch = e.interaction == .Batch
+priv fn queue_box_report<P>(mut e: TexEngine<P>, body: str, at: latech.core.source.Origin, report: ListReport, log: bool) fails { latech.core.source.CompileError } {
+    let stream: Option<i64> = if report is .Trace { .None } else { show_stream(e) }
+    let width = if stream.is_some() { std.u64.MAX } else { e.max_print_line }
+    let p = ShowPrinter { newline: number(e.state, .NewLineChar, -1), bytes: !e.native_bootstrap || e.mode == .ClassicBytes, width }
     let first = true
     for line in body.split("\n") {
         if !first { p.line() }
@@ -433,23 +457,34 @@ priv fn queue_box_report<P>(mut e: TexEngine<P>, body: str, at: latech.core.sour
         p.write(line)
     }
     if p.text.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(at, "TeX list diagnostic exceeds 1 MiB") }
-    if !show {
+    if report is .Trace {
         queue_diagnostic(mut e, at, move p.text, log)?
         return
     }
-    if log {
-        let listing = std.mem.replace(mut p.text, "")
-        queue_diagnostic(mut e, at, move listing, true)?
-        p.column = 0
-    } else {
-        p.line()
-        p.line()
+    if stream is .Some(index) {
+        // A file selector always emits print_nl, even at the start of a line.
+        let start = if report is .State { "\n\n" } else { "\n" }
+        if report is .Box { p.line() }
+        write_out(mut e, index, "$start${p.text}\n\n\n! OK", at)?
+        return
     }
-    p.write(if log && !batch { "! OK (see the transcript file)." } else { "! OK." })
     p.line()
+    p.line()
+    p.write("! OK.")
+    p.line()
+    let context = p.text.len()
     append_show_context(e, mut p, at)?
     if p.text.len() > MAX_DIAGNOSTIC_BYTES { fail e.source_map.error(at, "TeX list diagnostic exceeds 1 MiB") }
-    queue_diagnostic(mut e, at, move p.text, batch)?
+    if log && e.interaction != .Batch {
+        let terminal = ShowPrinter { newline: p.newline, bytes: p.bytes, width }
+        terminal.write("! OK (see the transcript file).")
+        terminal.line()
+        terminal.text.push(p.text[context..])
+        queue_diagnostic(mut e, at, move p.text, true)?
+        transcript(mut e, at, "diagnostic (terminal)", terminal.text)?
+    } else {
+        queue_diagnostic(mut e, at, move p.text, log)?
+    }
     e.diagnostic_reports += 1
 }
 

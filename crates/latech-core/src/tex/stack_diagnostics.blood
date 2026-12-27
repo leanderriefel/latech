@@ -108,7 +108,7 @@ priv fn show_stack<P>(mut e: TexEngine<P>, groups: bool, at: latech.core.source.
     }
     if groups { body.push("\n### bottom level") }
     else if count == 0 { body.push("\n### no active conditionals") }
-    report_box(mut e, body, at, true)?
+    report_box(mut e, body, at, .State)?
 }
 
 priv fn trace_group<P>(mut e: TexEngine<P>, entry: GroupEntry, line: i64, entering: bool, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {

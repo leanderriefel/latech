@@ -1,6 +1,6 @@
 namespace latech.core.tex
 
-// Adjacent input events share a printed line. An intervening write, diagnostic
+// Adjacent progress markers share a printed line. An intervening write, diagnostic
 // or recovered error always starts a new event, even in batch mode.
 priv fn append_boundary(mut message: str, prefix: str, marker: str, opening: bool, width: u64) -> u64 {
     if !message.starts_with(prefix) { return 0 }
@@ -17,6 +17,10 @@ priv fn append_boundary(mut message: str, prefix: str, marker: str, opening: boo
 priv fn input_boundary<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, marker: str, opening: bool) fails { latech.core.source.CompileError } {
     let log = e.interaction == .Batch
     let prefix = if log { "TeX input (log): " } else { "TeX input: " }
+    progress_boundary(mut e, at, prefix, marker, opening, log)?
+}
+
+priv fn progress_boundary<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, prefix: str, marker: str, opening: bool, log: bool) fails { latech.core.source.CompileError } {
     let logs = e.source_map.log_messages.len()
     let warnings = e.source_map.warnings.len()
     let count = logs + warnings
@@ -35,7 +39,7 @@ priv fn input_boundary<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, ma
             return
         }
     }
-    let text = prefix
+    let text = prefix.clone()
     let column: u64 = 0
     for ch in marker.chars() {
         if column == width { text.push("\n"); column = 0 }

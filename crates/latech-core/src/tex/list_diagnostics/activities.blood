@@ -46,6 +46,8 @@ priv fn activity_builder<P>(e: TexEngine<P>, mut d: ListDisplay, builder: Builde
         d.text.push(" (language${language.language}:hyphenmin${language.left_min},${language.right_min})")
     }
     activity_nodes(e, mut d, builder.nodes)?
+    // On a file stream, print_nl after the node list starts another line.
+    if show_stream(e).is_some() { d.text.push("\n") }
     if builder.vertical { vertical_aux(mut d, builder.prev_depth, builder.prev_graf) }
     else {
         d.text.push("\nspacefactor ${builder.spacefactor}")
@@ -92,6 +94,7 @@ priv fn show_activities<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) f
         for g in e.state.groups { if g.entry == .Output { line = g.line } }
         d.text.push("\n### internal vertical mode entered at line $line (\\output routine)")
         activity_nodes(e, mut d, e.page.pending.nodes)?
+        if show_stream(e).is_some() { d.text.push("\n") }
         vertical_aux(mut d, e.page.pending.prev_depth, e.page.pending.prev_graf)
     }
     d.text.push("\n### vertical mode entered at line 0")
@@ -120,7 +123,8 @@ priv fn show_activities<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) f
             }
         }
     }
+    if show_stream(e).is_some() { d.text.push("\n") }
     if e.page.in_output { vertical_aux(mut d, e.page.outer_prev_depth, e.page.outer_prev_graf) }
     else { vertical_aux(mut d, e.page.pending.prev_depth, e.page.pending.prev_graf) }
-    report_box(mut e, d.text, at, true)?
+    report_box(mut e, d.text, at, .State)?
 }

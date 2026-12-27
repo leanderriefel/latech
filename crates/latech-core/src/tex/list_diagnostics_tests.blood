@@ -35,12 +35,31 @@ test "offline showbox keeps the transcript file hint on the terminal only" {
     assert events[1].1.message.starts_with("TeX diagnostic (terminal): ! OK (see the transcript file).\nl.1 \\showbox0\n")
 }
 
+test "the default showstream is a log-only write target" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \message{[\meaning\showstream]}\immediate\write\showstream{Hello}\end")
+    job.run_format_initialization()?
+    assert job.source_map.warnings.len() == 1
+    assert job.source_map.warnings[0].message == r"TeX message: [\showstream]"
+    assert job.source_map.log_messages[0].diagnostic.message == "TeX write (log): Hello"
+}
+
 test "showstream assignments redirect shows to an open file and restore the default" {
     let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \immediate\openout2=show.txt \let\where=\showstream {\where=2 \showthe\where\showtokens{ABC}\showbox0}\message{\the\where}\end")
     job.run_format_initialization()?
     assert job.diagnostic_count() == 0
     assert job.source_map.generated_files[0].text == "\n> 2\n\n> ABC\n\n> \\box0=void\n\n\n! OK\n"
     assert job.source_map.warnings[0].message == "TeX message: -1"
+}
+
+test "showstream files preserve showlists line breaks between nodes and state" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \immediate\openout2=show.txt \showstream=2 \setbox0=\hbox{\kern1pt\showlists}\end")
+    job.run_format_initialization()?
+    assert job.source_map.generated_files[0].text == "\n\n\n### restricted horizontal mode entered at line 1\n\\kern 1.0\n\nspacefactor 1000\n### vertical mode entered at line 0\n\nprevdepth ignored\n\n\n! OK\n"
+}
+
+test "showbox names PDF graphics saves and restores by their TeX primitives" {
+    let job = pdf_job(r"\catcode123=1 \catcode125=2 \pdfoutput=1 \showboxdepth=1 \showboxbreadth=10 \setbox0=\hbox{\pdfsave\pdfrestore}\showbox0\end")?
+    assert job.source_map.log_messages[0].diagnostic.message.contains("\n.\\pdfsave\n.\\pdfrestore\n")
 }
 
 test "showbox reports the register, glue set and natural components without consuming it" {
@@ -57,9 +76,9 @@ test "showbox separates log and terminal output and limits depth and breadth" {
     let job = TexEngine.new_initialization(source)
     job.run_format_initialization()?
     assert job.diagnostic_count() == 2
-    assert job.source_map.log_messages[0].diagnostic.message == "TeX diagnostic (log): > \\box6=void"
+    assert job.source_map.log_messages[0].diagnostic.message.split_once("\n\n! OK.\n")?.before == "TeX diagnostic (log): > \\box6=void"
     assert job.source_map.warnings[0].message.contains("! OK (see the transcript file).")
-    assert job.source_map.log_messages[1].diagnostic.message == "TeX diagnostic (log): > \\box3=\n\\hbox(0.0+0.0)x8.0\n.\\hbox(0.0+0.0)x2.0 []\n.\\penalty 42\n.etc."
+    assert job.source_map.log_messages[1].diagnostic.message.split_once("\n\n! OK.\n")?.before == "TeX diagnostic (log): > \\box3=\n\\hbox(0.0+0.0)x8.0\n.\\hbox(0.0+0.0)x2.0 []\n.\\penalty 42\n.etc."
 }
 
 test "tracingoutput names the shipped page and lists the write before expanding it" {
@@ -84,7 +103,7 @@ test "glue parameters remain distinguishable from explicit skips after a snapsho
     assert drain(mut job)? == ""
     let body = job.source_map.log_messages[0].diagnostic.message.clone()
     assert body.contains("\\glue(\\baselineskip) 12.0")
-    assert body.ends_with("\\glue 12.0")
+    assert body.split_once("\n\n! OK.\n")?.before.ends_with("\\glue 12.0")
 }
 
 test "box display expansion of shared subboxes is byte bounded" {

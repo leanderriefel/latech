@@ -217,8 +217,8 @@ priv fn display_node<P>(e: TexEngine<P>, mut d: ListDisplay, node: Node, level: 
         }
         .Graphics(op) => match op {
             .Scanning => d.text.push("pdfgraphics")
-            .Save => d.text.push("pdfgraphics Ok(Save)")
-            .Restore => d.text.push("pdfgraphics Ok(Restore)")
+            .Save => d.text.push("pdfsave")
+            .Restore => d.text.push("pdfrestore")
             .SetMatrix(_) => d.text.push("pdfsetmatrix")
             .InterwordSpace(enabled) => d.text.push(if enabled { "pdfinterwordspaceon" } else { "pdfinterwordspaceoff" })
             .FakeSpace => d.text.push("pdffakespace")
@@ -327,25 +327,33 @@ priv fn display_single_box<P>(e: TexEngine<P>, header: str, id: Option<u64>, ori
 }
 
 priv fn show_register<P>(mut e: TexEngine<P>, index: u32, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
-    let body = display_single_box(e, "> \\box$index=", box_id(e.state, index), at)?
-    report_box(mut e, body, at, true)?
+    let id = box_id(e.state, index)
+    let body = display_single_box(e, "> \\box$index=", id, at)?
+    report_box(mut e, body, at, if id.is_some() { .Box } else { .VoidBox })?
 }
 
-priv fn trace_shipout<P>(mut e: TexEngine<P>, id: u64, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+priv fn begin_shipout_trace<P>(mut e: TexEngine<P>, id: u64, at: latech.core.source.Origin) -> bool fails { latech.core.source.CompileError } {
+    let detailed = slot_value(e, .Count(TRACING_OUTPUT)) > 0
+    if !detailed && !e.typeset { return false }
     let counts: [i64; 10] = [0; 10]
     let last: u64 = 0
     for i in 0..10 {
         counts[i] = slot_value(e, .Count(i.to_u32()))
         if counts[i] != 0 { last = i }
     }
-    let text = "Completed box being shipped out ["
+    let text = if detailed { "Completed box being shipped out [" } else { "[" }
     for i in 0..(last + 1) {
         if i != 0 { text.push(".") }
         text.push_i64(counts[i])
     }
+    if !detailed {
+        page_boundary(mut e, at, text, true)?
+        return true
+    }
     text.push("]")
     let body = display_single_box(e, text, .Some(id), at)?
-    report_box(mut e, body, at, false)?
+    report_box(mut e, body, at, .Trace)?
+    false
 }
 
 priv fn short_box_list<P>(e: TexEngine<P>, mut text: str, nodes: [Node], at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
@@ -405,9 +413,9 @@ priv fn report_packing_problem<P>(mut e: TexEngine<P>, id: u64, problem: Packing
     if e.interaction == .Batch || slot_value(e, .Count(TRACING_ONLINE)) > 0 {
         if !vertical || !e.page.in_output { preview.push("\n") }
         preview.push(details)
-        report_box(mut e, preview, at, false)?
+        report_box(mut e, preview, at, .Trace)?
     } else {
-        queue_box_report(mut e, preview, at, false, false)?
-        report_box(mut e, details, at, false)?
+        queue_box_report(mut e, preview, at, .Trace, false)?
+        report_box(mut e, details, at, .Trace)?
     }
 }
