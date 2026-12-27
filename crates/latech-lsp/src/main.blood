@@ -358,14 +358,21 @@ priv fn request(out: latech.lsp.wire.Outbound, compiler: Compiler, worker: Worke
         if command_submit(commands, docs, settings, req) is .Some(response) { respond(out, move response)? }
         return
     }
-    let uri = uri_param(req.params)
-    let .Some(raw) = uri else {
+    let decoded = try Query.decode(req)
+    if decoded is .Ok(.None) && !(req.method is "textDocument/codeAction" | "textDocument/documentLink"
+        | "textDocument/hover" | "textDocument/completion" | "textDocument/definition" | "textDocument/references"
+        | "textDocument/prepareRename" | "textDocument/rename") {
+        respond(out, error_response(req.id, .MethodNotFound, "method not implemented: ${req.method}"))?
+        return
+    }
+    let .Some(raw) = uri_param(req.params) else {
         respond(out, error_response(req.id, .InvalidParams, "missing textDocument.uri"))?
         return
     }
     let key = raw.to_owned()
-    let query = Query.decode(req) catch {
-        ParamError { field, .. } => {
+    let query = match move decoded {
+        .Ok(query) => query,
+        .Err(ParamError { field, .. }) => {
             let message = if field == "previousResultId" { "missing or invalid previousResultId" } else { "invalid request parameters" }
             respond(out, error_response(req.id, .InvalidParams, move message))?
             return

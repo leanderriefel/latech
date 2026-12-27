@@ -49,6 +49,39 @@ test "framed lifecycle recovers from malformed JSON, publishes edits and drains 
     assert bytes.ends_with(framed(r#"{"id":7,"jsonrpc":"2.0","result":null}"#))
 }
 
+test "unknown methods fail independently of parameters and document state" {
+    let options = transport_options()
+    options.inbound.max_items = 16
+    options.outbound.max_items = 16
+    let c = latech.lsp.wire.Connection.new(options)?
+    defer latech.lsp.wire.Connection.release(move c)
+    feed(c, [
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"unknown/feature"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"unknown/feature","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"unknown/feature","params":{"textDocument":{"uri":"x"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"x"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"languageId":"latex","uri":"x","text":"Hello","version":1}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"unknown/feature","params":{"textDocument":{"uri":"x"}}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"textDocument/hover"}"#,
+        r#"{"jsonrpc":"2.0","id":7,"method":"textDocument/hover","params":{"textDocument":{"uri":"x"}}}"#,
+        r#"{"jsonrpc":"2.0","id":8,"method":"textDocument/semanticTokens/full/delta","params":{"textDocument":{"uri":"x"}}}"#,
+        r#"{"jsonrpc":"2.0","id":9,"method":"shutdown","params":null}"#,
+        r#"{"jsonrpc":"2.0","method":"exit"}"#,
+    ])
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.MemFs } { let _ = serve(c)? }
+    let bytes = drain(c)
+    let unknown = r#"{"code":-32601,"message":"method not implemented: unknown/feature"}"#
+    for id in ["1", "2", "3", "5"] {
+        assert bytes.contains(framed("{\"error\":$unknown,\"id\":$id,\"jsonrpc\":\"2.0\"}"))
+    }
+    assert bytes.contains(framed(r#"{"id":4,"jsonrpc":"2.0","result":null}"#))
+    assert bytes.contains(framed(r#"{"error":{"code":-32602,"message":"missing textDocument.uri"},"id":6,"jsonrpc":"2.0"}"#))
+    assert bytes.contains(framed(r#"{"error":{"code":-32602,"message":"invalid request parameters"},"id":7,"jsonrpc":"2.0"}"#))
+    assert bytes.contains(framed(r#"{"error":{"code":-32602,"message":"missing or invalid previousResultId"},"id":8,"jsonrpc":"2.0"}"#))
+}
+
 test "stale and cancelled replies are checked again at output admission" {
     let c = latech.lsp.wire.Connection.new(transport_options())?
     defer latech.lsp.wire.Connection.release(move c)

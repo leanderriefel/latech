@@ -463,10 +463,6 @@ priv fn symbol_action(p: Project, docs: Documents, uri: str, doc: Document, at: 
 priv fn project_request(p: Project, docs: Documents, uri: str, doc: Document, req: latech.lsp.wire.Request) -> latech.lsp.wire.Response {
     let method = req.method
     if method == "textDocument/documentLink" { return latech.lsp.wire.Response.new_ok(req.id.clone(), links(p, uri, doc)) }
-    if !(method is "textDocument/hover" | "textDocument/completion" | "textDocument/definition" | "textDocument/references"
-        | "textDocument/prepareRename" | "textDocument/rename") {
-        return error_response(req.id, .MethodNotFound, "method not implemented: $method")
-    }
     let invalid = "invalid request parameters"
     let pos = req.params.get("position") ?? return error_response(req.id, .InvalidParams, invalid)
     let position = decode_position(pos) ?? return error_response(req.id, .InvalidParams, invalid)
