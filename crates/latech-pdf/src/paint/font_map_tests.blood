@@ -14,6 +14,13 @@ test "map selection preserves line numbers, duplicate records and byte boundarie
     assert entry.download(.FontProgram(entry.program.clone())) == .Indexed(.FontProgram("second.pfb"))
 }
 
+test "a selected unsupported download identifies the map, line, metric and permitted formats" {
+    let maps = FontMaps.new()
+    maps.add(source("% header\ntest CMR10 <other.ttf\n"))?
+    assert (try maps.select("test")) is .Err(e) &&
+        e.message == r#"dvips map fonts.map:2 ("test"): unsupported download "other.ttf"; only PFB fonts and literal encoding vectors are supported"#
+}
+
 test "map reencoding accepts exact named literal vectors and rejects transforms and numeric names" {
     let maps = FontMaps.new()
     maps.add(source("cm CMR10 <[cm.enc << cm.PFB \"TexEnc ReEncodeFont\nbad CMR10 <cm.pfb \"0.2 SlantFont\"\nu CMR10 <u.enc <u.pfb \"-1.42e+4 ReEncodeFont\"\nbad2 CMR10 <a.pfb <b.pfb\nresident Helvetica\n"))?

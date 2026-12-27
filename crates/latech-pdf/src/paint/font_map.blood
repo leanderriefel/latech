@@ -206,7 +206,7 @@ priv fn parse(line: [u8], context: str, indexed: bool) -> MapBinding fails { lat
                     if program.is_some() { fail error("multiple font program downloads are unsupported") }
                     program = .Some(file)
                 } else {
-                    fail error("unsupported download \"$file\". Only PFB fonts and literal encoding vectors are supported")
+                    fail error("unsupported download \"$file\"; only PFB fonts and literal encoding vectors are supported")
                 }
             }
         }
