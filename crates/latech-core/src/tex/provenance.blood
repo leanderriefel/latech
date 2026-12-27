@@ -47,6 +47,9 @@ priv fn retain_deferred_traces(mut captured: Set<u32>, node: Node) {
 }
 
 priv fn pending_trace<P>(e: TexEngine<P>, trace: u32) -> bool {
+    for token in e.expansion.deferred {
+        if token.origin.expansion == .Some(trace) { return true }
+    }
     for frame in e.replay {
         if frame.body_trace is .Some(id) {
             if frame.pos < frame.tokens.len() && id == trace { return true }

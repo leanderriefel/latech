@@ -122,7 +122,7 @@ priv fn emit_output<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, a
         .Open(index, name) => open_out(mut e, index, name, at)?
         .Close(index) => { let _ = e.streams.open.remove(index) }
         .Write(index, tokens) => {
-            let list = expand_deferred(mut e, tokens, at, "unbalanced write command")?
+            let list = expand_deferred(mut e, tokens, at, "unbalanced write command", true)?
             let raw = conversion_text(e, list, at, 16 * 1024 * 1024, "write text budget exceeded")?
             let text = printed_write(e, raw, at)?
             write_out(mut e, index, text, at)?

@@ -183,7 +183,7 @@ priv fn scan_preamble<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
 
 priv fn alignment_first<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> TexToken fails { latech.core.source.CompileError } {
     let saved = e.alignment.peek
-    e.alignment.peek = .Some(e.expansion_depth + 1)
+    e.alignment.peek = .Some(expansion_level(e) + 1)
     defer { e.alignment.peek = saved }
     next_nonspace(mut e)? ?? fail e.source_map.error(at, "unfinished TeX alignment")
 }

@@ -251,7 +251,6 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
     let at = token.origin
     e.expansion.unproductive += 1
     if e.expansion.unproductive > MAX_UNPRODUCTIVE_EXPANSIONS { fail e.source_map.error(at, "macro expansion did not produce output") }
-    if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
     let previous = e.scanner
     e.scanner = .Some(.Matching(at))
     defer { e.scanner = previous }
@@ -337,7 +336,7 @@ priv fn internal_tokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P
     let (value, dim) = if scan_slot(mut e, t)? is .Some(key) {
         if key is .Toks(_) | .EveryJob | .EveryEof | .Output { return token_list(e.state, key) }
         (slot_value(e, key), key is .Dimen(_))
-    } else { numeric_value(mut e, t, false)? }
+    } else { numeric_value(mut e, t, .The)? }
     if dim {
         let scaled = print_scaled(value)
         return string_tokens("${scaled}pt", at)
@@ -373,6 +372,33 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
     expand_action(mut e, t, action)?
 }
 
+priv fn expand_after<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    // A numeric scan can start its own chain while the outer tokens wait.
+    // Bound each chain here and the recursive scans in expanded.
+    let base = e.expansion.deferred.len()
+    defer { e.expansion.deferred.truncate(base) }
+    let at = origin
+    loop {
+        if e.expansion.deferred.len() - base >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
+        let first = raw_required(mut e, at)?
+        e.expansion.deferred.push(first)
+        let second = raw_required(mut e, at)?
+        if e.raw_noexpand { unread(mut e, second); break }
+        let action = meaning(e, second.kind)
+        if action == .Primitive(.Expandafter) {
+            at = second.origin
+            continue
+        }
+        if !expand_action(mut e, second, action)? { unread(mut e, second) }
+        break
+    }
+    let end = e.expansion.deferred.len()
+    for i in 0..(end - base) {
+        let first = e.expansion.deferred[end - 1 - i]
+        unread(mut e, first)
+    }
+}
+
 priv fn expand_action<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken, action: Meaning) -> bool fails { latech.core.source.CompileError } {
     let at = t.origin
     if action == .Undefined && !e.native_bootstrap && recovery_active(e) {
@@ -380,7 +406,7 @@ priv fn expand_action<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
         return true
     }
     if action is .Macro(id) {
-        if (collecting_tokens(e) || e.alignment.peek == .Some(e.expansion_depth)) && e.state.definitions[id].protected { return false }
+        if e.state.definitions[id].protected && (collecting_tokens(e) || e.alignment.peek == .Some(expansion_level(e))) { return false }
         expand_macro(mut e, t, id)?
         return true
     }
@@ -467,16 +493,7 @@ priv fn expand_action<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
             e.replay[e.replay.len() - 1].noexpand = true
             return true
         }
-        .Expandafter => {
-            if e.expansion_depth >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
-            e.expansion_depth += 1
-            defer { e.expansion_depth -= 1 }
-            let first = raw_required(mut e, at)?
-            let second = raw_required(mut e, at)?
-            if e.raw_noexpand || !expand_once(mut e, second)? { unread(mut e, second) }
-            unread(mut e, first)
-            return true
-        }
+        .Expandafter => expand_after(mut e, at)?
         .Csname => {
             let name = csname_text(mut e, at)?
             let id = intern(mut e, name)

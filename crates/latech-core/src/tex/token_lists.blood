@@ -11,6 +11,7 @@ priv const MAX_UNREAD_BUFFERS: u64 = 4
 
 priv struct ExpansionState {
     unproductive: u64 = 0
+    deferred: Vec<TexToken> = []
     lists: Vec<Vec<TexToken>> = []
     arguments: Vec<Vec<TexToken>> = []
     unread_buffers: Vec<Vec<TexToken>> = []
@@ -30,6 +31,7 @@ priv struct Replay {
     tokens: Vec<TexToken>
     pos: u64 = 0
     stop: bool = false
+    write: bool = false
     frozen: bool = false
     noexpand: bool = false
     body_trace: Option<u32> = .None
@@ -163,8 +165,14 @@ priv fn set_list(mut state: State, key: Slot, move value: Vec<TexToken>, global:
     }
 }
 
+// Explicit expansion steps leave the collecting scanner's level without
+// starting another scanner. Both must count when testing for protection.
+priv fn expansion_level<P>(e: TexEngine<P>) -> u64 {
+    e.expansion_depth + e.expansion.deferred.len()
+}
+
 priv fn collecting_tokens<P>(e: TexEngine<P>) -> bool {
-    e.literal_depth != 0 && e.expansion_depth == e.literal_depth
+    e.literal_depth != 0 && expansion_level(e) == e.literal_depth
 }
 
 priv fn collect_list<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, expand: bool) -> Vec<TexToken> fails { latech.core.source.CompileError } {
@@ -195,7 +203,7 @@ priv fn collect_body_context<P: latech.core.project.InputProvider>(mut e: TexEng
     // nested numeric scan or explicit expandafter still performs expansion.
     let previous = e.literal_depth
     let defining = e.defining_tokens
-    e.literal_depth = if expand { e.expansion_depth + 1 } else { 0 }
+    e.literal_depth = if expand { expansion_level(e) + 1 } else { 0 }
     e.defining_tokens = definition.is_some()
     defer {
         e.literal_depth = previous
@@ -296,19 +304,22 @@ priv fn token_text<P>(e: TexEngine<P>, tokens: [TexToken], delimit: bool) -> str
     text
 }
 
-priv fn expand_deferred<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, tokens: [TexToken], at: latech.core.source.Origin, error_message: str) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+priv fn expand_deferred<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, tokens: [TexToken], at: latech.core.source.Origin,
+    error_message: str, write: bool = false) -> Vec<TexToken> fails { latech.core.source.CompileError } {
     let prior = e.expanding_output
     e.expanding_output = true
     defer { e.expanding_output = prior }
-    expand_captured(mut e, tokens.to_vec(), at, error_message)?
+    expand_captured(mut e, tokens.to_vec(), at, error_message, write)?
 }
 
-priv fn expand_captured<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move body: Vec<TexToken>, at: latech.core.source.Origin, error_message: str) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+priv fn expand_captured<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move body: Vec<TexToken>, at: latech.core.source.Origin,
+    error_message: str, write: bool = false) -> Vec<TexToken> fails { latech.core.source.CompileError } {
     body.push(TexToken { kind: .Character('}', .EndGroup), origin: at })
     replay_tokens(mut e, move body, at, false, true)?
     // The synthetic closing brace balances an implicit opening brace.
     alignment_open(mut e)
     let depth = e.replay.len()
+    e.replay[depth - 1].write = write
     let list = collect_list(mut e, at, true)?
     trim_replay(mut e)
     if e.replay.len() != depth || e.replay[depth - 1].pos != e.replay[depth - 1].tokens.len() {

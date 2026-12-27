@@ -359,13 +359,16 @@ priv fn append_show_context<P>(e: TexEngine<P>, mut p: ShowPrinter, at: latech.c
         let frame: view Replay = e.replay[e.replay.len() - 1 - k]
         if frame.tokens.is_empty() { continue }
         if frame.body_trace is .Some(trace) && macro_context(e, frame, trace, mut contexts)? { continue }
-        let label = if frame.unread || frame.noexpand {
+        let label = if frame.write { "<write> " } else if frame.unread || frame.noexpand {
             if frame.pos == 0 { "<to be read again> " } else { "<recently read> " }
         } else { "<inserted text> " }
+        // The synthetic closing brace belongs to the scanner, outside the write text.
+        let end = if frame.write { frame.tokens.len() - 1 } else { frame.tokens.len() }
+        let pos = std.num.min(frame.pos, end)
         let before = ""
         if frame.noexpand { before.push(diagnostic_escape(e)); before.push("notexpanded: ") }
-        before.push(diagnostic_tokens(e, frame.tokens[..frame.pos], at)?)
-        contexts.push(ShowContext { label, before, after: diagnostic_tokens(e, frame.tokens[frame.pos..], at)? })
+        before.push(diagnostic_tokens(e, frame.tokens[..pos], at)?)
+        contexts.push(ShowContext { label, before, after: diagnostic_tokens(e, frame.tokens[pos..end], at)? })
     } else { contexts.len() > visible }
     for i in 0..std.num.min(visible, contexts.len()) { append_context_lines(mut p, contexts[i], false) }
     if omitted && limit >= 0 { p.write("..."); p.line() }

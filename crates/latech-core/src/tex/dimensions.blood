@@ -73,7 +73,7 @@ priv fn dimension<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at:
     if starts_coefficient(t.kind) {
         amount = coefficient(mut e, t)?
     } else {
-        let (value, dim) = numeric_value(mut e, t, true)?
+        let (value, dim) = numeric_value(mut e, t, .Number)?
         if dim { return sign * value }
         amount = value * UNITY
     }
@@ -116,7 +116,7 @@ priv fn dimension_unit<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
             unread(mut e, unit)
             return invalid_unit(mut e, amount, false, unit.origin)?
         }
-        let (scale, dim) = numeric_value(mut e, unit, false)?
+        let (scale, dim) = numeric_value(mut e, unit, .Unit)?
         if !dim { fail e.source_map.error(at, "invalid dimension unit or scale") }
         amount = scale_internal_unit(amount, scale)
     } else {
@@ -275,7 +275,7 @@ priv fn glue_component<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
         if mu != source_mu { incompatible_glue(mut e, token.origin)? }
         return Flex { value: sign * glue.width }
     } else {
-        let (value, dim) = numeric_value(mut e, token, true)?
+        let (value, dim) = numeric_value(mut e, token, .Number)?
         if dim {
             if mu { incompatible_glue(mut e, token.origin)? }
             return Flex { value: sign * value }
