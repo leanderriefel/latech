@@ -327,7 +327,8 @@ through a boundary control render an empty `mrow` rather than the legacy
 `mtext` form. A text group or final argument that contains only an assignment
 or definition emits the same empty `mrow`. Examples include `\text{\let x}`,
 `\text{\futurelet x}`, `\text{\def\x{a}}`, `\textbf{\let x}`, `\fbox{\let x}`,
-`\raisebox{2pt}{\let x}`, `\operatorname{\let x}` and `\frac{2}{\let x}`.
+`\raisebox{2pt}{\let x}`, `\operatorname{\let x}`, `\frac{2}{\let x}` and
+`\genfrac{[}{]}{1pt}{0}{1}{\let x}`.
 In `\text{a\let x}`, the `a` stays visible.
 
 When `\let` has no right-hand token at the end of a scanned argument, it
@@ -336,8 +337,11 @@ the following input, as in `\text{\let x}2`, `a\text{\let x}b`,
 `\text{a\textbf{b\let x}c}` and `\frac{2}{\let x}3`. In
 `\raisebox{2pt}{a\let x}b`, both letters appear in the raised box.
 Using the alias ends the argument, so `\text{\let x}ax2` renders `a` as
-text and `2` as a number. Fast Math and KaTeX reject `\sqrt{\let x}`,
-`\mathord{\let x}`, `\boxed{\let x}` and `\frac{\let x}{2}`.
+text and `2` as a number. In `\frac{\let x}ax2`, the `x` ends the numerator
+after `a` and leaves `2` for the denominator. An indexed root scans the
+radicand, so `\sqrt[3]{\let x}` renders an empty radicand. Without an index,
+`\sqrt` reads a primitive math field. Fast Math and KaTeX reject
+`\sqrt{\let x}`, `\mathord{\let x}`, `\boxed{\let x}` and `\frac{\let x}{2}`.
 
 Accepted raw math symbols follow KaTeX's Unicode symbol table. For example,
 `·` renders `⋅`, uppercase Greek input `Α` maps to `A`, blackboard letters
@@ -1608,14 +1612,14 @@ The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
 The first mismatch occurs in inline mode with
-`\genfrac{[}{]}{1pt}{0}{1}{\let x}` (case 6634). Fast Math reports
-`Expected }` at position 33. KaTeX renders an empty denominator. A separate
+`\braket{\operatorname{a|b}}` (case 6786). Fast Math wraps the operator
+name and its function application symbol in an extra `mrow`. A separate
 [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list. Normalized MathML matched for 53,475 of
-56,662 expression and mode pairs. Scanning the text argument of `\raisebox`
-after a braced size and skipping spaces after `\let` targets recovered 42
-matches without losing any. KaTeX rejected all 6,367 inputs expected to
-fail. Fast Math rejected the same 5,393 inputs as the frozen build.
+continued through the full list. Normalized MathML matched for 53,593 of
+56,662 expression and mode pairs. Preserving argument boundaries in
+`\genfrac`, `\hphantom`, `\smash` and indexed roots recovered 118 matches
+without losing any. KaTeX rejected all 6,367 inputs expected to fail.
+Fast Math rejected the same 5,393 inputs as the frozen build at `52c140c3`.
 
 ## Build the local benchmark controller
 

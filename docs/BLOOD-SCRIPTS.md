@@ -178,24 +178,24 @@ The other seven runtime files matched byte for byte.
 
 ## Fast Math comparison
 
-The text box fix passed all 74 native tests and 2,228 feature assertions.
+The math argument fix passed all 81 native tests and 2,228 feature assertions.
 The rebuilt WASM module matched all 38,972 differential results from the
-frozen package at `2e5cde85`. The 12,468 successful renders had identical
+frozen package at `52c140c3`. The 12,468 successful renders had identical
 MathML and the 26,504 rejections had identical error messages and positions.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md)
 checks a larger corpus. It stops in inline mode on
-`\genfrac{[}{]}{1pt}{0}{1}{\let x}` (case 6634). Fast Math reports
-`Expected }` at position 33. KaTeX renders an empty denominator. A separate
-local diagnostic run continued after each failed assertion and still exited
-unsuccessfully.
+`\braket{\operatorname{a|b}}` (case 6786). Fast Math adds an extra `mrow`
+around the operator name and its function application symbol. A separate
+local diagnostic run continued through all cases and reported the remaining
+failures.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 53,475 | 3,187 | 56,662 |
+| Normalized MathML by expression and display mode | 53,593 | 3,069 | 56,662 |
 | Both engines reject the input | 5,393 | 974 | 6,367 |
 
-Of the 3,187 failures, 1,868 returned different trees and 1,319 failed
+Of the 3,069 failures, 1,838 returned different trees and 1,231 failed
 before a tree comparison. In the 974 rejection differences, Fast Math
 accepted an input KaTeX rejected. These results cover more cases than the
 160 expression and mode pairs used for browser timing.
@@ -232,25 +232,27 @@ backslash at the end of a comment leaves the next line intact. Leaving
 `mphantom` empty for `\text{\phantom\relax}` recovered both inline and display
 mode at `3e84a7f2`. Collapsing whitespace after text accents and using an
 empty row for an empty base recovered six more pairs at `2e5cde85`.
-Scanning the text argument after a braced `\raisebox` size recovered 38
-pairs. Skipping spaces after a `\let` target recovered four more. No previous
-matches were lost. The same 5,393 inputs failed in both Fast Math builds
-on the rejection list, with identical messages and positions.
+At `52c140c3`, scanning the text argument after a braced `\raisebox` size
+recovered 38 pairs. Skipping spaces after a `\let` target recovered four
+more. Scanning math arguments before expansion recovered another 118 pairs
+without losing any previous matches. Both Fast Math builds rejected the
+same 5,393 inputs on the rejection list with identical messages and positions.
 
 An independent XML check found no duplicate attributes in 10,340 generated
 cases covering nested classes, delimiters and numeric separators. The
 previous build at `979588a6` emitted duplicate spacing attributes in 2,220
-of those cases. An XML parser checked 68,785 rendered outputs across the
-comparison corpora. Of these, 68,743 matched `2e5cde85` byte for byte.
-All 24 new renders and 18 changed outputs now match KaTeX's normalized
-MathML. Each range below includes inline and display mode.
+of those cases. An XML parser checked 68,873 rendered outputs across the
+comparison corpora. Of these, 68,755 matched `52c140c3` byte for byte.
+All 88 new renders and 30 changed outputs now match KaTeX's normalized
+MathML. Each range includes inline and display mode.
 
-| Cases | Change |
-| --- | --- |
-| 6612–6613 | `\raisebox{2pt}{\let x}` now renders an empty row. |
-| 7528–7529 and 7538–7539 | `\text{\let x y}2` and `\text{a\let x y}b` no longer print the assigned `y`. |
-| 12898–12903, 13290–13295, 15214–15219 and 15902–15907 | Direct and macro-expanded `\expandafter` and `\noexpand` leave the raised box empty. Ten cases now render. In fourteen others, the following `x` or `{2}` stays outside the box. |
-| 13682–13687 and 16586–16591 | Direct and macro-expanded `\show` now render an empty raised box or include the following `x` or `{2}` in it. |
+| Cases | New | Changed | Result |
+| --- | ---: | ---: | --- |
+| 6634–6635, 6652–6653, 6656–6657 | 6 | 0 | A trailing `\let x` leaves the denominator of `\genfrac{[}{]}{1pt}{0}{1}{\let x}` and the bodies of `\hphantom` and `\smash` empty. |
+| 12748–12753, 12862–12867, 13140–13145, 13254–13259, 14964–14969, 15154–15159, 15652–15657, 15842–15847 | 20 | 28 | Direct and macro-expanded `\expandafter` and `\noexpand` leave `\smash` or an indexed root empty. A following `x` or `{2}` stays outside. |
+| 13532–13537, 13646–13651, 14604–14605, 16336–16341, 16526–16531 | 24 | 2 | Direct and macro-expanded `\show` consume the argument boundary. Following tokens become part of the `\smash` body or radicand. |
+| 14698–14703 | 6 | 0 | In `\genfrac`, `\expandafter` and `\noexpand` leave the numerator empty. A denominator of `\show` takes the following `x`. |
+| 21502–21509, 21700–21707, 21882–21889, 22064–22071 | 32 | 0 | When a macro produces `\smash\show` in text, the rest of the enclosing text group becomes the `\smash` body. |
 
 The same 66 outputs still contain characters XML disallows, including NUL.
 

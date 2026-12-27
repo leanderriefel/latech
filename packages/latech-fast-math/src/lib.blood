@@ -31,6 +31,9 @@ priv const EMPTY_ROW: str = "<mrow></mrow>"
 priv const PRIME: str = "<mo lspace=\"0\" rspace=\"0\">′</mo>"
 priv const APPLY: str = "<mo lspace=\"0\" rspace=\"0.166667em\">⁡</mo>"
 
+@derive(Copy, Eq)
+priv enum Boundary { None, Argument, LastArgument, End }
+
 priv struct Token {
     text: str
     pos: u64
@@ -38,7 +41,7 @@ priv struct Token {
     dots_hint: Dots = .Low
     assigned: bool = false
     substituted: bool = false
-    sentinel: bool = false
+    boundary: Boundary = .None
     // Comments and verbatim text need the whitespace that control spaces normalize.
     escaped_space: u8 = 0
     expansion: u64 = 0

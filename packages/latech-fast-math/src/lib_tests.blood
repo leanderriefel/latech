@@ -102,6 +102,86 @@ test "box assignments preserve definition scope and reject missing names and bod
     assert_error(r"\raisebox{2pt}{\let x", "Expected }", 21)
 }
 
+test "a generalized fraction scans its denominator after the delimiters, thickness and style" {
+    let prefix = r"\genfrac{[}{]}{1pt}{0}{1}"
+    let empty = render_to_string("$prefix{}")?
+    assert empty.contains(r#"<mfrac linethickness="0.1em"><mrow><mn>1</mn></mrow><mrow></mrow></mfrac>"#)
+    for body in [r"\let x", r"\let\foo=", r"\global\let x =", r"\futurelet x", r"\futurelet\foo\foo"] {
+        assert render_to_string("$prefix{$body}")? == empty
+    }
+    assert render_to_string("\\def\\a{\\let x}$prefix{\\a}")? == empty
+    assert render_to_string("\\genfrac[]{1pt}0{1}% gap\n{\\let x}")? == empty
+    assert render_to_string("\\genfrac[]{1pt}0{1% }\n}{\\let x}")? == empty
+}
+
+test "a let alias can close the first scanned argument before a required second one" {
+    for prefix in [r"\genfrac{}{}{}{}", r"\frac", r"\binom", r"\overset", r"\underset", r"\stackrel"] {
+        assert render_to_string("$prefix{\\let x}ax2")? == render_to_string("$prefix{a}2")?
+        assert render_to_string("$prefix{\\futurelet x}{2}")? == render_to_string("$prefix{}{2}")?
+        assert_error("$prefix{\\futurelet xx}{2}", "Expected a math argument", prefix.len() + 14)
+        assert render_to_string("$prefix{\\global\\futurelet xA}{x}z")? == render_to_string("$prefix{A}{}")?
+    }
+}
+
+test "a let alias can end a scanned math argument and futurelet restores its lookahead" {
+    for prefix in [r"\genfrac{}{}{}{}{1}", r"\frac{1}", r"\binom{1}", r"\overset{a}",
+            r"\underset{a}", r"\stackrel{a}", r"\sqrt[3]", r"\smash", r"\smash[t]", r"\xrightarrow[a]"] {
+        assert render_to_string("$prefix{\\let x}ax2")? == render_to_string("$prefix{a}2")?
+        assert render_to_string("$prefix{\\futurelet xx}y")? == render_to_string("$prefix{}")?
+        assert render_to_string("$prefix{\\futurelet x}y")? == render_to_string("$prefix{}y")?
+        assert render_to_string("$prefix{\\let x = yx}x")? == render_to_string("$prefix{y}x")?
+    }
+    assert_body(r"\sqrt[3]{\let x}", "<mroot>$EMPTY_ROW<mrow><mn>3</mn></mrow></mroot>")?
+    assert render_to_string(r"\sqrt[{]}]{\let x}")? == render_to_string(r"\sqrt[{]}]{}")?
+    assert render_to_string("\\sqrt[3% ]\n]{\\let x}")? == render_to_string(r"\sqrt[3]{}")?
+}
+
+test "generalized fractions, indexed roots and smash scan one token before expanding it" {
+    for op in [r"\expandafter", r"\noexpand"] {
+        assert render_to_string("\\genfrac{}{}{}{0}${op}2")? == render_to_string(r"\genfrac{}{}{}{0}{}2")?
+        for prefix in [r"\smash", r"\sqrt[3]"] {
+            assert render_to_string("$prefix$op x")? == render_to_string("$prefix{}x")?
+            assert render_to_string("\\def\\a{$op}$prefix\\a{2}")? == render_to_string("$prefix{}{2}")?
+        }
+    }
+    assert render_to_string(r"\genfrac{}{}{}{0}2\show x")? == render_to_string(r"\genfrac{}{}{}{0}2{x}")?
+    assert render_to_string(r"\sqrt[3]\show x y")? == render_to_string(r"\sqrt[3]{xy}")?
+    assert render_to_string(r"\def\a{\show}\smash\a x")? == render_to_string(r"\smash{x}")?
+    assert_body(r"\def\a#1{#1\show}\text{a \a \smash{q} b} y",
+        r#"<mrow><mtext>a&#160;</mtext><mpadded height="0" depth="0"><mtext>q&#160;b</mtext></mpadded><mtext>&#160;y</mtext></mrow>"#)?
+}
+
+test "an assignment at the end of hphantom leaves following math visible inside smash" {
+    assert render_to_string(r"\hphantom{\let x}")? == render_to_string(r"\hphantom{}")?
+    assert render_to_string(r"\hphantom{a\let x}xb")? == render_to_string(r"\smash{\phantom{a}xb}")?
+    assert render_to_string(r"\hphantom {\let x}b")? == render_to_string(r"\smash{\phantom{}b}")?
+    assert render_to_string(r"\hphantom{\futurelet xx}y")? == render_to_string(r"\hphantom{}")?
+}
+
+test "math argument boundaries stop incomplete definitions without leaking local bindings" {
+    for op in [r"\def", r"\edef", r"\gdef", r"\xdef"] {
+        for prefix in [r"\genfrac{}{}{}{}{1}", r"\sqrt[3]", r"\smash", r"\hphantom"] {
+            assert (try render_to_string("$prefix{$op x}a{w}}")) is .Err(_)
+        }
+        for prefix in [r"\genfrac{}{}{}{}", r"\frac", r"\binom", r"\overset", r"\underset", r"\stackrel"] {
+            assert (try render_to_string("$prefix{$op x}a{w}}{b}")) is .Err(_)
+        }
+        let suffix = if op == r"\gdef" || op == r"\xdef" { "y" } else { "x" }
+        assert render_to_string("\\genfrac{}{}{}{}{1}{$op x{y}x}x")? == render_to_string("\\frac{1}{y}$suffix")?
+    }
+}
+
+test "a missing assignment target, an ordinary group or a missing closing brace still fails" {
+    assert_error(r"\genfrac{}{}{}{}{1}{\let}", r"Expected a control word for \let", 24)
+    assert_error(r"\genfrac{}{}{}{}{1}{\futurelet}", r"Expected a control word for \futurelet", 30)
+    assert_error(r"\genfrac{}{}{}{}{1}{\global}", "Invalid token after macro prefix", 27)
+    assert_error(r"\genfrac{}{}{}{}{1}{{\let x}}", "Expected }", 29)
+    assert_error(r"\genfrac{}{}{}{}{1}{\let x", "Expected }", 26)
+    assert_error(r"\genfrac{}{}{}{}{\let x}{b}", "Expected }", 27)
+    assert_error(r"\frac{\let x}{2}", "Expected }", 16)
+    assert_error(r"\sqrt{\let x}", "Expected }", 13)
+}
+
 test "LaTeX declarations recognize built-in commands and restore them after a group" {
     for command in [r"\colorbox", r"\overset", r"\cancel", r"\acute", r"\mathopen", r"\smash",
             r"\bigl", r"\large", r"\mathnormal", r"\raisebox", r"\dots", r"\enskip", r"\bra"] {
