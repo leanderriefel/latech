@@ -65,6 +65,55 @@ test "a space alias terminates the inner alphabetic constant in a nested roman n
     assert drain(mut e)? == "X"
 }
 
+test "expansion limits allow deferred tokens around nested roman numeral scans" {
+    let source = r"\def\done{X}\let\after\expandafter\edef\saved{"
+    source.push(std.text.repeat(r"\after0\after0\romannumeral", 80))
+    source.push(r"0 \done}\def\done{Y}\saved")
+    let job = TexEngine.new(source)
+    assert drain(mut job)? == "00X"
+    let limited = TexEngine.new(source)
+    limited.set_execution_token_budget(100)?
+    assert (try limited.next()) is .Err(err) && err.message == "TeX token budget exceeded"
+}
+
+test "expansion limits release a tail call's frame after reading its last argument" {
+    let source = r"\def\push#1{#1q}\def\middle{\finish{Z}}\def\finish#1{#1}"
+    source.push(std.text.repeat(r"\push{", 127))
+    source.push(r"\middle")
+    source.push(std.text.repeat("}", 127))
+    let job = TexEngine.new(source)
+    let first = job.next()? ?? fail NotFound {}
+    assert first.kind == .Character('Z', .Letter)
+    assert job.source_map.source_slice(first.origin.span) == .Some("Z")
+    let trace = job.source_map.expansions.get((first.origin.expansion ?? fail NotFound {}).to_u64()) ?? fail NotFound {}
+    assert job.name(trace.name) == "finish" && trace.call.expansion.is_some()
+    assert drain(mut job)? == std.text.repeat("q", 127)
+}
+
+test "expandafter preserves explicit expansion order and rejects unproductive tail calls" {
+    let job = TexEngine.new(r"\def\done{X}\toks0={\done}\edef\saved{\expandafter A\expandafter B\the\toks0}\def\done{Y}\saved")
+    assert drain(mut job)? == "ABX"
+    let cycle = TexEngine.new(r"\def\empty{}\def\again{\expandafter\again\empty}\again")
+    assert (try cycle.next()) is .Err(err) && err.message == "macro expansion did not produce output"
+    let recursive = TexEngine.new(r"\def\again{\expandafter0\romannumeral\again}\again")
+    assert (try recursive.next()) is .Err(depth) && depth.message == "macro expansion depth exceeded"
+}
+
+test "nonstop recovery consumes invalid operands of \\the and substitutes zero in writes and definitions" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \immediate\write16{\the.}\edef\saved{\the\mathop\the\nolimits}\saved X\end")
+    job.enable_error_recovery(.Nonstop)?
+    assert drain(mut job)? == "00X"
+    assert job.source_map.warnings[0].message == "TeX write: 0"
+    let errors = job.source_map.recovered_errors
+    assert errors.len() == 3
+    assert errors[0].diagnostic.message.contains("<write> \\the .\n              \n")
+    assert errors[0].diagnostic.message.contains("You can't use `the character .' after \\the.")
+    assert errors[1].diagnostic.message.contains("You can't use `\\mathop' after \\the.")
+    assert errors[2].diagnostic.message.contains("You can't use `\\nolimits' after \\the.")
+    let strict = TexEngine.new(r"\the.")
+    assert (try strict.next()) is .Err(err) && err.message.contains("expected an internal number or dimension")
+}
+
 test "character aliases resolve in number scans but stored definitions retain the control token" {
     let e = TexEngine.new(r"\let\seven=7\count1=1\seven\relax\edef\copy{\seven}\let\seven=9\the\count1:\copy")
     assert drain(mut e)? == "17:9"

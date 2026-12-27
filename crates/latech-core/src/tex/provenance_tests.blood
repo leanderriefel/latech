@@ -59,3 +59,14 @@ test "a pending replacement argument keeps direct recursion observable" {
     assert drain(mut engine)? == "XXXXA"
     assert engine.source_map.expansions.len() == 4
 }
+
+test "a token held by expandafter keeps its caller's initialization trace" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \def\run#1{\expandafter X#1}\run\run\relax\end"
+    let job = TexEngine.new_initialization(source)
+    let outer = job.next()? ?? fail NotFound {}
+    let inner = job.next()? ?? fail NotFound {}
+    assert outer.kind == .Character('X', .Letter) && inner.kind == outer.kind
+    let id = inner.origin.expansion ?? fail NotFound {}
+    let trace = job.source_map.expansions.get(id.to_u64()) ?? fail NotFound {}
+    assert outer.origin.expansion.is_some() && trace.call.expansion == outer.origin.expansion
+}
