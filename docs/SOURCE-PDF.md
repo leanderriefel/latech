@@ -910,6 +910,19 @@ refsection. Six multi-entry documents matched Biber 2.21 on BBL fields and
 flags and produced identical extracted PDF text with BibLaTeX 3.21 and
 pdfLaTeX 1.40.28.
 
+With `labelalpha` enabled, the native backend supports the standard
+`alphabetic` style and `anyt` sorting. It evaluates global and per-type
+BCF `labelalphatemplate` rules, including ordered alternatives, shorthand
+overrides, fixed-width substrings, name-count conditions, case conversion,
+separators and literals. It respects `maxalphanames`, `minalphanames`,
+`useprefix`, `alphaothers` and `sortalphaothers`. Each sorted datalist
+numbers duplicate labels independently with `extraalpha`.
+
+Ten multi-entry documents matched Biber 2.21 on 1,826 ordered BBL field
+and flag lines and produced byte-identical extracted PDF text with
+BibLaTeX 3.21 and pdfLaTeX 1.40.28. Variable-width label templates,
+padding, name ranges and custom label name-part templates remain unsupported.
+
 Remaining gaps include custom extra-date scopes, expansion of ambiguous
 truncated name lists, per-entry label overrides, sets, annotations,
 byte-identical name hashes, full Unicode collation and broader style coverage.
