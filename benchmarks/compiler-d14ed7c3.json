@@ -1,0 +1,747 @@
+{
+  "revision": "d14ed7c3b0f77cf3d6e89851c8e366a24f24450b",
+  "competitor": "pdfTeX 3.141592653-2.6-1.40.28 (TeX Live 2025/Debian)",
+  "versions": {
+    "latech": "latech 0.1.0",
+    "kpsewhich": "kpathsea version 6.4.1",
+    "bibtex": "BibTeX 0.99d (TeX Live 2025/Debian)",
+    "pdflatex": "pdfTeX 3.141592653-2.6-1.40.28 (TeX Live 2025/Debian)",
+    "pdftoppm": "pdftoppm version 26.01.0",
+    "pdftotext": "pdftotext version 26.01.0"
+  },
+  "tools_sha256": {
+    "latech": "99b7cb70d87facbcb6a4b199b150a7b2056b8e1c301fe0498153ef540f099ca0",
+    "kpsewhich": "77034e32f02c448c700fc9bdcf0fb0b9d080a2d3de15c09da448cc831ddb900d",
+    "bibtex": "7e288eda89cf6dae504ea22b81c0177499110fe3915c1c41096aa735daac7649",
+    "pdflatex": "66e620849de29cac371189d60d7a74a00c4f294b4dc5a8ea6668afcf8d33e9cd",
+    "pdftoppm": "925ad4988c1fc776a829424094900473cd68d189fe8e84c15c1221ad01a0dbb7",
+    "pdftotext": "4f7ead0d77e5ed9016f7af415eabf65a3a9ff20d72e51c6d1437677895f3100f",
+    "pdflatex.ltf": "f5fb239502f485739cd892e7a258cf91a9ae00d35d291b47dc53540701b63da1",
+    "time": "34ba90f8199989d88f2f02d40ddcee60be27a7f361db9fb7c100578cc8d7bf1e"
+  },
+  "affinity": "5",
+  "processor": "AMD EPYC-Rome Processor",
+  "started_utc": "2026-12-27T03:51:48.680334908Z",
+  "finished_utc": "2026-12-27T03:53:38.005334079Z",
+  "first_in_pair": [
+    "reference",
+    "latech",
+    "reference",
+    "latech",
+    "reference",
+    "latech"
+  ],
+  "load1_before_pair": [
+    2.33,
+    2.3,
+    2.3,
+    2.19,
+    2.19,
+    2.19,
+    2.1,
+    2.01,
+    1.93,
+    1.93,
+    1.85,
+    1.79,
+    1.72,
+    1.66,
+    1.66,
+    1.61,
+    1.61,
+    1.56,
+    1.52,
+    1.47,
+    1.44,
+    1.56,
+    1.56,
+    1.52
+  ],
+  "first_use": {
+    "wall_ms": 22050.725066,
+    "user_ms": 21780.0,
+    "sys_ms": 170.0,
+    "max_rss_kib": 211648,
+    "major_faults": 0,
+    "minor_faults": 51232,
+    "read_bytes": 0,
+    "write_bytes": 27627520
+  },
+  "first_use_project": "research-paper",
+  "papers": {
+    "research-paper": {
+      "inputs": {
+        "main.tex": "4ff8d2ea79de7f3cfb2b9ffb47d9f2e14410d38dc24d588d5c0e263b72d841f6",
+        "sections/method.tex": "fe9e47479934b66b9c3523750d457888f17c7eed4bd543f08a3eb6eec2f6975e",
+        "sections/results.tex": "f141a25d45da1bebce03431db4f5ab4ee5699c0c5ea3fe8fa5ab8c6f45e61eff",
+        "figures/lines.tex": "41483e411b3dfff634016ba76c025c9ed8e74a2f9c99cbaa609aae1a53b46bf4",
+        "refs.bib": "d6a1910cdbd71215dd84d2ae80c16d2f8d25806133907d9fb53d9e8913290ce7"
+      },
+      "seed_files": {
+        "main.aux": "c53f215d0ca65bb6cec4a9d60044831e9e18cce4eda020d200dbad1545120b48",
+        "main.out": "f901a828420cd4fdfc803027627790405a16f27a61fd8ec7b0e2eee1c1903782",
+        "main.bbl": "e472f5c0929ab213ac23ba0ebf9a4ee37ea6022ac42b6e3f903f1823f39a4b03"
+      },
+      "passes": 3,
+      "bibtex_runs": 2,
+      "output": {
+        "structure_sha256": "4d1c180804591b6e375fd9549c6873cec394e953ad1f603c17bfe547c46a7d5f",
+        "pages": 2,
+        "links": 7,
+        "bookmarks": 3,
+        "text_chars": 2630,
+        "text_sha256": "ea826893b2f9557e6607115648727c234f4d967cf2c08e0cd8c5b90ac0848d5a",
+        "links_sha256": "75edca0a7cffc46620b987ca17f15b6057a74b34d3058e8e6e02d242c55afdb6",
+        "outline_sha256": "4d9ff6c2508a6f9c811ac2732320347366e0ff695e6f7c849ecb76c6a7c02fe0",
+        "dpi": 144,
+        "page_details": [
+          {
+            "size_pt": [
+              612.0,
+              792.0
+            ],
+            "width": 1224,
+            "height": 1584,
+            "rgb_sha256": "89e9fdc9d61c3f46ff34a48ce13caaf9bc515c718212d1ea3727edcaaae1d5dd"
+          },
+          {
+            "size_pt": [
+              612.0,
+              792.0
+            ],
+            "width": 1224,
+            "height": 1584,
+            "rgb_sha256": "2e2a920c1fd6362ba35d3ee5bdbc6af0db162242276852bcc722cadf4845ec95"
+          }
+        ]
+      },
+      "native_structure_sha256": "4d1c180804591b6e375fd9549c6873cec394e953ad1f603c17bfe547c46a7d5f",
+      "latech_pdf_bytes": 126396,
+      "reference_pdf_bytes": 132218
+    },
+    "lost-sample": {
+      "inputs": {
+        "main.tex": "e472af4679cadc94b9b2ac2cb6e574a1434c0977ea53a13a843ed7741cd75433"
+      },
+      "seed_files": {
+        "main.aux": "8ca075ddd03cfe0108c44387771dfaf37130fc79d1832164a1f6c14f093113f4",
+        "main.out": "8943c493b4e409dcfd48230c4fb68c56b0b8eadd6b60c404cce29555bcee3ca0"
+      },
+      "passes": 2,
+      "bibtex_runs": 0,
+      "output": {
+        "structure_sha256": "7c946accb36d83cb2b8a1bf20ce9dbd5ef758053572b3d0d90fa6bb12ca87243",
+        "pages": 1,
+        "links": 7,
+        "bookmarks": 6,
+        "text_chars": 4254,
+        "text_sha256": "59baddab710163635730864ce5f03eaa358bcc8eafc213fa7883795d52c5372d",
+        "links_sha256": "bd38c5f4c3e4caee0daff5be61aaa6230ba3f2d08515b977a5b872dbc54e3e12",
+        "outline_sha256": "88094a92d5bc6dcd9394c13116aeeeb63cd345d9d992f9be3b795f10b3347d50",
+        "dpi": 144,
+        "page_details": [
+          {
+            "size_pt": [
+              612.0,
+              792.0
+            ],
+            "width": 1224,
+            "height": 1584,
+            "rgb_sha256": "b2d2a04b243297602dd9d80af6b5391357aef61baa27549b32f1df0cf1a71b7b"
+          }
+        ]
+      },
+      "native_structure_sha256": "7c946accb36d83cb2b8a1bf20ce9dbd5ef758053572b3d0d90fa6bb12ca87243",
+      "latech_pdf_bytes": 155922,
+      "reference_pdf_bytes": 158165
+    }
+  },
+  "rows": [
+    {
+      "benchmark": "research-paper · settled single pass",
+      "reference_ms": [
+        345.979161,
+        375.114221,
+        381.446703,
+        357.460716,
+        367.408842,
+        369.969136
+      ],
+      "latech_ms": [
+        753.255162,
+        749.456594,
+        760.944671,
+        771.866525,
+        779.136017,
+        775.879085
+      ]
+    },
+    {
+      "benchmark": "research-paper · complete build",
+      "reference_ms": [
+        1114.44667,
+        1089.302459,
+        1075.288974,
+        1084.710002,
+        1090.749537,
+        1141.574956
+      ],
+      "latech_ms": [
+        1307.567575,
+        1259.228601,
+        1230.456543,
+        1249.590378,
+        1155.921936,
+        1222.782365
+      ]
+    },
+    {
+      "benchmark": "lost-sample · settled single pass",
+      "reference_ms": [
+        591.145337,
+        554.512931,
+        586.967339,
+        583.694267,
+        555.878884,
+        576.633357
+      ],
+      "latech_ms": [
+        1392.217769,
+        1375.515989,
+        1407.72121,
+        1455.126692,
+        1393.296042,
+        1389.833536
+      ]
+    },
+    {
+      "benchmark": "lost-sample · complete build",
+      "reference_ms": [
+        1169.007203,
+        1145.43361,
+        1158.401673,
+        1163.219784,
+        1191.796066,
+        1146.160445
+      ],
+      "latech_ms": [
+        1902.238286,
+        1948.16768,
+        1894.353321,
+        1885.778291,
+        1913.554211,
+        1919.166994
+      ]
+    }
+  ],
+  "resources": [
+    {
+      "benchmark": "research-paper · settled single pass",
+      "reference": [
+        {
+          "wall_ms": 345.979161,
+          "user_ms": 320.0,
+          "sys_ms": 10.0,
+          "max_rss_kib": 31720,
+          "major_faults": 0,
+          "minor_faults": 6618,
+          "read_bytes": 0,
+          "write_bytes": 172032
+        },
+        {
+          "wall_ms": 375.114221,
+          "user_ms": 340.0,
+          "sys_ms": 20.0,
+          "max_rss_kib": 31652,
+          "major_faults": 0,
+          "minor_faults": 6620,
+          "read_bytes": 0,
+          "write_bytes": 172032
+        },
+        {
+          "wall_ms": 381.446703,
+          "user_ms": 360.0,
+          "sys_ms": 10.0,
+          "max_rss_kib": 31700,
+          "major_faults": 0,
+          "minor_faults": 6620,
+          "read_bytes": 0,
+          "write_bytes": 172032
+        },
+        {
+          "wall_ms": 357.460716,
+          "user_ms": 330.0,
+          "sys_ms": 10.0,
+          "max_rss_kib": 31780,
+          "major_faults": 0,
+          "minor_faults": 6618,
+          "read_bytes": 0,
+          "write_bytes": 172032
+        },
+        {
+          "wall_ms": 367.408842,
+          "user_ms": 340.0,
+          "sys_ms": 10.0,
+          "max_rss_kib": 31540,
+          "major_faults": 0,
+          "minor_faults": 6615,
+          "read_bytes": 0,
+          "write_bytes": 172032
+        },
+        {
+          "wall_ms": 369.969136,
+          "user_ms": 340.0,
+          "sys_ms": 10.0,
+          "max_rss_kib": 31604,
+          "major_faults": 0,
+          "minor_faults": 6613,
+          "read_bytes": 0,
+          "write_bytes": 172032
+        }
+      ],
+      "latech": [
+        {
+          "wall_ms": 753.255162,
+          "user_ms": 690.0,
+          "sys_ms": 40.0,
+          "max_rss_kib": 88708,
+          "major_faults": 0,
+          "minor_faults": 19979,
+          "read_bytes": 0,
+          "write_bytes": 983040
+        },
+        {
+          "wall_ms": 749.456594,
+          "user_ms": 690.0,
+          "sys_ms": 50.0,
+          "max_rss_kib": 88748,
+          "major_faults": 0,
+          "minor_faults": 19982,
+          "read_bytes": 0,
+          "write_bytes": 983040
+        },
+        {
+          "wall_ms": 760.944671,
+          "user_ms": 700.0,
+          "sys_ms": 40.0,
+          "max_rss_kib": 89148,
+          "major_faults": 0,
+          "minor_faults": 19993,
+          "read_bytes": 0,
+          "write_bytes": 983040
+        },
+        {
+          "wall_ms": 771.866525,
+          "user_ms": 710.0,
+          "sys_ms": 50.0,
+          "max_rss_kib": 89204,
+          "major_faults": 0,
+          "minor_faults": 19987,
+          "read_bytes": 0,
+          "write_bytes": 983040
+        },
+        {
+          "wall_ms": 779.136017,
+          "user_ms": 720.0,
+          "sys_ms": 50.0,
+          "max_rss_kib": 89020,
+          "major_faults": 0,
+          "minor_faults": 19984,
+          "read_bytes": 0,
+          "write_bytes": 983040
+        },
+        {
+          "wall_ms": 775.879085,
+          "user_ms": 710.0,
+          "sys_ms": 50.0,
+          "max_rss_kib": 89172,
+          "major_faults": 0,
+          "minor_faults": 19993,
+          "read_bytes": 0,
+          "write_bytes": 983040
+        }
+      ]
+    },
+    {
+      "benchmark": "research-paper · complete build",
+      "reference": [
+        {
+          "wall_ms": 1114.44667,
+          "user_ms": 1030.0,
+          "sys_ms": 40.0,
+          "max_rss_kib": 31784,
+          "major_faults": 0,
+          "minor_faults": 22563,
+          "read_bytes": 0,
+          "write_bytes": 544768
+        },
+        {
+          "wall_ms": 1089.302459,
+          "user_ms": 990.0,
+          "sys_ms": 40.0,
+          "max_rss_kib": 31776,
+          "major_faults": 0,
+          "minor_faults": 22566,
+          "read_bytes": 0,
+          "write_bytes": 544768
+        },
+        {
+          "wall_ms": 1075.288974,
+          "user_ms": 960.0,
+          "sys_ms": 50.0,
+          "max_rss_kib": 31728,
+          "major_faults": 0,
+          "minor_faults": 22568,
+          "read_bytes": 0,
+          "write_bytes": 544768
+        },
+        {
+          "wall_ms": 1084.710002,
+          "user_ms": 1000.0,
+          "sys_ms": 30.0,
+          "max_rss_kib": 31740,
+          "major_faults": 0,
+          "minor_faults": 22566,
+          "read_bytes": 0,
+          "write_bytes": 544768
+        },
+        {
+          "wall_ms": 1090.749537,
+          "user_ms": 990.0,
+          "sys_ms": 40.0,
+          "max_rss_kib": 31712,
+          "major_faults": 0,
+          "minor_faults": 22592,
+          "read_bytes": 0,
+          "write_bytes": 544768
+        },
+        {
+          "wall_ms": 1141.574956,
+          "user_ms": 1050.0,
+          "sys_ms": 40.0,
+          "max_rss_kib": 31772,
+          "major_faults": 0,
+          "minor_faults": 22571,
+          "read_bytes": 0,
+          "write_bytes": 544768
+        }
+      ],
+      "latech": [
+        {
+          "wall_ms": 1307.567575,
+          "user_ms": 1180.0,
+          "sys_ms": 110.0,
+          "max_rss_kib": 187104,
+          "major_faults": 0,
+          "minor_faults": 44878,
+          "read_bytes": 0,
+          "write_bytes": 135168
+        },
+        {
+          "wall_ms": 1259.228601,
+          "user_ms": 1120.0,
+          "sys_ms": 120.0,
+          "max_rss_kib": 187280,
+          "major_faults": 0,
+          "minor_faults": 44890,
+          "read_bytes": 0,
+          "write_bytes": 135168
+        },
+        {
+          "wall_ms": 1230.456543,
+          "user_ms": 1130.0,
+          "sys_ms": 90.0,
+          "max_rss_kib": 186900,
+          "major_faults": 0,
+          "minor_faults": 44801,
+          "read_bytes": 0,
+          "write_bytes": 135168
+        },
+        {
+          "wall_ms": 1249.590378,
+          "user_ms": 1120.0,
+          "sys_ms": 110.0,
+          "max_rss_kib": 187156,
+          "major_faults": 0,
+          "minor_faults": 44878,
+          "read_bytes": 0,
+          "write_bytes": 135168
+        },
+        {
+          "wall_ms": 1155.921936,
+          "user_ms": 1050.0,
+          "sys_ms": 90.0,
+          "max_rss_kib": 186900,
+          "major_faults": 0,
+          "minor_faults": 44811,
+          "read_bytes": 0,
+          "write_bytes": 135168
+        },
+        {
+          "wall_ms": 1222.782365,
+          "user_ms": 1080.0,
+          "sys_ms": 120.0,
+          "max_rss_kib": 187248,
+          "major_faults": 0,
+          "minor_faults": 44925,
+          "read_bytes": 0,
+          "write_bytes": 135168
+        }
+      ]
+    },
+    {
+      "benchmark": "lost-sample · settled single pass",
+      "reference": [
+        {
+          "wall_ms": 591.145337,
+          "user_ms": 560.0,
+          "sys_ms": 20.0,
+          "max_rss_kib": 33440,
+          "major_faults": 0,
+          "minor_faults": 7033,
+          "read_bytes": 0,
+          "write_bytes": 212992
+        },
+        {
+          "wall_ms": 554.512931,
+          "user_ms": 530.0,
+          "sys_ms": 10.0,
+          "max_rss_kib": 33464,
+          "major_faults": 0,
+          "minor_faults": 7029,
+          "read_bytes": 0,
+          "write_bytes": 212992
+        },
+        {
+          "wall_ms": 586.967339,
+          "user_ms": 550.0,
+          "sys_ms": 20.0,
+          "max_rss_kib": 33544,
+          "major_faults": 0,
+          "minor_faults": 7032,
+          "read_bytes": 0,
+          "write_bytes": 212992
+        },
+        {
+          "wall_ms": 583.694267,
+          "user_ms": 550.0,
+          "sys_ms": 20.0,
+          "max_rss_kib": 33344,
+          "major_faults": 0,
+          "minor_faults": 7028,
+          "read_bytes": 0,
+          "write_bytes": 212992
+        },
+        {
+          "wall_ms": 555.878884,
+          "user_ms": 530.0,
+          "sys_ms": 10.0,
+          "max_rss_kib": 33208,
+          "major_faults": 0,
+          "minor_faults": 7029,
+          "read_bytes": 0,
+          "write_bytes": 212992
+        },
+        {
+          "wall_ms": 576.633357,
+          "user_ms": 540.0,
+          "sys_ms": 20.0,
+          "max_rss_kib": 33524,
+          "major_faults": 0,
+          "minor_faults": 7032,
+          "read_bytes": 0,
+          "write_bytes": 212992
+        }
+      ],
+      "latech": [
+        {
+          "wall_ms": 1392.217769,
+          "user_ms": 1310.0,
+          "sys_ms": 60.0,
+          "max_rss_kib": 104168,
+          "major_faults": 0,
+          "minor_faults": 23918,
+          "read_bytes": 0,
+          "write_bytes": 1708032
+        },
+        {
+          "wall_ms": 1375.515989,
+          "user_ms": 1300.0,
+          "sys_ms": 60.0,
+          "max_rss_kib": 104212,
+          "major_faults": 0,
+          "minor_faults": 23916,
+          "read_bytes": 0,
+          "write_bytes": 1708032
+        },
+        {
+          "wall_ms": 1407.72121,
+          "user_ms": 1330.0,
+          "sys_ms": 60.0,
+          "max_rss_kib": 104088,
+          "major_faults": 0,
+          "minor_faults": 23917,
+          "read_bytes": 0,
+          "write_bytes": 1708032
+        },
+        {
+          "wall_ms": 1455.126692,
+          "user_ms": 1370.0,
+          "sys_ms": 60.0,
+          "max_rss_kib": 104120,
+          "major_faults": 0,
+          "minor_faults": 23914,
+          "read_bytes": 0,
+          "write_bytes": 1708032
+        },
+        {
+          "wall_ms": 1393.296042,
+          "user_ms": 1320.0,
+          "sys_ms": 60.0,
+          "max_rss_kib": 103892,
+          "major_faults": 0,
+          "minor_faults": 23915,
+          "read_bytes": 0,
+          "write_bytes": 1708032
+        },
+        {
+          "wall_ms": 1389.833536,
+          "user_ms": 1300.0,
+          "sys_ms": 60.0,
+          "max_rss_kib": 103612,
+          "major_faults": 0,
+          "minor_faults": 23909,
+          "read_bytes": 0,
+          "write_bytes": 1708032
+        }
+      ]
+    },
+    {
+      "benchmark": "lost-sample · complete build",
+      "reference": [
+        {
+          "wall_ms": 1169.007203,
+          "user_ms": 1100.0,
+          "sys_ms": 40.0,
+          "max_rss_kib": 33464,
+          "major_faults": 0,
+          "minor_faults": 14041,
+          "read_bytes": 0,
+          "write_bytes": 430080
+        },
+        {
+          "wall_ms": 1145.43361,
+          "user_ms": 1080.0,
+          "sys_ms": 40.0,
+          "max_rss_kib": 33528,
+          "major_faults": 0,
+          "minor_faults": 14038,
+          "read_bytes": 0,
+          "write_bytes": 430080
+        },
+        {
+          "wall_ms": 1158.401673,
+          "user_ms": 1100.0,
+          "sys_ms": 30.0,
+          "max_rss_kib": 33588,
+          "major_faults": 0,
+          "minor_faults": 14043,
+          "read_bytes": 0,
+          "write_bytes": 430080
+        },
+        {
+          "wall_ms": 1163.219784,
+          "user_ms": 1100.0,
+          "sys_ms": 40.0,
+          "max_rss_kib": 33400,
+          "major_faults": 0,
+          "minor_faults": 14041,
+          "read_bytes": 0,
+          "write_bytes": 430080
+        },
+        {
+          "wall_ms": 1191.796066,
+          "user_ms": 1130.0,
+          "sys_ms": 30.0,
+          "max_rss_kib": 33444,
+          "major_faults": 0,
+          "minor_faults": 14043,
+          "read_bytes": 0,
+          "write_bytes": 430080
+        },
+        {
+          "wall_ms": 1146.160445,
+          "user_ms": 1080.0,
+          "sys_ms": 30.0,
+          "max_rss_kib": 33436,
+          "major_faults": 0,
+          "minor_faults": 14040,
+          "read_bytes": 0,
+          "write_bytes": 430080
+        }
+      ],
+      "latech": [
+        {
+          "wall_ms": 1902.238286,
+          "user_ms": 1770.0,
+          "sys_ms": 120.0,
+          "max_rss_kib": 216004,
+          "major_faults": 0,
+          "minor_faults": 52460,
+          "read_bytes": 0,
+          "write_bytes": 167936
+        },
+        {
+          "wall_ms": 1948.16768,
+          "user_ms": 1810.0,
+          "sys_ms": 120.0,
+          "max_rss_kib": 216268,
+          "major_faults": 0,
+          "minor_faults": 52491,
+          "read_bytes": 0,
+          "write_bytes": 167936
+        },
+        {
+          "wall_ms": 1894.353321,
+          "user_ms": 1740.0,
+          "sys_ms": 130.0,
+          "max_rss_kib": 216456,
+          "major_faults": 0,
+          "minor_faults": 52489,
+          "read_bytes": 0,
+          "write_bytes": 167936
+        },
+        {
+          "wall_ms": 1885.778291,
+          "user_ms": 1750.0,
+          "sys_ms": 110.0,
+          "max_rss_kib": 215868,
+          "major_faults": 0,
+          "minor_faults": 52417,
+          "read_bytes": 0,
+          "write_bytes": 167936
+        },
+        {
+          "wall_ms": 1913.554211,
+          "user_ms": 1780.0,
+          "sys_ms": 110.0,
+          "max_rss_kib": 216132,
+          "major_faults": 0,
+          "minor_faults": 52487,
+          "read_bytes": 0,
+          "write_bytes": 167936
+        },
+        {
+          "wall_ms": 1919.166994,
+          "user_ms": 1780.0,
+          "sys_ms": 130.0,
+          "max_rss_kib": 215808,
+          "major_faults": 0,
+          "minor_faults": 52411,
+          "read_bytes": 0,
+          "write_bytes": 167936
+        }
+      ]
+    }
+  ]
+}
