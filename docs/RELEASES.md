@@ -49,6 +49,17 @@ blood run latech.scripts.release.main -- \
 
 Use the matching `aarch64-unknown-linux-gnu` target on ARM64 hosts.
 
+The archive contains the CLI, manifest and checksums. To verify the
+companion language server against the extracted CLI, return to the
+repository root after [manual extraction](#extract-and-check-manually)
+and run the following commands at the same revision.
+
+```sh
+blood build --release latech.lsp.main -o target/release/latech-lsp
+blood run latech.scripts.check_frontends.main -- --only lsp \
+  --cli /tmp/latech-release/latech --lsp target/release/latech-lsp
+```
+
 ### macOS
 
 ```sh
@@ -292,6 +303,31 @@ These peaks cover the checker's fixtures only.
 | `build --format` | 10/10 | 391,970,816 | 441,917,440 |
 
 ### Linux x86-64
+
+On 2026-12-27, Blood 0.0.23 built the release CLI and companion language
+server at [`2825ac8a`](https://github.com/leanderriefel/latech/commit/2825ac8ac01330d8aabeeb46bbe2be2be2f98ea4)
+for `x86_64-unknown-linux-gnu`. These hashes identify the local artifacts.
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `latech-0.1.0-x86_64-unknown-linux-gnu.tar.gz` | 5,028,451 | `4b38cbf8a2f44ec9b006aa3e5842a4ebea1b4a50fec5cf89b563213e26b514d7` |
+| `latech` | 10,366,280 | `a767940513f41102fbccb0cb81fec6788e41a14b9a392b8a0b06144be73dc16f` |
+| Separate `latech-lsp` | 7,233,560 | `65aae2e88b14889a473c88218818074adf23243b859029f3e3d206fcc2ffab65` |
+| Two-page project PDF | 133,261 | `867dbc32ff8f97312571da2fb23202e9ff3e4b849e6518f4c61cafa21128e77e` |
+
+Two invocations packaged the same executable to a relative path and an
+absolute path with spaces. The archives matched byte for byte. Fresh
+extraction with `tar` yielded only `latech`, `manifest.json` and
+`SHA256SUMS`. Both checksums, the executable's mode (0755), size and
+digest matched. The extracted CLI printed help, reported `latech 0.1.0`
+and compiled the [sample project](../examples/project/main.tex) to
+the same two-page A4 PDF as the input CLI.
+
+All seven packager tests and all seven framed language server checks
+passed. The server compiled an unsaved dependency without overwriting
+it, preserved previous outputs on failure, reported UTF-16 diagnostic
+positions and shut down cleanly. Once the editor closed the unsaved file,
+the server produced the same PDF and journal as the extracted CLI.
 
 On 2026-12-26 the Blood packager at `9e292311` packaged the release CLI
 from `9e0a16ac` twice, once to a relative path and once to an absolute path
