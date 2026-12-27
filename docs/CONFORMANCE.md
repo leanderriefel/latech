@@ -211,11 +211,11 @@ Reviewed LaTeX2e adapters cover 351 base cases, one xparse-configured base
 case, 31 AMSMath cases, one AMSMath-TU case, 116 cases across nine additional
 base profiles, one base-TU case, 52 default tools cases, eight tools-search
 cases, one tools-legacy case, 19 graphics cases, one cyrillic case, one
-firstaid case and 85 latex-lab cases across fourteen profiles. Six
+firstaid case and 105 latex-lab cases across fourteen profiles. Six
 l3build example cases and one l3build root test also replay
 from the pinned l3build repository. Together with the three source/protocol
-adapters above, 860 of the 1,961 upstream entries have reviewed execution
-adapters. The other 1,101 upstream entries still await adapters.
+adapters above, 880 of the 1,961 upstream entries have reviewed execution
+adapters. The other 1,081 upstream entries still await adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -595,8 +595,8 @@ diagnostic-exit adapter that requires the complete original `.tlg`.
 
 ### Running the format suites in Blood
 
-The checked catalog contains 857 format cases. There are 276 one-pass,
-480 two-pass, 92 three-pass and nine four-pass contracts. Of those, 144
+The checked catalog contains 877 format cases. There are 276 one-pass,
+500 two-pass, 92 three-pass and nine four-pass contracts. Of those, 164
 select PDF output mode during format initialization. These are log
 comparisons. They do not measure PDF compatibility. The other two l3build
 contracts use the separate plain adapter.
@@ -621,8 +621,10 @@ and `texlua` with the two pinned l3build modules for normalization.
 Every top-level extraction driver has a separate SHA-256 pin. Each process
 has a time and log limit. The setup report records the selected tools,
 versions and hashes, the staged runtime, driver and metric hashes, and the
-generated package files. Missing tools or metrics produce explicit skips
-that fail strict runs. Additional include roots are refused.
+generated package files. A suite can also pin individual installed package
+files by path and SHA-256 under `--texmf-root`. Missing tools, metrics or
+declared packages produce explicit skips that fail strict runs. Additional
+include roots are refused.
 
 Each engine gets a separate workspace. The runner keeps generated files
 between passes, checks every exit and log frame, and records the hashes
@@ -768,6 +770,77 @@ for job in "target/conformance/runs/$run"/upstream.*; do
   if [ -f "$job"/native/*.aux ] || [ -f "$job"/reference/*.aux ]; then
     cmp "$job"/native/*.aux "$job"/reference/*.aux
   fi
+done
+```
+
+### Replay the 20 footmisc cases in batch 28
+
+All 20 cases passed on Linux with the release CLI built from `27dea1de`
+and pdfTeX 1.40.28 from TeX Live 2025. The jobs use the pinned LaTeX2e
+revision `04688cfa` and the two passes specified by
+`required/latex-lab/config-footnote.lua`. Ten single-column and ten
+two-column documents vary the order of bottom floats and footnotes,
+the page break command and the vertical alignment of each page.
+
+Both engines built fresh PDF-mode formats and exited zero on every pass.
+The native jobs use `--typeset` and may replace only their own `.aux`.
+Each of the 40 pairs of normalized logs matched the complete original
+`.tlg` byte for byte, including the first pass. The 20 baselines contain
+120 shipped boxes and no numbered test blocks. They total 27,610 lines
+and 794,463 bytes after line-ending normalization. Across both passes
+each engine produced 55,220 lines and 1,588,926 bytes. All 20 final
+`.aux` pairs matched, totaling 13,196 bytes per engine. The comparison
+covers the box traces and auxiliary files. It does not compare PDF bytes.
+
+The upstream configuration enables package search. These jobs need only
+one additional installed file, `tex/latex/footmisc/footmisc.sty` v7.0b
+(2025-05-09). The [adapter plan](../scripts/upstream-plans.json) pins its
+SHA-256 digest. The runner stages that file in both workspaces and keeps
+these jobs separate from cases that use the latex-lab replacement.
+
+Two other two-column cases remain unadapted. In
+`footmisc-twocol-floats-bottom-abovefloats-flushbottom` and
+`footmisc-twocol-floats-bottom-belowfloats-flushbottom`, the native box
+trace omits three discretionary nodes in the section heading.
+
+After [fetching the pinned inputs](#fetch-the-upstream-corpus), run from
+the repository root on Linux.
+
+```sh
+set -e
+blood build --release latech.cli.main -o target/release/latech
+blood run latech.scripts.conformance_corpus.main -- verify
+blood run latech.scripts.conformance_corpus.main -- catalog --output target/rebuilt-upstream.json
+cmp conformance/upstream.json target/rebuilt-upstream.json
+run="batch28-$(date +%s)-$$"
+blood run latech.scripts.conformance.main -- --suite upstream --reference --strict \
+  --binary target/release/latech --timeout 150 --run-id "$run" \
+  --reference-bin /usr/bin --texmf-root /usr/share/texlive/texmf-dist \
+  --case upstream.latex2e.footmisc-floats-belowfloats-flushbottom.bbebef058f5a \
+  --case upstream.latex2e.footmisc-floats-belowfloats.d156434b3981 \
+  --case upstream.latex2e.footmisc-floats-bottom-abovefloats-flushbottom.f38b258e3074 \
+  --case upstream.latex2e.footmisc-floats-bottom-abovefloats.0de684a5f167 \
+  --case upstream.latex2e.footmisc-floats-bottom-belowfloats-flushbottom.a47956b49c7a \
+  --case upstream.latex2e.footmisc-floats-bottom-belowfloats.0a1bd1b587dd \
+  --case upstream.latex2e.footmisc-floats-bottom-flushbottom.409fbbb05def \
+  --case upstream.latex2e.footmisc-floats-bottom.632e41679b74 \
+  --case upstream.latex2e.footmisc-floats-bottomfloats-flushbottom.21c5d0ad7d40 \
+  --case upstream.latex2e.footmisc-floats-bottomfloats.473a3354cd00 \
+  --case upstream.latex2e.footmisc-twocol-floats-abovefloats-flushbottom.ebc53e95b9ea \
+  --case upstream.latex2e.footmisc-twocol-floats-abovefloats.2712abc47578 \
+  --case upstream.latex2e.footmisc-twocol-floats-belowfloats-flushbottom.e0da56bed2b2 \
+  --case upstream.latex2e.footmisc-twocol-floats-belowfloats.4ed5ad7614b0 \
+  --case upstream.latex2e.footmisc-twocol-floats-bottom-abovefloats.04b39ce99c54 \
+  --case upstream.latex2e.footmisc-twocol-floats-bottom-belowfloats.3f45524505e4 \
+  --case upstream.latex2e.footmisc-twocol-floats-bottom-flushbottom.28d9db76fdcc \
+  --case upstream.latex2e.footmisc-twocol-floats-bottom.af3b72fa428e \
+  --case upstream.latex2e.footmisc-twocol-floats-bottomfloats-flushbottom.f2e0efc85d55 \
+  --case upstream.latex2e.footmisc-twocol-floats-bottomfloats.131d59a497d8
+for job in "target/conformance/runs/$run"/upstream.*; do
+  for pass in 1 2; do
+    cmp "$job/native-$pass.tlg" "$job/reference-$pass.tlg"
+  done
+  cmp "$job"/native/*.aux "$job"/reference/*.aux
 done
 ```
 

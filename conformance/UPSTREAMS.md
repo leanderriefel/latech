@@ -51,7 +51,19 @@ executing it: configurations, dependencies, helper roots, exclusions, multiple
 runs and normalization must be implemented by the corresponding execution
 adapter. Discovery alone does not establish that a test ran or passed.
 
-The catalog has 860 reviewed adapters and 1,101 entries awaiting adapters.
+The catalog has 880 reviewed adapters and 1,081 entries awaiting adapters.
+[Batch 28 and its replay commands](../docs/CONFORMANCE.md#replay-the-20-footmisc-cases-in-batch-28)
+cover ten single-column and ten two-column LaTeX2e cases for footnote and
+float placement. Both passes must match the complete pinned log.
+
+These 20 jobs use the installed `tex/latex/footmisc/footmisc.sty` from
+`--texmf-root` (v7.0b, 2025-05-09, LPPL 1.3c or later). The suite's
+`texmf_packages` list pins the relative path and SHA-256 digest. The runner
+checks the file before setup and verifies the copy in each engine's job
+directory. A missing file produces `SKIP` and a different digest produces
+`FAIL`. Both stop a strict run from passing. Other jobs keep their original
+package sets. The repository does not redistribute the installed file.
+
 [Batch 27 and its replay commands](../docs/CONFORMANCE.md#replay-the-19-cases-in-batch-27)
 cover 11 LaTeX2e release rollbacks, two other base cases, three hook cases
 and three LaTeX3 regular expression cases. The rollback jobs stage the
@@ -204,15 +216,16 @@ Twelve `l3build-latex2e-latex-lab` profiles cover the default
 `config-firstaid.lua`. They extract the pinned latex-lab, amsmath, tools, and
 graphics DocStrip packages, stage the base `checksuppfiles` set with
 `supp-pdf.mkii` and the pinned tagpdf, pdfmanagement, and mwe trees, and
-include the math, bib, and toc test support directories. Eighty-three reviewed
-cases match complete normalized `.tlg` baselines, case-local output grants for
-80, evaluated-typeset replay for 80, final-pass comparison for 68, explicit
-`pdf_output` PDF-mode initialization for 76, and reviewed diagnostic exits for
-nine. Those 76 stage the pinned
-`pdftexconfig.tex` and add the supplied `public/pdftex` metric directory; both
-engines load the PDF configuration and kernel, with `--pdftex-compat` on the
-native side, and execute with the reviewed `max_print_line=9999` layout
-environment. The newest seven PDF-mode cases use evaluated typesetting:
+include the math, bib, and toc test support directories. These twelve profiles
+cover 103 cases. Of those, 100 grant case-local outputs, 100 use evaluated
+typesetting, 68 compare only the final pass, 96 select PDF output mode and
+nine require diagnostic exits. The two additional xparse profiles bring the
+latex-lab total to 105 cases.
+
+PDF-mode jobs stage the pinned `pdftexconfig.tex` and add the supplied
+`public/pdftex` metric directory. Both engines load the PDF configuration
+and kernel with `max_print_line=9999`. The native engine also uses
+`--pdftex-compat`. Earlier PDF-mode cases with evaluated typesetting include
 `new-or-001` (diagnostic exit, no managed output), `footmisc-twocol-floats-000`
 (own `.aux`, every pass matches), `footnote-patches-failed` (diagnostic exit,
 final-pass comparison), `tagging-762` and `tagging-809` (final-pass comparison

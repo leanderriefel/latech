@@ -13,6 +13,9 @@ priv struct CatalogPlan {
 @derive(std.Json)
 priv struct TreeRule { path: str, stage: str, patterns: Vec<str> }
 
+@derive(Eq, std.Json)
+priv struct TexmfPackage { texmf_path: str, sha256: str }
+
 @derive(std.Json)
 priv struct SuitePlan {
     upstream: str
@@ -21,6 +24,7 @@ priv struct SuitePlan {
     configuration: str
     checkruns: u64
     trees: Vec<u64> = []
+    @std.Json(omit_empty) texmf_packages: Vec<TexmfPackage> = []
     @std.Json(omit_empty) runtime_files: Vec<str> = []
     @std.Json(omit_empty) support_files: Vec<str> = []
     cases: Vec<ReviewedCase> = []
@@ -314,6 +318,7 @@ priv fn adapter_fields(mut w: std.json.Writer, root: str, plan: CatalogPlan, sui
             if catalog.trees.get_view(index) is .Some(tree) { w.value(tree) }
         }
         w.end_array()
+        if !suite.texmf_packages.is_empty() { w.field("texmf_packages", suite.texmf_packages) }
         w.field_opt("typeset", review.typeset)
         w.field_opt("diagnostics", review.diagnostics)
         w.field_opt("compare_final_pass", review.compare_final_pass)

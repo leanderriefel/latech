@@ -91,6 +91,7 @@ priv struct L3Config {
     runtime_files: Vec<CatalogFile> = []
     support_files: Vec<CatalogFile> = []
     runtime_trees: Vec<CatalogTree> = []
+    texmf_packages: Vec<TexmfPackage> = []
 }
 
 @derive(std.Json)

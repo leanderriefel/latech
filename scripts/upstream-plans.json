@@ -2563,6 +2563,202 @@
     },
     {
       "upstream": "latex2e",
+      "profile": "l3build-latex2e-latex-lab-footnote",
+      "resolution": "reviewed two-pass PDF-mode replay of required/latex-lab/config-footnote.lua with the pinned TeX Live footmisc package",
+      "configuration": "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-footnote.lua",
+      "checkruns": 2,
+      "trees": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        24,
+        30,
+        31,
+        32,
+        33,
+        7,
+        8,
+        26,
+        35,
+        28,
+        36,
+        37,
+        38,
+        11
+      ],
+      "texmf_packages": [
+        {
+          "texmf_path": "tex/latex/footmisc/footmisc.sty",
+          "sha256": "27ff1a961099c4e24e8b5793ea2f4c2bbc6140b6bcb99ae78024cbdfdf7e5ffd"
+        }
+      ],
+      "cases": [
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-floats-belowfloats-flushbottom.lvt",
+          "managed_outputs": [
+            "footmisc-floats-belowfloats-flushbottom.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-floats-belowfloats.lvt",
+          "managed_outputs": [
+            "footmisc-floats-belowfloats.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-floats-bottom-abovefloats-flushbottom.lvt",
+          "managed_outputs": [
+            "footmisc-floats-bottom-abovefloats-flushbottom.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-floats-bottom-abovefloats.lvt",
+          "managed_outputs": [
+            "footmisc-floats-bottom-abovefloats.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-floats-bottom-belowfloats-flushbottom.lvt",
+          "managed_outputs": [
+            "footmisc-floats-bottom-belowfloats-flushbottom.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-floats-bottom-belowfloats.lvt",
+          "managed_outputs": [
+            "footmisc-floats-bottom-belowfloats.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-floats-bottom-flushbottom.lvt",
+          "managed_outputs": [
+            "footmisc-floats-bottom-flushbottom.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-floats-bottom.lvt",
+          "managed_outputs": [
+            "footmisc-floats-bottom.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-floats-bottomfloats-flushbottom.lvt",
+          "managed_outputs": [
+            "footmisc-floats-bottomfloats-flushbottom.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-floats-bottomfloats.lvt",
+          "managed_outputs": [
+            "footmisc-floats-bottomfloats.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-twocol-floats-abovefloats-flushbottom.lvt",
+          "managed_outputs": [
+            "footmisc-twocol-floats-abovefloats-flushbottom.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-twocol-floats-abovefloats.lvt",
+          "managed_outputs": [
+            "footmisc-twocol-floats-abovefloats.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-twocol-floats-belowfloats-flushbottom.lvt",
+          "managed_outputs": [
+            "footmisc-twocol-floats-belowfloats-flushbottom.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-twocol-floats-belowfloats.lvt",
+          "managed_outputs": [
+            "footmisc-twocol-floats-belowfloats.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-twocol-floats-bottom-abovefloats.lvt",
+          "managed_outputs": [
+            "footmisc-twocol-floats-bottom-abovefloats.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-twocol-floats-bottom-belowfloats.lvt",
+          "managed_outputs": [
+            "footmisc-twocol-floats-bottom-belowfloats.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-twocol-floats-bottom-flushbottom.lvt",
+          "managed_outputs": [
+            "footmisc-twocol-floats-bottom-flushbottom.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-twocol-floats-bottom.lvt",
+          "managed_outputs": [
+            "footmisc-twocol-floats-bottom.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-twocol-floats-bottomfloats-flushbottom.lvt",
+          "managed_outputs": [
+            "footmisc-twocol-floats-bottomfloats-flushbottom.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-twocol-floats-bottomfloats.lvt",
+          "managed_outputs": [
+            "footmisc-twocol-floats-bottomfloats.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        }
+      ]
+    },
+    {
+      "upstream": "latex2e",
       "profile": "l3build-latex2e-latex-lab-OR",
       "resolution": "reviewed two-pass required/latex-lab/pdftex (required/latex-lab/config-OR.lua) source-log protocol with PDF output mode; other configurations remain inventory-only",
       "configuration": "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-OR.lua",

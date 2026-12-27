@@ -100,6 +100,14 @@ test "format suites pin pass counts and reject changing PDF or final comparison 
     check_format_contract(contract, spec, plan)?
     assert kernel_roots(false, true) == ["base", "firstaid", "expl3", "unicode", "pdftex-config"]
     assert !kernel_roots(false, false).contains("pdftex-config")
+    let package = TexmfPackage { texmf_path: "tex/latex/example/example.sty", sha256: "reviewed" }
+    spec.l3build.texmf_packages.push(package.clone())
+    assert (try check_format_contract(contract, spec, plan)).is_err()
+    plan.suites[0].texmf_packages.push(package)
+    check_format_contract(contract, spec, plan)?
+    spec.l3build.texmf_packages[0].sha256 = "changed"
+    assert (try check_format_contract(contract, spec, plan)).is_err()
+    spec.l3build.texmf_packages[0].sha256 = "reviewed"
     spec.l3build.pdf_output = false
     assert (try check_format_contract(contract, spec, plan)).is_err()
     spec.l3build.pdf_output = true
@@ -205,8 +213,8 @@ test "the checked catalog binds every format case to its reviewed directory, gra
                 if tree.stage == "package-unpack" { assert !packages.drivers.is_empty() }
             }
         }
-        assert counts == [0, 276, 480, 92, 9]
-        assert outputs == 144
+        assert counts == [0, 276, 500, 92, 9]
+        assert outputs == 164
     }
 }
 

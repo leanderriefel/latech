@@ -65,6 +65,7 @@ priv struct SetupEvidence {
 priv struct KernelSession {
     directory: str
     runtime: str
+    texmf_root: str
     pdftex: str
     tex: Option<str> = .None
     latex3: bool
@@ -101,7 +102,8 @@ priv fn check_format_contract(c: Contract, l: L3Case, plan: CatalogPlan) fails {
     }
     for suite in plan.suites {
         if suite.profile != c.profile || suite.upstream != l.upstream || config.configuration != suite.configuration ||
-            config.checkruns != suite.checkruns || config.runtime_trees.len() != suite.trees.len() { continue }
+            config.checkruns != suite.checkruns || config.runtime_trees.len() != suite.trees.len() ||
+            config.texmf_packages != suite.texmf_packages { continue }
         let matches = for i in 0..suite.trees.len() {
             if suite.trees[i] >= plan.trees.len() { fail Problem { message: "missing l3build runtime selection" } }
             let tree = config.runtime_trees[i]
@@ -158,7 +160,8 @@ priv fn kernel_session(directory: str, args: Conformance, spec: L3Case, binary: 
         preparation_failure("SKIP", message, mut result)
         return .None
     }
-    let root = std.path.join(std.path.resolve(texmf)?, "fonts/tfm")
+    let texmf_root = std.path.resolve(texmf)?
+    let root = std.path.join(texmf_root, "fonts/tfm")
     let missing: Vec<str> = []
     let metrics: Vec<str> = []
     let suffixes: Vec<str> = ["public/cm", "public/latex-fonts", "public/knuth-lib", "public/amsfonts/cmextra",
@@ -189,7 +192,7 @@ priv fn kernel_session(directory: str, args: Conformance, spec: L3Case, binary: 
         native: std.path.join(directory, "native-format/latex-native.ltf"),
         reference: std.path.join(directory, "reference-format/latex-reference.fmt"),
         driver: std.path.join(directory, "normalize.lua"), normalizer: std.path.join(runtime, "normalizer"),
-        directory: directory.clone(), runtime, latex3, pdf_output, pdftex, tex, texlua, binary: binary.clone(), metrics, options, timeout, env
+        directory: directory.clone(), runtime, texmf_root, latex3, pdf_output, pdftex, tex, texlua, binary: binary.clone(), metrics, options, timeout, env
     })
 }
 
@@ -215,6 +218,18 @@ priv fn check_setup_step(run: ProcessLog, purpose: str, native: bool, mut eviden
 
 priv fn prepare_kernel(s: KernelSession, config: L3Config, mut evidence: SetupEvidence)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    for package in config.texmf_packages {
+        let path = within(s.texmf_root, package.texmf_path)?
+        if !std.sys.Fs.exists(path)? {
+            setup_failed(mut evidence, "SKIP", "explicit texmf root lacks ${package.texmf_path}")
+            return
+        }
+        if sha(path)? != package.sha256 {
+            setup_failed(mut evidence, "FAIL", "installed package differs from the reviewed version: ${package.texmf_path}")
+            return
+        }
+        evidence.package_files.push(InstalledInput { path, sha256: package.sha256.clone() })
+    }
     std.sys.Fs.create_dir(s.runtime)?
     stage_pinned_trees(config.runtime_trees, s.runtime)?
     verify_normalizer(s.normalizer)?
@@ -434,6 +449,7 @@ priv fn execute_kernel(item: Case, args: Conformance, binary: str, dir: str, tim
     // The executable, tool directory, metric tree and timeout are fixed for
     // a run. Reuse an initialization only for the same reviewed inputs.
     let key = "${c.profile}:${spec.l3build.pdf_output}:${spec.l3build.checkruns}:${std.json.encode(spec.l3build.runtime_trees)}"
+    key.push(std.json.encode(spec.l3build.texmf_packages))
     let reused = cache.entries.contains(key)
     if !reused {
         let base = std.path.parent(dir) ?? fail Problem { message: "missing run directory" }
