@@ -5,6 +5,7 @@ pub struct FieldSpec {
     pub datatype: str
     pub format: str
     pub skip_output: bool
+    pub nullok: bool = false
 }
 
 pub struct MapStep {
@@ -121,6 +122,7 @@ priv fn BcfControl.model(mut ctrl: BcfControl, model: Node) {
                     datatype: node.attrs.get("datatype") ?? "literal"
                     format: node.attrs.get("format") ?? "default"
                     skip_output: node.attr("skip_output") == "true"
+                    nullok: parse_bool(node.attr("nullok"))
                 })
             }
         }

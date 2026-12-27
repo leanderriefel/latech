@@ -301,6 +301,7 @@ priv struct Pending {
     entrykey: str
     kind: str
     fields: Map<str, str> = Map.new()
+    dates: Vec<DateMetadata> = []
     location: latech.core.bibtex.Location
     warnings: Vec<str> = []
     index: u64
@@ -551,29 +552,6 @@ priv fn apply_expression(re: Regex, step: MapStep, subject: str, replacement: st
 }
 
 priv fn parse_dates(mut row: Pending, mut r: Reporter) {
-    let prefixes: Vec<str> = ["", "event", "orig", "url"]
-    for prefix in prefixes {
-        let field = "${prefix}date"
-        let .Some(raw) = row.fields.remove(field) else { continue }
-        let start = raw.split("/").get(0) ?? ""
-        let parts = start.trim().split("-")
-        let limits: Vec<u64> = [9999, 12, 31]
-        let names: Vec<str> = ["year", "month", "day"]
-        let values: Vec<(str, str)> = []
-        let valid = !parts.is_empty() && parts.len() <= 3
-        for i in 0..std.num.min(parts.len(), 3) {
-            if i > 0 && parts[i].is_empty() { continue }
-            let n = std.num.parse_u64(parts[i].trim()) ?? 0
-            if n == 0 || n > limits[i] { valid = false }
-            values.push(("$prefix${names[i]}", "$n"))
-        }
-        if !valid {
-            r.add(row.location.clone(), "invalid BibLaTeX $field date \"$raw\"; ignored", .Warning)
-            continue
-        }
-        for (name, value) in values { row.fields.insert(name.clone(), value.clone()) }
-        row.fields.insert("${prefix}dateera", "ce")
-    }
     if row.fields.lookup("month") is .Some(raw) {
         let text = raw.trim().replace("{","").replace("}","").trim().ascii_lower_str()
         let month = std.num.parse_u64(text) ?? 0
@@ -584,12 +562,14 @@ priv fn parse_dates(mut row: Pending, mut r: Reporter) {
         if month > 0 && month <= 12 { row.fields.insert("month", "$month") }
         else { r.add(row.location.clone(), "invalid BibLaTeX month \"$raw\"; kept as text", .Warning) }
     }
+    split_dates(mut row, mut r)
 }
 
 priv struct EntryData {
     key: str
     kind: str
     fields: Map<str, str>
+    dates: Vec<DateMetadata>
     names: Map<str, NameList> = Map.new()
     lists: Map<str, Vec<str>> = Map.new()
     labelname: str = ""
@@ -606,6 +586,7 @@ priv fn parse_entry(ctrl: BcfControl, row: Pending, section: Section, generated:
     let cite = section.keys.lookup(row.key.ascii_lower_str())
     let entry = EntryData {
         key: row.key.clone(), kind: row.kind.clone(), fields: row.fields.clone(), index: row.index
+        dates: row.dates.clone()
         nocite: row.nocite || (cite is .Some(key) && key.nocite) || (section.wildcard.is_some() && cite.is_none())
         warnings: row.warnings.clone()
     }
@@ -867,13 +848,9 @@ priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData) {
     fields.sort()
     for key in fields {
         let .Some(value) = e.fields.get_view(key) else { continue }
-        if key == "keywords" || value.is_empty() { continue }
-        if key.ends_with("dateera") {
-            out.push("      \\field{$key}{$value}\n")
-            continue
-        }
+        if key == "keywords" { continue }
         let .Some(spec) = ctrl.fields.get_view(key) else { continue }
-        if spec.skip_output { continue }
+        if spec.skip_output || (value.is_empty() && !spec.nullok) { continue }
         if spec.datatype == "verbatim" || spec.datatype == "uri" {
             if key == "url" { render_verb(mut out, "urlraw", value) }
             render_verb(mut out, key, value)
@@ -890,6 +867,7 @@ priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData) {
             out.push("      \\field{pages}{$formatted}\n")
         } else { out.push("      \\field{$key}{$value}\n") }
     }
+    render_dates(mut out, e.dates)
     if range is .Some(n) { out.push("      \\range{pages}{$n}\n") }
     if e.nocite { out.push("      \\true{nocite}\n") }
     if e.fields.get_view("keywords") is .Some(raw) { out.push("      \\keyw{${std.text.join(split_fixed_list(raw), ",")}}\n") }
@@ -920,7 +898,7 @@ priv fn marker(text: str, target: str, piece: u64) -> Option<XdataRef> {
     .Some(ref)
 }
 
-priv fn warn_xdata(mut row: Pending, mut r: Reporter, message: str) {
+priv fn warn_entry(mut row: Pending, mut r: Reporter, message: str) {
     r.add(row.location.clone(), message, .Warning)
     row.warnings.push(message.clone())
 }
@@ -942,7 +920,7 @@ priv fn references(ctrl: BcfControl, section: u64, mut row: Pending, mut r: Repo
             if marker(pieces[i], field, i) is .Some(xref) {
                 if xref.source.is_empty() {
                     let msg = "${row.kind} entry '${row.key}' has XDATA reference from field '$field' that contains no source field (section $section)"
-                    warn_xdata(mut row, mut r, msg)
+                    warn_entry(mut row, mut r, msg)
                 } else { refs.push(xref) }
             }
         }
@@ -962,11 +940,11 @@ priv fn inherit_value(mut row: Pending, mut size: u64, name: str, value: str, mu
 priv fn inherit(ctrl: BcfControl, section: u64, mut row: Pending, source: Pending, x: XdataRef, mut size: u64, mut r: Reporter) {
     if x.target.is_empty() {
         for name in source.fields.keys_view() {
-            if name == "ids" || name.ends_with("dateera") { continue }
-            if source.fields.lookup(name) is .Some(value) && !value.is_empty() {
-                inherit_value(mut row, mut size, name, value, mut r)
-                if r.errors > 0 { return }
-            }
+            if name == "ids" { continue }
+            let .Some(value) = source.fields.lookup(name) else { continue }
+            if value.is_empty() && !(ctrl.fields.get_view(name) is .Some(spec) && spec.nullok) { continue }
+            inherit_value(mut row, mut size, name, value, mut r)
+            if r.errors > 0 { return }
         }
         return
     }
@@ -975,12 +953,12 @@ priv fn inherit(ctrl: BcfControl, section: u64, mut row: Pending, source: Pendin
     let .Some(spec) = ctrl.fields.get_view(x.target) else { return }
     let compatible = ctrl.fields.get_view(x.field) is .Some(other) && spec.fieldtype == other.fieldtype && spec.datatype == other.datatype
     if !compatible {
-        warn_xdata(mut row, mut r, "$prefix which xdata references $suffix are not the same types, not resolving (section $section)")
+        warn_entry(mut row, mut r, "$prefix which xdata references $suffix are not the same types, not resolving (section $section)")
         return
     }
     let raw = source.fields.get(x.field) ?? ""
     if raw.is_empty() {
-        warn_xdata(mut row, mut r, "$prefix references XDATA $suffix and this field does not exist, not resolving (section $section)")
+        warn_entry(mut row, mut r, "$prefix references XDATA $suffix and this field does not exist, not resolving (section $section)")
         return
     }
     if spec.fieldtype != "list" {
@@ -993,7 +971,7 @@ priv fn inherit(ctrl: BcfControl, section: u64, mut row: Pending, source: Pendin
     if x.position is .Some(n) {
         let i = if n > 0 { n-1 } else if spec.datatype == "name" || values.is_empty() { 0 } else { values.len()-1 }
         if i >= values.len() {
-            warn_xdata(mut row, mut r, "$prefix references field '${x.field}' position $n in entry '${x.source}' and this position does not exist, not resolving (section $section)")
+            warn_entry(mut row, mut r, "$prefix references field '${x.field}' position $n in entry '${x.source}' and this position does not exist, not resolving (section $section)")
             return
         }
         insert = values[i].clone()
@@ -1086,7 +1064,7 @@ priv fn resolve_dependencies(main: latech.core.bibtex.InputFile, ctrl: BcfContro
             } else {
                 let reason = if source.is_none() { "does not exist" } else { "is not an XDATA entry" }
                 let msg = "${rows[i].kind} entry '${rows[i].key}' references XDATA entry '${x.source}' which $reason, not resolving (section ${section.number})"
-                warn_xdata(mut rows[i], mut r, msg)
+                warn_entry(mut rows[i], mut r, msg)
             }
             cursor[i] += 1
         }

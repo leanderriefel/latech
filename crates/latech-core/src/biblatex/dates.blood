@@ -1,0 +1,86 @@
+namespace latech.core.biblatex
+
+priv enum DateMark { Unmarked, Unknown, Era(str) }
+
+priv struct DateMetadata {
+    prefix: str
+    start: DateMark
+    end: DateMark = .Unmarked
+}
+
+priv fn date_part(mut row: Pending, mut r: Reporter, field: str, name: str, value: str) {
+    if row.fields.get_view(name) is .Some(previous) {
+        if (name is "year" | "month") && truth(value) {
+            if truth(previous) && (std.num.parse_u64(previous.trim()) ?? 0) != (std.num.parse_u64(value) ?? 0) {
+                let message = "Overwriting field '$name' with $name value from field 'date' for entry '${row.key}'"
+                warn_entry(mut row, mut r, message)
+            }
+        } else {
+            for key in row.fields.keys_view() {
+                if key == field { return }
+                if key == name { break }
+            }
+        }
+    }
+    row.fields.insert(name.clone(), value.clone())
+}
+
+priv fn date_endpoint(mut row: Pending, mut r: Reporter, field: str, prefix: str, raw: str) -> Option<DateMark> {
+    if raw.is_empty() || raw == ".." {
+        date_part(mut row, mut r, field, "${prefix}year", "")
+        return if raw.is_empty() { .Some(.Unknown) } else { .Some(.Unmarked) }
+    }
+    if raw.len() > 11 { return .None }
+    let negative = raw.starts_with("-")
+    let text = if negative { raw[1..].clone() } else { raw.clone() }
+    let full = match text.len() {
+        4 => "$text-01-01"
+        7 => "$text-01"
+        10 => text.clone()
+        _ => return .None
+    }
+    let date = std.time.parse_date(full) ?? return .None
+    date_part(mut row, mut r, field, "${prefix}year", "${date.year}")
+    if text.len() >= 7 { date_part(mut row, mut r, field, "${prefix}month", "${date.month.to_u64()}") }
+    if text.len() == 10 { date_part(mut row, mut r, field, "${prefix}day", "${date.day.to_u64()}") }
+    .Some(.Era(if negative || date.year == 0 { "bce" } else { "ce" }))
+}
+
+priv fn date_warning(mut row: Pending, mut r: Reporter, field: str, part: str) {
+    let message = "Invalid or unsupported $part field '$field' in ${row.kind} entry '${row.key}' - ignoring"
+    warn_entry(mut row, mut r, message)
+}
+
+priv fn split_dates(mut row: Pending, mut r: Reporter) {
+    let prefixes: Vec<str> = ["", "event", "orig", "url"]
+    for prefix in prefixes {
+        let field = "${prefix}date"
+        let .Some(raw) = row.fields.lookup(field) else { continue }
+        defer { let _ = row.fields.shift_remove(field) }
+        let sep = raw.find("/") ?? raw.len()
+        if raw.is_empty() || raw == "/" || (sep < raw.len() && raw[sep+1..].contains("/")) {
+            date_warning(mut row, mut r, field, "date")
+            continue
+        }
+        let .Some(start) = date_endpoint(mut row, mut r, field, prefix, raw[..sep]) else {
+            date_warning(mut row, mut r, field, "date")
+            continue
+        }
+        let meta = DateMetadata { prefix: prefix.clone(), start }
+        if sep < raw.len() {
+            if date_endpoint(mut row, mut r, field, "${prefix}end", raw[sep+1..]) is .Some(end) { meta.end = end }
+            else { date_warning(mut row, mut r, field, "end date") }
+        }
+        row.dates.push(meta)
+    }
+}
+
+priv fn render_dates(mut out: str, dates: [DateMetadata]) {
+    for date in dates {
+        let prefix = date.prefix
+        if date.start is .Unknown { out.push("      \\true{${prefix}dateunknown}\n") }
+        if date.end is .Unknown { out.push("      \\true{${prefix}enddateunknown}\n") }
+        if date.end is .Era(era) { out.push("      \\field{${prefix}enddateera}{$era}\n") }
+        if date.start is .Era(era) { out.push("      \\field{${prefix}dateera}{$era}\n") }
+    }
+}

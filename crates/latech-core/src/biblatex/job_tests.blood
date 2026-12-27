@@ -47,7 +47,7 @@ priv fn bcf(sorting: str, section: str) -> str {
       <bcf:field fieldtype="field" datatype="literal">type</bcf:field>
       <bcf:field fieldtype="field" datatype="integer">volume</bcf:field>
       <bcf:field fieldtype="field" datatype="literal">number</bcf:field>
-      <bcf:field fieldtype="field" datatype="datepart">year</bcf:field>
+      <bcf:field fieldtype="field" datatype="datepart" nullok="true">year</bcf:field>
       <bcf:field fieldtype="field" datatype="datepart">month</bcf:field>
       <bcf:field fieldtype="field" datatype="datepart">day</bcf:field>
       <bcf:field fieldtype="field" datatype="date">date</bcf:field>
@@ -220,6 +220,129 @@ priv fn xdata_control(section: str) -> str {
 </bcf:fields>
 """
     bcf("nty", section).replace("</bcf:fields>", fields).replace("</bcf:entrytypes>", "<bcf:entrytype skip_output=\"true\">xdata</bcf:entrytype></bcf:entrytypes>")
+}
+
+priv fn date_control() -> str {
+    let fields = ""
+    let prefixes: Vec<str> = ["", "event", "orig", "url"]
+    let parts: Vec<str> = ["year", "month", "day", "endyear", "endmonth", "endday"]
+    for prefix in prefixes {
+        if prefix == "event" || prefix == "orig" {
+            fields.push("<bcf:field fieldtype=\"field\" datatype=\"date\" skip_output=\"true\">${prefix}date</bcf:field>")
+        }
+        for part in parts {
+            if prefix.is_empty() && !part.starts_with("end") { continue }
+            let nullable = if part.ends_with("year") { " nullok=\"true\"" } else { "" }
+            fields.push("<bcf:field fieldtype=\"field\" datatype=\"datepart\"$nullable>$prefix$part</bcf:field>")
+        }
+    }
+    xdata_control(cite(1,1,"*")).replace("</bcf:fields>", "$fields</bcf:fields>")
+}
+
+test "date intervals preserve each endpoint's precision and era across the standard date fields" {
+    let job = run_bcf(date_control(), """
+@inproceedings{conf,date={2015/2018-05-04},eventdate={2024-02-28/2024-03-01},
+  origdate={-0043/0012-06},urldate={2022-04-15/2022-04-17}}
+@book{same,date={2000-02-29/2000-02-29}}
+@book{single,date={2019-10}}
+""")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    let conf = record(text, "conf")
+    assert conf.contains("\\field{year}{2015}") && !conf.contains("\\field{month}") && !conf.contains("\\field{day}")
+    assert conf.contains("\\field{endyear}{2018}") && conf.contains("\\field{endmonth}{5}") && conf.contains("\\field{endday}{4}")
+    assert conf.contains("\\field{eventyear}{2024}") && conf.contains("\\field{eventmonth}{2}") && conf.contains("\\field{eventday}{28}")
+    assert conf.contains("\\field{eventendyear}{2024}") && conf.contains("\\field{eventendmonth}{3}") && conf.contains("\\field{eventendday}{1}")
+    assert conf.contains("\\field{origyear}{43}") && conf.contains("\\field{origdateera}{bce}")
+    assert conf.contains("\\field{origendyear}{12}") && conf.contains("\\field{origendmonth}{6}") && conf.contains("\\field{origenddateera}{ce}")
+    assert conf.contains("\\field{urlday}{15}") && conf.contains("\\field{urlendday}{17}") && conf.contains("\\field{urlenddateera}{ce}")
+    let same = record(text, "same")
+    assert same.contains("\\field{day}{29}") && same.contains("\\field{endday}{29}")
+    let single = record(text, "single")
+    assert single.contains("\\field{month}{10}") && !single.contains("\\field{day}") && !single.contains("\\field{end")
+}
+
+test "date intervals distinguish unknown endpoints from explicit open bounds" {
+    let job = run_bcf(date_control(), """
+@book{unknown,date={2019-10/},eventdate={/1950-01-03}}
+@book{open,date={../2010},origdate={1902/..}}
+@book{both,date={../..}}
+""")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    let unknown = record(text, "unknown")
+    assert unknown.contains("\\field{endyear}{}") && unknown.contains("\\true{enddateunknown}") && !unknown.contains("\\field{enddateera}")
+    assert unknown.contains("\\field{eventyear}{}") && unknown.contains("\\true{eventdateunknown}") && !unknown.contains("\\field{eventdateera}")
+    assert unknown.contains("\\field{eventendyear}{1950}") && unknown.contains("\\field{eventendday}{3}")
+    let open = record(text, "open")
+    assert open.contains("\\field{year}{}") && open.contains("\\field{endyear}{2010}") && !open.contains("dateunknown")
+    assert open.contains("\\field{origendyear}{}") && open.contains("\\field{origyear}{1902}")
+    let both = record(text, "both")
+    assert both.contains("\\field{year}{}") && both.contains("\\field{endyear}{}") && !both.contains("dateera")
+}
+
+test "date intervals inherit data parts through XDATA without inheriting date flags" {
+    let job = run_bcf(date_control(), """
+@xdata{base,date={2010-03/2014-08},eventdate={2022/}}
+@book{shared,xdata={base}}
+""")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let shared = record(output(job), "shared")
+    assert shared.contains("\\field{month}{3}") && shared.contains("\\field{endmonth}{8}") && shared.contains("\\field{endyear}{2014}")
+    assert shared.contains("\\field{eventendyear}{}") && !shared.contains("dateunknown") && !shared.contains("dateera")
+}
+
+test "date intervals from source maps participate in sorting by end year" {
+    let maps = """
+<bcf:maps datatype="bibtex" level="user">
+  <bcf:map><bcf:map_step map_field_source="note" map_field_target="date"/></bcf:map>
+</bcf:maps>
+"""
+    let source = mapped(date_control(), maps).replace(">presort</bcf:sortitem>", ">endyear</bcf:sortitem>")
+    let job = run_bcf(source, """
+@book{a,title={Alpha},note={1999/2020}}
+@book{b,title={Beta},note={2001/2005}}
+""")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    assert keys_in(output(job), false) == "b,a"
+}
+
+test "date intervals resolve conflicting explicit date parts in input order" {
+    let job = run_bcf(date_control(), """
+@book{before,year={1995},date={/2000}}
+@book{after,date={/2000},year={1995}}
+@book{explicit,date={2010-03/2014-08},endyear={2001}}
+@book{split,endyear={2001},date={2010-03/2014-08}}
+@book{legacy,year={1995},month=mar,date={2003-01-02/2003-05-01}}
+""")
+    assert job.status == .Success && job.diagnostics.len() == 2
+    let text = output(job)
+    assert record(text, "before").contains("\\field{year}{}") && record(text, "after").contains("\\field{year}{1995}")
+    assert record(text, "explicit").contains("\\field{endyear}{2001}") && record(text, "split").contains("\\field{endyear}{2014}")
+    let legacy = record(text, "legacy")
+    assert legacy.contains("\\field{year}{2003}") && legacy.contains("\\field{month}{1}")
+    assert legacy.contains("Overwriting field 'year'") && legacy.contains("Overwriting field 'month'")
+}
+
+test "date intervals reject invalid ranges and warn without losing a valid start" {
+    let job = run_bcf(date_control(), """
+@book{badend,date={2000-02-29/2100-02-29}}
+@book{badstart,eventdate={2023-02-29/2025}}
+@book{multiple,origdate={2000/2001/2002}}
+@book{empty,date={/}}
+@book{unsupported,urldate={2000/2001-21}}
+""")
+    assert job.status == .Success && job.diagnostics.len() == 5
+    for d in job.diagnostics { assert d.severity == .Warning && d.location.path == "job/refs.bib" }
+    let text = output(job)
+    let badend = record(text, "badend")
+    assert badend.contains("\\field{day}{29}") && !badend.contains("\\field{end") && badend.contains("end date field 'date'")
+    let badstart = record(text, "badstart")
+    assert !badstart.contains("\\field{event") && badstart.contains("\\warn{\\item ")
+    assert !record(text, "multiple").contains("\\field{orig") && record(text, "multiple").contains("date field 'origdate'")
+    assert !record(text, "empty").contains("\\field{year}") && record(text, "empty").contains("\\warn{\\item ")
+    let unsupported = record(text, "unsupported")
+    assert unsupported.contains("\\field{urlyear}{2000}") && !unsupported.contains("\\field{urlend") && unsupported.contains("end date field 'urldate'")
 }
 
 test "nested whole and granular XDATA references fetch uncited records" {
