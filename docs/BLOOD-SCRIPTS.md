@@ -132,9 +132,9 @@ The local preview stopped after each run.
 
 ## Fast Math comparison
 
-The math atom changes passed all 44 native tests and 2,228 feature
+The nested math class changes passed all 46 native tests and 2,228 feature
 assertions. Comparing the rebuilt WASM module to the frozen package at
-`ea77e018` preserved all 38,972 differential results. The 12,468 successful
+`979588a6` preserved all 38,972 differential results. The 12,468 successful
 renders had identical MathML and the 26,504 rejections had identical errors.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md)
@@ -144,10 +144,10 @@ continued after each failed assertion and still exited unsuccessfully.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 53,275 | 3,387 | 56,662 |
+| Normalized MathML by expression and display mode | 53,279 | 3,383 | 56,662 |
 | Both engines reject the input | 5,393 | 974 | 6,367 |
 
-Of the 3,387 failures, 1,978 returned different trees and 1,409 failed
+Of the 3,383 failures, 1,974 returned different trees and 1,409 failed
 before a tree comparison. In the 974 rejection differences, Fast Math
 accepted an input KaTeX rejected. These results cover more cases than the
 160 expression and mode pairs used for browser timing.
@@ -164,8 +164,15 @@ At `e80b125f`, AMS ellipses and spacing in stacked labels recovered 240
 more, reaching 53,059 matches. At `09e7267a`, named spaces, explicit lengths
 in text and spaces after `\hspace*` recovered another 174. Distinguishing
 binary operators and relations from delimiters in `\@binrel` and preserving
-nested math classes recovered 42 more. No previous matches were lost and
-the same 974 rejection differences remain.
+nested math classes recovered 42 more at `4e95b1bc`. Replacing the default
+spacing on grouped numeric separators recovered another four. No previous
+matches were lost and the same 974 rejection differences remain.
+
+An independent XML check found no duplicate attributes in 10,340 generated
+cases covering nested classes, delimiters and numeric separators. The
+previous build at `979588a6` emitted duplicate spacing attributes in 2,220
+of those cases. Across the comparison corpora, 66 outputs still contain
+characters XML disallows, including NUL. These outputs were unchanged.
 
 ## Gallery reference verification
 

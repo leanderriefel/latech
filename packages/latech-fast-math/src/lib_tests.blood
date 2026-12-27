@@ -216,6 +216,30 @@ test "binrel preserves nested class bodies and accepts empty arguments" {
     assert_body(r"\@binrel\relax{y}", "<mi>y</mi>")?
 }
 
+test "braced math classes keep operator spacing on separate elements" {
+    let expected = "<mo lspace=\"0.22em\" rspace=\"0.22em\"><mo lspace=\"0em\" rspace=\"0em\">+</mo></mo>"
+    assert_body(r"\@binrel{\times}{{\mathopen{+}}}", expected)?
+    assert_body(r"\mathbin{{\mathopen{+}}}", expected)?
+    assert_body(r"\mathbin{\mathopen{+}}", expected)?
+    assert_body(r"\mathbin{{{{\mathclose{+}}}}}", expected)?
+    assert_body(r"\mathbin{\mathrm{\mathopen{+}}}", expected)?
+    assert_body(r"\mathpunct{{\mathclose{+}}}",
+        "<mo lspace=\"0em\" rspace=\"0.17em\"><mo lspace=\"0em\" rspace=\"0em\">+</mo></mo>")?
+    assert_body(r"\mathopen{{\mathord{x}}}", "<mo lspace=\"0em\" rspace=\"0em\"><mi>x</mi></mo>")?
+    assert_body(r"\mathrel{{\@binrel{x}{a}}}", "<mo><mi>a</mi></mo>")?
+    assert_body(r"\mathbin{{x}}", "<mo lspace=\"0.22em\" rspace=\"0.22em\">x</mo>")?
+}
+
+test "math classes distinguish delimiter spacing from the spacing of a simple character" {
+    assert_body(r"\mathbin{\llbracket}", "<mo lspace=\"0.22em\" rspace=\"0.22em\"><mo lspace=\"0em\" rspace=\"0em\">⟦</mo></mo>")?
+    assert_body(r"\mathbin{\left.\middle|\right.}",
+        "<mo lspace=\"0.22em\" rspace=\"0.22em\"><mo fence=\"true\" lspace=\"0.05em\" rspace=\"0.05em\">|</mo></mo>")?
+    assert_body(r"\mathbin{(}", "<mo stretchy=\"false\" lspace=\"0.22em\" rspace=\"0.22em\">(</mo>")?
+    assert_body(r"\let\z=\relax 1\mathbin{{,}}2",
+        "<mn>1</mn><mo separator=\"true\" lspace=\"0.22em\" rspace=\"0.22em\">,</mo><mn>2</mn>")?
+    assert_body(r"\let\z=\relax 1\mathopen{{,}}2", "<mn>1,2</mn>")?
+}
+
 test "equation number controls form empty scanned arguments but fail in direct positions" {
     for command in [r"\underline", r"\acute", r"\cancel", r"\pmb", r"\mathllap", r"\vcenter", r"\@binrel{=}"] {
         let empty = render_to_string("$command{}x")?
