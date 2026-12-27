@@ -209,6 +209,46 @@ test "delimited replay restarts across frames, overlapping matches and opening b
     assert drain(mut brace)? == "[x]{y}"
 }
 
+test "multi-token delimiters in one replay preserve nested origins, empty arguments and exact charges" {
+    let source = r"\def\mix#1::#2\par!#3=>{#2:#1:#3}\def\run{\mix{A::B}::{C}\par!=>}X\run"
+    let job = TexEngine.new(source)
+    assert job.next()? is .Some(x) && x.kind == .Character('X', .Letter)
+    let count = job.execution_token_count()
+    let first = job.next()? ?? fail NotFound {}
+    // Two control sequences, fifteen argument and delimiter tokens, one result.
+    assert job.execution_token_count() == count + 18
+    assert first.kind == .Character('C', .Letter) && first.origin.span.start == source.find("C")?
+    let trace = first.origin.expansion ?? fail NotFound {}
+    let call = job.source_map.expansions.get(trace.to_u64()) ?? fail NotFound {}
+    assert job.source_map.source_slice(call.call.span) == .Some(r"\mix") && call.call.expansion.is_some()
+    assert drain(mut job)? == ":A::B:"
+}
+
+test "partial delimiters restart across input frames and abandoned paragraph prefixes" {
+    let split = TexEngine.new(r"\def\pair#1::#2=>{#2:#1}\def\run{\pair L::R=}\run>")
+    assert drain(mut split)? == "R:L"
+    let paragraph = TexEngine.new(r"\def\tag#1\par X{#1}\def\par{P}\def\run{\tag A\par Y\par X}\run")
+    assert drain(mut paragraph)? == "APY"
+}
+
+test "multi-token delimiters stop at a budget or cancellation boundary inside the last delimiter" {
+    let source = r"\def\pair#1::#2=>{#2:#1}\def\run{\pair L::R=>}X\run"
+    let job = TexEngine.new(source)
+    assert job.next()?.is_some()
+    let count = job.execution_token_count()
+    job.set_execution_token_budget(count + 7)?
+    let .Err(err) = try job.next() else { fail NotFound {} }
+    assert err.message == "TeX token budget exceeded" && job.execution_token_count() == count + 8
+    assert err.span.start == source.rfind(r"\run")? && err.notes[0].span.start == source.rfind(">")?
+    let cancelled = TexEngine.new(source)
+    assert cancelled.next()?.is_some()
+    cancelled.set_cancellation_check(stop_now)
+    cancelled.next_cancel_check = count + 7
+    let .Err(stop) = try cancelled.next() else { fail NotFound {} }
+    assert stop.message == "TeX execution cancelled" && stop.span == err.span && stop.notes == err.notes
+    assert cancelled.execution_token_count() == count + 8
+}
+
 test "expanded definitions keep frozen controls and active characters literal only inside their list" {
     let source = r"\catcode123=1 \catcode125=2 \catcode126=13 \def\a{A}\def~{B}\toks0={l{\a~}\later\outercall}\outer\def\outercall{O}\edef\saved{\the\toks0 \a\unexpanded{r\a~{z}}~}\def\a{X}\def~{Y}\def\later{L}\saved\end"
     let job = TexEngine.new_initialization(source)
