@@ -1,0 +1,183 @@
+namespace latech.core.biblatex
+
+priv fn author_year_control() -> str {
+    with_nodes(date_control(), """
+<bcf:options component="biblatex" type="global">
+  <bcf:option><bcf:key>labeldateparts</bcf:key><bcf:value>1</bcf:value></bcf:option>
+  <bcf:option><bcf:key>labeldatespec</bcf:key>
+    <bcf:value order="1" type="field">date</bcf:value>
+    <bcf:value order="2" type="field">year</bcf:value>
+    <bcf:value order="3" type="field">eventdate</bcf:value>
+    <bcf:value order="4" type="field">origdate</bcf:value>
+    <bcf:value order="5" type="field">urldate</bcf:value>
+    <bcf:value order="6" type="string">nodate</bcf:value>
+  </bcf:option>
+  <bcf:option><bcf:key>uniquename</bcf:key><bcf:value>full</bcf:value></bcf:option>
+</bcf:options>
+<bcf:extradatespec><bcf:scope>
+  <bcf:field order="1">labelyear</bcf:field>
+  <bcf:field order="2">year</bcf:field>
+</bcf:scope></bcf:extradatespec>
+""")
+}
+
+test "author-year labels number equal years in sorted order and distinguish name collisions" {
+    let db = """
+@book{last,author={Jane Smith},title={Zulu},year={2021}}
+@article{first,author={Smith, Jane},title={Alpha},date={2021-10-12}}
+@book{different,author={Jane Smith},title={Elsewhere},date={2020}}
+@book{second,editor={Jane Smith},title={Middle},date={2021-03}}
+@book{initial,author={Frank Smith},title={Other},date={2021}}
+@book{full,author={John Smith},title={Other},date={2021}}
+"""
+    let job = run_bcf(author_year_control(), db)
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    let first = record(text, "first")
+    assert first.contains("\\field{extradate}{1}\n      \\field{extradatescope}{labelyear}\n      \\field{labeldatesource}{}")
+    assert first.contains("\\field{extraname}{1}") && first.contains("givenun=2")
+    assert record(text, "second").contains("\\field{extradate}{2}")
+    assert record(text, "last").contains("\\field{extradate}{3}")
+    assert record(text, "last").contains("\\field{extraname}{4}")
+    assert record(text, "initial").contains("un=1,uniquepart=given,") && record(text, "full").contains("givenun=2")
+    for key in ["different", "initial", "full"] {
+        assert !record(text, key).contains("\\field{extradate}")
+    }
+    assert !text.contains("\\field{labelyear}")
+    let numeric = output(run_bcf(author_year_control().replace(">1</bcf:value>", ">0</bcf:value>"), db))
+    assert !numeric.contains("labeldatesource") && !numeric.contains("extradate") && !numeric.contains("givenun=")
+}
+
+test "author-year labels follow inherited date sources, ranges and missing years" {
+    let job = run_bcf(author_year_control(), """
+@xdata{base,origdate={2019-01/2021}}
+@book{a,author={Tom Doe},title={A},year={2019},eventdate={2018}}
+@book{b,author={Tom Doe},title={B},eventdate={2019-06},origdate={2018},urldate={2017}}
+@book{c,author={Tom Doe},title={C},origdate={2019},urldate={2018}}
+@online{d,author={Tom Doe},title={D},urldate={2019-09-10}}
+@book{e,author={Tom Doe},title={E},date={2019/2019}}
+@book{f,author={Tom Doe},title={F},date={2019/2021}}
+@book{g,author={Tom Doe},title={G},xdata={base}}
+@book{h,author={Tom Doe},title={H},date={2019/}}
+@book{i,author={Tom Doe},title={I}}
+@book{j,author={Tom Doe},title={J}}
+""")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    let keys: Vec<str> = ["a","b","c","d","e","f","g","h","i","j"]
+    let sources: Vec<str> = ["","event","orig","url","","","orig","","nodate","nodate"]
+    let numbers: Vec<u64> = [1,2,3,4,5,1,2,0,1,2]
+    for i in 0..keys.len() {
+        let entry = record(text, keys[i])
+        assert entry.contains("\\field{labeldatesource}{${sources[i]}}")
+        assert entry.contains("\\field{extradatescope}{labelyear}") == (sources[i] != "nodate")
+        if numbers[i] == 0 { assert !entry.contains("\\field{extradate}") }
+        else { assert entry.contains("\\field{extradate}{${numbers[i]}}") }
+    }
+}
+
+test "author-year title fallback and per-list numbering leave singletons alone" {
+    let control = with_nodes(author_year_control(), """
+<bcf:datalist section="0" name="books" type="list" sortingtemplatename="nty">
+  <bcf:filter type="type">book</bcf:filter>
+</bcf:datalist>
+<bcf:bibdata section="1"><bcf:datasource type="file" datatype="bibtex">refs.bib</bcf:datasource></bcf:bibdata>
+<bcf:section number="1"><bcf:citekey order="1" intorder="1">a</bcf:citekey></bcf:section>
+""")
+    let job = run_bcf(control, """
+@book{a,title={Anonymous},year={2001}}
+@article{b,title={Anonymous},year={2001}}
+@book{c,title={Other},year={2001}}
+@book{d,year={2001}}
+@book{e,year={2001}}
+""")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let sections = output(job).split("\\refsection{")
+    let global = list_block(sections[1], "[entry]{nty/global//global/global/global}")
+    assert record(global, "a").contains("\\field{extradate}{1}")
+    assert record(global, "b").contains("\\field{extradate}{2}")
+    assert !global.contains("\\field{extraname}") && global.split("\\field{extradate}").len() == 3
+    assert record(list_block(sections[1], "[list]{books}"), "a").contains("\\field{extradate}{1}")
+    assert !sections[2].contains("\\field{extradate}")
+}
+
+test "author-year labels use per-type date order and optional surname-only matching" {
+    let source = with_nodes(author_year_control(), """
+<bcf:options component="biblatex" type="book">
+  <bcf:option><bcf:key>labeldatespec</bcf:key>
+    <bcf:value order="2" type="field">year</bcf:value>
+    <bcf:value order="1" type="field">origdate</bcf:value>
+    <bcf:value order="3" type="string">nodate</bcf:value>
+  </bcf:option>
+  <bcf:option><bcf:key>uniquename</bcf:key><bcf:value>false</bcf:value></bcf:option>
+</bcf:options>
+""")
+    let job = run_bcf(source, """
+@book{a,author={Emily Yuan},title={Algebra},year={2020},origdate={1919}}
+@book{b,author={Jay Yuan},title={Biography},year={2020},origdate={1919}}
+@book{c,author={Jay Yuan},title={Composition},year={2020}}
+@article{d,author={Lee Moss},title={Digital},date={2020-06-05},origdate={1919},pages={42-44}}
+@book{e,author={Jay Yuan},title={Edition},urldate={2022-01-19}}
+""")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    let a = record(text, "a")
+    assert a.contains("\\field{labeldatesource}{orig}") && a.contains("\\field{extradate}{1}") && !a.contains("givenun")
+    assert record(text, "b").contains("\\field{extradate}{2}")
+    assert record(text, "c").contains("\\field{labeldatesource}{year}")
+    assert record(text, "e").contains("\\field{labeldatesource}{nodate}")
+    let d = record(text, "d")
+    assert d.contains("\\field{labeldatesource}{}") && d.contains("givenun=0")
+    assert d.contains("\\field{origdateera}{ce}\n      \\field{pages}{42\\bibrangedash 44}\n      \\range{pages}{3}")
+}
+
+test "author-year labels warn about custom scopes, unsupported sources and ambiguous truncated lists" {
+    let control = author_year_control().replace(">eventdate</bcf:value>", ">futuredate</bcf:value>").replace(">labelyear</bcf:field>", ">labelmonth</bcf:field>")
+    let job = run_bcf(control, """
+@book{a,author={Kim Lee and A. West and B. North and C. East},title={One},year={2021}}
+@book{b,author={Kim Lee and David Yang and E. Black and F. White},title={Two},year={2021}}
+""")
+    assert job.status == .Success && job.diagnostics.len() == 3
+    assert job.diagnostics[0].message.contains("labeldatespec")
+    assert job.diagnostics[1].message.contains("extradatespec")
+    assert job.diagnostics[0].location.path == "job/main.bcf" && job.diagnostics[1].location.path == "job/main.bcf"
+    assert job.diagnostics[2].message.contains("uniquelist") && job.diagnostics[2].location.path == "job/refs.bib"
+    for d in job.diagnostics { assert d.severity == .Warning }
+    assert record(output(job), "b").contains("\\field{extradate}{2}")
+}
+
+test "labelyear sorting uses mapped date fallbacks and puts undated works last" {
+    let maps = """
+<bcf:maps datatype="bibtex" level="user">
+  <bcf:map><bcf:map_step map_field_source="note" map_field_target="origdate"/></bcf:map>
+</bcf:maps>
+"""
+    let source = mapped(author_year_control(), maps).replace(">presort</bcf:sortitem>", ">labelyear</bcf:sortitem>")
+    let job = run_bcf(source, """
+@book{a,author={Joe Cole},title={Archive}}
+@book{b,author={Joe Cole},title={Book},date={2020}}
+@book{c,author={Joe Cole},title={Catalog},note={1910}}
+@book{d,author={Joe Cole},title={Diary},urldate={1910-01-02}}
+""")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    assert keys_in(text, false) == "c,d,b,a"
+    assert record(text, "c").contains("\\field{labeldatesource}{orig}")
+    assert record(text, "c").contains("\\field{extradate}{1}")
+    assert record(text, "d").contains("\\field{extradate}{2}")
+}
+
+test "initial-only labels combine equal initials and warn for per-entry overrides" {
+    let source = author_year_control().replace(">full</bcf:value>", ">init</bcf:value>").replace("</bcf:fields>", "<bcf:field skip_output=\"true\">options</bcf:field></bcf:fields>")
+    let job = run_bcf(source, """
+@book{a,author={Jane Smith},title={A},year={2021}}
+@book{b,author={John Smith},title={B},year={2021}}
+@book{c,author={Frank Smith},title={C},year={2021},options={skiplab=true}}
+""")
+    assert job.status == .Success && job.diagnostics.len() == 1
+    assert job.diagnostics[0].message.contains("skiplab") && job.diagnostics[0].location.path == "job/refs.bib"
+    let text = output(job)
+    assert record(text, "a").contains("givenun=1") && record(text, "b").contains("givenun=1")
+    assert record(text, "a").contains("\\field{extradate}{1}") && record(text, "b").contains("\\field{extradate}{2}")
+    assert !record(text, "c").contains("\\field{extradate}")
+}

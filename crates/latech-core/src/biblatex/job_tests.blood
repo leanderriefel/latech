@@ -139,7 +139,7 @@ test "book BBL and log" {
     assert text.contains("{{hash=8418209f38cc07ded898521852c67494}{%")
     assert text.contains("\\strng{namehash}{8418219f38cc0991c698531851607adb}")
     assert text.contains("\\strng{authorfullhashraw}{8418219f38cc0991c698531851607adb}")
-    assert text.contains("\\field{sortinithash}{af64064c860233eaf2b32eb3312ba286}")
+    assert text.contains("\\field{sortinithash}{c02bf6bff1c488450c352b40f5d853ab}")
     assert text.contains("given={Donald\\bibnamedelima E.}")
     assert text.contains("giveni={D\\bibinitperiod\\bibinitdelim E\\bibinitperiod}")
     assert text.contains("\\list{publisher}{1}{%\n        {Addison-Wesley}%")

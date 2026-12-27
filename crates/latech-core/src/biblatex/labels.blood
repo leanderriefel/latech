@@ -1,0 +1,255 @@
+namespace latech.core.biblatex
+
+priv const MAX_LABEL_NAMES: u64 = 250000
+
+@derive(Copy)
+priv enum UniqueName { Off, Initials, Full }
+
+priv struct LabelRules {
+    enabled: bool = false
+    sources: Vec<str> = ["date", "year", "eventdate", "origdate", "urldate", "nodate"]
+    unique: UniqueName = .Off
+    unique_list: bool = true
+    max_names: u64 = 3
+    min_names: u64 = 1
+    use_prefix: bool = false
+    excluded: Set<str> = Set.new()
+}
+
+priv fn label_sources(option: Node) -> Option<Vec<str>> {
+    let order: Vec<(u64,str)> = []
+    for value in option.children {
+        if value.local != "value" { continue }
+        let name = value.text.trim()
+        let valid = match value.attr("type") {
+            "field" => name is "date" | "year" | "eventdate" | "origdate" | "urldate"
+            "string" => name == "nodate"
+            _ => false
+        }
+        if !valid || order.len() == 16 { return .None }
+        order.push((std.num.parse_u64(value.attr("order")) ?? order.len()+1, name))
+    }
+    if order.is_empty() { return .None }
+    order.sort_by { a, b => a.0.cmp(b.0) }
+    .Some([v.1.clone() for v in order])
+}
+
+priv fn apply_label_option(mut rules: LabelRules, key: str, option: Node) -> bool {
+    let value = if option.child("value") is .Some(v) { v.text.trim() } else { "" }
+    match key {
+        "labeldatespec" => {
+            let .Some(sources) = label_sources(option) else { return false }
+            rules.sources = sources
+        }
+        "extradatecontext" | "labelnamespec" | "labeltitlespec" => {
+            let values: Vec<str> = []
+            for v in option.children { if v.local == "value" { values.push(v.text.trim()) } }
+            if key == "labelnamespec" { return values == label_names() }
+            if key == "labeltitlespec" { return values == label_titles() }
+            return values == ["labelname", "labeltitle"]
+        }
+        "uniquename" => {
+            rules.unique = match value {
+                "false" | "0" => .Off
+                "init" => .Initials
+                "full" | "true" => .Full
+                _ => return false
+            }
+        }
+        "maxcitenames" | "mincitenames" => {
+            let n = std.num.parse_u64(value) ?? 0
+            if n == 0 || n > 256 { return false }
+            if key == "maxcitenames" { rules.max_names = n } else { rules.min_names = n }
+        }
+        "uniquelist" | "useprefix" | "useauthor" | "useeditor" | "useshortauthor" | "useshorteditor" | "usetranslator" => {
+            if !(value is "true" | "false" | "0" | "1") { return false }
+            if key == "uniquelist" { rules.unique_list = parse_bool(value) }
+            else if key == "useprefix" { rules.use_prefix = parse_bool(value) }
+            else if parse_bool(value) { let _ = rules.excluded.remove(key[3..]) }
+            else { let _ = rules.excluded.insert(key[3..].clone()) }
+        }
+        "skiplab" | "nohashothers" => return !parse_bool(value)
+        _ => ()
+    }
+    true
+}
+
+priv fn label_options(mut ctrl: BcfControl, node: Node) {
+    let kind = node.attr("type")
+    let rules = ctrl.labels.clone()
+    for option in node.children {
+        if option.local == "option" && option.child("key") is .Some(k) && k.text.trim() == "labeldateparts" {
+            let value = if option.child("value") is .Some(v) { v.text.trim() } else { "" }
+            if value is "true" | "false" | "1" | "0" { rules.enabled = parse_bool(value) }
+            else { ctrl.issues.push(Issue { span: option.span, message: "invalid BibLaTeX labeldateparts option for $kind", warning: true }) }
+        }
+    }
+    if rules.enabled {
+        for option in node.children {
+            if option.local != "option" { continue }
+            let .Some(k) = option.child("key") else { continue }
+            let key = k.text.trim()
+            if !apply_label_option(mut rules, key, option) {
+                ctrl.issues.push(Issue { span: option.span, message: "unsupported BibLaTeX $key option for $kind; using standard label rules", warning: true })
+            }
+        }
+    }
+    if kind == "global" { ctrl.labels = rules }
+    else { ctrl.type_labels.insert(kind, rules) }
+}
+
+priv fn label_names() -> Vec<str> { ["shortauthor", "author", "shorteditor", "editor", "translator"] }
+priv fn label_titles() -> Vec<str> { ["shorttitle", "title", "maintitle"] }
+
+priv fn label_rules(ctrl: BcfControl, kind: str) -> view LabelRules from { ctrl } {
+    if ctrl.type_labels.get_view(kind) is .Some(rules) { return rules }
+    ctrl.labels
+}
+
+priv struct LabelDate {
+    source: Option<str> = .None
+    year: Option<str> = .None
+}
+
+priv fn label_date(rules: LabelRules, fields: Map<str,str>) -> LabelDate {
+    for name in rules.sources {
+        if name == "nodate" { return LabelDate { source: .Some("nodate") } }
+        let prefix = if name == "year" { "" } else { name[..name.len()-4].clone() }
+        let start = fields.lookup("${prefix}year")
+        let end = fields.lookup("${prefix}endyear")
+        if start.is_none() && (name == "year" || end.is_none()) { continue }
+        let year = start ?? ""
+        if end is .Some(other) && year != other { year.push("\\bibdatedash $other") }
+        return LabelDate { source: .Some(if name == "year" { "year" } else { prefix }), year: .Some(year) }
+    }
+    LabelDate {}
+}
+
+priv struct Variants {
+    first: Map<str,str> = Map.new()
+    ambiguous: Set<str> = Set.new()
+}
+
+priv fn Variants.observe(mut variants: Variants, move key: str, value: str) {
+    if variants.first.get_view(key) is .Some(previous) {
+        if previous != value { let _ = variants.ambiguous.insert(key) }
+    } else { variants.first.insert(key, value.clone()) }
+}
+
+priv fn label_text(value: str) -> str {
+    let text = ""
+    for c in value.chars() {
+        if !(c is '{' | '}' | '~' | '.') && !unicode_space(c) { text.push_scalar(c) }
+    }
+    text
+}
+
+priv fn family_key(n: Name, rules: LabelRules) -> str {
+    if rules.use_prefix { label_text("${n.prefix}${n.family}") } else { label_text(n.family) }
+}
+
+priv fn visible_names(list: NameList, rules: LabelRules) -> u64 {
+    if list.names.len() > rules.max_names { std.num.min(rules.min_names, list.names.len()) } else { list.names.len() }
+}
+
+priv struct Disambiguation {
+    given: Vec<u8> = []
+    name_group: Option<u64> = .None
+    date_group: Option<u64> = .None
+}
+
+priv struct ListLabels {
+    sorting: str
+    names: Map<u64,u64> = Map.new()
+    dates: Map<u64,u64> = Map.new()
+}
+
+priv fn next_label(mut counts: Map<u64,u64>, group: Option<u64>) -> u64 {
+    let .Some(id) = group else { return 0 }
+    let number = (counts.get(id) ?? 0) + 1
+    counts.insert(id, number)
+    number
+}
+
+// Biber tests uniqueness across the section before filtering. The first
+// matching entry indexes a group, but each sorted list restarts its numbers.
+priv fn disambiguate(ctrl: BcfControl, entries: [EntryData], mut r: Reporter) -> Vec<Disambiguation> {
+    let families = Variants {}
+    let initials = Variants {}
+    let total: u64 = 0
+    for e in entries {
+        let rules = label_rules(ctrl, e.kind)
+        if !rules.enabled { continue }
+        if e.fields.get_view("options") is .Some(options) {
+            for option in split_fixed_list(options) {
+                let key = option[..option.find("=") ?? option.len()].trim()
+                if key is "skiplab" | "labeldateparts" | "uniquelist" | "uniquename" | "maxcitenames" | "mincitenames" | "maxnames" | "minnames" | "useprefix" | "useauthor" | "useeditor" | "usetranslator" {
+                    report(mut r, e.location.clone(), "unsupported entry option '$key' in '${e.key}'; using BCF label rules", .Warning)
+                    break
+                }
+            }
+        }
+        let .Some(list) = e.names.get_view(e.labelname) else { continue }
+        let visible = visible_names(list, rules)
+        total += visible
+        if total > MAX_LABEL_NAMES {
+            report(mut r, e.location.clone(), "BibLaTeX label disambiguation exceeds $MAX_LABEL_NAMES names", .Error)
+            return []
+        }
+        if rules.unique is .Off { continue }
+        for i in 0..visible {
+            let n: view Name = list.names[i]
+            let family = family_key(n, rules)
+            let given = label_text(n.given)
+            initials.observe("$family\u{1f}${n.giveni}", given)
+            families.observe(family, given)
+        }
+    }
+
+    let names: Map<str,u64> = Map.new()
+    let dates: Map<str,u64> = Map.new()
+    let truncated = Variants {}
+    let result: Vec<Disambiguation> = []
+    for pos in 0..entries.len() {
+        let e: view EntryData = entries[pos]
+        result.push(Disambiguation {})
+        let .Some(date) = e.labeldate else { continue }
+        let rules = label_rules(ctrl, e.kind)
+        let context = ""
+        if e.names.get_view(e.labelname) is .Some(list) {
+            let visible = visible_names(list, rules)
+            for i in 0..visible {
+                let n: view Name = list.names[i]
+                let family = family_key(n, rules)
+                context.push(family)
+                if rules.unique is .Off { continue }
+                let level: u8 = if !families.ambiguous.contains(family) || n.given.is_empty() { 0 }
+                    else if rules.unique is .Full && initials.ambiguous.contains("$family\u{1f}${n.giveni}") { 2 }
+                    else { 1 }
+                result[pos].given.push(level)
+                if level == 1 { context.push(n.giveni) }
+                if level == 2 { context.push(label_text(n.given)) }
+            }
+            if list.more || visible < list.names.len() { context.push("+") }
+            if rules.unique_list && visible < list.names.len() {
+                truncated.observe(context.clone(), list.hash)
+                if truncated.ambiguous.contains(context) {
+                    report(mut r, e.location.clone(), "BibLaTeX uniquelist expansion for '${e.key}' is unsupported; using the truncated citation names", .Warning)
+                }
+            }
+            if names.lookup(context) is .Some(first) {
+                result[first].name_group = .Some(first)
+                result[pos].name_group = .Some(first)
+            } else { names.insert(context.clone(), pos) }
+        } else if e.fields.get_view(e.labeltitle) is .Some(title) {
+            context = label_text(title)
+        } else { continue }
+        let year = date.year ?? (e.fields.get("year") ?? "")
+        let key = "${context.len()}:$context$year"
+        if dates.lookup(key) is .Some(first) {
+            result[first].date_group = .Some(first)
+            result[pos].date_group = .Some(first)
+        } else { dates.insert(key, pos) }
+    }
+    result
+}

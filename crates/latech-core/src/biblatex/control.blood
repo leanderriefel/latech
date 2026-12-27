@@ -96,6 +96,8 @@ pub struct BcfControl {
     pub lists: Vec<DataList> = []
     pub sections: Vec<u64> = []
     pub sorting: str = ""
+    labels: LabelRules = LabelRules {}
+    type_labels: Map<str, LabelRules> = Map.new()
     pub issues: Vec<Issue> = []
 }
 
@@ -315,6 +317,7 @@ pub fn parse_control(root: Node) -> BcfControl {
     for node in root.children {
         match node.local {
             "options" if node.attr("component") == "biblatex" && node.attr("type") == "global" => {
+                label_options(mut ctrl, node)
                 for option in node.children {
                     if option.local == "option" && option.child("key") is .Some(key) && key.text.trim() == "sortingtemplatename" && option.child("value") is .Some(value) && !value.text.trim().is_empty() {
                         ctrl.sorting = value.text.trim()
@@ -359,6 +362,19 @@ pub fn parse_control(root: Node) -> BcfControl {
                 ctrl.list(node)
             }
             _ => ()
+        }
+    }
+    for node in root.children {
+        if node.local == "options" && node.attr("component") == "biblatex" && node.attr("type") != "global" {
+            label_options(mut ctrl, node)
+        }
+    }
+    if ctrl.labels.enabled || (for rules in ctrl.type_labels.values_view() { if rules.enabled { break true } } else { false }) {
+        if root.child("extradatespec") is .Some(spec) {
+            let standard = spec.children.len() == 1 && spec.children[0].local == "scope" &&
+                spec.children[0].children.len() == 2 && spec.children[0].children[0].text.trim() == "labelyear" &&
+                spec.children[0].children[1].text.trim() == "year"
+            if !standard { ctrl.issue(spec, "unsupported BibLaTeX extradatespec; using labelyear and year", true) }
         }
     }
     if ctrl.sorting.is_empty() { ctrl.sorting = if ctrl.lists.is_empty() { "nty" } else { ctrl.lists[0].id.sorting.clone() } }

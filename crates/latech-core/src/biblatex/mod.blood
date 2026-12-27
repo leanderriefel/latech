@@ -20,7 +20,7 @@ priv fn Reporter.info(mut r: Reporter, module: str, message: str) {
     r.messages.push(std.bytes.of_str("[0] $module> INFO - $message"))
 }
 
-priv fn Reporter.add(mut r: Reporter, move loc: latech.core.bibtex.Location, message: str, severity: latech.core.lint.Severity) {
+priv fn report(mut r: Reporter, move loc: latech.core.bibtex.Location, message: str, severity: latech.core.lint.Severity) {
     if severity == .Error {
         r.errors += 1
         r.messages.push(std.bytes.of_str("[0] Biber.pm:130> ERROR - $message"))
@@ -35,7 +35,7 @@ priv fn Reporter.add(mut r: Reporter, move loc: latech.core.bibtex.Location, mes
 
 priv fn Reporter.issue(mut r: Reporter, span: latech.core.source.Span, message: str, warning: bool) {
     let path = r.path.clone()
-    r.add(latech.core.bibtex.Location { path, span }, message, if warning { .Warning } else { .Error })
+    report(mut r, latech.core.bibtex.Location { path, span }, message, if warning { .Warning } else { .Error })
 }
 
 priv fn Reporter.finish(move r: Reporter, move bbl: Option<Vec<u8>>) -> PreparedJob {
@@ -258,7 +258,7 @@ pub fn prepare_job_with_glob(main: latech.core.bibtex.InputFile,
         for cite in section.citations {
             let key = std.text.from_utf8_lossy(cite.name)
             if !known.contains(key.ascii_lower_str()) {
-                r.add(cite.location.clone(), "I didn't find a database entry for '$key' (section $number)", .Warning)
+                report(mut r, cite.location.clone(), "I didn't find a database entry for '$key' (section $number)", .Warning)
                 missing.push(key)
             }
         }
@@ -291,7 +291,7 @@ pub fn prepare_job_with_glob(main: latech.core.bibtex.InputFile,
 priv fn consume_read(move raw: latech.core.bibtex.Outcome<latech.core.bibtex.ReadData>, mut r: Reporter) -> Option<latech.core.bibtex.ReadData> {
     for d in raw.diagnostics {
         if d.severity == .Warning && d.message.starts_with("no bibliography entry for") { continue }
-        r.add(d.location.clone(), d.message, d.severity)
+        report(mut r, d.location.clone(), d.message, d.severity)
     }
     if r.errors > 0 { .None } else { raw.data }
 }
@@ -357,7 +357,7 @@ priv fn add_entry(ctrl: BcfControl, section: Section, entry: latech.core.bibtex.
     let states: Vec<Pending> = [original]
     if !apply_maps(ctrl, section, mut states, mut uniq, mut r) {
         if section.wildcard.is_none() && (section.keys.contains(folded) || dependency) {
-            r.add(entry.location.clone(), "Entry with key '$key' in section '${section.number}' is cited and found but not created (likely due to sourcemap)", .Warning)
+            report(mut r, entry.location.clone(), "Entry with key '$key' in section '${section.number}' is cited and found but not created (likely due to sourcemap)", .Warning)
         }
         return
     }
@@ -560,7 +560,7 @@ priv fn parse_dates(mut row: Pending, mut r: Reporter) {
             if text.starts_with(labels[i][..3].clone().ascii_lower_str()) { month = i+1 }
         }
         if month > 0 && month <= 12 { row.fields.insert("month", "$month") }
-        else { r.add(row.location.clone(), "invalid BibLaTeX month \"$raw\"; kept as text", .Warning) }
+        else { report(mut r, row.location.clone(), "invalid BibLaTeX month \"$raw\"; kept as text", .Warning) }
     }
     split_dates(mut row, mut r)
 }
@@ -568,13 +568,14 @@ priv fn parse_dates(mut row: Pending, mut r: Reporter) {
 priv struct EntryData {
     key: str
     kind: str
+    location: latech.core.bibtex.Location
     fields: Map<str, str>
     dates: Vec<DateMetadata>
+    labeldate: Option<LabelDate> = .None
     names: Map<str, NameList> = Map.new()
     lists: Map<str, Vec<str>> = Map.new()
     labelname: str = ""
     labeltitle: str = ""
-    sortinit: str = ""
     order: u64 = 0
     intorder: u64 = 0
     index: u64
@@ -586,6 +587,7 @@ priv fn parse_entry(ctrl: BcfControl, row: Pending, section: Section, generated:
     let cite = section.keys.lookup(row.key.ascii_lower_str())
     let entry = EntryData {
         key: row.key.clone(), kind: row.kind.clone(), fields: row.fields.clone(), index: row.index
+        location: row.location.clone()
         dates: row.dates.clone()
         nocite: row.nocite || (cite is .Some(key) && key.nocite) || (section.wildcard.is_some() && cite.is_none())
         warnings: row.warnings.clone()
@@ -624,15 +626,23 @@ priv fn parse_entry(ctrl: BcfControl, row: Pending, section: Section, generated:
             if !names.is_empty() { entry.names.insert(field.clone(), finalize_name_list(names, more)) }
         } else if !pieces.is_empty() { entry.lists.insert(field.clone(), pieces) }
     }
-    let names: Vec<str> = ["shortauthor", "author", "shorteditor", "editor", "translator"]
-    let titles: Vec<str> = ["shorttitle", "title", "maintitle"]
-    entry.labelname = for name in names { if entry.names.contains(name) { break name.clone() } } else { "" }
-    entry.labeltitle = for name in titles { if entry.fields.get_view(name) is .Some(t) && !t.is_empty() { break name.clone() } } else { "" }
-    entry.sortinit = sort_initial(entry)
+    let rules = label_rules(ctrl, row.kind)
+    if rules.enabled { entry.labeldate = .Some(label_date(rules, entry.fields)) }
+    entry.labelname = for name in label_names() {
+        if entry.names.contains(name) && (!rules.enabled || !rules.excluded.contains(name)) { break name.clone() }
+    } else { "" }
+    entry.labeltitle = for name in label_titles() { if entry.fields.get_view(name) is .Some(t) && !t.is_empty() { break name.clone() } } else { "" }
     entry
 }
 
-priv fn sort_initial(e: EntryData) -> str {
+priv fn sort_initial(e: EntryData, sorting: str) -> str {
+    if sorting == "shorthand" {
+        for key in ["sortshorthand", "shorthand"] {
+            if e.fields.get_view(key) is .Some(value) && !value.is_empty() {
+                return std.text.from_scalar(value.decode_char(0).c)
+            }
+        }
+    }
     if e.names.get_view(e.labelname) is .Some(list) && !list.names.is_empty() {
         let first = list.names[0]
         if first_letter(first.family) is .Some(c) { return std.text.from_scalar(c).upper() }
@@ -681,13 +691,18 @@ priv fn normalize(text: str) -> str {
 }
 
 @derive(Eq, Ord)
-priv enum SortValue { Absent, Integer(i64), Text(str) }
+priv enum SortValue { Absent, Integer(i64), Text(str), MissingYear }
 
 priv fn sort_value(e: EntryData, item: SortItem, ctrl: BcfControl) -> SortValue {
     let key = item.field.clone()
     if !item.literal {
         if key == "citeorder" { return .Integer(e.order.to_i64()) }
         if key == "intciteorder" { return .Integer(e.intorder.to_i64()) }
+        if key == "labelyear" && e.labeldate is .Some(date) && date.year is .Some(year) {
+            let number: Option<i64> = try std.num.parse_i64(year)
+            if number is .Some(n) { return .Integer(n) }
+            return .Text(normalize(year))
+        }
         if key != "sortname" && key != "sortkey" && e.names.get_view(key) is .Some(list) {
             let parts: Vec<str> = []
             for n in list.names { parts.push("${normalize(n.prefix)} ${normalize(n.family)} ${normalize(n.given)} ${normalize(n.suffix)}") }
@@ -724,6 +739,8 @@ priv fn included(e: EntryData, list: DataList) -> bool {
 }
 
 priv fn render_section(ctrl: BcfControl, section: u64, entries: [EntryData], mut r: Reporter) -> str {
+    let labels = disambiguate(ctrl, entries, mut r)
+    if r.errors > 0 { return "" }
     let lists: Vec<u64> = []
     let globals: Vec<u64> = []
     for i in 0..ctrl.lists.len() {
@@ -750,6 +767,9 @@ priv fn render_section(ctrl: BcfControl, section: u64, entries: [EntryData], mut
                         let part = sort_value(entries[j], item, ctrl)
                         if !(part is .Absent) { break part }
                     } else { SortValue.Absent }
+                    if value is .Absent && !pass.is_empty() && (pass[pass.len()-1].field is "year" | "labelyear") {
+                        value = .MissingYear
+                    }
                     values.push(value)
                 }
                 order.push(j)
@@ -766,7 +786,8 @@ priv fn render_section(ctrl: BcfControl, section: u64, entries: [EntryData], mut
         r.info("Biber.pm:4307", "Sorting list '${list.id.name}' of type '${list.id.kind}' with template '${list.id.sorting}'")
         if order.is_empty() { continue }
         out.push("  \\datalist[${list.id.kind}]{${list.id.name}}\n")
-        for j in order { render_entry(mut out, ctrl, entries[j]) }
+        let counters = ListLabels { sorting: list.id.sorting.clone() }
+        for j in order { render_entry(mut out, ctrl, entries[j], labels[j], mut counters) }
         out.push("  \\enddatalist\n")
     }
     out
@@ -786,8 +807,13 @@ priv fn render_verb(mut out: str, key: str, value: str) {
     out.push("      \\verb{$key}\n      \\verb $value\n      \\endverb\n")
 }
 
-priv fn render_name(mut out: str, n: Name) {
-    out.push("        {{hash=${n.hash}}{%\n")
+priv fn render_name(mut out: str, n: Name, given: Option<u8>) {
+    out.push("        {{")
+    if given is .Some(level) {
+        let part = if level == 0 { "base" } else { "given" }
+        out.push("un=$level,uniquepart=$part,")
+    }
+    out.push("hash=${n.hash}}{%\n")
     let parts: Vec<(str,str)> = [
         ("family", n.family.clone()), ("familyi", n.familyi.clone()), ("given", n.given.clone()), ("giveni", n.giveni.clone()),
         ("prefix", n.prefix.clone()), ("prefixi", n.prefixi.clone()), ("suffix", n.suffix.clone()), ("suffixi", n.suffixi.clone())
@@ -799,10 +825,26 @@ priv fn render_name(mut out: str, n: Name) {
         out.push("           $name={$value}")
         separator = ",\n"
     }
+    if given is .Some(level) && !n.given.is_empty() { out.push(",\n           givenun=$level") }
     out.push("}}%\n")
 }
 
-priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData) {
+priv fn render_pages(mut out: str, pages: str) {
+    let formatted = pages.replace("--", "\\bibrangedash ")
+    while formatted.contains("\\bibrangedash  ") { formatted = formatted.replace("\\bibrangedash  ", "\\bibrangedash ") }
+    let parts = if pages.contains("--") { formatted.split("\\bibrangedash ") } else { pages.split("-") }
+    if parts.len() == 2 {
+        let start: Option<i64> = try std.num.parse_i64(parts[0].trim())
+        let end: Option<i64> = try std.num.parse_i64(parts[1].trim())
+        if start is .Some(a) && end is .Some(b) && b >= a && a >= 0 && b-a < std.i64.MAX {
+            out.push("      \\field{pages}{${parts[0].trim()}\\bibrangedash ${parts[1].trim()}}\n      \\range{pages}{${b-a+1}}\n")
+            return
+        }
+    }
+    out.push("      \\field{pages}{$formatted}\n")
+}
+
+priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData, labels: Disambiguation, mut counters: ListLabels) {
     out.push("    \\entry{${e.key}}{${e.kind}}{}{}\n")
     let names = e.names.keys_view().to_vec()
     names.sort()
@@ -815,7 +857,10 @@ priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData) {
     for key in names {
         let .Some(list) = e.names.get_view(key) else { continue }
         out.push("      \\name{$key}{${list.names.len()}}{}{%\n")
-        for n in list.names { render_name(mut out, n) }
+        for i in 0..list.names.len() {
+            let given: Option<u8> = if key == e.labelname { labels.given.get_cloned(i) } else { .None }
+            render_name(mut out, list.names[i], given)
+        }
         out.push("      }\n")
     }
     let lists = e.lists.keys_view().to_vec()
@@ -838,12 +883,22 @@ priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData) {
             for suffix in suffixes { out.push("      \\strng{$key$suffix}{${list.hash}}\n") }
         }
     }
-    if !e.sortinit.is_empty() {
-        out.push("      \\field{sortinit}{${e.sortinit}}\n      \\field{sortinithash}{${hash_hex(std.bytes.of_str(e.sortinit))}}\n")
+    let extra_name = next_label(mut counters.names, labels.name_group)
+    if extra_name > 0 { out.push("      \\field{extraname}{$extra_name}\n") }
+    let initial = sort_initial(e, counters.sorting)
+    if !initial.is_empty() {
+        out.push("      \\field{sortinit}{$initial}\n      \\field{sortinithash}{${sort_initial_hash(initial)}}\n")
+    }
+    if e.labeldate is .Some(date) {
+        let extra_date = next_label(mut counters.dates, labels.date_group)
+        if extra_date > 0 { out.push("      \\field{extradate}{$extra_date}\n") }
+        if date.year.is_some() { out.push("      \\field{extradatescope}{labelyear}\n") }
+        else if e.fields.contains("year") { out.push("      \\field{extradatescope}{year}\n") }
+        if date.source is .Some(source) { out.push("      \\field{labeldatesource}{$source}\n") }
     }
     if !e.labelname.is_empty() { out.push("      \\field{labelnamesource}{${e.labelname}}\n") }
     if !e.labeltitle.is_empty() { out.push("      \\field{labeltitlesource}{${e.labeltitle}}\n") }
-    let range: Option<i64> = .None
+    let pages: Option<str> = .None
     let fields = e.fields.keys_view().to_vec()
     fields.sort()
     for key in fields {
@@ -855,20 +910,11 @@ priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData) {
             if key == "url" { render_verb(mut out, "urlraw", value) }
             render_verb(mut out, key, value)
         } else if spec.datatype == "range" && key == "pages" {
-            let formatted = value.trim().replace("--", "\\bibrangedash ")
-            while formatted.contains("\\bibrangedash  ") { formatted = formatted.replace("\\bibrangedash  ", "\\bibrangedash ") }
-            if formatted.is_empty() { continue }
-            let parts = formatted.split("\\bibrangedash ")
-            if parts.len() == 2 {
-                let start: Option<i64> = try std.num.parse_i64(parts[0].trim())
-                let end: Option<i64> = try std.num.parse_i64(parts[1].trim())
-                if start is .Some(a) && end is .Some(b) && b >= a && a >= 0 && b-a < std.i64.MAX { range = .Some(b-a+1) }
-            }
-            out.push("      \\field{pages}{$formatted}\n")
+            pages = .Some(value.trim())
         } else { out.push("      \\field{$key}{$value}\n") }
     }
     render_dates(mut out, e.dates)
-    if range is .Some(n) { out.push("      \\range{pages}{$n}\n") }
+    if pages is .Some(value) && !value.is_empty() { render_pages(mut out, value) }
     if e.nocite { out.push("      \\true{nocite}\n") }
     if e.fields.get_view("keywords") is .Some(raw) { out.push("      \\keyw{${std.text.join(split_fixed_list(raw), ",")}}\n") }
     for warning in e.warnings { out.push("      \\warn{\\item $warning}\n") }
@@ -899,7 +945,7 @@ priv fn marker(text: str, target: str, piece: u64) -> Option<XdataRef> {
 }
 
 priv fn warn_entry(mut row: Pending, mut r: Reporter, message: str) {
-    r.add(row.location.clone(), message, .Warning)
+    report(mut r, row.location.clone(), message, .Warning)
     row.warnings.push(message.clone())
 }
 
@@ -931,7 +977,7 @@ priv fn references(ctrl: BcfControl, section: u64, mut row: Pending, mut r: Repo
 priv fn inherit_value(mut row: Pending, mut size: u64, name: str, value: str, mut r: Reporter) {
     size += value.len()+name.len()
     if size > 64*1024*1024 {
-        r.add(row.location.clone(), "bibliography inherited text limit exceeded", .Error)
+        report(mut r, row.location.clone(), "bibliography inherited text limit exceeded", .Error)
         return
     }
     row.fields.insert(name.clone(), value.clone())
@@ -1026,7 +1072,7 @@ priv fn resolve_dependencies(main: latech.core.bibtex.InputFile, ctrl: BcfContro
                 let folded = key.ascii_lower_str()
                 if !missing.contains(folded) { kept.push(key.clone()) }
                 else if warned.insert(folded) {
-                    r.add(rows[i].location.clone(), "I didn't find a database entry for xdata entry '$key' in entry '${rows[i].key}' - ignoring (section ${section.number})", .Warning)
+                    report(mut r, rows[i].location.clone(), "I didn't find a database entry for xdata entry '$key' in entry '${rows[i].key}' - ignoring (section ${section.number})", .Warning)
                 }
             }
             if !warned.is_empty() { rows[i].fields.insert("xdata", std.text.join(kept, ", ")) }
