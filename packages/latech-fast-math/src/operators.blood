@@ -36,20 +36,32 @@ priv fn operator_label(body: str) -> str {
     label_text
 }
 
-priv fn operator_name(mut p: Parser, depth: u64, style: u64) -> Atom fails { ParseError } {
-    let starred = eat(mut p, "*")
+priv fn operator_name(mut p: Parser, name: str, depth: u64, style: u64) -> Atom fails { ParseError } {
+    let expansion = p.tokens[p.at-1].expansion
     skip(mut p)
-    let limits = if starred { Limits.Movable } else { Limits.Side }
+    let movable = name == "operatornamewithlimits" || (name == "operatorname" && eat(mut p, "*"))
+    skip(mut p)
+    let limits = if movable { Limits.Movable } else { Limits.Side }
     let value = if eat(mut p, "{") {
         list(mut p, "}", depth, "normal", style, false)?
+    } else if peek(p).starts_with("\\") && peek(p) != "\\verb" {
+        // A control must form a complete label without taking the next token as an argument.
+        let token = p.tokens[p.at].clone()
+        let label = Parser { tokens: [token], end: position(p), options: p.options, expanded: p.expanded }
+        let xml = list(mut label, "", depth, "normal", style, false) ?? fail error(p, "Expected a text group")
+        p.at += 1
+        xml
     } else {
-        let token = peek(p).to_owned()
-        if token == "" || token == "}" { fail error(p, "Expected a text group") }
-        if token.starts_with("\\") && token != "\\verb" && lookup(SYMBOLS, token[1..]) == "" && operator(token[1..]).is_none() {
-            fail error(p, "Expected a text group")
-        }
+        if peek(p) == "" || peek(p) == "}" { fail error(p, "Expected a text group") }
         let atom = read_atom(mut p, depth, "normal", style, false, false)?
         atom.xml
+    }
+    // AMS consumes a literal \limits here. A later macro can still supply one.
+    if !movable {
+        skip(mut p)
+        if peek(p) == "\\limits" && (p.tokens[p.at].expansion == 0 || p.tokens[p.at].expansion == expansion) {
+            p.at += 1
+        }
     }
     Atom { custom: true, ..named(operator_label(value.replace("<mtext></mtext>", EMPTY_ROW)), limits) }
 }

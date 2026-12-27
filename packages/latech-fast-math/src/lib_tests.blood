@@ -92,6 +92,32 @@ test "operator names flatten single grouped tokens and preserve multi-token rows
     assert spaced.contains("<mrow><mo>:</mo></mrow>")
 }
 
+test "named operators select side and stacked scripts without consuming the internal alias label" {
+    let display = Options { display_mode: true }
+    let starred = r"\operatorname*{\text{lim}}_x"
+    let alias = r"\operatornamewithlimits{\text{lim}}_x"
+    let inline = render_to_string(alias)?
+    assert inline == render_to_string(starred)?
+    assert inline.contains("<msub ")
+    let stacked = render_to_string(alias, display)?
+    assert stacked == render_to_string(starred, display)?
+    assert stacked.contains("<munder ")
+    assert render_to_string(r"\operatorname x\limits_1", display)? == render_to_string(r"\operatorname{x}_1", display)?
+    assert render_to_string(r"\operatorname@{x}\limits_1^2", display)?.contains("<msubsup ")
+    assert render_to_string(r"\def\l{\limits}\operatorname{x}\l_1")?.contains("<munder ")
+    assert render_to_string(r"\operatornamewithlimits x\limits_1^2")?.contains("<munderover ")
+    assert render_to_string(r"\operatorname@*x")? == render_to_string(r"\operatorname{*}x")?
+    assert render_to_string(r"\operatornamewithlimits* x")? == render_to_string(r"\operatorname*{*}x")?
+    assert render_to_string(r"\def\f{ab}\operatorname* \f_x", display)? == render_to_string(r"\operatorname*{ab}_x", display)?
+}
+
+test "an unbraced operator control is one complete label" {
+    assert render_to_string(r"\operatorname\relax x")? == render_to_string(r"\operatorname{}x")?
+    assert render_to_string(r"\operatorname@\displaystyle x")? == render_to_string(r"\operatorname{\displaystyle}x")?
+    assert_error(r"\operatornamewithlimits\sqrt2", "Expected a text group", 23)
+    assert_error(r"\operatorname@\frac12", "Expected a text group", 14)
+}
+
 test "unicode accents, operators and text boxes" {
     assert_body("î", "<mover accent=\"true\"><mi mathvariant=\"normal\">ı</mi><mo>^</mo></mover>")?
     assert_body("î", "<mover accent=\"true\"><mi mathvariant=\"normal\">ı</mi><mo>^</mo></mover>")?

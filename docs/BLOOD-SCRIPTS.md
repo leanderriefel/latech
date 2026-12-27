@@ -153,12 +153,13 @@ before a tree comparison. In the 974 rejection differences, Fast Math
 accepted an input KaTeX rejected. These results cover more cases than the
 160 expression and mode pairs used for browser timing.
 
-A follow-up for grouped operator names fixed 26 expression and mode pairs
-without losing any previous matches. The same diagnostic run then counted
-51,595 matches and 5,067 failures. Rejection counts stayed unchanged.
-The optional command now stops at `\operatornamewithlimits{\text{lim}}_x`.
-The 27 native tests, 2,228 feature assertions and frozen differential
-comparison passed again.
+Grouped operator labels fixed 26 expression and mode pairs at `902216a9`.
+Support for `\operatornamewithlimits`, literal limit controls and
+single-token labels fixed another 441. Neither change lost a previous
+match. The diagnostic run counted 52,036 matches and 4,626 failures.
+Rejection counts stayed unchanged. The optional command now stops at
+`\text{\char"20}`. All 29 native tests, 2,228 feature assertions and
+38,972 frozen differential comparisons passed.
 
 ## Gallery reference verification
 

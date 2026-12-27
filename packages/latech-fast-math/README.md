@@ -746,7 +746,11 @@ empty `mrow` node when followed by content, so `\html@mathml{}{}x`,
 or relation; a nested group or function such as `{=}` or `\mathrel{x}` gives
 `\mathord`, while scripts on the first atom also give `\mathord`.
 `\operatorname@` is the unstarred operator-name function behind
-`\operatorname`, with the same argument and limit behavior. The internal
+`\operatorname`. Only `\operatorname` treats a following star as a
+modifier. Both `\operatorname@*` and `\operatornamewithlimits*` use
+`*` as the label. An unbraced control must supply the entire label
+on its own. For example, `\operatorname\relax x` leaves `x` outside
+the empty label. The internal
 symbol commands `\@gvertneqq`, `\@lvertneqq`, `\@ngeqq`, `\@ngeqslant`,
 `\@nleqq`, `\@nleqslant`, `\@not`, `\@nshortmid`, `\@nshortparallel`,
 `\@nsubseteqq`, `\@nsupseteqq`, `\@varsubsetneq`, `\@varsubsetneqq`,

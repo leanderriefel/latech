@@ -176,7 +176,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
             return plain("<mo fence=\"true\" lspace=\"0.05em\" rspace=\"0.05em\">$delim</mo>")
         }
         "limits" | "nolimits" | "displaylimits" => fail ParseError { message: "\\$name requires an operator", position: pos }
-        "operatorname" | "operatorname@" => return operator_name(mut p, next, style)?
+        "operatorname" | "operatorname@" | "operatornamewithlimits" => return operator_name(mut p, name, next, style)?
         "tag" | "tag@literal" | "tag@paren" => {
             tag(mut p, name, pos, next)?
             return plain("")
