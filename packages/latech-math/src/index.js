@@ -1,4 +1,4 @@
-import {compile, instantiate, slices, execute, binary, legacyResponse, uploadFont} from "./wasm.js";
+import {compile, instantiate, slices, execute, binary, legacyResponse, uploadFont, attachedLength, viewOf} from "./wasm.js";
 
 const adapterModule = await compile(new URL("adapter.wasm", import.meta.url));
 const adapter = (await instantiate(adapterModule)).exports;
@@ -35,30 +35,50 @@ function localClock() {
 }
 
 function stage(e, method, input) {
-  const bytes = [], binaries = [];
+  const bytes = [], sizes = [], binaries = [];
   function part(value, allowText) {
     const text = allowText && typeof value === "string";
     if (text && /\p{Surrogate}/u.test(value)) return {invalidUnicode:true};
     const view = text ? encoder.encode(value) : value;
-    if (!(view instanceof Uint8Array) || !(view.buffer instanceof ArrayBuffer)) return {invalidBytes:true};
-    const saved = view.buffer === e.memory.buffer ? Uint8Array.from(view) : view;
-    return {part:bytes.push(saved)-1, byteLength:saved.byteLength, text};
+    if (!(view instanceof Uint8Array)) return {invalidBytes:true};
+    const length = attachedLength(view);
+    if (length < 0) return {invalidBytes:true};
+    const source = viewOf(view, length);
+    const saved = source.buffer === e.memory.buffer ? source.slice() : source;
+    bytes.push(saved);
+    sizes.push(length);
+    return {part:bytes.length-1, byteLength:length, text};
   }
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new TypeError("Options must be an object");
   const options = {...input};
   if (method.startsWith("compileSource") || method === "makeSourceFormat") {
     options.source = part(options.source, true);
-    if (options.files !== undefined) options.files = Object.fromEntries(Object.entries(options.files).map(([k,v]) => [k,part(v,true)]));
+    if (options.files !== undefined) {
+      if (options.files === null || typeof options.files !== "object" || Array.isArray(options.files)) {
+        throw new TypeError("files must be an object");
+      }
+      options.files = Object.fromEntries(Object.entries(options.files).map(([k,v]) => [k,part(v,true)]));
+    }
   }
-  if (options.format !== undefined) options.format = {...options.format, bytes:part(options.format.bytes, false)};
+  if (options.format !== undefined) {
+    if (options.format === null || typeof options.format !== "object" || Array.isArray(options.format)) {
+      throw new TypeError("format must be an object");
+    }
+    const format = {...options.format};
+    format.bytes = part(format.bytes, false);
+    options.format = format;
+  }
   if (options.binaryFiles !== undefined) {
+    if (options.binaryFiles === null || typeof options.binaryFiles !== "object" || Array.isArray(options.binaryFiles)) {
+      throw new TypeError("binaryFiles must be an object of Uint8Array values");
+    }
     options.binaryFiles = Object.fromEntries(Object.entries(options.binaryFiles).map(([k,v]) => {
       const descriptor = part(v, false);
       binaries.push([k, descriptor.part]);
       return [k,descriptor];
     }));
   }
-  return {options, bytes, binaries};
+  return {options, bytes, sizes, binaries};
 }
 
 export class LatechMath {
@@ -164,9 +184,24 @@ export class LatechMath {
   }
   loadSourceFormat(format) {
     if (!this.supportsSourceFormatHandles) throw new ParseError({code:"sourceFormatUnavailable",message:"This Latech WASM module does not support retained source formats"});
-    const {id} = this.#call("loadSourceFormat",undefined,{format});
-    const path = adapt({method:"virtualPath",source:format.path});
-    const byteLength = format.bytes.byteLength;
+    if (this.#disposed) throw new Error("This Latech engine has been disposed");
+    if (this.#busy) throw new Error("A Latech instance cannot execute overlapping requests");
+    if (format === null || typeof format !== "object" || Array.isArray(format)) throw new TypeError("format must be an object");
+    const input = {...format};
+    const pathText = input.path;
+    const bytes = input.bytes;
+    const byteLength = bytes instanceof Uint8Array ? attachedLength(bytes) : -1;
+    const {id} = this.#call("loadSourceFormat",undefined,{format:input});
+    const release = () => {
+      try {
+        this.#native.latech_source_format_release(id);
+        legacyResponse(this.#native);
+      } catch {}
+    };
+    let path;
+    try { path = adapt({method:"virtualPath",source:pathText}); }
+    catch (error) { release(); throw error; }
+    if (byteLength < 0) { release(); throw new TypeError("Expected a Uint8Array"); }
     const job = (kind, request) => {
       if (handle.disposed) throw new ParseError({code:"formatHandle",message:"This source format has been released"});
       return this.#job(kind,request,{id,path,byteLength});

@@ -7,6 +7,9 @@ priv fn source_request(engine: Engine, object: latech.json.Object, name: str, co
     if engine.upload == .LargeFormat && name != "loadSourceFormat" {
         fail Error { code: "protocol", message: "A large format upload requires loadSourceFormat" }
     }
+    if name == "makeSourceFormat" && engine.saved.is_some() {
+        fail Error { code: "formatLimit", message: "Release the retained format before capturing another" }
+    }
     if !(engine.upload is .Job | .LargeFormat) {
         let purpose = match name {
             "loadSourceFormat" => "loading a source format"
@@ -39,6 +42,9 @@ priv fn prepare_upload(mut state: State, length: u32, kind: Upload) -> u32 {
     discard_upload(mut state.engine)
     state.output = []
     state.binary = []
+    if !state.ready {
+        return publish(mut state, failure("protocol", "Call latech_input_begin before source input begin"))
+    }
     if kind == .Job && length > MAX_SOURCE_INPUT {
         state.ready = false
         return publish(mut state, failure("inputLimit", "Source upload exceeds the 64 MiB limit"))
@@ -50,6 +56,10 @@ priv fn prepare_upload(mut state: State, length: u32, kind: Upload) -> u32 {
     if kind == .LargeFormat && length <= MAX_SOURCE_INPUT {
         state.ready = false
         return publish(mut state, failure("protocol", "Use the job upload for formats up to 64 MiB"))
+    }
+    if kind == .LargeFormat && state.engine.saved.is_some() {
+        state.ready = false
+        return publish(mut state, failure("formatLimit", "Only one source format can be retained"))
     }
     state.engine.upload = kind
     state.engine.data = Vec.filled<u8>(length.to_u64(), 0)

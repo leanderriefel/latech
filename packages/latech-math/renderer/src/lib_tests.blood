@@ -61,6 +61,11 @@ test "slice dispatch rejects unknown operations, options, fonts and short output
     assert (try request(r#"{"operation":"renderMath","source":"x","options":{"macros":[]}}"#)).is_err()
 }
 
+test "renderer dispatch rejects unpaired JSON surrogate escapes" {
+    let bad = try request(r#"{"operation":"renderMath","source":"x","options":{"macros":{"\\x":"a\ud800b"}}}"#)
+    assert bad is .Err(error) && error.code == "json"
+}
+
 test "rasterized math includes a four channel bitmap and the same logical dimensions as SVG" {
     let source = r##"{"operation":"rasterizeMath","source":"\\sq{x}","options":{"macros":{"\\sq":"#1^2"},"pixelsPerEm":12.5,"color":[23,42,67,180],"subpixelRows":3}}"##
     let json = std.json.Value.parse(request(source)?)?

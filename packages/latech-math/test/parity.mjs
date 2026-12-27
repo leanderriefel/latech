@@ -1586,6 +1586,185 @@ await check("clock-and-error-validation", async () => {
   }
 });
 
+await check("malformed-input-and-resource-guards", async () => {
+  const engine = await createLatechMath(wasmPath);
+  const article = String.raw`\documentclass{article}\begin{document}Guard.\end{document}`;
+  const detach = view => {
+    const copy = view.slice();
+    structuredClone(copy.buffer, {transfer:[copy.buffer]});
+    return copy;
+  };
+  let checked = 0;
+  const rejected = async (action, type, code, message) => {
+    const error = await failure(action);
+    assert.equal(error instanceof type, true, `${error?.constructor?.name}: ${error?.message}`);
+    if (code !== undefined) assert.equal(error.code, code);
+    if (message !== undefined) assert.equal(error.message, message);
+    checked++;
+  };
+  try {
+    const snapshot = engine.makeSourceFormat({source: MINIMAL_INIT});
+    for (const files of [[], "files", 42, null]) {
+      await rejected(() => engine.makeSourceFormat({source: MINIMAL_INIT, files}), TypeError, undefined, "files must be an object");
+      await rejected(() => engine.compileSourcePdf({format: snapshot, source: SHIPOUT, files}), TypeError, undefined, "files must be an object");
+    }
+    for (const binaryFiles of [[new Uint8Array(1)], "bytes", 42, null]) {
+      const message = "binaryFiles must be an object of Uint8Array values";
+      await rejected(() => engine.makeSourceFormat({source: MINIMAL_INIT, binaryFiles}),
+        TypeError, undefined, message);
+      await rejected(() => engine.compileSourcePdf({format: snapshot, source: SHIPOUT, binaryFiles}),
+        TypeError, undefined, message);
+      await rejected(() => engine.compilePdf(article, {binaryFiles}), TypeError, undefined, message);
+    }
+    for (const format of [null, [], "format", 42]) {
+      await rejected(() => engine.loadSourceFormat(format), TypeError, undefined, "format must be an object");
+      await rejected(() => engine.compileSourcePdf({format, source: SHIPOUT}), TypeError, undefined, "format must be an object");
+    }
+    await rejected(() => engine.loadSourceFormat({path: 1, bytes: snapshot.bytes}),
+      TypeError, undefined, "path must be a string");
+    await rejected(() => engine.loadSourceFormat({path: "x.ltf", bytes: detach(snapshot.bytes)}),
+      TypeError, undefined, "Expected a Uint8Array");
+
+    // Detached views are rejected before the native upload begins and cannot poison later calls.
+    const detached = new Uint8Array([1, 2, 3]);
+    await rejected(() => engine.loadFont(detach(detached)), TypeError, undefined,
+      "font bytes must be a Uint8Array");
+    await rejected(() => engine.compileSourcePdf({format: snapshot, source: detach(new Uint8Array([1]))}),
+      TypeError);
+    await rejected(() => engine.compileSourcePdf({
+      format: snapshot, source: SHIPOUT, binaryFiles: {"x.tfm": detach(new Uint8Array([1]))},
+    }), TypeError);
+    await rejected(() => engine.compilePdf(article, {
+      binaryFiles: {"x.tfm": detach(new Uint8Array([1]))},
+    }), TypeError);
+    assert.ok(engine.renderMath("x").width > 0);
+    assert.equal(engine.compileSourcePdf({format: snapshot, source: SHIPOUT}).pageCount, 1);
+    assert.equal(engine.compilePdf(article).pageCount, 1);
+    const lateSource = new TextEncoder().encode(SHIPOUT);
+    const lateFiles = {
+      get extra() {
+        structuredClone(lateSource.buffer, {transfer:[lateSource.buffer]});
+        return "x";
+      },
+    };
+    await rejected(() => engine.compileSourcePdf({
+      format: snapshot, source: lateSource, files: lateFiles,
+    }), TypeError, undefined, "Input bytes became detached or changed during the call");
+    assert.ok(engine.renderMath("x").width > 0);
+    const shadowed = new Uint8Array(4);
+    Object.defineProperty(shadowed, "byteLength", {value:1});
+    Object.defineProperty(shadowed, "buffer", {value:new ArrayBuffer(0)});
+    await rejected(() => engine.loadSourceFormat({path: "shadow.ltf", bytes: shadowed}), ParseError, "format");
+    assert.equal(engine.compileSourcePdf({format: snapshot, source: SHIPOUT}).pageCount, 1);
+
+    // Format getters are read once and post-load detachment cannot corrupt handle metadata.
+    let pathReads = 0;
+    const changingPath = {
+      get path() { pathReads++; return pathReads === 1 ? "first.ltf" : "../bad.ltf"; },
+      bytes: snapshot.bytes,
+    };
+    const first = engine.loadSourceFormat(changingPath);
+    assert.equal(pathReads, 1);
+    assert.equal(first.path, "first.ltf");
+    assert.equal(first.byteLength, snapshot.bytes.byteLength);
+    assert.equal(first.compileSourcePdf({source: SHIPOUT}).pageCount, 1);
+    first.dispose();
+    const mutable = snapshot.bytes.slice();
+    let byteReads = 0;
+    const detaching = {
+      get path() {
+        byteReads++;
+        if (byteReads > 1) structuredClone(mutable.buffer, {transfer:[mutable.buffer]});
+        return "detach.ltf";
+      },
+      get bytes() { return mutable; },
+    };
+    const stable = engine.loadSourceFormat(detaching);
+    assert.equal(byteReads, 1);
+    assert.equal(stable.byteLength, snapshot.bytes.byteLength);
+    assert.equal(stable.compileSourcePdf({source: SHIPOUT}).pageCount, 1);
+    stable.dispose();
+
+    // Capturing another format requires releasing the retained handle first.
+    const held = engine.loadSourceFormat({path: "held.ltf", bytes: snapshot.bytes});
+    await expectParseError(() => engine.makeSourceFormat({source: MINIMAL_INIT}), "formatLimit",
+      "Release the retained format before capturing another");
+    assert.equal(held.compileSourcePdf({source: SHIPOUT}).pageCount, 1);
+    held.dispose();
+    assert.equal(engine.makeSourceFormat({source: MINIMAL_INIT}).inputMode, "unicode");
+
+    // Unpaired surrogates are rejected in option strings and keys, including the renderer.
+    const renderer = await createLatechRenderer();
+    try {
+      for (const action of [
+        () => engine.renderMath("\\foo", {macros: {"\\foo": "a\ud800b"}}),
+        () => engine.renderMath("x", {macros: {"\\f\ud800oo": "x"}}),
+        () => engine.renderToString("\\foo", {macros: {"\\foo": "a\ud800b"}}),
+        () => engine.rasterizeMath("x", {macros: {"\\foo": "a\ud800b"}}),
+        () => engine.analyze("x", {lint: {"L\ud8000011": "off"}}),
+        () => engine.compilePdf(article, {files: {"a\ud800.tex": "x"}}),
+        () => engine.compilePdf(article, {files: {"a.tex": "x\ud800"}}),
+        () => engine.compilePdf(article, {path: "m\ud800.tex"}),
+        () => engine.compileSourcePdf({format: snapshot, source: SHIPOUT, files: {"a\ud800.tex": "x"}}),
+        () => engine.compileSourcePdf({format: snapshot, source: SHIPOUT, searchRoots: ["d\ud800"]}),
+        () => engine.compileSourcePdf({format: snapshot, source: SHIPOUT, managedOutputs: ["a\ud800.aux"]}),
+        () => engine.compileSourcePdf({format: snapshot, source: SHIPOUT, fontMap: {"f\ud800": "x"}}),
+        () => engine.makeSourceFormat({source: MINIMAL_INIT, path: "m\ud800.tex"}),
+        () => renderer.renderMath("\\foo", {macros: {"\\foo": "a\ud800b"}}),
+      ]) {
+        await rejected(action, ParseError, "json");
+      }
+    } finally {
+      renderer.dispose();
+    }
+    assert.ok(engine.renderMath("x").width > 0);
+    assert.equal(engine.compileSourcePdf({format: snapshot, source: SHIPOUT}).pageCount, 1);
+
+    // Direct ABI enforces the documented upload sequence and retained-format limit.
+    const direct = new WebAssembly.Instance(
+      await WebAssembly.compile(await readFile(wasmPath)), {},
+    ).exports;
+    direct.__wasm_call_ctors?.();
+    const directOutput = () => Buffer.from(
+      direct.memory.buffer, direct.latech_output_ptr(), direct.latech_output_len(),
+    ).toString("utf8");
+    const directError = () => JSON.parse(directOutput()).error;
+    assert.equal(direct.latech_source_input_begin(4), 0);
+    assert.equal(directError().code, "protocol");
+    assert.equal(directError().message, "Call latech_input_begin before source input begin");
+    assert.equal(direct.latech_source_format_input_begin(4), 0);
+    assert.equal(directError().code, "protocol");
+    assert.equal(directError().message, "Call latech_input_begin before source input begin");
+    direct.latech_reset();
+    assert.equal(direct.latech_input_begin(0), 1);
+    assert.equal(direct.latech_source_format_input_begin(4), 0);
+    assert.equal(directError().code, "protocol");
+    assert.equal(directError().message, "Use the job upload for formats up to 64 MiB");
+    direct.latech_reset();
+    const request = Buffer.from(JSON.stringify({
+      operation: "loadSourceFormat",
+      format: {path: "direct.ltf", offset: 0, byteLength: snapshot.bytes.byteLength},
+    }));
+    assert.equal(direct.latech_input_begin(request.length), 1);
+    new Uint8Array(direct.memory.buffer, direct.latech_input_ptr(), request.length).set(request);
+    assert.equal(direct.latech_source_input_begin(snapshot.bytes.byteLength), 1);
+    new Uint8Array(direct.memory.buffer, direct.latech_source_input_ptr(), snapshot.bytes.byteLength)
+      .set(snapshot.bytes);
+    assert.equal(direct.latech_execute(), 1);
+    assert.equal(JSON.parse(directOutput()).result.id, 1);
+    assert.equal(direct.latech_input_begin(0), 1);
+    assert.equal(direct.latech_source_format_input_begin(direct.latech_max_source_input_len() + 1), 0);
+    assert.equal(directError().code, "formatLimit");
+    assert.equal(directError().message, "Only one source format can be retained");
+    assert.equal(direct.latech_source_format_release(1), 1);
+    assert.equal(JSON.parse(directOutput()).ok, true);
+    direct.latech_reset();
+    return {checked};
+  } finally {
+    engine.dispose();
+  }
+});
+
 if (process.env.LATECH_PARITY_LARGE === "1") {
   await check("large-source-format-upload-path", async () => {
     const engine = await createLatechMath(wasmPath);

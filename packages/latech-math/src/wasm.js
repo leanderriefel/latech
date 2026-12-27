@@ -1,6 +1,27 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", {fatal:true});
 const MAX_OUTPUT = 32 * 1024 * 1024;
+const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
+const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, "buffer").get;
+const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteLength").get;
+const typedArrayByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteOffset").get;
+
+export function attachedLength(view, allowShared = false) {
+  try {
+    const buffer = typedArrayBuffer.call(view);
+    const shared = typeof SharedArrayBuffer !== "undefined" && buffer instanceof SharedArrayBuffer;
+    if (!(buffer instanceof ArrayBuffer) && !(allowShared && shared)) return -1;
+    new Uint8Array(buffer, 0, 0);
+    return typedArrayByteLength.call(view);
+  } catch {
+    return -1;
+  }
+}
+
+export function viewOf(view, length) {
+  const buffer = typedArrayBuffer.call(view);
+  return new Uint8Array(buffer, typedArrayByteOffset.call(view), length);
+}
 
 export async function compile(source) {
   if (typeof source === "string") source = new URL(source, new URL("../", import.meta.url));
@@ -85,9 +106,18 @@ export function binary(e, envelope, key) {
 export function execute(e, plan, data) {
   const {request, byteLength, parts} = plan;
   const maxInput = e.latech_max_input_len?.() ?? 1048576;
+  for (let i = 0; i < data.bytes.length; ++i) {
+    const length = attachedLength(data.bytes[i]);
+    if (length < 0 || length !== data.sizes[i]) {
+      throw new TypeError("Input bytes became detached or changed during the call");
+    }
+  }
   if (parts?.length && request.operation === "compilePdf" && e.latech_compile_pdf_source_abi_version?.() !== 1) {
     if (byteLength > maxInput) return {ok:false,error:{code:"inputLimit",message:"Binary files exceed input limit"}};
-    for (const [path, part] of data.binaries) request.binaryFiles[path] = Array.from(data.bytes[part]);
+    for (const [path, part] of data.binaries) {
+      const view = viewOf(data.bytes[part], data.sizes[part]);
+      request.binaryFiles[path] = Array.from(view);
+    }
   }
   const raw = encoder.encode(JSON.stringify(request));
   if (raw.length > maxInput) return {ok:false,error:{code:"inputLimit",message:"Request exceeds the " + maxInput + " byte input limit"}};
@@ -97,12 +127,14 @@ export function execute(e, plan, data) {
     const begin = large ? e.latech_source_format_input_begin : e.latech_source_input_begin;
     const max = large ? e.latech_max_source_format_input_len?.() : e.latech_max_source_input_len?.();
     if (!max || byteLength > max) return {ok:false,error:{code:"inputLimit",message:"Source upload exceeds the engine limit"}};
+    if (e.latech_dispatch && e.latech_input_begin(raw.length) !== 1) throw new Error("Could not allocate the Latech request buffer");
     if (begin(byteLength) !== 1) return legacyResponse(e);
     const target = bytes(e, e.latech_source_input_ptr(), byteLength, max);
     let at = 0;
     for (const index of parts) {
-      target.set(data.bytes[index], at);
-      at += data.bytes[index].byteLength;
+      const view = viewOf(data.bytes[index], data.sizes[index]);
+      target.set(view, at);
+      at += data.sizes[index];
     }
     if (at !== byteLength) throw new Error("Source bytes changed during upload");
   }
@@ -115,11 +147,15 @@ export function execute(e, plan, data) {
 export function uploadFont(e, data) {
   if (!(data instanceof Uint8Array)) throw new TypeError("font bytes must be a Uint8Array");
   if (e.latech_font_abi_version?.() !== 1) throw new Error("This Latech WASM module does not support supplied fonts");
+  const length = attachedLength(data, true);
+  if (length < 0) throw new TypeError("font bytes must be a Uint8Array");
   const max = e.latech_max_font_bytes();
-  if (data.length > max) return {ok:false,error:{code:"fontLimit",message:"Font exceeds the " + max + " byte font limit"}};
-  const copy = data.buffer === e.memory.buffer ? Uint8Array.from(data) : data;
-  if (e.latech_font_begin(copy.length) === 1) {
-    bytes(e, e.latech_font_input_ptr(), copy.length, max).set(copy);
+  if (length > max) return {ok:false,error:{code:"fontLimit",message:"Font exceeds the " + max + " byte font limit"}};
+  const view = viewOf(data, length);
+  const buffer = typedArrayBuffer.call(data);
+  const copy = buffer === e.memory.buffer || !(buffer instanceof ArrayBuffer) ? view.slice() : view;
+  if (e.latech_font_begin(length) === 1) {
+    bytes(e, e.latech_font_input_ptr(), length, max).set(copy);
     e.latech_font_commit();
   }
   return legacyResponse(e);

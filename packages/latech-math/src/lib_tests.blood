@@ -125,6 +125,13 @@ test "analysis dispatch reports limits and refuses unsupported operations and li
     assert (try analysis_request(r#"{"operation":"analyze","source":"x","includeTokens":"yes"}"#)).is_err()
 }
 
+test "adapter dispatch rejects unpaired JSON surrogate escapes" {
+    let bad = dispatch(r#"{"method":"renderMath","source":"x","options":{"macros":{"\\x":"a\ud800b"}}}"#)
+    assert bad.contains("\"ok\":false") && bad.contains("\"code\":\"json\"")
+    let good = dispatch(r#"{"method":"virtualPath","source":"\ud83d\ude00.tex"}"#)
+    assert good.contains("\"ok\":true")
+}
+
 test "projection switches only when advertised by the analyzer" {
     let legacy = execute(r#"{"method":"analyze","source":"x","options":{"includeNodes":false}}"#)?
     assert legacy.get("request")?.get_view("includeNodes").is_none()

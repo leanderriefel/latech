@@ -19,13 +19,17 @@ test "font uploads retain parsed handles across failures and clear them on relea
 }
 
 test "source uploads respect the separate job and large format budgets" {
-    let state = State {}
+    let state = State { ready: true }
     assert prepare_upload(mut state, 4, .Job) == 1
     assert state.engine.data.len() == 4 && state.engine.data[3] == 0
     assert prepare_upload(mut state, 67108865, .Job) == 0
     assert state.engine.upload == .None
+    state.ready = true
     assert prepare_upload(mut state, 4, .LargeFormat) == 0
+    assert state.output.view_of().to_str()?.contains("Use the job upload for formats up to 64 MiB")
+    state.ready = true
     assert prepare_upload(mut state, 100663297, .LargeFormat) == 0
+    assert state.output.view_of().to_str()?.contains("Retained format exceeds the 96 MiB upload limit")
     assert_error(r#"{"operation":"loadSourceFormat"}"#, "protocol")?
 }
 

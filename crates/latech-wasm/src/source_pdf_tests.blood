@@ -86,7 +86,7 @@ test "capture uses uploaded source bytes and reports UTF16 errors at the physica
 }
 
 test "Blood snapshots survive byte upload and repeated retained PDF jobs" {
-    let state = State {}
+    let state = State { ready: true }
     assert prepare_upload(mut state, 0, .Job) == 1
     let init = respond(state.engine, r#"{"operation":"makeSourceFormat","source":"\\catcode123=1 \\catcode125=2 \\def\\page{\\shipout\\hbox{\\vrule width1pt height2pt}}\\dump"}"#)
     assert init.ok && init.binary[..8] == b"LTBLOOD\n"
@@ -109,6 +109,34 @@ test "Blood snapshots survive byte upload and repeated retained PDF jobs" {
     assert warm.ok && warm.binary == pdf.binary
     let stale = respond(state.engine, r#"{"operation":"compileSourcePdf","format":2,"source":"\\page\\end"}"#)
     assert !stale.ok && stale.json.view_of().to_str()?.contains("formatHandle")
+}
+
+test "source uploads require an active request and a free retained format slot" {
+    let idle = State {}
+    assert prepare_upload(mut idle, 4, .Job) == 0
+    assert idle.engine.upload == .None
+    assert idle.output.view_of().to_str()?.contains("Call latech_input_begin before source input begin")
+    let stored = saved_fixture()?
+    let retained = State { ready: true, engine: Engine { saved: .Some(Box.new(move stored)), last_format: 1 } }
+    assert prepare_upload(mut retained, (MAX_SOURCE_INPUT + 1).to_u32(), .LargeFormat) == 0
+    assert retained.engine.upload == .None
+    assert retained.output.view_of().to_str()?.contains("Only one source format can be retained")
+    let ready = State { ready: true }
+    assert prepare_upload(mut ready, 4, .Job) == 1
+}
+
+test "capture refuses to replace a retained format" {
+    let stored = saved_fixture()?
+    let engine = Engine { upload: .Job, saved: .Some(Box.new(move stored)), last_format: 1 }
+    let options = source_fixture(r#"{"path":"init.tex","source":"\\dump"}"#)?
+    match try source_request(engine, options, "makeSourceFormat", false) {
+        .Err(error) => {
+            assert error.code == "formatLimit"
+            assert error.message == "Release the retained format before capturing another"
+        }
+        .Ok(_) => assert false
+    }
+    assert engine.saved.is_some() && engine.last_format == 1
 }
 
 test "source format upload rejects archived formats, missing paths and partial large payloads" {

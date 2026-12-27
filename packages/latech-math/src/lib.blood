@@ -75,8 +75,11 @@ pub fn write_response(text: str, mut out: [u8]) -> u32 {
 }
 
 pub fn dispatch(input: [u8]) -> str {
+    let _: std.json.Doc = std.json.Doc.parse_bytes_with(input, std.json.ParseOptions { max_depth: 48, surrogates: .Reject }) catch {
+        std.json.Bad { .. } => return failure(Error { code: "json", message: "Invalid request JSON" })
+    }
     let value = std.json.decode_value_bytes(input, 48) catch {
-        std.json.Bad { .. } => return failure(Error { message: "Invalid request JSON" })
+        std.json.Bad { .. } => return failure(Error { code: "json", message: "Invalid request JSON" })
     }
     let result = adapter(value) catch { Error { code, message } => return failure(Error { code, message }) }
     "{\"ok\":true,\"result\":${result.encode()}}"

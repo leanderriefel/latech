@@ -64,7 +64,7 @@ test "v1 export capabilities and buffer limits match the public wire contract" {
 }
 
 test "undersized dispatch leaves caller bytes, prior binary and staged snapshot untouched for retry" {
-    let state = State {}
+    let state = State { ready: true }
     let bytes = saved_fixture()?.format.to_bytes()?
     let size = bytes.len()
     let load = "{\"operation\":\"loadSourceFormat\",\"format\":{\"path\":\"init.ltf\",\"offset\":0,\"byteLength\":$size}}"
