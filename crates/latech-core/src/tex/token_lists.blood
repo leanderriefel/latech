@@ -260,7 +260,7 @@ priv fn group_tokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, 
 }
 
 priv fn string_tokens(text: str, origin: latech.core.source.Origin) -> Vec<TexToken> {
-    let tokens: Vec<TexToken> = []
+    let tokens: Vec<TexToken> = Vec.with_capacity(text.char_count())
     for ch in text.chars() {
         let kind: TexTokenKind = if ch == ' ' { .Space } else { .Character(ch, .Other) }
         tokens.push(TexToken { kind, origin })

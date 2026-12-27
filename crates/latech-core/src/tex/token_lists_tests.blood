@@ -1,5 +1,19 @@
 namespace latech.core.tex
 
+test "conversion strings preserve the origin and use one token per Unicode scalar" {
+    let origin = latech.core.source.Origin { span: latech.core.source.Span { start: 17, end: 24 }, expansion: .Some(9) }
+    assert string_tokens("", origin).is_empty()
+    let tokens = string_tokens("A  α𝔽#\t", origin)
+    assert tokens.len() == 7
+    for token in tokens { assert token.origin == origin }
+    assert tokens[0].kind == .Character('A', .Other)
+    assert tokens[1].kind == .Space && tokens[2].kind == .Space
+    assert tokens[3].kind == .Character('α', .Other)
+    assert tokens[4].kind == .Character('𝔽', .Other)
+    assert tokens[5].kind == .Character('#', .Other)
+    assert tokens[6].kind == .Character('\t', .Other)
+}
+
 test "a box assignment callback runs inside the box before its hook and contents" {
     let source = r"\catcode123=1 \catcode125=2 \def\beginbox{\special{callback}\count1=4 }\everyhbox{\special{hook:\the\count1}\kern2pt}\afterassignment\beginbox\setbox0=\hbox{\special{inside}\kern1pt}\the\count1\shipout\box0\end"
     let job = TexEngine.new_initialization(source)
