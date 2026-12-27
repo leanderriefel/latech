@@ -24,6 +24,84 @@ test "macro arguments, defaults, and scoped redefinitions" {
     assert_body(r"\def\a{x}\let\b=\a\def\a{y}\b", "<mi>x</mi>")?
 }
 
+test "box assignments consume a missing let value at the end of a raised text argument" {
+    let start = r#"<mpadded voffset="2pt"><mstyle scriptlevel="0" displaystyle="false">"#
+    let end = "</mstyle></mpadded>"
+    for body in [r"\let x", r"\let\foo", r"\let\foo=", r"\global\let x =", r"\futurelet x"] {
+        assert_body("\\raisebox{2pt}{$body}", "$start<mrow></mrow>$end")?
+    }
+    assert_body(r"\raisebox{2pt}{a\let x}b", "$start<mtext>ab</mtext>$end")?
+    assert_body(r"\text{\raisebox{2pt}{\let x}b}", "$start<mtext>b</mtext>$end")?
+    assert_body(r"\text{\let x}\text{\let y}2", "<mtext>2</mtext>")?
+    assert_body(r"\raisebox{2pt}{\let x }2", "$start<mtext>2</mtext>$end")?
+    assert_body(r"\raisebox{2pt}{a\futurelet\foo}2", "$start<mtext>a</mtext>$end<mn>2</mn>")?
+    assert_body(r"\def\f{\let x}\raisebox{2pt}\f", "$start<mrow></mrow>$end")?
+}
+
+test "box assignments skip let separators but retain futurelet lookahead" {
+    assert_body(r"\text{\let x y}2", "<mrow></mrow><mn>2</mn>")?
+    assert_body(r"\text{a\let x y}b", "<mtext>a</mtext><mi>b</mi>")?
+    assert_body(r"\hbox{\let x = yx}x", "<mtext>y</mtext><mi>x</mi>")?
+    assert_body(r"\text{\let1  z1}", "<mtext>z</mtext>")?
+    assert_body(r"\text{\let x=\relax a}", "<mtext>a</mtext>")?
+    assert_body(r"\text{\let x=y a}", "<mtext>&#160;a</mtext>")?
+    assert_body(r"\text{\futurelet x y}2", "<mtext>&#160;y</mtext><mn>2</mn>")?
+    assert_body(r"\text{\global\futurelet xAy}x", "<mtext>Ay</mtext><mi>y</mi>")?
+    assert_body(r"\text{\global\let x = y}x", "<mrow></mrow><mi>y</mi>")?
+}
+
+test "box assignments read control words and space tokens in futurelet" {
+    assert_body(r"\text{\futurelet\f\relax a\f}", "<mtext>aa</mtext>")?
+    assert_body(r"\hbox{\futurelet\! A\!}", "<mtext>&#160;AA</mtext>")?
+    assert_body("\\text{\\futurelet\\f a%c\nb\\f}", "<mtext>abb</mtext>")?
+    assert_body("\\text{\\let x %c\n= yx}", "<mtext>y</mtext>")?
+}
+
+test "box assignments can bind the end of a scanned argument" {
+    assert_body(r"\text{\let x}ax2", "<mtext>a</mtext><mn>2</mn>")?
+    assert_body(r"\hbox{\let\foo=}\foo2", "<mrow></mrow><mn>2</mn>")?
+    assert_body(r"\text{\futurelet\f\f}", "<mrow></mrow>")?
+    assert_body(r"\text{\futurelet xx}y", "<mrow></mrow>")?
+}
+
+test "box assignments cannot take a definition body from outside the argument" {
+    for op in [r"\def", r"\gdef", r"\edef", r"\xdef"] {
+        assert (try render_to_string("\\raisebox{2pt}{$op x}a{w}}")) is .Err(_)
+    }
+    assert_body(r"\def\f}{Y}\f}", "<mi>Y</mi>")?
+}
+
+test "a raised box scans one unbraced text argument after a braced size" {
+    let start = r#"<mpadded voffset="2pt"><mstyle scriptlevel="0" displaystyle="false">"#
+    let end = "</mstyle></mpadded>"
+    for op in [r"\expandafter", r"\noexpand"] {
+        assert_body("\\raisebox{2pt}$op x", "$start<mrow></mrow>$end<mi>x</mi>")?
+        assert_body("\\def\\a{$op}\\raisebox{2pt}\\a x", "$start<mrow></mrow>$end<mi>x</mi>")?
+    }
+    assert_body(r"\raisebox{2pt}\show x", "$start<mtext>x</mtext>$end")?
+    assert_body(r"\def\a{\show}\raisebox{2pt}\a{2}", "$start<mtext>2</mtext>$end")?
+    assert_body(r"\def\a{abc}\raisebox{2pt}\a", "$start<mtext>abc</mtext>$end")?
+    assert_error(r"\def\a{1pt}\raisebox\a{x}", "Expected }", 23)
+}
+
+test "box assignments preserve definition scope and reject missing names and bodies" {
+    for op in [r"\def", r"\edef"] {
+        assert_body("\\text{$op a{x}a}a", "<mtext>x</mtext><mi>a</mi>")?
+    }
+    for op in [r"\gdef", r"\xdef", r"\global\def", r"\global\edef"] {
+        assert_body("\\text{$op a{x}a}a", "<mtext>x</mtext><mi>x</mi>")?
+    }
+    for op in [r"\def", r"\gdef", r"\edef", r"\xdef"] {
+        assert (try render_to_string("\\raisebox{2pt}{$op x}")) is .Err(_)
+    }
+    assert_error(r"\raisebox{2pt}{\let}", r"Expected a control word for \let", 19)
+    assert_error(r"\raisebox{2pt}{\futurelet}", r"Expected a control word for \futurelet", 25)
+    assert_error(r"\raisebox{2pt}{\global}", "Invalid token after macro prefix", 22)
+    assert_error(r"\text{\let#x}", r"Expected a control word for \let", 10)
+    assert_error(r"\raisebox{2pt}{{\let x}}", "Expected }", 24)
+    assert_error(r"\raisebox{2pt}{\let x", "Expected }", 21)
+}
+
 test "LaTeX declarations recognize built-in commands and restore them after a group" {
     for command in [r"\colorbox", r"\overset", r"\cancel", r"\acute", r"\mathopen", r"\smash",
             r"\bigl", r"\large", r"\mathnormal", r"\raisebox", r"\dots", r"\enskip", r"\bra"] {

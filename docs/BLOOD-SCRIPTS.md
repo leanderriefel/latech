@@ -178,23 +178,24 @@ The other seven runtime files matched byte for byte.
 
 ## Fast Math comparison
 
-The text accent fix passed all 67 native tests and 2,228 feature assertions.
+The text box fix passed all 74 native tests and 2,228 feature assertions.
 The rebuilt WASM module matched all 38,972 differential results from the
-frozen package at `3e84a7f2`. The 12,468 successful renders had identical
+frozen package at `2e5cde85`. The 12,468 successful renders had identical
 MathML and the 26,504 rejections had identical error messages and positions.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md)
-checks a larger corpus. It stops in inline mode on `\raisebox{2pt}{\let x}`
-(case 6612). Fast Math reports `Expected }` at position 22. KaTeX renders
-an empty row inside the raised box. A separate local diagnostic run
-continued after each failed assertion and still exited unsuccessfully.
+checks a larger corpus. It stops in inline mode on
+`\genfrac{[}{]}{1pt}{0}{1}{\let x}` (case 6634). Fast Math reports
+`Expected }` at position 33. KaTeX renders an empty denominator. A separate
+local diagnostic run continued after each failed assertion and still exited
+unsuccessfully.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 53,433 | 3,229 | 56,662 |
+| Normalized MathML by expression and display mode | 53,475 | 3,187 | 56,662 |
 | Both engines reject the input | 5,393 | 974 | 6,367 |
 
-Of the 3,229 failures, 1,886 returned different trees and 1,343 failed
+Of the 3,187 failures, 1,868 returned different trees and 1,319 failed
 before a tree comparison. In the 974 rejection differences, Fast Math
 accepted an input KaTeX rejected. These results cover more cases than the
 160 expression and mode pairs used for browser timing.
@@ -230,20 +231,28 @@ recovered ten more pairs at `e68d50dc`. Native tests also confirm that a
 backslash at the end of a comment leaves the next line intact. Leaving
 `mphantom` empty for `\text{\phantom\relax}` recovered both inline and display
 mode at `3e84a7f2`. Collapsing whitespace after text accents and using an
-empty row for an empty base recovered six more pairs. No previous matches
-were lost and the same 974 rejection differences remain.
+empty row for an empty base recovered six more pairs at `2e5cde85`.
+Scanning the text argument after a braced `\raisebox` size recovered 38
+pairs. Skipping spaces after a `\let` target recovered four more. No previous
+matches were lost. The same 5,393 inputs failed in both Fast Math builds
+on the rejection list, with identical messages and positions.
 
 An independent XML check found no duplicate attributes in 10,340 generated
 cases covering nested classes, delimiters and numeric separators. The
 previous build at `979588a6` emitted duplicate spacing attributes in 2,220
-of those cases. An XML parser checked 68,761 rendered outputs across the
-comparison corpora. Of these, 68,755 matched `3e84a7f2` byte for byte.
-Cases 6468 and 6469 (`\text{\'  x}`) and 6480 and 6481
-(`\text{\textbf{\'  x}}`) lost the extra nonbreaking space before `x`.
-Cases 40530 and 40531 (`\text{a \textcircled{} c}`) now use an empty
-`mrow` as the base of the circle in place of an empty `mtext`. All six
-now match KaTeX's normalized MathML. The same 66 outputs still contain
-characters XML disallows, including NUL.
+of those cases. An XML parser checked 68,785 rendered outputs across the
+comparison corpora. Of these, 68,743 matched `2e5cde85` byte for byte.
+All 24 new renders and 18 changed outputs now match KaTeX's normalized
+MathML. Each range below includes inline and display mode.
+
+| Cases | Change |
+| --- | --- |
+| 6612–6613 | `\raisebox{2pt}{\let x}` now renders an empty row. |
+| 7528–7529 and 7538–7539 | `\text{\let x y}2` and `\text{a\let x y}b` no longer print the assigned `y`. |
+| 12898–12903, 13290–13295, 15214–15219 and 15902–15907 | Direct and macro-expanded `\expandafter` and `\noexpand` leave the raised box empty. Ten cases now render. In fourteen others, the following `x` or `{2}` stays outside the box. |
+| 13682–13687 and 16586–16591 | Direct and macro-expanded `\show` now render an empty raised box or include the following `x` or `{2}` in it. |
+
+The same 66 outputs still contain characters XML disallows, including NUL.
 
 ## Gallery reference verification
 

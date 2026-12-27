@@ -324,18 +324,21 @@ adjacent empty groups inside one text group, such as `\text{{}{}}`,
 `\text{{}{}}x`, `\textbf{{}{}}`, and `\text{{\relax}{}}`, emit separate
 empty `mrow` nodes, and macro expansions that reach an empty text argument
 through a boundary control render an empty `mrow` rather than the legacy
-`mtext` form. A text or last
-argument group whose content is only an assignment or definition emits the
-same empty `mrow`; for example, `\text{\let x}`, `\text{\futurelet x}`,
-`\text{\def\x{a}}`, `\textbf{\let x}`, `\fbox{\let x}`,
-`\operatorname{\let x}`, and `\frac{2}{\let x}` match KaTeX, while
-`\text{a\let x}` keeps the visible `a`. When `\let` is missing its right-hand
-token at the end of a braced argument, it consumes the argument end sentinel as
-KaTeX does and the argument continues with the following input, so
-`\text{\let x}2`, `a\text{\let x}b`, `\text{a\textbf{b\let x}c}`, and
-`\frac{2}{\let x}3` match KaTeX. Primitive single-group arguments and
-non-final arguments still reject like KaTeX for forms such as `\sqrt{\let x}`,
-`\mathord{\let x}`, `\boxed{\let x}`, and `\frac{\let x}{2}`.
+`mtext` form. A text group or final argument that contains only an assignment
+or definition emits the same empty `mrow`. Examples include `\text{\let x}`,
+`\text{\futurelet x}`, `\text{\def\x{a}}`, `\textbf{\let x}`, `\fbox{\let x}`,
+`\raisebox{2pt}{\let x}`, `\operatorname{\let x}` and `\frac{2}{\let x}`.
+In `\text{a\let x}`, the `a` stays visible.
+
+When `\let` has no right-hand token at the end of a scanned argument, it
+binds the target to the end of that argument. The argument continues into
+the following input, as in `\text{\let x}2`, `a\text{\let x}b`,
+`\text{a\textbf{b\let x}c}` and `\frac{2}{\let x}3`. In
+`\raisebox{2pt}{a\let x}b`, both letters appear in the raised box.
+Using the alias ends the argument, so `\text{\let x}ax2` renders `a` as
+text and `2` as a number. Fast Math and KaTeX reject `\sqrt{\let x}`,
+`\mathord{\let x}`, `\boxed{\let x}` and `\frac{\let x}{2}`.
+
 Accepted raw math symbols follow KaTeX's Unicode symbol table. For example,
 `·` renders `⋅`, uppercase Greek input `Α` maps to `A`, blackboard letters
 `ℂ`–`ℤ` map to `C`–`Z`, `ℎ` maps to `h`, mathematical alphanumeric symbols
@@ -1266,9 +1269,11 @@ braced body. A non-control macro expands wherever its token appears, including
 inside text groups.
 
 `\let\alias=\target` copies an existing macro definition, including its
-parameters, or binds `\alias` to one token. A following `=` and one optional
-space are accepted. A bound token keeps its current meaning even if that
-command is redefined later. `\futurelet\alias\middle\token` binds `\alias` to
+parameters, or binds `\alias` to one token. `\let` skips spaces after the
+target and accepts an optional `=` followed by an optional space.
+Both `\text{\let x y}2` and `\text{\let x = y}2` leave the text group empty.
+A bound token keeps its current meaning even if that command is redefined
+later. `\futurelet\alias\middle\token` binds `\alias` to
 `\token` and leaves `\middle` followed by `\token` in the input, matching TeX
 lookahead. A missing right-hand or lookahead token in `\let` or `\futurelet`
 is accepted as empty input like KaTeX. Targets may be control words or ordinary
@@ -1602,14 +1607,14 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-The first mismatch occurs in inline mode with `\raisebox{2pt}{\let x}`
-(case 6612). Fast Math reports `Expected }` at position 22. KaTeX renders
-an empty row inside the raised box. A separate
+The first mismatch occurs in inline mode with
+`\genfrac{[}{]}{1pt}{0}{1}{\let x}` (case 6634). Fast Math reports
+`Expected }` at position 33. KaTeX renders an empty denominator. A separate
 [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list. Normalized MathML matched for 53,433 of
-56,662 expression and mode pairs. The text accent fix recovered both modes
-of `\text{\'  x}`, `\text{\textbf{\'  x}}` and `\text{a \textcircled{} c}`
-without losing any matches. KaTeX rejected all 6,367 inputs expected to
+continued through the full list. Normalized MathML matched for 53,475 of
+56,662 expression and mode pairs. Scanning the text argument of `\raisebox`
+after a braced size and skipping spaces after `\let` targets recovered 42
+matches without losing any. KaTeX rejected all 6,367 inputs expected to
 fail. Fast Math rejected the same 5,393 inputs as the frozen build.
 
 ## Build the local benchmark controller
