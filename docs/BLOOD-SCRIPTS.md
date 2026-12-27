@@ -119,13 +119,14 @@ node packages/latech-fast-math/bench/features.mjs
 ```
 
 On 2026-12-27 the Linux build at
-[`098148b1`](https://github.com/leanderriefel/latech/commit/098148b1f8da284113a209087c99134b9063e386)
+[`a0778e51`](https://github.com/leanderriefel/latech/commit/a0778e51bbafc831c9961260b2d7d85052ba4df8)
 passed both [offline package checks](PACKAGES.md). All nine files in
 `@latech/math` and five in `@latech/fast-math` matched the local build
 byte for byte. Both packages remain private and need a code license and
 a license file before publication.
 
-All 58 focused native tests passed. Node 26.15.1 passed 23 default
+Blood passed 103 focused native tests and three Fast Math corpus tests.
+The checker and linter reported no findings. Node 26.15.1 passed 23 default
 checks and 24 with `LATECH_PARITY_LARGE=1`. The bridge and renderer
 each passed three standalone checks. All six analysis comparisons
 and 2,228 Fast Math assertions passed.
@@ -141,10 +142,22 @@ The [Workbench preview](WEB.md) served eleven files byte for byte.
 Chromium 159 and Firefox 159 verified PDF output, explicit map loading
 and identical DVI bytes for inline and retained formats. In both browsers,
 three macro expansion cases reproduced the same PDF and 1,838-byte
-journal with either format. The local server stopped after verification.
+journal with either format. Both browsers and Node also passed three
+new delimiter cases. Inline and retained formats produced identical
+523-byte PDFs and identical 116-byte DVI files. Twelve Fast Math cases
+matched the expected XML for empty rows and unbraced `\relax` arguments.
+Each browser passed four raster comparisons and 20 invalid-input checks.
+The local server stopped after verification.
+
+All 74 files in the local verification manifest passed their SHA-256
+checks. The manifest digest was
+`0e726e34c61276d54684742d9e42f8febc28905d76bb1f55a1ee718cf8e37ff4`.
+Compared with the [previous build](https://github.com/leanderriefel/latech/blob/63f8e0563b396fb6c70c207df00a3fc05ee6426f/docs/BLOOD-SCRIPTS.md#web-build-and-package-checks),
+the standalone renderer, full engine and Fast Math modules changed.
+The other seven runtime files matched byte for byte.
 
 <details>
-<summary>Web files and npm archives verified at 098148b1</summary>
+<summary>Web files and npm archives verified at a0778e51</summary>
 
 | File | Bytes | SHA-256 |
 | --- | ---: | --- |
@@ -152,14 +165,14 @@ journal with either format. The local server stopped after verification.
 | `packages/latech-math/dist/index.d.ts` | 16,900 | `ff2431e2d0079cf416a88bfee3bf6077faa6b39c8fe24feae2f737886aad142b` |
 | `packages/latech-math/dist/index.js` | 10,900 | `3114afce475fc6d88aea34a0c4c3e08d10e1fcecfc07d48b7a3f312690a9a511` |
 | `packages/latech-math/dist/wasm.js` | 5,986 | `8357c4cd86c110589d35f70c3bfe788f1e4f93b2fab1d4191a0554a6373af5bb` |
-| `packages/latech-math/latech_math.wasm` | 4,237,741 | `b50d71cefe3119d0bc4b76b35fc5ea22fbe78570fb18e0f61945aef26cd52e2b` |
-| `packages/latech-math/latech_wasm.wasm` | 9,504,616 | `6f87639dcf215eb22a0b4ac7a11f25637d42b18d56a779ef1cae34e99e2cb22a` |
+| `packages/latech-math/latech_math.wasm` | 4,238,094 | `b10140118211016b1edd59e05885b5d22b8f47d3445b2c221df129527ebfc7bf` |
+| `packages/latech-math/latech_wasm.wasm` | 9,505,322 | `dcced7ce6de4b0e118bef2834603cefe5be974532607b9b7c4a3c4165f0cfaeb` |
 | `packages/latech-workbench/workbench.wasm` | 422,767 | `bffbbf2138ed86a15fd349ca08a83d9defac467f7dffb416eddc3440f7e956c9` |
-| `packages/latech-fast-math/dist/fast-math.wasm` | 796,282 | `64e4bf6afdf3bf563139d97c52e57185e6bd2713786fc8ae5fa1cec1f71bbafb` |
+| `packages/latech-fast-math/dist/fast-math.wasm` | 796,325 | `b5182c1d0da4dd9a3ce24da110e426e4b14c94677cca5a5dc3e6f403566caf09` |
 | `packages/latech-fast-math/dist/index.d.ts` | 820 | `edda299be8559380f0e64125f597cfd89509b38bba6bff424fa1bc65e7ed1273` |
 | `packages/latech-fast-math/dist/index.js` | 2,800 | `c237b133b87a967925e7949189c3ceb99683832f8d24d4564d956b6cb87e7d56` |
-| `latech-fast-math-0.1.0.tgz` | 316,875 | `b80ee3b3720e025f86f1b8f052036ca99692f75d7182c1ddaa3abc2d7407c9a1` |
-| `latech-math-0.1.0.tgz` | 5,469,495 | `927ebd0d9a3fe3b17ef236fb410ea7c4c82f0df95323c7cdb53668d042b05d6e` |
+| `latech-fast-math-0.1.0.tgz` | 316,974 | `407b0ae393c39882099787fa9e1061138b447bce6ff07962dd3b72598d57ebe4` |
+| `latech-math-0.1.0.tgz` | 5,470,132 | `fc80c2373d169f8e07bb4fbecaeef9aa706984092d08ce0365e01c5f68790ad7` |
 
 </details>
 
@@ -233,30 +246,32 @@ compares those digests with reports from the same inspection method.
 
 The [published gallery](showcase/README.md) contains 16 PDFs and previews
 from the [Linux release CLI](RELEASES.md#linux-x86-64) at
-[`098148b1`](https://github.com/leanderriefel/latech/commit/098148b1f8da284113a209087c99134b9063e386)
+[`a0778e51`](https://github.com/leanderriefel/latech/commit/a0778e51bbafc831c9961260b2d7d85052ba4df8)
 and three TeX Live engines. Blood 0.0.23 (build `304e45c1`, store `ce5d0f30`)
-built the CLI and gallery runner from tree `237d37166ca2964d85ae1d137c1b884fd723cc0f`.
+built the CLI and gallery runner from tree `29db44a9d8ce3c4f38854570abce2d5c9e76b968`.
 
-| Program | SHA-256 |
+| File | SHA-256 |
 | --- | --- |
-| Latech | `9471fbfb6368e173d69381b0fa7f2061c548a8df5a1c67d0093563a80ef0b334` |
+| Latech | `b9a20c7b9fbd54087f1e375bc8550881a76a825e803ade951926b792974c3cba` |
 | Gallery runner | `63cc3812e43a5700d7f21c3a0a7795c2e4ad8fca14d9331de390f1d182b2981e` |
+| Runner output before adding preview metadata | `515cdb093b317bfac49eeec9b8161848d52e597023d2b7a9bafe4230b4faea40` |
+| Published `results.json` | `579789daabb361968b00952d3517162d21cb20990b4b92747da53780d8a45e46` |
 
-The [raw results](showcase/results.json) include executable hashes, six
+The [published results](showcase/results.json) include executable hashes, six
 input hashes, page observations and every measured build time. The table
 shows median wall time in milliseconds across five complete builds per
 engine and project. The starting engine rotated each round.
 
 | Project | Latech | pdfLaTeX | XeLaTeX | LuaLaTeX |
 | --- | ---: | ---: | ---: | ---: |
-| `charging-curve` | 2554.787 | 1091.971 | 1276.552 | 1949.349 |
-| `charging-slides` | 3465.084 | 1396.539 | 1585.775 | 2364.319 |
-| `lost-sample` | 1864.951 | 1139.344 | 5873.736 | 7091.683 |
-| `thermal-ring` | 1408.909 | 872.209 | 1173.653 | 2444.847 |
+| `charging-curve` | 2640.610 | 1148.013 | 1302.560 | 1991.637 |
+| `charging-slides` | 3394.963 | 1427.243 | 1621.645 | 2380.705 |
+| `lost-sample` | 1866.678 | 1159.725 | 5887.424 | 7074.852 |
+| `thermal-ring` | 1441.575 | 881.320 | 1178.692 | 2475.081 |
 
 All 97 builds succeeded. The runner verified 16 warmups, 80 measured
 builds and a separate first use with an empty Latech format cache. The
-PGFPlots first use took 22.615 seconds and produced the same format bytes
+PGFPlots first use took 22.719 seconds and produced the same format bytes
 as the initial warmup. We cleared `LATECH_BUILD_CACHE` for the whole run.
 An independent check counted 277 commands across the 97 builds.
 
@@ -264,7 +279,8 @@ An independent check counted 277 commands across the 97 builds.
 65 that differed in bytes from their warmup. Each repeated build matched
 its own engine's page structure, layout and full-page RGB. After
 `--from-run`, `--check` with both Poppler tools verified all 16 published
-PDFs and their previews against the recorded hashes.
+PDFs and their previews against the recorded hashes. All 16 sets of
+PDF observations matched the previous gallery.
 
 Latech matched pdfLaTeX on all nine pages at 144 dpi and on all 124 links
 and 14 bookmarks. Independent `pdftoppm -cropbox` renders confirmed every
@@ -285,34 +301,38 @@ on REVTeX in all five rounds.
 The Linux runner and its children shared vCPU 5 at nice 19 on an
 eight-vCPU AMD EPYC-Rome KVM guest with 15.2 GiB of RAM, Ubuntu
 26.04.1 LTS and Linux 7.0.0-38-generic. Other work ran on the host.
-One-minute load went from 1.07 to 1.31 over 07:09:41–07:14:59 UTC.
-GNU Time reported 317.39 seconds elapsed, 99% of one CPU, 270.22 MiB
-peak RSS and 43 major page faults for the whole run.
+One-minute load went from 0.90 to 1.14 over 08:33:49–08:39:09 UTC.
+GNU Time reported 320.07 seconds elapsed, 99% of one CPU, 270.45 MiB
+peak RSS and 44 major page faults for the whole run.
 
 ### Paired paper builds on 2026-12-27
 
-The [paper harness](../benchmarks/compiler-098148b1.md) used the same
-CLI and CPU from 07:06:33.28139566 to 07:08:21.800179657 UTC. It measured
+The [paper harness](../benchmarks/compiler-a0778e51.md) used the same
+CLI and CPU from 08:31:28.420472127 to 08:33:16.07650368 UTC. It measured
 Latech and pdfLaTeX separately on the research and ACM papers. Each task
 used one warmup pair and six scored pairs with alternating launch order.
 The [resource tables](BENCHMARKS.md#paper-builds-and-resource-use) separate
 settled single passes from complete builds. pdfLaTeX finished sooner in
 all 24 scored pairs. With an empty format cache, the separate first use
-on the research paper took Latech 21.438 seconds.
+on the research paper took Latech 20.891 seconds.
 
-| Complete build | Latech median (ms) | pdfLaTeX median (ms) |
+| Task | Latech median (ms) | pdfLaTeX median (ms) |
 | --- | ---: | ---: |
-| Research paper | 1210.508 | 1141.375 |
-| ACM paper | 1940.663 | 1134.700 |
+| Research paper, complete build | 1207.968 | 1118.702 |
+| Research paper, settled single pass | 771.596 | 374.612 |
+| ACM paper, complete build | 1866.538 | 1134.185 |
+| ACM paper, settled single pass | 1381.592 | 585.661 |
 
 All 57 builds matched the reference page sizes, text in layout order,
 links, outlines and RGB at 144 dpi. An independent check reconciled
-92 command receipts with the [recorded runs](../benchmarks/compiler-098148b1.json)
+92 command receipts with the [recorded runs](../benchmarks/compiler-a0778e51.json)
 and verified unchanged auxiliary files across all 28 single passes.
 
 ### Earlier compatibility checks
 
-The [previous Linux gallery](https://github.com/leanderriefel/latech/tree/883d237510f9d8093bc6dd0a8af514bc36fdbc67/docs/showcase)
+The [previous Linux gallery](https://github.com/leanderriefel/latech/tree/5a3e97c863b051ce229d34c15bf224cac88c63a9/docs/showcase)
+and [paper run](../benchmarks/compiler-098148b1.md) used `098148b1`.
+The [gallery](https://github.com/leanderriefel/latech/tree/883d237510f9d8093bc6dd0a8af514bc36fdbc67/docs/showcase)
 and [paper measurements](../benchmarks/compiler-d14ed7c3.md) used the
 `d14ed7c3` CLI. The [earlier gallery](https://github.com/leanderriefel/latech/tree/c429dcf1e033c3e7bde98f2e17de778622c29570/docs/showcase)
 and [paper run](../benchmarks/compiler-2825ac8a.md) used `2825ac8a`.

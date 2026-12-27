@@ -8,10 +8,10 @@ and ahead of LuaLaTeX in every REVTeX round. Those were its 15 wins in
 versions tested on this machine.
 
 The gallery and paper runs used the same Linux release of Latech
-[`098148b1`](https://github.com/leanderriefel/latech/commit/098148b1f8da284113a209087c99134b9063e386).
+[`a0778e51`](https://github.com/leanderriefel/latech/commit/a0778e51bbafc831c9961260b2d7d85052ba4df8).
 Both started fresh processes with warm formats and measured first use
-separately. Latech took 22.615 seconds for its first PGFPlots build
-and 21.438 seconds for its first research paper build. We cleared
+separately. Latech took 22.719 seconds for its first PGFPlots build
+and 20.891 seconds for its first research paper build. We cleared
 `LATECH_BUILD_CACHE` so every build executed TeX.
 The editor rows retain the 2026-12-26 measurement at `6fb2159e` with
 zero diagnostic delay. Compare programs within the same task and revision.
@@ -23,51 +23,51 @@ Median wall time (minimum–maximum) in milliseconds. **Ratio** divides the comp
 
 ### Complete gallery builds
 
-Latech `098148b1` · 2026-12-27 · [Raw samples](../docs/showcase/results.json) · [PDFs and method](../docs/showcase/README.md#method)
+Latech `a0778e51` · 2026-12-27 · [Raw samples](../docs/showcase/results.json) · [PDFs and method](../docs/showcase/README.md#method)
 
 | Task | Competitor | Competitor ms | Latech ms | Ratio | Latech wins |
 | --- | --- | ---: | ---: | ---: | ---: |
-| PGFPlots | pdfLaTeX | 1091.97 (1084.29–1227.37) | 2554.79 (2502.39–2646.33) | 0.427× | 0/5 |
-| PGFPlots | XeLaTeX | 1276.55 (1245.86–1325.35) | 2554.79 (2502.39–2646.33) | 0.500× | 0/5 |
-| PGFPlots | LuaLaTeX | 1949.35 (1917.34–1969.26) | 2554.79 (2502.39–2646.33) | 0.763× | 0/5 |
-| Beamer | pdfLaTeX | 1396.54 (1357.63–1420.26) | 3465.08 (3409.74–3501.06) | 0.403× | 0/5 |
-| Beamer | XeLaTeX | 1585.78 (1556.17–1629.24) | 3465.08 (3409.74–3501.06) | 0.458× | 0/5 |
-| Beamer | LuaLaTeX | 2364.32 (2317.90–2402.93) | 3465.08 (3409.74–3501.06) | 0.682× | 0/5 |
-| ACM | pdfLaTeX | 1139.34 (1127.69–1143.54) | 1864.95 (1855.77–1876.42) | 0.611× | 0/5 |
-| ACM | XeLaTeX | 5873.74 (5829.67–5914.08) | 1864.95 (1855.77–1876.42) | 3.150× | 5/5 |
-| ACM | LuaLaTeX | 7091.68 (6965.82–7136.22) | 1864.95 (1855.77–1876.42) | 3.803× | 5/5 |
-| REVTeX | pdfLaTeX | 872.21 (847.27–915.89) | 1408.91 (1372.89–1444.92) | 0.619× | 0/5 |
-| REVTeX | XeLaTeX | 1173.65 (1133.34–1232.15) | 1408.91 (1372.89–1444.92) | 0.833× | 0/5 |
-| REVTeX | LuaLaTeX | 2444.85 (2441.71–2562.09) | 1408.91 (1372.89–1444.92) | 1.735× | 5/5 |
+| PGFPlots | pdfLaTeX | 1148.01 (1106.80–1163.83) | 2640.61 (2551.33–2642.01) | 0.435× | 0/5 |
+| PGFPlots | XeLaTeX | 1302.56 (1256.18–1453.22) | 2640.61 (2551.33–2642.01) | 0.493× | 0/5 |
+| PGFPlots | LuaLaTeX | 1991.64 (1935.77–2051.89) | 2640.61 (2551.33–2642.01) | 0.754× | 0/5 |
+| Beamer | pdfLaTeX | 1427.24 (1401.77–1490.48) | 3394.96 (3373.49–3474.46) | 0.420× | 0/5 |
+| Beamer | XeLaTeX | 1621.64 (1552.67–1660.88) | 3394.96 (3373.49–3474.46) | 0.478× | 0/5 |
+| Beamer | LuaLaTeX | 2380.70 (2346.73–2407.45) | 3394.96 (3373.49–3474.46) | 0.701× | 0/5 |
+| ACM | pdfLaTeX | 1159.73 (1090.85–1181.34) | 1866.68 (1832.30–1902.26) | 0.621× | 0/5 |
+| ACM | XeLaTeX | 5887.42 (5829.84–6006.69) | 1866.68 (1832.30–1902.26) | 3.154× | 5/5 |
+| ACM | LuaLaTeX | 7074.85 (6998.30–7268.62) | 1866.68 (1832.30–1902.26) | 3.790× | 5/5 |
+| REVTeX | pdfLaTeX | 881.32 (844.82–902.49) | 1441.57 (1408.71–1480.85) | 0.611× | 0/5 |
+| REVTeX | XeLaTeX | 1178.69 (1123.35–1197.18) | 1441.57 (1408.71–1480.85) | 0.818× | 0/5 |
+| REVTeX | LuaLaTeX | 2475.08 (2400.51–2493.36) | 1441.57 (1408.71–1480.85) | 1.717× | 5/5 |
 
-**First use.** With an empty Latech format cache, the PGFPlots paper took 22.62 seconds in a separate build. All timed rounds above used warm formats.
+**First use.** With an empty Latech format cache, the PGFPlots paper took 22.72 seconds in a separate build. All timed rounds above used warm formats.
 
 ### Paper builds and resource use
 
-Latech `098148b1` and pdfLaTeX · 2026-12-27 · [Raw samples](../benchmarks/compiler-098148b1.json) · [Commands and checks](../benchmarks/compiler-098148b1.md)
+Latech `a0778e51` and pdfLaTeX · 2026-12-27 · [Raw samples](../benchmarks/compiler-a0778e51.json) · [Commands and checks](../benchmarks/compiler-a0778e51.md)
 
 Single passes read identical settled auxiliary files. Complete builds start without project outputs. Both use warm formats and run on one logical CPU.
 
 | Task | Competitor | Competitor ms | Latech ms | Ratio | Latech wins |
 | --- | --- | ---: | ---: | ---: | ---: |
-| research-paper · settled single pass | pdfLaTeX | 360.73 (341.53–368.38) | 754.82 (728.43–820.73) | 0.478× | 0/6 |
-| research-paper · complete build | pdfLaTeX | 1141.37 (1055.61–1174.14) | 1210.51 (1195.20–1288.60) | 0.943× | 0/6 |
-| lost-sample · settled single pass | pdfLaTeX | 551.45 (545.52–616.48) | 1367.81 (1353.35–1414.94) | 0.403× | 0/6 |
-| lost-sample · complete build | pdfLaTeX | 1134.70 (1108.87–1380.58) | 1940.66 (1859.34–1983.67) | 0.585× | 0/6 |
+| research-paper · settled single pass | pdfLaTeX | 374.61 (343.26–382.49) | 771.60 (738.82–825.94) | 0.486× | 0/6 |
+| research-paper · complete build | pdfLaTeX | 1118.70 (1066.30–1147.94) | 1207.97 (1159.92–1246.26) | 0.926× | 0/6 |
+| lost-sample · settled single pass | pdfLaTeX | 585.66 (565.45–622.71) | 1381.59 (1324.67–1450.17) | 0.424× | 0/6 |
+| lost-sample · complete build | pdfLaTeX | 1134.19 (1075.70–1208.00) | 1866.54 (1835.78–1911.08) | 0.608× | 0/6 |
 
-**First use.** Starting with an empty format cache, the research paper took 21.44 seconds and 206.66 MiB peak RSS in Latech. The distribution supplied a prebuilt pdfLaTeX format.
+**First use.** Starting with an empty format cache, the research paper took 20.89 seconds and 208.25 MiB peak RSS in Latech. The distribution supplied a prebuilt pdfLaTeX format.
 
 | Task | Program | Wall ms | CPU ms (user / system) | Peak RSS MiB | Faults minor / major | Disk KiB read / write |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| research-paper · settled single pass | pdfLaTeX | 360.73 | 340.00 (330.00 / 10.00) | 30.93 | 6618.5 / 0.0 | 0.00 / 168.00 |
-| research-paper · settled single pass | Latech | 754.82 | 735.00 (695.00 / 40.00) | 86.98 | 19962.5 / 0.0 | 0.00 / 960.00 |
-| research-paper · complete build | pdfLaTeX | 1141.37 | 1070.00 (1035.00 / 35.00) | 30.93 | 22564.5 / 0.0 | 0.00 / 532.00 |
-| research-paper · complete build | Latech | 1210.51 | 1190.00 (1100.00 / 95.00) | 182.51 | 44746.0 / 0.0 | 0.00 / 132.00 |
-| lost-sample · settled single pass | pdfLaTeX | 551.45 | 540.00 (520.00 / 20.00) | 32.62 | 7031.0 / 0.0 | 0.00 / 208.00 |
-| lost-sample · settled single pass | Latech | 1367.81 | 1345.00 (1290.00 / 60.00) | 100.86 | 23754.5 / 0.0 | 0.00 / 1668.00 |
-| lost-sample · complete build | pdfLaTeX | 1134.70 | 1110.00 (1075.00 / 35.00) | 32.60 | 14040.0 / 0.0 | 0.00 / 420.00 |
-| lost-sample · complete build | Latech | 1940.66 | 1925.00 (1805.00 / 120.00) | 210.22 | 52116.5 / 0.0 | 0.00 / 164.00 |
-| research-paper · first use | Latech | 21437.96 | 21330.00 (21160.00 / 170.00) | 206.66 | 51228.0 / 0.0 | 0.00 / 26980.00 |
+| research-paper · settled single pass | pdfLaTeX | 374.61 | 365.00 (350.00 / 15.00) | 30.92 | 6618.0 / 0.0 | 0.00 / 168.00 |
+| research-paper · settled single pass | Latech | 771.60 | 750.00 (710.00 / 40.00) | 86.66 | 19966.5 / 0.0 | 0.00 / 960.00 |
+| research-paper · complete build | pdfLaTeX | 1118.70 | 1065.00 (1030.00 / 40.00) | 30.99 | 22566.0 / 0.0 | 0.00 / 532.00 |
+| research-paper · complete build | Latech | 1207.97 | 1190.00 (1090.00 / 100.00) | 182.55 | 44820.5 / 0.0 | 0.00 / 132.00 |
+| lost-sample · settled single pass | pdfLaTeX | 585.66 | 575.00 (555.00 / 20.00) | 32.56 | 7030.5 / 0.0 | 0.00 / 208.00 |
+| lost-sample · settled single pass | Latech | 1381.59 | 1355.00 (1295.00 / 60.00) | 100.77 | 23781.0 / 0.0 | 0.00 / 1668.00 |
+| lost-sample · complete build | pdfLaTeX | 1134.19 | 1115.00 (1075.00 / 40.00) | 32.60 | 14039.5 / 0.0 | 0.00 / 420.00 |
+| lost-sample · complete build | Latech | 1866.54 | 1845.00 (1730.00 / 125.00) | 210.15 | 52246.0 / 0.0 | 0.00 / 164.00 |
+| research-paper · first use | Latech | 20891.02 | 20790.00 (20610.00 / 180.00) | 208.25 | 51471.0 / 0.0 | 0.00 / 26980.00 |
 
 ### Editor sessions
 
@@ -151,14 +151,21 @@ commands ran BibTeX twice and Latech handled the bibliography in memory.
 The other documents needed two passes. XeLaTeX includes conversion from
 XDV on every pass.
 
-Every timed build reproduced that engine’s warmup page sizes, text, links,
-outlines and RGB hashes. Latech and pdfLaTeX matched across nine pages
-at 144 dpi, 124 links and 14 bookmarks.
+The gallery runner issued 277 commands across 16 warmups, 80 measured
+builds and one first use. Of 81 distinct PDFs, 65 differed in bytes from
+their warmup. Each reproduced its engine’s page sizes, text, links,
+outlines and RGB hashes. All 16 engine and project combinations matched
+the [previous gallery observations](https://github.com/leanderriefel/latech/tree/5a3e97c863b051ce229d34c15bf224cac88c63a9/docs/showcase).
+
+Latech and pdfLaTeX matched pixel for pixel on all nine pages at 144 dpi.
+All 124 links and 14 bookmarks matched.
 [REVTeX text extraction](DOCUMENT-MATRIX.md#revtex-text-extraction) differed.
 XeLaTeX and LuaLaTeX produced different pixels and links on every project.
-All four ACM builds lacked Libertine, Inconsolata and newtxmath. Latech
-and pdfLaTeX used Computer Modern while XeLaTeX and LuaLaTeX used Latin
-Modern. The [PDFs](showcase/README.md) show how these choices affect layout.
+The Beamer PDFs used the same six font names. Latech embedded CMSS8 twice
+and pdfLaTeX embedded it once. All four engines warned that Libertine,
+Inconsolata and NewTX Math were unavailable for the ACM paper. Latech and
+pdfLaTeX used Computer Modern while XeLaTeX and LuaLaTeX used Latin Modern
+for text. The [PDFs](showcase/README.md) show how these choices affect layout.
 
 Of the 20 timed Latech PDFs, 15 were byte-identical to their warmups.
 All five ACM PDFs differed only in XMP timestamps and instance IDs.
@@ -169,9 +176,9 @@ The gallery records wall time for each build. Its CPU, memory, fault and
 storage counters cover the whole harness. Use the separate
 [paper measurements](#paper-builds-and-resource-use) for per-program
 resource comparisons. Both runs used tree
-`237d37166ca2964d85ae1d137c1b884fd723cc0f` and Blood 0.0.23
+`29db44a9d8ce3c4f38854570abce2d5c9e76b968` and Blood 0.0.23
 (build `304e45c1`, store `ce5d0f30`). The [gallery notes](BLOOD-SCRIPTS.md#gallery-reference-verification),
-[raw samples](showcase/results.json) and [paper runbook](../benchmarks/compiler-098148b1.md#measured-software)
+[raw samples](showcase/results.json) and [paper runbook](../benchmarks/compiler-a0778e51.md#measured-software)
 record executable hashes, tool versions and input and output checks.
 
 ## Reading the resource columns
@@ -184,7 +191,7 @@ largest peak RSS represents the run. The separate first use is one
 observation. Warm filesystem caches can result in zero storage reads
 even when a compiler or language server opens many files.
 
-The [paper tests](../benchmarks/compiler-098148b1.md) time launches
+The [paper tests](../benchmarks/compiler-a0778e51.md) time launches
 through exit and use GNU Time on both programs. CPU precision is 10 ms
 per command. Storage counters count 512-byte blocks. The
 [editor tests](../benchmarks/lsp-texlab-6fb2159e.md) use Linux

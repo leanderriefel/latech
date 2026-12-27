@@ -305,7 +305,7 @@ These peaks cover the checker's fixtures only.
 ### Linux x86-64
 
 On 2026-12-27, Blood 0.0.23 built the release CLI and companion language
-server at [`098148b1`](https://github.com/leanderriefel/latech/commit/098148b1f8da284113a209087c99134b9063e386)
+server at [`a0778e51`](https://github.com/leanderriefel/latech/commit/a0778e51bbafc831c9961260b2d7d85052ba4df8)
 for `x86_64-unknown-linux-gnu`. The [gallery and paper benchmarks](BENCHMARKS.md)
 used this CLI. The archive contains only `latech`, `manifest.json` and
 `SHA256SUMS`. The language server is a separate executable. The
@@ -314,9 +314,9 @@ the same source revision.
 
 | Artifact | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `latech-0.1.0-x86_64-unknown-linux-gnu.tar.gz` | 5,045,693 | `1870610af492da16c472f442edfe264139dbb4ef5e6866a521bc18e9583d9e96` |
-| `latech` | 10,407,312 | `9471fbfb6368e173d69381b0fa7f2061c548a8df5a1c67d0093563a80ef0b334` |
-| Separate `latech-lsp` | 7,253,976 | `b9c9947a7889e1ceaf5ae2b504a03ea7bee0f53ef55487d74ac30d9782eb0514` |
+| `latech-0.1.0-x86_64-unknown-linux-gnu.tar.gz` | 5,047,363 | `225ad0ac393c897654fe62ca49f4db2631f0c88fcd14415514bb9e7e9656939d` |
+| `latech` | 10,409,168 | `b9a20c7b9fbd54087f1e375bc8550881a76a825e803ade951926b792974c3cba` |
+| Separate `latech-lsp` | 7,255,128 | `6beb3bd1b48c0c62d89df147647639bd5fd45fde7f85153487abd1eea7350136` |
 | Two-page project PDF | 133,261 | `867dbc32ff8f97312571da2fb23202e9ff3e4b849e6518f4c61cafa21128e77e` |
 
 Two packaging runs produced byte-identical archives. One used a relative
@@ -326,16 +326,39 @@ digest and mode (0755). It printed help, reported `latech 0.1.0` and
 compiled the [sample project](../examples/project/main.tex) to the same
 two-page A4 PDF as the original CLI.
 
-All 1,650 runnable native tests passed. Linux skipped five Windows tests
+`blood check` passed and `blood lint` reported no findings. All 1,656
+runnable native tests passed. Linux skipped five Windows tests
 for format storage, framed standard I/O and Job Objects. All seven
 framed language server checks passed. They covered read-only background
 analysis, unsaved dependencies, output preservation on failure, UTF-16
 diagnostics, completion and hover, closing an overlay and clean shutdown.
 Closing the overlay restored the native CLI's PDF and journal byte for byte.
 
+A separate session sent 13 framed messages. The server returned
+`-32601` for four requests with an unknown method and `-32602` for
+three requests with invalid parameters. It returned `null` for a
+symbol query on an unopened document and shut down cleanly.
+
 #### Earlier Linux runs
 
 The previous Linux run on 2026-12-27 used Blood 0.0.23 at
+[`098148b1`](https://github.com/leanderriefel/latech/commit/098148b1f8da284113a209087c99134b9063e386).
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `latech-0.1.0-x86_64-unknown-linux-gnu.tar.gz` | 5,045,693 | `1870610af492da16c472f442edfe264139dbb4ef5e6866a521bc18e9583d9e96` |
+| `latech` | 10,407,312 | `9471fbfb6368e173d69381b0fa7f2061c548a8df5a1c67d0093563a80ef0b334` |
+| Separate `latech-lsp` | 7,253,976 | `b9c9947a7889e1ceaf5ae2b504a03ea7bee0f53ef55487d74ac30d9782eb0514` |
+| Two-page project PDF | 133,261 | `867dbc32ff8f97312571da2fb23202e9ff3e4b849e6518f4c61cafa21128e77e` |
+
+Two packaging runs produced byte-identical archives. The extracted CLI
+reproduced the two-page project PDF. All 1,650 runnable native tests and
+seven framed language server checks passed. Linux skipped five Windows
+tests. The [paper run](../benchmarks/compiler-098148b1.md) and
+[gallery](https://github.com/leanderriefel/latech/tree/5a3e97c863b051ce229d34c15bf224cac88c63a9/docs/showcase)
+used that CLI.
+
+An earlier Linux run on 2026-12-27 used Blood 0.0.23 at
 [`d14ed7c3`](https://github.com/leanderriefel/latech/commit/d14ed7c3b0f77cf3d6e89851c8e366a24f24450b).
 
 | Artifact | Bytes | SHA-256 |

@@ -48,55 +48,57 @@ extraction differed. Latech finished ahead of XeLaTeX and LuaLaTeX
 on ACM and ahead of LuaLaTeX on REVTeX, for 15 wins in 60 comparisons.
 ACM used fallback fonts. XeLaTeX and LuaLaTeX produced different pixels
 and links from Latech. In the separate paper tests, pdfLaTeX finished
-sooner in all 24 pairs.
+sooner in all 24 pairs. With an empty format cache, Latech took 22.719
+seconds for its first PGFPlots build and 20.891 seconds for its first
+research paper build. The tables report warm formats separately.
 
 <!-- benchmarks:start -->
 Median wall time in milliseconds. **Ratio** divides the competitor’s median by Latech’s. Above 1× favors Latech. Wins count rounds in which Latech finished sooner.
 
 ### Complete gallery builds
 
-Latech `098148b1` · 2026-12-27 · [Raw samples](docs/showcase/results.json) · [PDFs and method](docs/showcase/README.md#method)
+Latech `a0778e51` · 2026-12-27 · [Raw samples](docs/showcase/results.json) · [PDFs and method](docs/showcase/README.md#method)
 
 | Task | Competitor | Competitor ms | Latech ms | Ratio | Latech wins |
 | --- | --- | ---: | ---: | ---: | ---: |
-| PGFPlots | pdfLaTeX | 1091.97 | 2554.79 | 0.427× | 0/5 |
-| PGFPlots | XeLaTeX | 1276.55 | 2554.79 | 0.500× | 0/5 |
-| PGFPlots | LuaLaTeX | 1949.35 | 2554.79 | 0.763× | 0/5 |
-| Beamer | pdfLaTeX | 1396.54 | 3465.08 | 0.403× | 0/5 |
-| Beamer | XeLaTeX | 1585.78 | 3465.08 | 0.458× | 0/5 |
-| Beamer | LuaLaTeX | 2364.32 | 3465.08 | 0.682× | 0/5 |
-| ACM | pdfLaTeX | 1139.34 | 1864.95 | 0.611× | 0/5 |
-| ACM | XeLaTeX | 5873.74 | 1864.95 | 3.150× | 5/5 |
-| ACM | LuaLaTeX | 7091.68 | 1864.95 | 3.803× | 5/5 |
-| REVTeX | pdfLaTeX | 872.21 | 1408.91 | 0.619× | 0/5 |
-| REVTeX | XeLaTeX | 1173.65 | 1408.91 | 0.833× | 0/5 |
-| REVTeX | LuaLaTeX | 2444.85 | 1408.91 | 1.735× | 5/5 |
+| PGFPlots | pdfLaTeX | 1148.01 | 2640.61 | 0.435× | 0/5 |
+| PGFPlots | XeLaTeX | 1302.56 | 2640.61 | 0.493× | 0/5 |
+| PGFPlots | LuaLaTeX | 1991.64 | 2640.61 | 0.754× | 0/5 |
+| Beamer | pdfLaTeX | 1427.24 | 3394.96 | 0.420× | 0/5 |
+| Beamer | XeLaTeX | 1621.64 | 3394.96 | 0.478× | 0/5 |
+| Beamer | LuaLaTeX | 2380.70 | 3394.96 | 0.701× | 0/5 |
+| ACM | pdfLaTeX | 1159.73 | 1866.68 | 0.621× | 0/5 |
+| ACM | XeLaTeX | 5887.42 | 1866.68 | 3.154× | 5/5 |
+| ACM | LuaLaTeX | 7074.85 | 1866.68 | 3.790× | 5/5 |
+| REVTeX | pdfLaTeX | 881.32 | 1441.57 | 0.611× | 0/5 |
+| REVTeX | XeLaTeX | 1178.69 | 1441.57 | 0.818× | 0/5 |
+| REVTeX | LuaLaTeX | 2475.08 | 1441.57 | 1.717× | 5/5 |
 
-**First use.** With an empty Latech format cache, the PGFPlots paper took 22.62 seconds in a separate build. All timed rounds above used warm formats.
+**First use.** With an empty Latech format cache, the PGFPlots paper took 22.72 seconds in a separate build. All timed rounds above used warm formats.
 
 ### Paper builds and resource use
 
-Latech `098148b1` and pdfLaTeX · 2026-12-27 · [Raw samples](benchmarks/compiler-098148b1.json) · [Commands and checks](benchmarks/compiler-098148b1.md)
+Latech `a0778e51` and pdfLaTeX · 2026-12-27 · [Raw samples](benchmarks/compiler-a0778e51.json) · [Commands and checks](benchmarks/compiler-a0778e51.md)
 
 Single passes read identical settled auxiliary files. Complete builds start without project outputs. Both use warm formats and run on one logical CPU.
 
 | Task | Competitor | Competitor ms | Latech ms | Ratio | Latech wins |
 | --- | --- | ---: | ---: | ---: | ---: |
-| research-paper · settled single pass | pdfLaTeX | 360.73 | 754.82 | 0.478× | 0/6 |
-| research-paper · complete build | pdfLaTeX | 1141.37 | 1210.51 | 0.943× | 0/6 |
-| lost-sample · settled single pass | pdfLaTeX | 551.45 | 1367.81 | 0.403× | 0/6 |
-| lost-sample · complete build | pdfLaTeX | 1134.70 | 1940.66 | 0.585× | 0/6 |
+| research-paper · settled single pass | pdfLaTeX | 374.61 | 771.60 | 0.486× | 0/6 |
+| research-paper · complete build | pdfLaTeX | 1118.70 | 1207.97 | 0.926× | 0/6 |
+| lost-sample · settled single pass | pdfLaTeX | 585.66 | 1381.59 | 0.424× | 0/6 |
+| lost-sample · complete build | pdfLaTeX | 1134.19 | 1866.54 | 0.608× | 0/6 |
 
-**First use.** Starting with an empty format cache, the research paper took 21.44 seconds and 206.66 MiB peak RSS in Latech. The distribution supplied a prebuilt pdfLaTeX format.
+**First use.** Starting with an empty format cache, the research paper took 20.89 seconds and 208.25 MiB peak RSS in Latech. The distribution supplied a prebuilt pdfLaTeX format.
 
 Resource pairs show **Latech / pdfLaTeX** medians.
 
 | Task | CPU ms | Peak RSS MiB | Disk writes KiB |
 | --- | ---: | ---: | ---: |
-| research-paper · settled single pass | 735.00 / 340.00 | 86.98 / 30.93 | 960.00 / 168.00 |
-| research-paper · complete build | 1190.00 / 1070.00 | 182.51 / 30.93 | 132.00 / 532.00 |
-| lost-sample · settled single pass | 1345.00 / 540.00 | 100.86 / 32.62 | 1668.00 / 208.00 |
-| lost-sample · complete build | 1925.00 / 1110.00 | 210.22 / 32.60 | 164.00 / 420.00 |
+| research-paper · settled single pass | 750.00 / 365.00 | 86.66 / 30.92 | 960.00 / 168.00 |
+| research-paper · complete build | 1190.00 / 1065.00 | 182.55 / 30.99 | 132.00 / 532.00 |
+| lost-sample · settled single pass | 1355.00 / 575.00 | 100.77 / 32.56 | 1668.00 / 208.00 |
+| lost-sample · complete build | 1845.00 / 1115.00 | 210.15 / 32.60 | 164.00 / 420.00 |
 
 ### Editor sessions
 
@@ -132,7 +134,7 @@ across identical builds. Editing the body runs TeX again. Use
 `LATECH_TIMINGS=1` to see where time goes.
 
 **Render gallery.** Compare [16 PDFs from four engines](docs/showcase/README.md).
-On 2026-12-27, [Latech `098148b1`](https://github.com/leanderriefel/latech/commit/098148b1f8da284113a209087c99134b9063e386)
+On 2026-12-27, [Latech `a0778e51`](https://github.com/leanderriefel/latech/commit/a0778e51bbafc831c9961260b2d7d85052ba4df8)
 matched pdfLaTeX pixel for pixel on all nine pages at 144 dpi. All 124
 links and 14 bookmarks matched. [REVTeX text extraction](docs/DOCUMENT-MATRIX.md#revtex-text-extraction)
 differed.
