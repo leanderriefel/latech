@@ -20,7 +20,16 @@
     "./analysis-wasm": "./dist/adapter.wasm",
     "./package.json": "./package.json"
   },
-  "files": ["dist", "latech_wasm.wasm", "latech_math.wasm", "README.md", "FONT-LICENSE.txt"],
+  "files": [
+    "dist/index.js",
+    "dist/index.d.ts",
+    "dist/wasm.js",
+    "dist/adapter.wasm",
+    "latech_wasm.wasm",
+    "latech_math.wasm",
+    "README.md",
+    "FONT-LICENSE.txt"
+  ],
   "scripts": {
     "build": "cd ../.. && blood run latech.workbench.assets.main && blood build latech-math --target wasm32 --emit cdylib -o packages/latech-math/dist/adapter.wasm && blood build latech-math-renderer --target wasm32 --emit cdylib -o packages/latech-math/latech_math.wasm && blood build latech-wasm --target wasm32 --emit cdylib -o packages/latech-math/latech_wasm.wasm",
     "build:renderer": "cd ../.. && blood build latech-math-renderer --target wasm32 --emit cdylib -o packages/latech-math/latech_math.wasm",
