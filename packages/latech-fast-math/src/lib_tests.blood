@@ -108,6 +108,19 @@ test "URLs require a trust decision and are escaped" {
     assert render_to_string(r"\includegraphics[width=3mu]{x.png}", opts)?.contains("<mglyph alt=\"x\" height=\"0.9em\" width=\"0.1667em\" src=\"x.png\"></mglyph>")
 }
 
+test "empty MathML branches and trusted text bodies preserve their rows" {
+    assert_body(r"\text{\html@mathml{x}{}}", EMPTY_ROW)?
+    assert_body(r"\text{\html@mathml{x}{\relax}}", EMPTY_ROW)?
+    assert_body(r"\text{{\html@mathml{x}{}}}", EMPTY_ROW)?
+    assert_body(r"\text{a\html@mathml{x}{}b}", "<mrow><mtext>a</mtext><mrow></mrow><mtext>b</mtext></mrow>")?
+    assert_body(r"\text{{}}", "<mtext></mtext>")?
+    assert_body(r"\text{\htmlStyle{color:red}{}}", "<mstyle mathcolor=\"#cc0000\"><mtext>\\htmlStyle</mtext></mstyle>")?
+    let opts = Options { trust: true }
+    let expected = r#"<math xmlns="http://www.w3.org/1998/Math/MathML"><mrow></mrow></math>"#
+    assert render_to_string(r"\text{\htmlClass{c}{}}", opts)? == expected
+    assert render_to_string(r"\text{\htmlStyle{color:red}{\relax}}", opts)? == expected
+}
+
 test "source and nesting limits" {
     let source = ""
     for _ in 0..16384 { source.push("😀") }
