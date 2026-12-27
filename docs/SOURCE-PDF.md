@@ -2090,9 +2090,13 @@ later.
   terminate at a standard PDF 1.7 role. The writer preserves the original
   role names and map entries.
 - A content child such as `<< /Type /MCR /Pg {Page1} /MCID 0 >>` refers
-  to marked content in the page stream. The parent tree's flat `/Nums`
-  array maps each page's `/StructParents` key to an array of element
-  references indexed by MCID. Use `null` for unused slots.
+  to marked content in the page stream. The parent tree accepts a flat
+  `/Nums` array or nested `/Kids` references. Each child declares its exact
+  key range in `/Limits`. Page keys map to direct or named arrays of
+  structure element references indexed by MCID. Use `null` for unused slots
+  in direct arrays. Annotation keys map directly to their owning structure
+  elements. The writer checks ownership across all leaves and limits the
+  tree to 65,536 named nodes and 65,536 aggregate page-array slots.
 - Give identified structure elements a byte-string `/ID`. The root's `/IDTree`
   maps each ID to the matching element in the `/K` hierarchy. A name tree node
   contains either `/Names` key-reference pairs or `/Kids` references in byte-key

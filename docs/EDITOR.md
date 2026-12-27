@@ -593,6 +593,11 @@ Completion replaces the key under the cursor. A comma in `\ref{a,b}` is
 part of one key. Rename refuses a new name that would split a list entry.
 Computed arguments still require TeX execution.
 
+Go to Definition, hover, references and rename recognize literal labels in
+`\hyperref[key]{text}`. A comma belongs to the single key. Braces can
+protect a closing bracket, as in `\hyperref[{end]key}]{text}`.
+The external URL form does not create a label reference.
+
 ### Local aliases and constructed names
 
 The editor indexes literal `\let\alias=\original` definitions at their
