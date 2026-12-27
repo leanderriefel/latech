@@ -87,9 +87,47 @@ priv struct Definition {
     name: u32
 }
 
+// Keep the append path contiguous, but seal completed 512 KiB chunks so
+// extending a restored job never reallocates the entire call history.
+priv const COMPACT_CHUNK: u64 = 65_536
+
+@derive(Eq)
+priv struct CompactRows {
+    sealed: Vec<Vec<u64>> = []
+    tail: Vec<u64> = []
+}
+
+@inline
+priv fn compact_len(rows: CompactRows) -> u64 {
+    rows.sealed.len() * COMPACT_CHUNK + rows.tail.len()
+}
+
+@inline
+priv fn push_compact(mut rows: CompactRows, value: u64) {
+    if rows.tail.len() == COMPACT_CHUNK {
+        let chunk = std.mem.replace(mut rows.tail, Vec.with_capacity(COMPACT_CHUNK))
+        rows.sealed.push(move chunk)
+    }
+    rows.tail.push(value)
+}
+
+@inline
+priv fn compact_at(rows: CompactRows, index: u64) -> u64 {
+    let chunk = index / COMPACT_CHUNK
+    let offset = index % COMPACT_CHUNK
+    if chunk == rows.sealed.len() { rows.tail[offset] } else { rows.sealed[chunk][offset] }
+}
+
+priv fn shift_chunk(mut values: Vec<u64>, start: u64, after: u64, by: u64) {
+    for i in start..values.len() {
+        let pos = values[i] & 0x1ffffff
+        if pos >= after && pos >= by { values[i] -= by }
+    }
+}
+
 /// Two masks per 64 rows select compact, full or repeated calls and rank each row.
 pub struct ExpansionTraces {
-    priv compact: Vec<u64> = []
+    priv compact: CompactRows = CompactRows {}
     priv frozen: u64 = 0
     priv full: Vec<PackedOrigin> = []
     priv full_ids: Vec<u8> = []
@@ -105,16 +143,17 @@ pub fn ExpansionTraces.new() -> ExpansionTraces { ExpansionTraces {} }
 
 pub fn ExpansionTraces.with_capacity(count: u64) -> ExpansionTraces fails { SourceError } {
     if count > MAX_TRACE_BYTES / 8 { fail SourceError { message: "could not allocate expansion provenance" } }
-    ExpansionTraces { compact: Vec.with_capacity(count), blocks: Vec.with_capacity((count + BLOCK - 1) / BLOCK) }
+    let compact = CompactRows { tail: Vec.with_capacity(std.num.min(count, COMPACT_CHUNK)) }
+    ExpansionTraces { compact, blocks: Vec.with_capacity((count + BLOCK - 1) / BLOCK) }
 }
 
 pub fn ExpansionTraces.len(rows: ExpansionTraces) -> u64 {
-    rows.compact.len() + rows.full.len() + rows.repeated.len() / 3
+    compact_len(rows.compact) + rows.full.len() + rows.repeated.len() / 3
 }
 
 pub fn ExpansionTraces.is_empty(rows: ExpansionTraces) -> bool { rows.len() == 0 }
 
-pub fn ExpansionTraces.freeze_format(mut rows: ExpansionTraces) { rows.frozen = rows.compact.len() }
+pub fn ExpansionTraces.freeze_format(mut rows: ExpansionTraces) { rows.frozen = compact_len(rows.compact) }
 
 priv fn read24(bytes: [u8], index: u64) -> u32 {
     let at = index * 3
@@ -140,10 +179,10 @@ pub fn ExpansionTraces.get(rows: ExpansionTraces, index: u64) -> Option<Expansio
         let repeated = header.repeated_before.to_u64() + (mask & (bit - 1)).popcount()
         let compact = index - full - repeated
         let row = if mask & bit == 0 {
-            rows.compact[compact]
+            compact_at(rows.compact, compact)
         } else {
             let bits = read24(rows.repeated, repeated).to_u64()
-            let anchor = rows.compact[compact - 1 - (bits >> 12)]
+            let anchor = compact_at(rows.compact, compact - 1 - (bits >> 12))
             (anchor & ~DISTANCE_MASK) | ((bits & 4095) << 31)
         }
         (unpack_compact(index, row), (row >> 46).to_u32())
@@ -158,8 +197,13 @@ pub fn ExpansionTraces.get(rows: ExpansionTraces, index: u64) -> Option<Expansio
 
 pub fn ExpansionTraces.shift(mut rows: ExpansionTraces, after: u64, by: u64) {
     if by == 0 { return }
-    for i in rows.frozen..rows.compact.len() {
-        if rows.compact[i] & 0x1ffffff >= after && rows.compact[i] & 0x1ffffff >= by { rows.compact[i] -= by }
+    if rows.frozen < compact_len(rows.compact) {
+        let first = rows.frozen % COMPACT_CHUNK
+        for i in (rows.frozen / COMPACT_CHUNK)..rows.compact.sealed.len() {
+            shift_chunk(mut rows.compact.sealed[i], first, after, by)
+            first = 0
+        }
+        shift_chunk(mut rows.compact.tail, first, after, by)
     }
     for call in mut rows.full {
         if call.start >= after && call.start >= by { call.start -= by.to_u32() }

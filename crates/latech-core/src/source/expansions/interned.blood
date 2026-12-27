@@ -68,10 +68,10 @@ priv fn site_slot(call: PackedOrigin, name: u32) -> u64 {
 
 priv fn repeat_bits(rows: ExpansionTraces, lookup: DefinitionIndex, site: u64, row: u64) -> Option<u32> {
     let anchor = lookup.sites.get_cloned(site)?.to_u64()
-    if anchor <= rows.frozen || anchor > rows.compact.len() { return .None }
-    let back = rows.compact.len() - anchor
+    if anchor <= rows.frozen || anchor > compact_len(rows.compact) { return .None }
+    let back = compact_len(rows.compact) - anchor
     let parent = (row & DISTANCE_MASK) >> 31
-    if back > 4095 || parent > 4095 || (rows.compact[anchor - 1] ^ row) & ~DISTANCE_MASK != 0 {
+    if back > 4095 || parent > 4095 || (compact_at(rows.compact, anchor - 1) ^ row) & ~DISTANCE_MASK != 0 {
         return .None
     }
     .Some(((back << 12) | parent).to_u32())
@@ -101,7 +101,7 @@ pub fn ExpansionTraces.append_known_format_call(mut rows: ExpansionTraces, looku
     if index % BLOCK == 0 {
         rows.blocks.push(TraceBlock { full_before: rows.full.len().to_u32(), repeated_before: 0 })
     }
-    rows.compact.push(row)
+    push_compact(mut rows.compact, row)
     true
 }
 
@@ -138,7 +138,7 @@ pub fn ExpansionTraces.push(mut rows: ExpansionTraces, trace: ExpansionTrace, mu
     let blocks = index / BLOCK + 1
     let definitions = rows.definitions.len() + (if stored == 0 { 1 } else { 0 })
     let slots = if stored == 0 { slots_for(definitions) } else { lookup.slots.len() }
-    let bytes = rows.compact.len() * 8 + rows.full.len() * 11 + rows.repeated.len()
+    let bytes = compact_len(rows.compact) * 8 + rows.full.len() * 11 + rows.repeated.len()
         + blocks * 16 + definitions * 12 + (rows.call_ends.len() + rows.definition_ends.len()) * 8
         + slots * 4
     bytes += if repeated.is_some() { 3 } else if compact.is_some() { 8 } else { 11 }
@@ -174,8 +174,8 @@ pub fn ExpansionTraces.push(mut rows: ExpansionTraces, trace: ExpansionTrace, mu
         rows.masks[blocks - REUSE_BLOCK - 1] |= 1 << (index % BLOCK)
         write24(mut rows.repeated, bits)
     } else if compact is .Some(row) {
-        rows.compact.push(row)
-        if !lookup.sites.is_empty() { lookup.sites[site] = rows.compact.len().to_u32() }
+        push_compact(mut rows.compact, row)
+        if !lookup.sites.is_empty() { lookup.sites[site] = compact_len(rows.compact).to_u32() }
     } else {
         if call.tag >> 24 == WIDE {
             rows.call_ends.push(WideEnd { id: index.to_u32(), end: trace.call.span.end.to_u32() })
