@@ -448,6 +448,46 @@ test "text character codes join the same ligatures as adjacent literal tokens" {
     assert_body(r"\text{\char60\char38\char62}", "<mtext>&lt;&amp;&gt;</mtext>")?
 }
 
+test "text accent symbols consume one whitespace run as their base" {
+    let accent = r#"<mover accent="true"><mtext>&#160;</mtext><mo>ˊ</mo></mover>"#
+    for source in [r"\text{\'  x}", r"\text{\'  {x}}", "\\text{\\'\t\r\n x}", "\\text{\\'\n\nx}",
+            "\\text{\\'%one\n%two\n  x}", r"\text{\'\   x}", "\\text{\\'\\\t \n x}"] {
+        assert_body(source, "<mrow>$accent<mtext>x</mtext></mrow>")?
+    }
+    assert_body(r"\text{\textbf{\'  x}}", "<mrow>$accent<mtext mathvariant=\"bold\">x</mtext></mrow>")?
+    assert_body(r"\textbf{\'\ }", "<mover accent=\"true\"><mtext>\u{a0}</mtext><mo>ˊ</mo></mover>")?
+    assert_body("\\text{\\'%comment\n  }", accent)?
+    assert_body(r"\text{\'  x́y}", "<mrow>$accent<mover accent=\"true\"><mtext>x</mtext><mo>ˊ</mo></mover><mtext>y</mtext></mrow>")?
+    for command in [r"\'", "\\\u{60}", r"\^", "\\\"", r"\~", r"\=", r"\."] {
+        assert render_to_string("\\text{$command\t  x}")? == render_to_string("\\text{$command x}")?
+    }
+}
+
+test "text accent spaces stop at comments, macro boundaries and a second line feed after a control space" {
+    let expected = r#"<mrow><mover accent="true"><mtext>&#160;</mtext><mo>ˊ</mo></mover><mtext>&#160;x</mtext></mrow>"#
+    for source in ["\\text{\\'  %comment\n  x}", "\\text{\\'\\\n\n  x}", "\\text{\\'\\ \n \n  x}",
+            "\\def\\a#1{#1}\\text{\\a{\\'  %comment\n   x}}", r"\def\a#1{#1}\text{\a{\' } x}",
+            r"\def\a#1{\' #1}\text{\a{ x}}", r"\def\a#1{\'\ #1}\text{\a{ x}}"] {
+        assert_body(source, expected)?
+    }
+}
+
+test "text accent words skip their own spaces and distinguish empty from missing arguments" {
+    assert_body(r"\text{\'{}x}", r#"<mrow><mover accent="true"><mrow></mrow><mo>ˊ</mo></mover><mtext>x</mtext></mrow>"#)?
+    assert_body(r"\text{a \textcircled{} c}",
+        r#"<mrow><mtext>a&#160;</mtext><mover accent="true"><mrow></mrow><mo>◯</mo></mover><mtext>&#160;c</mtext></mrow>"#)?
+    for source in ["\\text{\\u%c\n  x}", "\\def\\a{}\\text{\\u%c\n  x}", r"\def\a#1{#1}\text{\a{\u} x}"] {
+        assert_body(source, r#"<mrow><mover accent="true"><mtext>&#160;</mtext><mo>˘</mo></mover><mtext>x</mtext></mrow>"#)?
+    }
+    assert_body(r"\text{\textcircled  {xy}z}", r#"<mrow><mover accent="true"><mtext>xy</mtext><mo>◯</mo></mover><mtext>z</mtext></mrow>"#)?
+    for command in [r"\u", r"\v", r"\H", r"\c", r"\r", r"\textcircled"] {
+        assert render_to_string("\\text{$command \t\r\n x}")? == render_to_string("\\text{$command{x}}")?
+    }
+    assert render_to_string(r"\text{\aa\AA}")? == render_to_string(r"\text{\r a\r A}")?
+    assert_error(r"\text{\u  }", "Expected a text argument", 10)
+    assert_error("\\text{\\'%abc\n}", "Expected a text argument", 13)
+}
+
 test "combining accents attach to one glyph within numbers and text" {
     let two = r#"<mover accent="true"><mn>2</mn><mo>ˊ</mo></mover>"#
     assert_body("12́", "<mn>1</mn>$two")?

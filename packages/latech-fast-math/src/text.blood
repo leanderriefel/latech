@@ -70,6 +70,25 @@ priv fn flush_text(mut parts: Vec<str>, mut run: str, face: str) {
     if spaces != "" { parts.push("<mtext>$spaces</mtext>") }
 }
 
+// Expansion can put separate runs side by side. Built-ins give every token
+// the same source position, so only their expansion ID marks the boundary.
+priv fn accent_space_tail(mut p: Parser) {
+    let first = p.tokens[p.at-1]
+    let builtin = first.expansion != 0 && !first.substituted
+    let end = first.pos + first.text.len()
+    let escaped = first.text == "\\ "
+    let line_feed = ends_line(first)
+    while space(peek(p)) && p.tokens[p.at].expansion == first.expansion {
+        if !builtin && position(p) != end { break }
+        if escaped && peek(p) == "\n" {
+            if line_feed { break }
+            line_feed = true
+        }
+        p.at += 1
+        end += 1
+    }
+}
+
 priv fn text_argument(mut p: Parser, depth: u64, face: str, rest: bool = false, wrap: bool = true) -> str fails { ParseError } {
     check_depth(p, depth)?
     if !rest { skip(mut p) }
@@ -120,7 +139,10 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str, rest: bool = false, 
             parts.push("<mstyle scriptlevel=\"0\" displaystyle=\"false\">$body</mstyle>")
         } else if s.starts_with("\\") {
             let name = s[1..].clone()
-            if name != "" && name != "verb" && letter(name.byte(0)) {
+            let accent = lookup(TEXT_GLYPHS, name)
+            if accent != "" && letter(name.byte(0)) {
+                accent_space_tail(mut p)
+            } else if name != "" && name != "verb" && letter(name.byte(0)) {
                 // A substituted control word ends at the edge of its own
                 // replacement. Spaces from the caller start a new text run.
                 let control = p.at-1
@@ -222,12 +244,19 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str, rest: bool = false, 
                 } else if (name is "enspace" | "verb" | "@hspace" | "@hspacer" | "hspace") || (braced && name == "rule") {
                     let a = command(mut p, name, pos, depth, "", 1, false)?
                     parts.push(a.xml)
-                } else if lookup(TEXT_GLYPHS, name) != "" {
+                } else if accent != "" {
+                    while eat(mut p, "%") { skip_comment(mut p) }
                     if peek(p) == "" || peek(p) == "}" || (peek(p).starts_with("\\") && lookup(SIZES, peek(p)[1..]) != "") {
                         fail error(p, "Expected a text argument")
                     }
-                    let arg = if eat(mut p, " ") { "<mtext>&#160;</mtext>" } else { text_argument(mut p, depth + 1, face)? }
-                    let accent = lookup(TEXT_GLYPHS, name)
+                    let whitespace = space(peek(p))
+                    let control_space = peek(p) == "\\ "
+                    let arg = if whitespace {
+                        p.at += 1
+                        "<mtext>&#160;</mtext>"
+                    } else { text_argument(mut p, depth + 1, face)? }
+                    if whitespace || control_space { accent_space_tail(mut p) }
+                    if arg == "<mtext></mtext>" { arg = EMPTY_ROW.clone() }
                     parts.push("<mover accent=\"true\">$arg<mo>$accent</mo></mover>")
                 } else {
                     fail ParseError { message: "Unsupported text command \\${short_name(name)}", position: pos }

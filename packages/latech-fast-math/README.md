@@ -5,11 +5,11 @@ natively and in WebAssembly. The ES module loads its sibling WASM file once
 during import. Both render functions are synchronous after import. The browser
 handles layout and drawing using its available math fonts.
 
-The 64 native Blood tests compare exact MathML for 144 benchmark expressions
+The 67 native Blood tests compare exact MathML for 144 benchmark expressions
 and cover errors, macro expansion, text, tables and trust decisions. After
 building, run `npm test` in this package to run the Blood tests and 2,228
 WebAssembly feature assertions. The rebuilt module matched the frozen build
-at `e68d50dc` on all 38,972 inline and display cases, including 12,468 exact
+at `3e84a7f2` on all 38,972 inline and display cases, including 12,468 exact
 MathML strings and 26,504 errors with matching messages and positions.
 
 ## Installation and packaging
@@ -614,12 +614,15 @@ accent commands also work directly in math mode, as in `\'{e}`, `\~x`,
 `\u g`, `\c c`, and `\H o`. They accept a braced group or one primitive
 token such as a symbol, fraction, font command, or text group; structural
 commands such as `\sqrt` or `\left` are rejected. Scripts attach to the
-accented base (`\'x^2`). As in KaTeX, control-symbol accents such as `\'`
-do not skip following spaces in text groups, while control-word accents such
-as `\u` do (and consume the following token). The declarations `\rm`, `\sf`,
-`\tt`, `\bf`, `\it`, and `\cal` apply a math-font variant to the rest of the
-current text group; text family, weight, and shape take precedence when both
-are active.
+accented base (`\'x^2`). In text groups, control-symbol accents such as `\'`
+treat a run of spaces, tabs or line breaks as one space. In `\text{\'  x}`,
+the accent sits over that space and the unaccented `x` follows immediately.
+Control-word accents skip whitespace after the command name, so
+`\text{\u  x}` accents the `x`. A comment ends the run. An empty braced
+base such as `\text{\'{}}` produces an empty `mrow` under the accent.
+The declarations `\rm`, `\sf`, `\tt`, `\bf`, `\it`, and `\cal` apply a math-font
+variant to the rest of the current text group. Text family, weight, and shape
+take precedence when both are active.
 
 Bold math commands follow KaTeX's character-box grouping for nested groups.
 `\boldsymbol{{2}}`, `\boldsymbol{\mathbf{2}}`, and `\boldsymbol{{x}}`
@@ -1599,15 +1602,15 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-The first mismatch occurs in inline mode with `\text{\'  x}` (case 6468).
-With two spaces after the accent command, Fast Math keeps an extra
-nonbreaking space before `x`. A separate
+The first mismatch occurs in inline mode with `\raisebox{2pt}{\let x}`
+(case 6612). Fast Math reports `Expected }` at position 22. KaTeX renders
+an empty row inside the raised box. A separate
 [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list. Normalized MathML matched for 53,427 of
-56,662 expression and mode pairs. The empty phantom fix recovered both
-modes of `\text{\phantom\relax}` without losing any matches. Both renderers
-rejected 5,393 of 6,367 inputs expected to fail. The set of rejected
-inputs stayed unchanged.
+continued through the full list. Normalized MathML matched for 53,433 of
+56,662 expression and mode pairs. The text accent fix recovered both modes
+of `\text{\'  x}`, `\text{\textbf{\'  x}}` and `\text{a \textcircled{} c}`
+without losing any matches. KaTeX rejected all 6,367 inputs expected to
+fail. Fast Math rejected the same 5,393 inputs as the frozen build.
 
 ## Build the local benchmark controller
 

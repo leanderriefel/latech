@@ -178,23 +178,23 @@ The other seven runtime files matched byte for byte.
 
 ## Fast Math comparison
 
-The empty phantom fix passed all 64 native tests and 2,228 feature assertions.
+The text accent fix passed all 67 native tests and 2,228 feature assertions.
 The rebuilt WASM module matched all 38,972 differential results from the
-frozen package at `e68d50dc`. The 12,468 successful renders had identical
+frozen package at `3e84a7f2`. The 12,468 successful renders had identical
 MathML and the 26,504 rejections had identical error messages and positions.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md)
-checks a larger corpus. It stops in inline mode on `\text{\'  x}` (case 6468).
-With two spaces after the accent command, Fast Math keeps an extra
-nonbreaking space before `x`. A separate local diagnostic run
+checks a larger corpus. It stops in inline mode on `\raisebox{2pt}{\let x}`
+(case 6612). Fast Math reports `Expected }` at position 22. KaTeX renders
+an empty row inside the raised box. A separate local diagnostic run
 continued after each failed assertion and still exited unsuccessfully.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 53,427 | 3,235 | 56,662 |
+| Normalized MathML by expression and display mode | 53,433 | 3,229 | 56,662 |
 | Both engines reject the input | 5,393 | 974 | 6,367 |
 
-Of the 3,235 failures, 1,892 returned different trees and 1,343 failed
+Of the 3,229 failures, 1,886 returned different trees and 1,343 failed
 before a tree comparison. In the 974 rejection differences, Fast Math
 accepted an input KaTeX rejected. These results cover more cases than the
 160 expression and mode pairs used for browser timing.
@@ -229,17 +229,21 @@ both modes. Merging empty `\verb` runs with adjacent monospace text
 recovered ten more pairs at `e68d50dc`. Native tests also confirm that a
 backslash at the end of a comment leaves the next line intact. Leaving
 `mphantom` empty for `\text{\phantom\relax}` recovered both inline and display
-mode. No previous matches were lost and the same 974 rejection differences
-remain.
+mode at `3e84a7f2`. Collapsing whitespace after text accents and using an
+empty row for an empty base recovered six more pairs. No previous matches
+were lost and the same 974 rejection differences remain.
 
 An independent XML check found no duplicate attributes in 10,340 generated
 cases covering nested classes, delimiters and numeric separators. The
 previous build at `979588a6` emitted duplicate spacing attributes in 2,220
 of those cases. An XML parser checked 68,761 rendered outputs across the
-comparison corpora. Of these, 68,759 matched `e68d50dc` byte for byte.
-Only cases 6314 and 6315 changed. Both lost the extra `<mrow></mrow>`
-inside `mphantom` and now match the archived renderer exactly. The same
-66 outputs still contain characters XML disallows, including NUL.
+comparison corpora. Of these, 68,755 matched `3e84a7f2` byte for byte.
+Cases 6468 and 6469 (`\text{\'  x}`) and 6480 and 6481
+(`\text{\textbf{\'  x}}`) lost the extra nonbreaking space before `x`.
+Cases 40530 and 40531 (`\text{a \textcircled{} c}`) now use an empty
+`mrow` as the base of the circle in place of an empty `mtext`. All six
+now match KaTeX's normalized MathML. The same 66 outputs still contain
+characters XML disallows, including NUL.
 
 ## Gallery reference verification
 
