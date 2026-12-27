@@ -156,10 +156,13 @@ accepted an input KaTeX rejected. These results cover more cases than the
 Grouped operator labels fixed 26 expression and mode pairs at `902216a9`.
 At `3837e84b`, support for `\operatornamewithlimits`, literal limit controls
 and single-token labels fixed another 441. Text character codes, combining
-accents and bold punctuation recovered 28 more. No previous matches were
-lost. The diagnostic run counted 52,064 matches and 4,598 failures.
+accents and bold punctuation recovered 28 more at `b206f1f2`. Scanning
+unbraced arguments and preserving spaces across macro boundaries recovered
+571 cases involving `\nonumber` or `\notag` and 180 more with fixed accents.
+No previous matches were lost. The diagnostic run counted 52,815 matches
+and 3,847 failures.
 Rejection counts stayed unchanged. The optional command now stops at
-`\TextOrMath{T}{a+b}^2`. All 31 native tests, 2,228 feature assertions and
+`\TextOrMath{T}{a+b}^2`. All 33 native tests, 2,228 feature assertions and
 38,972 frozen differential comparisons passed.
 
 ## Gallery reference verification

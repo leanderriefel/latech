@@ -119,11 +119,16 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str, rest: bool = false, 
             parts.push("<mstyle scriptlevel=\"0\" displaystyle=\"false\">$body</mstyle>")
         } else if s.starts_with("\\") {
             let name = s[1..].clone()
-            if name != "" && letter(name.byte(0)) && !p.tokens[p.at-1].substituted {
-                while space(peek(p)) { p.at += 1 }
+            if name != "" && letter(name.byte(0)) {
+                // A substituted control word ends at the edge of its own
+                // replacement. Spaces from the caller start a new text run.
+                let control = p.at-1
+                while space(peek(p)) && (!p.tokens[control].substituted ||
+                        p.tokens[control].expansion == p.tokens[p.at].expansion) { p.at += 1 }
             }
             let glyph = lookup(TEXT_CONTROLS, name)
             if name == "relax" || name == "nonumber" || name == "notag" {
+                if name != "relax" { p.notag = true }
                 if !braced { return EMPTY_ROW.clone() }
                 continue
             }

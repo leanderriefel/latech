@@ -549,7 +549,9 @@ commands, `\textless`, `\textgreater`, `\textbar`, `\textbardbl`, `\copyright`,
 `\textellipsis` emits a math `mo` ellipsis, while the other text symbols stay
 inside `mtext`. `\ordinarycolon` expands to `:` in math and text, including
 operator labels. `\nonumber` and `\notag` render nothing inside text groups and
-still clear an automatic equation mark in a tagged row.
+still clear an automatic equation mark in a tagged row. In a macro such as
+`\def\a#1{\nonumber #1}`, the space after the control word separates tokens.
+In `\text{\a x y}` the space after `x` comes from the caller and stays visible.
 
 Inside text groups, `~` inserts a no-break space, `'` and `` ` `` render as
 right and left curly quotes, and `\lq`, `\rq`, `\space`, and `\nobreakspace`

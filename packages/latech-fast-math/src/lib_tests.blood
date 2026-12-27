@@ -118,6 +118,30 @@ test "an unbraced operator control is one complete label" {
     assert_error(r"\operatorname@\frac12", "Expected a text group", 14)
 }
 
+test "equation number controls form empty scanned arguments but fail in direct positions" {
+    for command in [r"\underline", r"\acute", r"\cancel", r"\pmb", r"\mathllap", r"\vcenter", r"\@binrel{=}"] {
+        let empty = render_to_string("$command{}x")?
+        assert render_to_string("$command\\nonumber x")? == empty
+        assert render_to_string("$command\\notag x")? == empty
+        assert render_to_string("\\def\\a{\\notag}$command\\a x")? == empty
+    }
+    assert_error(r"\sqrt\nonumber", r"Got function '\nonumber' with no arguments as argument", 5)
+    assert_error(r"x^\notag", r"Got function '\notag' with no arguments as argument", 2)
+}
+
+test "equation number controls in macros consume definition spaces and preserve caller spaces" {
+    let expected = "<mtext>a&#160;x&#160;b</mtext><mi>y</mi>"
+    assert_body(r"\def\a#1{\nonumber #1}\text{a \a x b} y", expected)?
+    assert_body(r"\def\a#1{\notag #1}\text{a \a x b} y", expected)?
+    assert_body(r"\def\a#1{#1\nonumber}\text{a \a x b} y", expected)?
+    assert_body(r"\def\a#1{#1\notag}\text{a \a x b} y", expected)?
+    let display = Options { display_mode: true }
+    let tagged = render_to_string(r"\begin{align}\text{ab}\\c\end{align}", display)?
+    let hidden = render_to_string(r"\begin{align}\text{a\nonumber b}\\c\end{align}", display)?
+    assert hidden != tagged
+    assert hidden == render_to_string(r"\begin{align}\text{ab}\notag\\c\end{align}", display)?
+}
+
 test "text character codes join the same ligatures as adjacent literal tokens" {
     assert_body(r#"\text{\char"20\char"27}"#, "<mtext> ’</mtext>")?
     assert_body(r"\text{\@char{96}\@char{96}a\@char{39}'}", "<mtext>“a”</mtext>")?
