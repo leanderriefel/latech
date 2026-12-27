@@ -265,3 +265,49 @@ test "PostScript pdfmark limits direct values, arrays, structure references and 
         assert e.message.contains("at byte ")
     }
 }
+
+test "MarkInfo accepts named catalog dictionaries and validates them after forward references resolve" {
+    let (w, out) = dvips_marks("ps:
+        [/_objdef {root} /type /dict /OBJ pdfmark
+        [/_objdef {para} /type /dict /OBJ pdfmark
+        [/_objdef {parent} /type /dict /OBJ pdfmark
+        [/_objdef {flags} /type /dict /OBJ pdfmark
+        [/_objdef {viewer} /type /dict /OBJ pdfmark
+        [{Catalog} << /MarkInfo {flags} /ViewerPreferences {viewer} >> /PUT pdfmark
+        [{flags} << /Marked true /Suspects true /UserProperties false >> /PUT pdfmark
+        [{viewer} << /DisplayDocTitle true >> /PUT pdfmark
+        [{Catalog} << /StructTreeRoot {root} >> /PUT pdfmark
+        [{root} << /Type /StructTreeRoot /K {para} /ParentTree {parent} >> /PUT pdfmark
+        [{parent} << /Nums [0 [{para}]] >> /PUT pdfmark
+        [{para} << /Type /StructElem /S /P /P {root} /K << /Type /MCR /Pg {Page1} /MCID 0 >> >> /PUT pdfmark
+        [{ThisPage} << /StructParents 0 >> /PUT pdfmark
+        [/P << /MCID 0 >> /BDC pdfmark newpath 0 0 moveto 10 5 lineto stroke [/EMC pdfmark")?
+    let bytes = marks_pdf(move w, out)?
+    let s = std.text.from_utf8_lossy(bytes)
+    assert s.contains("/MarkInfo 8 0 R") && s.contains("/ViewerPreferences 9 0 R")
+    assert s.contains("/Marked true /Suspects true /UserProperties false") && s.contains("/DisplayDocTitle true")
+    let vm = mark_vm()
+    vm.run("[/_objdef {bad} /type /dict /OBJ pdfmark [{bad} << /Marked /P >> /PUT pdfmark
+        [{Catalog} << /MarkInfo {bad} >> /PUT pdfmark")?
+    assert (try marks_pdf(vm.take_pdf_marks(), "")) is .Err(e) && e.message.contains("/Marked requires a boolean")
+}
+
+test "MarkInfo accepts omitted flags without inventing tagging and rejects invalid pdfmark fields" {
+    for flags in ["", "/Marked false", "/UserProperties false", "/Suspects true"] {
+        let vm = mark_vm()
+        vm.run("[{Catalog} << /MarkInfo << $flags >> >> /PUT pdfmark")?
+        let s = std.text.from_utf8_lossy(marks_pdf(vm.take_pdf_marks(), "")?)
+        assert s.contains("/MarkInfo <<") && s.contains(flags) && !s.contains("/Marked true")
+    }
+    for entry in ["/MarkInfo 1", "/MarkInfo null", "/MarkInfo []", "/MarkInfo << /Marked (true) >>",
+        "/MarkInfo << /UserProperties /true >>", "/MarkInfo << /Suspects 0 >>", "/MarkInfo << /Marked true /Extra false >>",
+        "/ViewerPreferences << /DisplayDocTitle 1 >>", "/ViewerPreferences << /Unknown true >>"] {
+        let vm = mark_vm()
+        assert (try vm.run("[{Catalog} << $entry >> /PUT pdfmark")).is_err()
+    }
+    for kind in ["array", "stream"] {
+        let vm = mark_vm()
+        vm.run("[/_objdef {flags} /type /$kind /OBJ pdfmark [{Catalog} << /MarkInfo {flags} >> /PUT pdfmark")?
+        assert (try marks_pdf(vm.take_pdf_marks(), "")) is .Err(e) && e.message.contains("/dict")
+    }
+}

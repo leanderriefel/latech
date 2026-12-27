@@ -232,6 +232,36 @@ pub fn CatalogKey.name(key: CatalogKey) -> str {
 }
 
 @derive(Copy)
+pub struct MarkInfo {
+    pub marked: Option<bool> = .None
+    pub user_properties: Option<bool> = .None
+    pub suspects: Option<bool> = .None
+}
+
+pub fn MarkInfo.add(mut info: MarkInfo, key: str, value: bool) fails { latech.core.pdf_input.Error } {
+    match key {
+        "Marked" if info.marked.is_none() => info.marked = .Some(value)
+        "UserProperties" if info.user_properties.is_none() => info.user_properties = .Some(value)
+        "Suspects" if info.suspects.is_none() => info.suspects = .Some(value)
+        _ => fail error("unsupported or duplicate /MarkInfo key /$key")
+    }
+}
+
+pub fn MarkInfo.minimum_version(info: MarkInfo) -> latech.core.pdf_version.PdfVersion {
+    if info.user_properties.is_some() || info.suspects.is_some() { .V1_6 } else { .V1_4 }
+}
+
+pub fn MarkInfo.parse(d: latech.core.pdf_input.syntax.Dictionary) -> MarkInfo fails { latech.core.pdf_input.Error } {
+    let info = MarkInfo {}
+    for entry in d.entries {
+        let key = std.text.from_utf8_lossy(entry.key)
+        let .Bool(value) = entry.value else { fail error("/MarkInfo /$key requires a boolean") }
+        info.add(key, value)?
+    }
+    info
+}
+
+@derive(Copy)
 pub struct MetadataRef { pub object: u32, pub origin: latech.core.source.Origin }
 
 pub struct PageLabel {
@@ -278,6 +308,16 @@ pub struct PdfCatalog {
 
 pub fn PdfCatalog.new() -> PdfCatalog { PdfCatalog {} }
 pub fn PdfCatalog.minimum_version(c: PdfCatalog) -> latech.core.pdf_version.PdfVersion { c.required }
+
+pub fn PdfCatalog.has_direct(c: PdfCatalog, key: str) -> bool {
+    for entry in c.direct { if entry.key.view_of().eq(key) { return true } }
+    false
+}
+
+pub fn PdfCatalog.has_link(c: PdfCatalog, key: CatalogKey) -> bool {
+    for link in c.linked { if link.0 == key { return true } }
+    false
+}
 
 priv fn require(mut c: PdfCatalog, version: latech.core.pdf_version.PdfVersion) {
     if version > c.required { c.required = version }
@@ -451,6 +491,12 @@ pub fn PdfCatalog.append(mut c: PdfCatalog, text: [u8], origin: latech.core.sour
                 continue
             }
             "Metadata" | "AF" | "MarkInfo" | "StructTreeRoot" => {
+                if k == "MarkInfo" && entry.value is .Dict(info) {
+                    if c.has_link(.MarkInfo) || c.has_direct(k) { fail error(duplicate) }
+                    require(mut c, MarkInfo.parse(info)?.minimum_version())
+                    c.direct.push(entry.clone())
+                    continue
+                }
                 let .Ref(r) = entry.value else { fail error(invalid) }
                 if r.generation != 0 { fail error("PDF catalog /$k requires generation zero") }
                 if k == "Metadata" {
@@ -458,7 +504,7 @@ pub fn PdfCatalog.append(mut c: PdfCatalog, text: [u8], origin: latech.core.sour
                     c.metadata = .Some(MetadataRef { object: r.number, origin })
                 } else {
                     let key: CatalogKey = match k { "AF" => .AssociatedFiles, "MarkInfo" => .MarkInfo, _ => .StructTreeRoot }
-                    for existing in c.linked { if existing.0 == key { fail error(duplicate) } }
+                    if c.has_link(key) || c.has_direct(k) { fail error(duplicate) }
                     if key == .AssociatedFiles { require(mut c, .V2_0) }
                     c.linked.push((key, r.number))
                 }
@@ -519,7 +565,7 @@ pub fn PdfCatalog.append(mut c: PdfCatalog, text: [u8], origin: latech.core.sour
             }
             _ => fail error(invalid)
         }
-        for previous in c.direct { if previous.key == entry.key { fail error(duplicate) } }
+        if c.has_direct(k) { fail error(duplicate) }
         c.direct.push(entry.clone())
     }
 }

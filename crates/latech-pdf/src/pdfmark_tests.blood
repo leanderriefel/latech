@@ -483,11 +483,12 @@ priv fn roles_tree() -> MarkWriter fails { latech.pdf.Error } {
 
 test "role mappings bind untyped namespace dictionaries and indirectly named PDF 2.0 targets" {
     let w = roles_tree()?
+    w.catalog.set("MarkInfo", .Dict(.{ pairs: [("Marked", .Bool(true))] }))
     let bytes = finish_marks(move w)?
     let parsed = pdf.parse_doc(bytes)?
     assert pdf.check_doc(bytes, mut parsed)?.pages == 2
     let s = std.text.from_utf8_lossy(bytes)
-    assert s.starts_with("%PDF-2.0")
+    assert s.starts_with("%PDF-2.0") && s.contains("/MarkInfo << /Marked true >>")
     assert s.contains("/K [ 14 0 R ] /IDTree 9 0 R /Namespaces 15 0 R")
     assert s.contains("/Heading [/H7 18 0 R] /Root [/Document 18 0 R]")
     assert s.contains("/Type /StructElem /S /Root /P 7 0 R /NS 16 0 R /K [ 10 0 R 12 0 R ]")
@@ -643,4 +644,49 @@ test "inline visibility errors preserve the operator context and shared operand 
     let expr: Vec<Operand> = [.Name("Or")]
     for _ in 0..2049 { expr.push(.Array([.Name("Not"), .Dict(group.clone())])) }
     assert visibility_error(move expr)? == "$context exceeds 4096 operands"
+}
+
+test "MarkInfo stays absent by default and named flags survive both PDF cross-reference modes" {
+    let absent = std.text.from_utf8_lossy(finish_marks(structured()?)?)
+    assert !absent.contains("/MarkInfo")
+    for level in [0u8, 3] {
+        let w = split_parents()?
+        w.catalog.set("MarkInfo", .Ref("info"))
+        add_dict(mut w, "info", [("Marked", .Bool(true)), ("UserProperties", .Bool(true)), ("Suspects", .Bool(false))])?
+        let bytes = w.finish(empty_document(level)?, [3,5], latech.pdf.source_objects.ObjectIds.new())?
+        let doc = pdf.parse_doc(bytes)?
+        assert pdf.check_doc(bytes, mut doc)?.pages == 2
+        let .Some((root, _)) = doc.root_ref else { fail NotFound {} }
+        let catalog = pdf.get_obj(bytes, mut doc, root)?
+        let .Some(reference) = pdf.dict_get(bytes, doc.arena, doc.objstm_pool, catalog, "MarkInfo") else { fail NotFound {} }
+        assert pdf.arena_get(doc.arena, reference) is .Ref { .. }
+        let info = pdf.resolve_obj(bytes, mut doc, reference)?
+        for (key, expected) in [("Marked", true), ("UserProperties", true), ("Suspects", false)] {
+            let .Some(id) = pdf.dict_get(bytes, doc.arena, doc.objstm_pool, info, key) else { fail NotFound {} }
+            assert pdf.arena_get(doc.arena, id) is .Bool(value) && value == expected
+        }
+    }
+}
+
+test "MarkInfo checks named dictionary types, structure coverage and explicit PDF versions" {
+    for flag in [("Marked", Operand.Int(1)), ("Unknown", Operand.Bool(true)), ("Suspects", Operand.Name("false"))] {
+        let w = MarkWriter.new()
+        w.catalog.set("MarkInfo", .Ref("info"))
+        add_dict(mut w, "info", [flag.clone()])?
+        assert (try finish_marks(move w)) is .Err(e) && e.message.contains("/MarkInfo")
+    }
+    let missing = MarkWriter.new()
+    missing.catalog.set("MarkInfo", .Dict(.{ pairs: [("Marked", .Bool(true))] }))
+    assert (try finish_marks(move missing)) is .Err(e) && e.message.contains("requires /StructTreeRoot")
+    let w = structured()?
+    w.pages[0].coverage.unowned_paint = true
+    w.catalog.set("MarkInfo", .Dict(.{ pairs: [("Marked", .Bool(true))] }))
+    assert (try finish_marks(move w)) is .Err(e) && e.message.contains("paint outside")
+    let unmarked = MarkWriter.new()
+    unmarked.catalog.set("MarkInfo", .Dict(.{ pairs: [("Marked", .Bool(false)), ("Suspects", .Bool(false))] }))
+    let doc = latech.pdf.Pdf.new(.{ version: .Some(.V1_5) })?
+    doc.page_tree([3], "")?
+    let g = latech.pdf.Geometry.new([200.0,100.0], [0,0], 1000, .None)?
+    doc.page(3, g, "", "", "", 0)?
+    assert (try unmarked.finish(move doc, [3], latech.pdf.source_objects.ObjectIds.new())) is .Err(e) && e.message.contains("requires PDF 1.6")
 }

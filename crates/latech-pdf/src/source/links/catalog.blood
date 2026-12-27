@@ -63,11 +63,11 @@ priv fn open_action(mut doc: latech.pdf.Pdf, action: latech.core.pdf_input.catal
 
 priv fn write_catalog(mut doc: latech.pdf.Pdf, catalog: latech.core.pdf_input.catalog.PdfCatalog,
     plan: Plan, objects: latech.pdf.source_objects.NumberedObjects) fails { latech.pdf.Error } {
-    doc.require_version(catalog.minimum_version(), r"\pdfcatalog")?
+    let checked = catalog.checked_links({ id => objects.source_object(id) }) catch { e => fail error(e.message) }
+    doc.require_version(checked.minimum_version, r"\pdfcatalog")?
     let body = std.bytes.Bytes.new()
     catalog.encode_direct_entries(mut body) catch { e => fail error(e.message) }
-    let checked = catalog.checked_links({ id => objects.source_object(id) }) catch { e => fail error(e.message) }
-    for (key, id) in checked { body.push_str(" /${key.name()} ${reference(objects, id)?}") }
+    for (key, id) in checked.entries { body.push_str(" /${key.name()} ${reference(objects, id)?}") }
     if catalog.metadata is .Some(metadata) {
         let object = source_object(objects, metadata.object) catch { e => fail error(e.message).with_origin(.Some(metadata.origin)) }
         object.check_metadata() catch { e => fail error("\\pdfcatalog: /Metadata ${metadata.object} 0 R ${e.message}").with_origin(.Some(metadata.origin)) }
@@ -108,6 +108,8 @@ pub fn finish_dvips(move doc: latech.pdf.Pdf, move marks: latech.pdf.pdfmark.Mar
     let document = source.document(shipped)?
     if document.catalog is .Some(catalog) {
         for (key, present) in [("PageMode", catalog.page_mode.is_some()), ("Lang", catalog.language.is_some()),
+            ("MarkInfo", catalog.has_direct("MarkInfo") || catalog.has_link(.MarkInfo)),
+            ("StructTreeRoot", catalog.has_link(.StructTreeRoot)), ("ViewerPreferences", catalog.has_direct("ViewerPreferences")),
             ("Metadata", catalog.metadata.is_some()), ("PageLabels", catalog.page_labels.is_some()),
             ("OpenAction", catalog.open_action.is_some()), ("OCProperties", catalog.optional_content.is_some()),
             ("AcroForm", catalog.acro_form.is_some())] {

@@ -1,6 +1,6 @@
 namespace latech.pdf
 
-test "dvips parent tree links sparse marked text and a link annotation across number tree leaves" {
+test "dvips parent tree links sparse tagged text and a link annotation with explicit MarkInfo" {
     let job = virtual_job(r"\special{ps:
         [/_objdef {root} /type /dict /OBJ pdfmark
         [/_objdef {link} /type /dict /OBJ pdfmark
@@ -9,9 +9,13 @@ test "dvips parent tree links sparse marked text and a link annotation across nu
         [/_objdef {branch} /type /dict /OBJ pdfmark
         [/_objdef {text} /type /dict /OBJ pdfmark
         [/_objdef {links} /type /dict /OBJ pdfmark
-        [{Catalog} << /StructTreeRoot {root} >> /PUT pdfmark
-        [{root} << /Type /StructTreeRoot /K {link} /ParentTree {parents} >> /PUT pdfmark
-        [{link} << /Type /StructElem /S /Link /P {root}
+        [/_objdef {document} /type /dict /OBJ pdfmark
+        [{Catalog} << /StructTreeRoot {root} /Lang (en-US)
+            /MarkInfo << /Marked true /UserProperties false /Suspects false >>
+            /ViewerPreferences << /DisplayDocTitle true >> >> /PUT pdfmark
+        [{root} << /Type /StructTreeRoot /K {document} /ParentTree {parents} >> /PUT pdfmark
+        [{document} << /Type /StructElem /S /Document /P {root} /K {link} >> /PUT pdfmark
+        [{link} << /Type /StructElem /S /Link /P {document}
             /K [<< /Type /MCR /Pg {Page1} /MCID 2 >> {object}] >> /PUT pdfmark
         [{object} << /Type /OBJR /Obj {annotation} /Pg {Page1} >> /PUT pdfmark
         [{parents} << /Kids [{branch}] >> /PUT pdfmark
@@ -38,12 +42,14 @@ test "dvips parent tree links sparse marked text and a link annotation across nu
     let doc = pdf.parse_doc(bytes)?
     assert pdf.check_doc(bytes, mut doc)?.pages == 1
     let s = std.text.from_utf8_lossy(bytes)
+    assert s.contains("/MarkInfo << /Marked true /Suspects false /UserProperties false >>")
+    assert s.contains("/Lang <656E2D5553>") && s.contains("/ViewerPreferences << /DisplayDocTitle true >>")
     assert s.contains("/StructParents 12 /Tabs /S")
     assert s.contains("/StructParent 20")
     assert s.contains("/Limits [12 20] /Kids [")
     assert s.contains("/Limits [12 12] /Nums [ 12 [ null null 11 0 R ] ]")
     assert s.contains("/Limits [20 20] /Nums [ 20 11 0 R ]")
-    assert s.contains("11 0 obj\n<< /Type /StructElem /S /Link /P 10 0 R /K [ << /Type /MCR /Pg 7 0 R /MCID 2 >> 12 0 R ]")
+    assert s.contains("11 0 obj\n<< /Type /StructElem /S /Link /P 17 0 R /K [ << /Type /MCR /Pg 7 0 R /MCID 2 >> 12 0 R ]")
     assert s.contains("12 0 obj\n<< /Type /OBJR /Obj 9 0 R /Pg 7 0 R")
     assert s.contains("/Link << /MCID 2 >> BDC")
 }

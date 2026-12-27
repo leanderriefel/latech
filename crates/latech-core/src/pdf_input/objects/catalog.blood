@@ -1,35 +1,51 @@
 namespace latech.core.pdf_input.catalog
 
+@derive(Copy)
+pub struct CheckedLinks {
+    pub entries: [(CatalogKey, u32)]
+    pub minimum_version: latech.core.pdf_version.PdfVersion
+}
+
 /// Resolve against emitted source objects before any destination numbers are assigned.
-pub fn PdfCatalog.checked_links(c: PdfCatalog, lookup: |u32| -> Option<view latech.core.pdf_input.objects.PdfObject> from { lookup }) -> [(CatalogKey, u32)] from { c } fails { latech.core.pdf_input.Error } {
-    let has_root = false
-    for link in c.linked { if link.0 == .StructTreeRoot { has_root = true } }
-    for link in c.linked {
-        let (key, id) = link
-        latech.core.pdf_input.objects.catalog.validate(key, id, has_root, lookup) catch {
-            e => fail error("\\pdfcatalog: /${key.name()} $id 0 R ${e.message}")
+pub fn PdfCatalog.checked_links(c: PdfCatalog, lookup: |u32| -> Option<view latech.core.pdf_input.objects.PdfObject> from { lookup }) -> CheckedLinks from { c } fails { latech.core.pdf_input.Error } {
+    let has_root = c.has_link(.StructTreeRoot)
+    if !has_root {
+        for entry in c.direct {
+            if entry.key.view_of().eq("MarkInfo") && entry.value is .Dict(info) && info.get("Marked") is .Some(.Bool(true)) {
+                fail error("\\pdfcatalog: /MarkInfo requires /StructTreeRoot when /Marked is true")
+            }
         }
     }
-    c.linked.view_of()
+    let minimum_version = c.minimum_version()
+    for link in c.linked {
+        let (key, id) = link
+        let version = latech.core.pdf_input.objects.catalog.validate(key, id, has_root, lookup) catch {
+            e => fail error("\\pdfcatalog: /${key.name()} $id 0 R ${e.message}")
+        }
+        if version > minimum_version { minimum_version = version }
+    }
+    CheckedLinks { entries: c.linked.view_of(), minimum_version }
 }
 
 namespace latech.core.pdf_input.objects.catalog
 
 priv fn error(message: str) -> latech.core.pdf_input.Error { latech.core.pdf_input.Error { message: message.clone() } }
 
-pub fn validate(key: latech.core.pdf_input.catalog.CatalogKey, id: u32, has_root: bool, lookup: |u32| -> Option<view latech.core.pdf_input.objects.PdfObject> from { lookup }) fails { latech.core.pdf_input.Error } {
+pub fn validate(key: latech.core.pdf_input.catalog.CatalogKey, id: u32, has_root: bool, lookup: |u32| -> Option<view latech.core.pdf_input.objects.PdfObject> from { lookup }) -> latech.core.pdf_version.PdfVersion fails { latech.core.pdf_input.Error } {
     let object = lookup(id) ?? fail error("has no emitted source object")
     if key == .AssociatedFiles {
         let .Some(.Array(files)) = object.plain_value() else { fail error("must reference an array") }
         associated_files(files, lookup)?
+        .V2_0
     } else if key == .StructTreeRoot {
         let .Some(.Dict(root)) = object.plain_value() else { fail error("must reference a /StructTreeRoot dictionary") }
         structure_root(root, id, lookup)?
+        if root.get("Namespaces").is_some() { .V2_0 } else { .V1_4 }
     } else {
-        let .Some(.Dict(d)) = object.plain_value() else { fail error("must reference a /Marked dictionary") }
-        if d.entries.len() != 1 { fail error("requires a /Marked boolean") }
-        let .Some(.Bool(marked)) = d.get("Marked") else { fail error("requires a /Marked boolean") }
-        if marked && !has_root { fail error("requires /StructTreeRoot when /Marked is true") }
+        let .Some(.Dict(d)) = object.plain_value() else { fail error("must reference a mark information dictionary") }
+        let info = latech.core.pdf_input.catalog.MarkInfo.parse(d)?
+        if info.marked is .Some(true) && !has_root { fail error("requires /StructTreeRoot when /Marked is true") }
+        info.minimum_version()
     }
 }
 

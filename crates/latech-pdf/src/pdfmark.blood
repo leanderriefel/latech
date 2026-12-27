@@ -352,7 +352,6 @@ pub fn MarkWriter.write(mut w: MarkWriter, mut doc: latech.pdf.Pdf, pages: [u32]
     w.allocate_annotations(mut refs, mut next, mut doc)?
     w.structure.allocate(mut roots, mut refs, mut next)?
     if w.catalog.get("OCProperties") is .Some(v) { latech.pdf.pdfmark.oc.validate(w.structure, v, refs, mut doc)? }
-    latech.pdf.pdfmark.catalog.check_marked(w.catalog, w.structure, coverage)?
     if w.document_uuid.is_some() && !w.catalog.has("Metadata") { let _ = latech.pdf.allocate_id(mut next)? }
     if !w.destinations.is_empty() { let _ = latech.pdf.allocate_id(mut next)? }
     let articles = latech.pdf.pdfmark.threads.prepare(w.beads,next,mut refs)?
@@ -383,7 +382,7 @@ pub fn MarkWriter.write(mut w: MarkWriter, mut doc: latech.pdf.Pdf, pages: [u32]
         let root = latech.pdf.pdfmark.outline.write(w.outlines, mut doc, refs)?
         catalog.push(" /Outlines $root 0 R")
     }
-    catalog.push(w.catalog.ordered_entries(refs, ["StructTreeRoot", "MarkInfo", "Metadata", "AF", "PageLabels", "AcroForm", "OCProperties", "PageMode", "Lang", "OpenAction"])?)
+    catalog.push(w.catalog.ordered_entries(refs, ["StructTreeRoot", "MarkInfo", "Metadata", "AF", "PageLabels", "AcroForm", "OCProperties", "PageMode", "Lang", "ViewerPreferences", "OpenAction"])?)
     doc.extend_object(1, catalog)?
     if w.info.pairs.is_empty() { return .None }
     w.info.sort()

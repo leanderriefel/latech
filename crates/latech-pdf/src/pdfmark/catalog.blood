@@ -48,6 +48,22 @@ pub fn language(bytes: [u8]) -> str fails { latech.pdf.Error } {
     tag
 }
 
+pub fn mark_info(d: latech.pdf.pdfmark.Fields) -> latech.core.pdf_input.catalog.MarkInfo fails { latech.pdf.Error } {
+    let info = latech.core.pdf_input.catalog.MarkInfo {}
+    for (key, operand) in d.pairs {
+        let .Bool(value) = operand else { fail latech.pdf.pdfmark.error("pdfmark /MarkInfo /$key requires a boolean") }
+        info.add(key, value) catch { e => fail latech.pdf.pdfmark.error("pdfmark ${e.message}") }
+    }
+    info
+}
+
+pub fn viewer_preferences(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
+    d.check(["DisplayDocTitle"], "pdfmark /ViewerPreferences")?
+    if d.get("DisplayDocTitle") is .Some(v) && !(v is .Bool(_)) {
+        fail latech.pdf.pdfmark.error("pdfmark /ViewerPreferences /DisplayDocTitle requires a boolean")
+    }
+}
+
 pub fn validate(d: latech.pdf.pdfmark.Fields, tree: latech.pdf.pdfmark.structure.StructureTree, coverage: [latech.pdf.pdfmark.structure.Coverage], mut doc: latech.pdf.Pdf) -> Set<str> fails { latech.pdf.Error } {
     if d.get("Metadata") is .Some(v) {
         let n = v.reference()?
@@ -57,8 +73,18 @@ pub fn validate(d: latech.pdf.pdfmark.Fields, tree: latech.pdf.pdfmark.structure
         if o.data.is_empty() { fail latech.pdf.pdfmark.error("catalog /Metadata stream $n has no data") }
     }
     if d.get("MarkInfo") is .Some(v) {
-        let info = tree.resolve(v)?
-        if !(info.get("Marked") is .Some(.Bool(_))) { fail latech.pdf.pdfmark.error("catalog /MarkInfo must reference a /Marked dictionary") }
+        let info = mark_info(tree.resolve(v)?)?
+        doc.require_version(info.minimum_version(), "pdfmark /MarkInfo")?
+        if info.marked is .Some(true) {
+            for i in 0..coverage.len() {
+                if coverage[i].unowned_paint { fail latech.pdf.pdfmark.error("/Marked true cannot describe page ${i+1}: paint outside structured content or an /Artifact") }
+            }
+            if !d.has("StructTreeRoot") { fail latech.pdf.pdfmark.error("catalog /MarkInfo requires /StructTreeRoot when /Marked is true") }
+        }
+    }
+    if d.get("ViewerPreferences") is .Some(v) {
+        viewer_preferences(tree.resolve(v)?)?
+        doc.require_version(.V1_4, "pdfmark /ViewerPreferences /DisplayDocTitle")?
     }
     if d.get("AF") is .Some(v) {
         latech.pdf.pdfmark.structure.associated_files.validate(tree, v)?
@@ -83,15 +109,4 @@ pub fn write_xmp(uuid: str, mut doc: latech.pdf.Pdf) -> u32 fails { latech.pdf.E
     s.push("<rdf:Description rdf:about=\"\" xmlns:xmpMM=\"http://ns.adobe.com/xap/1.0/mm/\" xmpMM:DocumentID=\"uuid:$uuid\"/>\n</rdf:RDF>\n</x:xmpmeta>\n")
     doc.stream_with_entries(id, s, .None, " /Type /Metadata /Subtype /XML")?
     id
-}
-
-pub fn check_marked(d: latech.pdf.pdfmark.Fields, tree: latech.pdf.pdfmark.structure.StructureTree, coverage: [latech.pdf.pdfmark.structure.Coverage]) fails { latech.pdf.Error } {
-    let .Some(v) = d.get("MarkInfo") else { return }
-    if tree.resolve(v)?.get("Marked") is .Some(.Bool(true)) {
-        for i in 0..coverage.len() {
-            if coverage[i].unowned_paint { fail latech.pdf.pdfmark.error("/Marked true cannot describe page ${i+1}: paint outside structured content or an /Artifact") }
-            if coverage[i].ambiguous_text { fail latech.pdf.pdfmark.error("/Marked true cannot describe page ${i+1}: glyphs with unproven word breaks") }
-        }
-        fail latech.pdf.pdfmark.error("unsupported /Marked true: native pdfmark cannot verify Tagged PDF conformance for this structure tree")
-    }
 }

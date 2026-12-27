@@ -861,6 +861,40 @@ test "PDF catalog opening actions preserve source references, structure destinat
     }
 }
 
+test "MarkInfo flags are optional booleans with the same version rules on direct and indirect dictionaries" {
+    let objects: Map<u32, latech.core.pdf_input.objects.PdfObject> = []
+    let ref = catalog_from("/MarkInfo 9 0 R")?
+    for (flags, version) in [("", "1.4"), ("/Marked false", "1.4"), ("/UserProperties false", "1.6"),
+        ("/Suspects true /UserProperties true", "1.6"), ("/Marked false /Suspects false", "1.6")] {
+        let c = catalog_from("/MarkInfo << $flags >>")?
+        let direct = c.checked_links({ _ => .None })?
+        assert direct.entries.is_empty() && direct.minimum_version.as_str() == version
+        objects.insert(9, latech.core.pdf_input.objects.PdfObject.parse("<< $flags >>")?)
+        let linked = ref.checked_links({ id => objects.get_view(id) })?
+        assert linked.entries.len() == 1 && linked.minimum_version == direct.minimum_version
+    }
+    for flags in ["/Unknown true", "/Marked 1", "/Suspects /true", "/UserProperties (false)", "/Marked false /Extra null", "/Marked 1 0 R"] {
+        assert (try catalog_from("/MarkInfo << $flags >>")).is_err()
+        objects.insert(9, latech.core.pdf_input.objects.PdfObject.parse("<< $flags >>")?)
+        assert (try ref.checked_links({ id => objects.get_view(id) })) is .Err(e) && e.message.contains("/MarkInfo")
+    }
+    for value in ["true", "[]", "9 1 R", "<< /Marked true /M#61rked false >>"] {
+        assert (try catalog_from("/MarkInfo $value")).is_err()
+    }
+    objects.insert(9, latech.core.pdf_input.objects.PdfObject.stream("/Marked false", "x")?)
+    assert (try ref.checked_links({ id => objects.get_view(id) })).is_err()
+}
+
+test "MarkInfo rejects mixed duplicates and checks the final catalog for a structure root" {
+    let b = Budget.new()
+    for (first, second) in [("1 0 R", "<<>>"), ("<<>>", "1 0 R"), ("<<>>", "<<>>"), ("1 0 R", "2 0 R")] {
+        let c = catalog_from("/MarkInfo $first")?
+        assert (try c.append("/MarkInfo $second", test_origin(), mut b)) is .Err(e) && e.message.contains("duplicate")
+    }
+    let c = catalog_from("/MarkInfo << /Marked true >>")?
+    assert (try c.checked_links({ _ => .None })) is .Err(e) && e.message.contains("requires /StructTreeRoot")
+}
+
 test "marked catalog entries require an emitted structure tree" {
     let objects: Map<u32, latech.core.pdf_input.objects.PdfObject> = []
     objects.insert(1, latech.core.pdf_input.objects.PdfObject.parse("<</Marked true>>")?)
@@ -877,7 +911,8 @@ test "catalog links validate indirect indices and reject cycles, repeated arrays
     objects.insert(4, latech.core.pdf_input.objects.PdfObject.parse("<</Type /StructElem /S /Document /P 2 0 R>>")?)
     objects.insert(5, latech.core.pdf_input.objects.PdfObject.parse("<</Nums [0 6 0 R 1 4 0 R]>>")?)
     objects.insert(6, latech.core.pdf_input.objects.PdfObject.parse("[null 4 0 R]")?)
-    assert c.checked_links({ id => objects.get_view(id) })?.len() == 2
+    let checked = c.checked_links({ id => objects.get_view(id) })?
+    assert checked.entries.len() == 2 && checked.minimum_version == .V2_0
     objects.insert(4, latech.core.pdf_input.objects.PdfObject.parse("<</Type /StructElem /S /Document /P 7 0 R>>")?)
     assert (try c.checked_links({ id => objects.get_view(id) })) is .Err(e) && e.message.contains("matching /P")
     objects.insert(5, latech.core.pdf_input.objects.PdfObject.parse("<</Nums [0 6 0 R 1 6 0 R]>>")?)
@@ -892,7 +927,7 @@ test "associated PDF files require matching UTF-8 and Unicode basenames and one 
     objects.insert(1, latech.core.pdf_input.objects.PdfObject.parse("[2 0 R]")?)
     objects.insert(2, latech.core.pdf_input.objects.PdfObject.parse("<</Type /Filespec /AFRelationship /Supplement /F (A🙂) /UF <FEFF0041D83DDE42> /EF <</F 3 0 R /UF 3 0 R>>>>")?)
     objects.insert(3, latech.core.pdf_input.objects.PdfObject.stream("/Type /EmbeddedFile /Subtype /text#2Fplain", "file")?)
-    assert c.checked_links({ id => objects.get_view(id) })?.len() == 1
+    assert c.checked_links({ id => objects.get_view(id) })?.entries.len() == 1
     objects.insert(3, latech.core.pdf_input.objects.PdfObject.stream("/Type /EmbeddedFile /Subtype /text#2Fplain /F (other)", "file")?)
     assert (try c.checked_links({ id => objects.get_view(id) })) is .Err(e) && e.message.contains("no external file")
     for name in ["..", "dir/a", "a:b", "a\\000b"] {
