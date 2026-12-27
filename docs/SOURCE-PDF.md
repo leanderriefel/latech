@@ -2136,14 +2136,25 @@ MCID. Structure readers can attribute that paint to the enclosing element.
 Nested scopes that add no paint and ordinary BMC tags that inherit their
 enclosing scope's ownership are supported.
 
-A named catalog `/MarkInfo` dictionary can explicitly set `/Marked false`,
-with or without a structure tree. Omitting `/MarkInfo` leaves it absent.
-Declaring `/Marked true` fails.
-Shipout preserves glyph positions but loses semantic spaces at word and
-line breaks, and the backend validates only the supported structure links.
-Graph-only documents can therefore expose concatenated words to structure
-readers. Artifact records reachable only through `/IDTree`, attribute
-revisions, and other stream types remain unsupported.
+Set `/MarkInfo` in a `{Catalog}` `/PUT` using a direct dictionary or a
+named `/dict` reference. Native `\pdfcatalog` accepts a direct dictionary
+or a generation-zero object reference. Both accept the optional boolean
+entries `/Marked`, `/UserProperties` and `/Suspects`. The latter two
+require PDF 1.6 or newer. PDF 2.0 deprecates `/Suspects`.
+
+Set `/Marked true` only when the document follows Tagged PDF conventions.
+Latech requires a valid `/StructTreeRoot` and rejects pdfmark paint outside
+structured content or an `/Artifact`. Omitting `/MarkInfo` leaves it absent.
+A structure tree alone does not declare the document tagged.
+
+The pdfmark catalog also accepts `/Lang` and a direct or named
+`/ViewerPreferences` dictionary with boolean `/DisplayDocTitle`.
+
+Latech checks the supported structure links and preserves the author's
+tagging declaration. Shipout can lose semantic spaces at word and line
+breaks. These checks do not establish PDF/UA conformance. Artifact
+records reachable only through `/IDTree`, attribute revisions, and other
+stream types remain unsupported.
 
 ### PDF 2.0 structure namespaces
 
