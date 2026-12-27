@@ -7249,6 +7249,9 @@
           "managed_outputs": [
             "m3unicode001.aux"
           ]
+        },
+        {
+          "source": "l3kernel/testfiles/m3fp-functions001.lvt"
         }
       ]
     },

@@ -87,7 +87,10 @@ reviewed macro cases add
 diagnostic-exit transcripts across the remaining macro families; 31 use no
 typesetting, `m3skip005` uses evaluated native typesetting, and all 32 match
 complete recovered-error baselines under the reviewed `max_print_line=9999`
-environment without managed outputs. See the
+environment without managed outputs. The newest non-typeset `m3fp-functions001`
+case covers user-defined floating-point functions and variables, exits zero,
+grants no managed outputs, and matches its complete original 30-line normalized
+`.tlg`. See the
 [local replay command](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
 The reviewed LaTeX2e base cases use their pinned kernel, firstaid, expl3,
