@@ -1,5 +1,31 @@
 namespace latech.lsp
 
+test "URL edits preserve UTF-16 label navigation in link text and after the link" {
+    provide { std.sys.MemFs } {
+        let docs = Documents {}
+        let source = "😀\\href{a%20b}{\\ref{key}}\\label{key}\r\n\\url{a%23}\\ref{key}"
+        let _ = docs.open(open_item("x", source)?)?
+        let before = Project.refresh(docs)
+        let label = location_json("x", Range { start: pos(0, 32), end: pos(0, 35) })
+        assert query(before, docs, "x", "definition", 0, 21) == label
+        assert query(before, docs, "x", "definition", 1, 16) == label
+        let change = DidChangeTextDocumentParams { uri: Uri.parse("x")?, version: 2,
+            content_changes: [TextDocumentContentChangeEvent {
+                range: .Some(Range { start: pos(0, 9), end: pos(0, 12) }), text: "😀%2F" }] }
+        assert docs.change(change)?.is_some()
+        let after = Project.refresh(docs)
+        let moved = location_json("x", Range { start: pos(0, 34), end: pos(0, 37) })
+        assert query(after, docs, "x", "definition", 1, 16) == moved
+        let refs = query(after, docs, "x", "references", 0, 35)
+        assert refs.as_array() is .Some(rows) && rows.len() == 3
+        let items = query(after, docs, "x", "completion", 0, 23)
+        let item = items.get_index(0) ?? fail NotFound {}
+        assert string(item, "label") == .Some("key")
+        let edit = item.get("textEdit") ?? fail NotFound {}
+        assert edit.get("range") is .Some(r) && Range.decode(r) == .Some(Range { start: pos(0, 22), end: pos(0, 25) })
+    }
+}
+
 test "hyperref completion triggers on a bracket and prefers local labels over imports" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/paper")?

@@ -9,7 +9,8 @@ For automatic execution diagnostics with an explicitly saved source kernel, see
 [LSP-SOURCE.md](LSP-SOURCE.md). That optional profile executes one selected root
 with fresh job inputs and grants, retaining a worker-local decoded format.
 
-Build it with `cargo build -p latech-lsp --locked`. Configure your editor to
+Build it with `blood build --dev latech.lsp.main -o target/debug/latech-lsp`.
+Configure your editor to
 start `C:/path/to/latech/target/debug/latech-lsp.exe` on Windows, or the absolute
 path to `target/debug/latech-lsp` on Unix, with no arguments. The process speaks
 framed LSP JSON-RPC on stdin/stdout and writes logs to stderr. For example, in
@@ -31,8 +32,7 @@ to stderr. A client can recover by sending a newer full-text replacement. Closin
 a document clears its diagnostics and removes it from the server's open-buffer
 index.
 
-The server's protocol, JSON codec, and stdio transport are implemented by local
-Rust crates; the `latech-lsp` dependency graph has no registry packages. Open
+Local Blood packages implement the server's protocol, JSON codec, and stdio transport. Open
 buffers are limited to 128 documents, 32 MiB per document, and 64 MiB total text.
 An over-limit open or edit is logged to stderr and preserves the prior buffer
 and version. Automatic analysis retains at most one pending snapshot per URI,
@@ -536,7 +536,19 @@ diagnostics. This covers command and key-value templates, including split
 environment and math fragments passed across arguments.
 Commented-out or tokenized verbatim environments and literal custom verbatim
 environments also stay opaque. `filecontents` and `filecontents*` environments
-are opaque literal file bodies. Top-level `\endinput` and `\end{document}` end
+are opaque literal file bodies.
+
+The scanner treats a balanced, literal URL inside `\url{...}`, `\nolinkurl{...}`,
+`\href{...}{text}`, or `\hyperref{...}{category}{name}{text}` as verbatim text.
+For example, in `\href[page=2]{https://example.org/a%20b}{\ref{sec}}`,
+`%20` stays in the URL and Go to Definition still works on `sec`. A percent
+sign after the link starts a comment as usual. The scanner accepts simple
+literal options on `\href`, balanced inner braces, and escaped punctuation.
+It leaves unfinished arguments, destinations containing macro names, and
+commands in protected templates to ordinary source analysis. The bracketed
+`\hyperref[key]{text}` form still takes a [label](#label-lists-and-ranges).
+
+Top-level `\endinput` and `\end{document}` end
 structural scanning; strict-new definitions after the line containing an
 unconditional top-level `\endinput` are excluded from duplicate-command
 analysis, while same-line definitions and nested, brace-wrapped, conditional,

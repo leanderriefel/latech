@@ -52,7 +52,7 @@ pub fn literal_argument(source: str, after: u64) -> Option<(str, latech.core.sou
     .Some((text(source, arg.0).to_owned(), arg.0, arg.1))
 }
 
-pub fn label_argument(source: str, after: u64) -> Option<(str, latech.core.source.Span)> {
+priv fn after_literal_option(source: str, after: u64) -> Option<u64> {
     let at = skip_raw(source, after)
     if at < source.len() && source.byte(at) == '[' {
         at += 1
@@ -63,7 +63,11 @@ pub fn label_argument(source: str, after: u64) -> Option<(str, latech.core.sourc
         if at >= source.len() { return .None }
         at += 1
     }
-    let arg = literal_argument(source, at)?
+    .Some(at)
+}
+
+pub fn label_argument(source: str, after: u64) -> Option<(str, latech.core.source.Span)> {
+    let arg = literal_argument(source, after_literal_option(source, after)?)?
     .Some((arg.0, arg.1))
 }
 
@@ -124,6 +128,34 @@ priv fn is_verbatim(name: str) -> bool {
     name is "verbatim" | "verbatim*" | "Verbatim" | "Verbatim*" | "VerbatimOut" | "BVerbatim" | "LVerbatim" |
         "SaveVerbatim" | "lstlisting" | "minted" | "filecontents" | "filecontents*" | "comment" | "macrocode" |
         "macrocode*" | "defineJS" | "defineJS*" | "insDLJS" | "everbatim" | "verbatimsc"
+}
+
+priv fn url_command(name: str) -> bool { name is "\\url" | "\\nolinkurl" | "\\href" | "\\hyperref" }
+
+priv fn url_body(source: str, after: u64, command: str) -> Option<latech.core.source.Span> {
+    let start = if command == "\\href" { after_literal_option(source, after)? } else { after }
+    let open = skip_raw(source, start)
+    if open >= source.len() || source.byte(open) != '{' { return .None }
+    let depth: u64 = 0
+    let at = open + 1
+    while at < source.len() {
+        match source.byte(at) {
+            '{' => depth += 1
+            '}' => {
+                if depth == 0 { return .Some(span(open + 1, at)) }
+                depth -= 1
+            }
+            '\\' => {
+                at += 1
+                if at >= source.len() || !(source.byte(at) is '%' | '#' | '&' | '$' | '_' | '~' | '{' | '}' | '\\') {
+                    return .None
+                }
+            }
+            _ => ()
+        }
+        at += 1
+    }
+    .None
 }
 
 priv fn verb_end(source: str, start: u64, command: str) -> Option<(u64, bool)> {
@@ -192,9 +224,9 @@ priv fn lex(source: str, verbatim: bool, skipped: Set<u64>, custom: Set<str>) ->
         let i = scan.tokens.len()
         add_plain(mut scan, token)
         at = token.span.end
-        if token.kind != .Command || !verbatim || skipped.contains(token.span.start) { continue }
+        if token.kind != .Command || skipped.contains(token.span.start) { continue }
         let command = text(source, token.span)
-        if command is "\\verb" | "\\lstinline" | "\\mintinline" {
+        if verbatim && command is "\\verb" | "\\lstinline" | "\\mintinline" {
             if verb_end(source, at, command) is .Some(region_end) {
                 scan.inline.insert(i, region_end.1)
                 if region_end.0 > at {
@@ -202,20 +234,24 @@ priv fn lex(source: str, verbatim: bool, skipped: Set<u64>, custom: Set<str>) ->
                     at = region_end.0
                 }
             }
-        } else if command == "\\begin" && literal_span(source, at) is .Some(arg) {
+            continue
+        }
+        let body = if url_command(command) {
+            url_body(source, at, command) ?? continue
+        } else if verbatim && command == "\\begin" && literal_span(source, at) is .Some(arg) {
             let name = text(source, arg.0)
             if !is_verbatim(name) && !custom.contains(name) { continue }
-            while at < arg.1 {
-                let .Some(member) = latech.core.lexer.token_at(source, at) else { break }
-                add_plain(mut scan, member)
-                at = member.span.end
-            }
-            let end = verbatim_end(source, at, name)
-            if end > at {
-                bodies.push(scan.tokens.len())
-                scan.tokens.push(latech.core.lexer.Token { kind: .Text, span: span(at, end) })
-                at = end
-            }
+            span(arg.1, verbatim_end(source, arg.1, name))
+        } else { continue }
+        while at < body.start {
+            let .Some(member) = latech.core.lexer.token_at(source, at) else { break }
+            add_plain(mut scan, member)
+            at = member.span.end
+        }
+        if body.end > at {
+            bodies.push(scan.tokens.len())
+            scan.tokens.push(latech.core.lexer.Token { kind: .Text, span: body })
+            at = body.end
         }
     }
     let n = scan.tokens.len()
@@ -464,8 +500,16 @@ priv fn verbatim_scan(plain: Scan) -> Option<Set<u64>> {
         let token = plain.tokens[i]
         if token.kind != .Command { continue }
         let name = spelling(plain, i)
+        let protected = plain.flags[i] & (READ | TEMPLATE | OPAQUE) != 0
+        if url_command(name) {
+            if protected {
+                let _ = skipped.insert(token.span.start)
+                special = true
+            }
+            continue
+        }
         if !(name is "\\verb" | "\\lstinline" | "\\mintinline" | "\\begin") { continue }
-        if plain.flags[i] & (READ | TEMPLATE | OPAQUE) != 0 {
+        if protected {
             let _ = skipped.insert(token.span.start)
         } else if name != "\\begin" {
             special = true

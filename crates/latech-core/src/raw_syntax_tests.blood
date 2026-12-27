@@ -132,6 +132,68 @@ test "filecontents environments stay opaque verbatim regions" {
     assert_errors("\\begin{filecontents*}{styles.css}\nbody { color: red; } $$ \\end{foo}\n\\end{filecontents*}\n", [])
 }
 
+test "literal URL destinations keep link text and the rest of the line live" {
+    let source = r"\url{https://e/a%20b}\nolinkurl{β%23#frag}\href[page=1]{https://e/$x?y=1&z=2}{\ref{key}}\label{key} % \label{ignored}"
+    let tree = parse(source)
+    assert_lossless(source, tree)
+    assert tree.diagnostics.is_empty()
+    let labels: Vec<SymbolKind> = []
+    for symbol in tree.symbols {
+        if symbol.kind is .LabelReference | .LabelDefinition {
+            assert symbol.name == "key"
+            if symbol.kind == .LabelReference { assert symbol.target.is_some() }
+            labels.push(symbol.kind)
+        }
+    }
+    assert labels == [.LabelReference, .LabelDefinition]
+    let comments: Vec<str> = []
+    for token in tree.tokens {
+        if token.kind == .Comment { comments.push(text(source, token.span).to_owned()) }
+    }
+    assert comments == [r"% \label{ignored}"]
+}
+
+test "literal URL punctuation does not swallow diagnostics or citations outside the destination" {
+    let source = "\\href % note\r\n[page=2] {a%20{β}#$$&\\%}{text} \\cite{kept}\\ref{missing}\r\n\\url{b%23} }"
+    let tree = parse(source)
+    assert_lossless(source, tree)
+    assert tree.diagnostics.len() == 2
+    assert tree.diagnostics[0].code == "L0011" && text(source, tree.diagnostics[0].span) == "missing"
+    assert tree.diagnostics[1].code == "L0001" && tree.diagnostics[1].span.start == source.len() - 1
+    let calls = tree.citation_syntax(source).citations
+    assert calls.len() == 1 && text(source, calls[0].command) == r"\cite"
+}
+
+test "URL scanning respects protected commands and incomplete or computed arguments" {
+    assert_errors(r"\url{incomplete%20", ["L0002"])
+    assert_errors(r"\string\url{a%20}", ["L0002"])
+    assert_errors(r"\let\copy=\url{a%20}", ["L0002"])
+    assert_errors(r"\def\foo{\url{a%20}}", ["L0002", "L0002"])
+    assert_errors(r"\verb|\url{a%20}| \url{b%23}\ref{ok}\label{ok}", [])
+    assert_errors(r"\url{a%20}\string\url{b%23}", ["L0002"])
+    assert_errors(r"\href{a%20b}{text} $x", ["L0008"])
+    let source = r"\def\base{https://e}\href{\base/page}{text}"
+    let tree = parse(source)
+    assert_lossless(source, tree)
+    assert tree.symbols.any({ s => s.kind == .MacroReference && s.name == r"\base" && s.target.is_some() })
+}
+
+test "external URL arguments and bracketed hyperref keys stay distinct through truncation" {
+    let source = r"\hyperref{https://e/β%20\}x}{cat}{name}{\ref{inside}}\hyperref[other]{text}"
+    let tree = parse(source)
+    let keys: Vec<str> = []
+    for issue in tree.diagnostics {
+        assert issue.code == "L0011"
+        keys.push(text(source, issue.span).to_owned())
+    }
+    assert keys == ["inside", "other"]
+    for end in 0..=source.len() {
+        if !source.is_char_boundary(end) { continue }
+        let prefix = source[..end].clone()
+        assert_lossless(prefix, parse(prefix))
+    }
+}
+
 test "real structural errors keep exact codes" {
     assert_errors("{\n", ["L0002"])
     assert_errors("}\n", ["L0001"])
