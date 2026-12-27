@@ -1,5 +1,53 @@
 namespace latech.pdf
 
+test "dvips parent tree links sparse marked text and a link annotation across number tree leaves" {
+    let job = virtual_job(r"\special{ps:
+        [/_objdef {root} /type /dict /OBJ pdfmark
+        [/_objdef {link} /type /dict /OBJ pdfmark
+        [/_objdef {object} /type /dict /OBJ pdfmark
+        [/_objdef {parents} /type /dict /OBJ pdfmark
+        [/_objdef {branch} /type /dict /OBJ pdfmark
+        [/_objdef {text} /type /dict /OBJ pdfmark
+        [/_objdef {links} /type /dict /OBJ pdfmark
+        [{Catalog} << /StructTreeRoot {root} >> /PUT pdfmark
+        [{root} << /Type /StructTreeRoot /K {link} /ParentTree {parents} >> /PUT pdfmark
+        [{link} << /Type /StructElem /S /Link /P {root}
+            /K [<< /Type /MCR /Pg {Page1} /MCID 2 >> {object}] >> /PUT pdfmark
+        [{object} << /Type /OBJR /Obj {annotation} /Pg {Page1} >> /PUT pdfmark
+        [{parents} << /Kids [{branch}] >> /PUT pdfmark
+        [{branch} << /Limits [12 20] /Kids [{text} {links}] >> /PUT pdfmark
+        [{text} << /Limits [12 12] /Nums [12 [null null {link}]] >> /PUT pdfmark
+        [{links} << /Limits [20 20] /Nums [20 {link}] >> /PUT pdfmark
+        [{ThisPage} << /StructParents 12 /Tabs /S >> /PUT pdfmark
+        [/_objdef {annotation} /Subtype /Link /StructParent 20 /Rect [0 -500000 1300000 65000]
+            /Action << /S /URI /URI (https://example.org) >> /ANN pdfmark
+        [/Link << /MCID 2 >> /BDC pdfmark}ABC\special{ps: [/EMC pdfmark}")?
+    let program = provide { std.sys.Host } { std.sys.Fs.read("conformance/fixtures/type1/cmr10.pfb")? }
+    let fonts = SourceFontResources.new(job.render_data(), .{ backend: .Dvips { headers: [], eps: [] } })?
+    fonts.supply(loaded("psfonts.map", "single CMR10 <cmr10.pfb"))?
+    fonts.supply(loaded("cmr10.pfb", program))?
+    fonts.bind(mut job.pages)?
+    let resources = driver_resources()
+    resources.headers.insert("tex.pro", std.bytes.of_str("/TeXDict 40 dict def TeXDict begin
+        /@start { pop pop /dpi exch def pop /height exch def pop } def
+        /bop { pop pop 72 dpi div dup neg scale dpi round dpi height sub round translate } def
+        /eop { showpage } def /a { moveto } def /p { show } def end"))
+    let backend = latech.pdf.dvips.DvipsBackend.new(move resources)
+    let painted = job.paint_dvips(.{}, mut backend)?
+    let bytes = painted.pdf.view_of()
+    let doc = pdf.parse_doc(bytes)?
+    assert pdf.check_doc(bytes, mut doc)?.pages == 1
+    let s = std.text.from_utf8_lossy(bytes)
+    assert s.contains("/StructParents 12 /Tabs /S")
+    assert s.contains("/StructParent 20")
+    assert s.contains("/Limits [12 20] /Kids [")
+    assert s.contains("/Limits [12 12] /Nums [ 12 [ null null 11 0 R ] ]")
+    assert s.contains("/Limits [20 20] /Nums [ 20 11 0 R ]")
+    assert s.contains("11 0 obj\n<< /Type /StructElem /S /Link /P 10 0 R /K [ << /Type /MCR /Pg 7 0 R /MCID 2 >> 12 0 R ]")
+    assert s.contains("12 0 obj\n<< /Type /OBJR /Obj 9 0 R /Pg 7 0 R")
+    assert s.contains("/Link << /MCID 2 >> BDC")
+}
+
 test "AMS and Computer Modern names use the embedded PostScript identity" {
     assert builtin_unicode("MSAM10", "dblarrowright", false) == .Some("⇉")
     assert builtin_unicode("MSAM7", "followsorequal", false) == .Some("≿")

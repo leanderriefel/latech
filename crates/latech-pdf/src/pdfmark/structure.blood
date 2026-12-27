@@ -179,7 +179,28 @@ priv struct Owners {
     annotations: Map<u32, str> = []
 }
 
-priv fn parent_owners(entries: [latech.pdf.pdfmark.Operand], pages: [Coverage]) -> Owners fails { latech.pdf.Error } {
+priv fn Owners.add_page(mut owners: Owners, page: u64, coverage: Coverage, slots: [latech.pdf.pdfmark.Operand]) fails { latech.pdf.Error } {
+    for j in 0..slots.len() {
+        let entry = coverage.mcids.get_cloned(j.to_u32())
+        if slots[j] is .Ref(n) && entry is .Some(false) {
+            owners.content.insert((page, j.to_u32()), n.clone())
+        } else if !(slots[j] is .Null) && entry is .Some(true) {
+            fail latech.pdf.pdfmark.error("/ParentTree assigns an /Artifact to a structure element on page ${page+1} at /MCID $j")
+        } else if !(slots[j] is .Null) || entry is .Some(false) {
+            fail latech.pdf.pdfmark.error("/ParentTree disagrees with page ${page+1} at /MCID $j")
+        }
+    }
+    let ids = coverage.mcids.keys()
+    ids.sort()
+    for id in ids {
+        if id >= slots.len() && coverage.mcids.get_cloned(id) is .Some(false) {
+            fail latech.pdf.pdfmark.error("/ParentTree misses page ${page+1} /MCID $id")
+        }
+    }
+}
+
+priv fn parent_owners(tree: StructureTree, root: latech.pdf.pdfmark.Operand, pages: [Coverage]) -> Owners fails { latech.pdf.Error } {
+    let _ = root.reference()?
     let keys: Map<u32, u64> = []
     for i in 0..pages.len() {
         if pages[i].parents is .Some(key) {
@@ -192,30 +213,18 @@ priv fn parent_owners(entries: [latech.pdf.pdfmark.Operand], pages: [Coverage]) 
         }
     }
     let result = Owners {}
-    for i in 0..(entries.len()/2) {
-        let key = entries[2*i].nonnegative("Nums key")?
-        let value = entries[2*i+1]
-        if value is .Ref(n) { result.annotations.insert(key, n.clone()); continue }
-        let slots = value.array() ?? fail latech.pdf.pdfmark.error("pdfmark /ParentTree /Nums entries require page or annotation owners")
-        let page = keys.remove(key) ?? fail latech.pdf.pdfmark.error("no page has /StructParents $key")
-        for j in 0..slots.len() {
-            let entry = pages[page].mcids.get_cloned(j.to_u32())
-            if slots[j] is .Ref(n) && entry is .Some(false) {
-                result.content.insert((page, j.to_u32()), n.clone())
-            } else if !(slots[j] is .Null) && entry is .Some(true) {
-                fail latech.pdf.pdfmark.error("/ParentTree assigns an /Artifact to a structure element on page ${page+1} at /MCID $j")
-            } else if !(slots[j] is .Null) || entry is .Some(false) {
-                fail latech.pdf.pdfmark.error("/ParentTree disagrees with page ${page+1} at /MCID $j")
-            }
-        }
-        let ids = pages[page].mcids.keys()
-        ids.sort()
-        for id in ids {
-            if id >= slots.len() && pages[page].mcids.get_cloned(id) is .Some(false) {
-                fail latech.pdf.pdfmark.error("/ParentTree misses page ${page+1} /MCID $id")
-            }
-        }
-    }
+    let count: u64 = 0
+    let _ = latech.pdf.pdfmark.structure.number_tree.visit(tree, root, "ParentTree") { key, value =>
+        if value is .Ref(n) && tree.object(n)?.kind != .Array {
+            result.annotations.insert(key, n.clone())
+        } else if value is .Ref(_) | .Array(_) {
+            let page = keys.remove(key) ?? fail latech.pdf.pdfmark.error("no page has /StructParents $key")
+            let slots = tree.list(value, "pdfmark /ParentTree")?
+            count += slots.len()
+            if count > 65536 { fail latech.pdf.pdfmark.error("pdfmark /ParentTree exceeds 65536 parent array entries") }
+            result.add_page(page, pages[page], slots)?
+        } else { fail latech.pdf.pdfmark.error("pdfmark /ParentTree /Nums entries require page or annotation owners") }
+    }?
     if !keys.is_empty() { fail latech.pdf.pdfmark.error("a page /StructParents key is missing from /ParentTree") }
     result
 }
@@ -229,9 +238,7 @@ priv fn children(d: latech.pdf.pdfmark.Fields) -> Vec<latech.pdf.pdfmark.Operand
 pub fn StructureTree.validate(t: StructureTree, name: str, coverage: [Coverage]) -> Set<str> fails { latech.pdf.Error } {
     let root = t.dictionary(name)?
     if !root.is_name("Type", "StructTreeRoot") { fail latech.pdf.pdfmark.error("catalog /StructTreeRoot must reference a structure tree root") }
-    let pt = t.dictionary(root.require("ParentTree")?.reference()?)?
-    if pt.has("Limits") || !pt.has("Nums") { fail latech.pdf.pdfmark.error("/ParentTree must reference a number tree with /Nums") }
-    latech.pdf.pdfmark.structure.number_tree.check(pt)?
+    let owners = parent_owners(t, root.require("ParentTree")?, coverage)?
     let roles = latech.pdf.pdfmark.structure.namespaces.link(t, root)?
     if root.get("ClassMap") is .Some(v) {
         let map = t.dictionary(v.reference()?)?
@@ -239,7 +246,6 @@ pub fn StructureTree.validate(t: StructureTree, name: str, coverage: [Coverage])
             if !(pair.1 is .Dict(_) | .Array(_)) { fail latech.pdf.pdfmark.error("/ClassMap must reference an attribute class dictionary") }
         }
     }
-    let owners = parent_owners(pt.require("Nums")?.array()?, coverage)?
     if owners.content.is_empty() && owners.annotations.is_empty() { fail latech.pdf.pdfmark.error("pdfmark structure tree has no marked content or annotations") }
     let identifiers: Map<str, str> = []
     let seen: Set<str> = []

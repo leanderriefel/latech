@@ -54,48 +54,58 @@ pub fn check(d: latech.pdf.pdfmark.Fields) fails { latech.pdf.Error } {
     }
 }
 
-pub fn validate_page_labels(tree: latech.pdf.pdfmark.structure.StructureTree, root: latech.pdf.pdfmark.Operand, pages: u64) fails { latech.pdf.Error } {
+pub fn visit(tree: latech.pdf.pdfmark.structure.StructureTree, root: latech.pdf.pdfmark.Operand, name: str,
+    entry: (u32, latech.pdf.pdfmark.Operand) -> () fails E) -> [u32; 2] fails { latech.pdf.Error, E } {
     let seen: Set<str> = []
     let pending: Vec<str> = []
+    let bounds: [u32; 2] = [0; 2]
     let first = true
     if root is .Ref(n) { let _ = seen.insert(n.clone()) }
     while first || !pending.is_empty() {
         let d = if first { tree.resolve(root)? } else { tree.dictionary(pending.pop() ?? break)? }
-        if first && d.has("Limits") { fail latech.pdf.pdfmark.error("pdfmark /PageLabels root cannot have /Limits") }
+        if first && d.has("Limits") { fail latech.pdf.pdfmark.error("pdfmark /$name root cannot have /Limits") }
         check(d)?
         let range: [u32; 2] = [0; 2]
         if d.get("Nums") is .Some(v) {
             let entries = v.array()?
-            if entries.is_empty() { fail latech.pdf.pdfmark.error("pdfmark /PageLabels /Nums must contain a page index") }
+            if entries.is_empty() { fail latech.pdf.pdfmark.error("pdfmark /$name /Nums must contain at least one key and value") }
             range = [entries[0].nonnegative("Nums key")?, entries[entries.len()-2].nonnegative("Nums key")?]
-            if range[1] >= pages { fail latech.pdf.pdfmark.error("pdfmark /PageLabels index ${range[1]} is outside the $pages-page document") }
             for i in 0..(entries.len()/2) {
-                let key = entries[2*i].nonnegative("Nums key")?
-                match entries[2*i+1] {
-                    .Dict(_) => ()
-                    .Ref(n) => {
-                        let item = tree.dictionary(n)?
-                        label(item) catch { _ => fail latech.pdf.pdfmark.error("pdfmark /PageLabels index $key must reference a page label dictionary") }
-                    }
-                    _ => fail latech.pdf.pdfmark.error("pdfmark /PageLabels index $key requires a page label dictionary")
-                }
+                entry(entries[2*i].nonnegative("Nums key")?, entries[2*i+1])?
             }
         } else {
             let kids = d.require("Kids")?.array()?
             for i in 0..kids.len() {
                 let n = kids[i].reference()?
-                if !seen.insert(n.clone()) { fail latech.pdf.pdfmark.error("cycle or repeated pdfmark /PageLabels /Kids reference to $n") }
+                if !seen.insert(n.clone()) { fail latech.pdf.pdfmark.error("cycle or repeated pdfmark /$name /Kids reference to $n") }
+                if seen.len() > 65536 { fail latech.pdf.pdfmark.error("pdfmark /$name exceeds 65536 named tree nodes") }
                 let child = tree.dictionary(n)?
-                if !child.has("Limits") { fail latech.pdf.pdfmark.error("pdfmark /PageLabels child $n requires /Limits") }
-                let bounds = limits(child)?
-                if i == 0 { range[0] = bounds[0] }
-                else if range[1] >= bounds[0] { fail latech.pdf.pdfmark.error("pdfmark /PageLabels /Kids ranges must be ascending and disjoint") }
-                range[1] = bounds[1]
+                if !child.has("Limits") { fail latech.pdf.pdfmark.error("pdfmark /$name child $n requires /Limits") }
+                let child_range = limits(child)?
+                if i == 0 { range[0] = child_range[0] }
+                else if range[1] >= child_range[0] { fail latech.pdf.pdfmark.error("pdfmark /$name /Kids ranges must be ascending and disjoint") }
+                range[1] = child_range[1]
                 pending.push(n)
             }
         }
-        if !first && limits(d)? != range { fail latech.pdf.pdfmark.error("pdfmark /PageLabels /Limits disagree with the node range") }
-        if first && range[0] != 0 { fail latech.pdf.pdfmark.error("pdfmark /PageLabels must label zero-based page index 0") }
+        if first { bounds = range }
+        else if limits(d)? != range { fail latech.pdf.pdfmark.error("pdfmark /$name /Limits disagree with the node range") }
         first = false
     }
+    bounds
+}
+
+pub fn validate_page_labels(tree: latech.pdf.pdfmark.structure.StructureTree, root: latech.pdf.pdfmark.Operand, pages: u64) fails { latech.pdf.Error } {
+    let bounds = visit(tree, root, "PageLabels") { key, value =>
+        if key >= pages { fail latech.pdf.pdfmark.error("pdfmark /PageLabels index $key is outside the $pages-page document") }
+        match value {
+            .Dict(_) => ()
+            .Ref(n) => {
+                let item = tree.dictionary(n)?
+                label(item) catch { _ => fail latech.pdf.pdfmark.error("pdfmark /PageLabels index $key must reference a page label dictionary") }
+            }
+            _ => fail latech.pdf.pdfmark.error("pdfmark /PageLabels index $key requires a page label dictionary")
+        }
+    }?
+    if bounds[0] != 0 { fail latech.pdf.pdfmark.error("pdfmark /PageLabels must label zero-based page index 0") }
 }
