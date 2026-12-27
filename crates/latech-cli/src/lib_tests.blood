@@ -69,6 +69,52 @@ test "UTF-16 diagnostics in input order and repeated lint policy" {
     }
 }
 
+test "single-file check keeps local labels and structural errors in policy order" {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-labels")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("root.tex")?
+        let pdf = tmp.join("root.pdf")?
+        std.sys.write_text(pdf, "previous PDF")?
+        std.sys.write_text(path, "\\ref{key} \\label{key}\n\\ref{absent}\n{\n")?
+        let structural = "$path:3:1: Error L0002: Opening brace has no matching closing brace\n"
+        assert run(["check", path.clone(), "--lint", "L0011=error"]) == 1
+        let errors = Recording.take()
+        assert errors.stdout == "$path:2:6: Error L0011: Reference to undefined label \"absent\"\n$structural"
+        assert errors.stderr.is_empty()
+        assert run(["check", path, "--lint", "L0011=off"]) == 1
+        let disabled = Recording.take()
+        assert disabled.stdout == structural && disabled.stderr.is_empty()
+        assert std.sys.Fs.read_text(pdf)? == "previous PDF"
+    }
+}
+
+@target(os: "linux")
+test "check follows a symlinked root and re-reads nested includes while reporting the original path" {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-includes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.create_dir_mode(tmp.join("root")?, 448)?
+        std.sys.Fs.create_dir_mode(tmp.join("root/nest")?, 448)?
+        let path = tmp.join("alias.tex")?
+        let main = tmp.join("root/main.tex")?
+        let piece = tmp.join("root/nest/piece.tex")?
+        std.sys.write_text(main, "\\include{nest/part}\n\\ref{key} \\ref{absent}\n")?
+        std.sys.Fs.symlink(main, path)?
+        std.sys.write_text(tmp.join("root/nest/part.tex")?, r"\input{piece}")?
+        std.sys.write_text(piece, r"\label{key}")?
+        assert run(["check", path.clone(), "--lint", "L0011=error"]) == 1
+        let missing = Recording.take()
+        assert missing.stdout == "$path:2:16: Error L0011: Reference to undefined label \"absent\"\n"
+        assert missing.stderr.is_empty()
+        std.sys.write_text(piece, r"\label{key}\label{absent}")?
+        assert run(["check", path, "--lint", "L0011=error"]) == 0
+        let success = Recording.take()
+        assert success.stdout == "Structural check finished; this does not establish TeX validity.\n"
+        assert success.stderr.is_empty()
+    }
+}
+
 test "tokens escape quoted text and syntax retains raw byte intervals" {
     provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-cli")?

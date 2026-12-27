@@ -161,10 +161,16 @@ priv fn lint_options(args: [str]) -> latech.core.lint.LintPolicy fails { Error }
 priv fn check_file(path: str, policy: latech.core.lint.LintPolicy) -> u8
     needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Error, std.sys.IoError, std.Malformed } {
     let source = std.sys.Fs.read_text(path)?
-    let absolute = (try std.path.resolve(path)).ok()
-    let items = if policy.enabled(latech.core.lint.UNDEFINED_LABEL) && absolute is .Some(name) {
-        let files = latech.host.LocalFiles.for_lint(std.path.parent(name) ?? ".")
-        files.with_provider { mut provider => latech.core.lint.lint_with_provider(name, source, mut provider) }
+    let items = if policy.enabled(latech.core.lint.UNDEFINED_LABEL) && (try std.path.resolve(path)).ok() is .Some(name) {
+        // The label search checks the literal command span before loading a child.
+        // A match in a comment merely starts the normal filesystem worker.
+        if source.contains(r"\input") || source.contains(r"\include") {
+            let files = latech.host.LocalFiles.for_lint(std.path.parent(name) ?? ".")
+            files.with_provider { mut provider => latech.core.lint.lint_with_provider(name, source, mut provider) }
+        } else {
+            let files = latech.core.project.MemoryFiles.new()
+            latech.core.lint.lint_with_provider(name, source, mut files)
+        }
     } else { latech.core.lint.lint(source) }
     policy.apply(mut items)
     let out = std.io.StdoutWriter.new()
