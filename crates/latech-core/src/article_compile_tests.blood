@@ -275,3 +275,20 @@ test "pending callbacks wait for primitive assignments across paragraph and math
     let trailing = compile(article_source(r"x\afterassignment Q\par"), f)?
     assert trailing.pages[0].lines.len() == 1 && trailing.pages[0].lines[0].text == "x"
 }
+
+test "pending callbacks complete at metadata definitions" {
+    let f = latech.core.font.Font.bundled()?
+    let cases: Vec<str> = [
+        r"\afterassignment Q\title{T}X",
+        r"\afterassignment Q\author{A}X",
+        r"\afterassignment Q\date{D}X",
+    ]
+    for body in cases {
+        let doc = compile(article_source(body), f)?
+        assert doc.pages[0].lines.len() == 1 && doc.pages[0].lines[0].text == "QX"
+    }
+    let via_macro = compile(article_source(r"\def\cb{Q}\afterassignment\cb\title{T}X"), f)?
+    assert via_macro.pages[0].lines.len() == 1 && via_macro.pages[0].lines[0].text == "QX"
+    let only_callback = compile(article_source(r"\afterassignment Q\title{T}"), f)?
+    assert only_callback.pages[0].lines.len() == 1 && only_callback.pages[0].lines[0].text == "Q"
+}

@@ -357,14 +357,17 @@ raw tokens in order and replays them after scope restoration; top-level tokens
 are consumed without being saved. Callback identities, categories and physical
 origins survive delayed execution. Diagnostics show the backed-up list as
 `<to be read again>` while tokens remain and `<recently read>` at the end.
-Pending `\afterassignment` through native compound definition, allocation,
-class/package, metadata or rendering helpers is rejected with a located note.
-These helpers do not yet expose LaTeX's intermediate source assignments;
-executing source-defined replacements uses the genuine primitive boundaries.
-Native paragraph entry/end and math entry do not complete assignments, so a
-pending callback remains pending across them until the next supported primitive
-assignment. Their real LaTeX mode hooks are not executed. Raw INITEX expansion
-and restricted-box glyphs keep their ordinary primitive assignment semantics.
+Native compound definition, allocation, class/package and rendering helpers do
+not yet expose LaTeX's intermediate source assignments. Pending callbacks are
+not rejected there today; they remain pending until a later supported primitive
+assignment, so those helpers do not yet match LaTeX timing. Metadata definition
+helpers (`\title`, `\author`, `\date`) complete their pending callback after
+their modeled `\gdef`. Executing source-defined replacements uses genuine
+primitive boundaries. Native paragraph entry/end and math entry do not complete
+assignments, so a pending callback remains pending across them until the next
+supported primitive assignment. Their real LaTeX mode hooks are not executed.
+Raw INITEX expansion and restricted-box glyphs keep their ordinary primitive
+assignment semantics.
 Source profiles' `\ifhmode`, `\ifvmode`, `\ifmmode`, and `\ifinner` query supported
 outer vertical, output internal-vertical, restricted-box, source inline/display math and
 opted-in source paragraph modes. They share conditional reversal,

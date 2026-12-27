@@ -1,0 +1,5 @@
+namespace latech.core.tex
+
+pub fn TexEngine.complete_native_assignment<P>(mut e: TexEngine<P>) {
+    complete_assignment(mut e)
+}

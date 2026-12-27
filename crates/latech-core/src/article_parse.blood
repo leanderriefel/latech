@@ -255,6 +255,7 @@ priv fn Parser.metadata<P: latech.core.project.InputProvider>(mut p: Parser<P>, 
         "author" => p.author = .Some(move content)
         _ => p.date = .Some(move content)
     }
+    p.engine.complete_native_assignment()
 }
 
 priv fn Parser.literal<P>(p: Parser<P>, text: str, origin: latech.core.source.Origin, style: latech.core.content.Style) -> latech.core.content.Content fails { latech.core.source.CompileError } {
