@@ -109,3 +109,40 @@ test "stored replay runs retain each literal and argument span across scanner ch
     }
     assert job.next()?.is_none()
 }
+
+test "name replay joins Unicode, spaces, active expansions and aliased terminators" {
+    let source = r"\catcode126=13 \def~{BC}\def\middle{Ω }\let\finish\endcsname"
+    source.push(r"\expandafter\def\csname prefixBCΩ suffix\endcsname{OK}")
+    source.push(r"\def\run{\csname prefix~\middle suffix\finish\ifcsname prefix~\middle suffix\finish Y\fi}")
+    source.push(r"\run\ifincsname BAD\else Z\fi")
+    let job = TexEngine.new(source)
+    assert drain(mut job)? == "OKYZ"
+    assert job.names.contains("prefixBCΩ suffix")
+    let cross = TexEngine.new(r"\def\start{\csname tiny}\def\tinytail{X}\start tail\endcsname")
+    assert drain(mut cross)? == "X"
+}
+
+test "name replay stops at exact budget and cancellation positions in both scanners" {
+    for opener in [r"\csname ", r"\ifcsname "] {
+        let source = r"\def\run{"
+        source.push(opener)
+        let start = source.len()
+        source.push(std.text.repeat("A", 1250))
+        source.push(r"\endcsname}X\run")
+        let job = TexEngine.new(source)
+        assert job.next()?.is_some()
+        let count = job.execution_token_count()
+        job.set_execution_token_budget(count + 272)?
+        let .Err(err) = try job.next() else { fail NotFound {} }
+        assert err.message == "TeX token budget exceeded" && job.execution_token_count() == count + 273
+        assert err.span.start == source.rfind(r"\run")? && err.notes[0].span.start == start + 270
+        assert !job.scanning_csname && !job.names.contains(std.text.repeat("A", 270))
+        let cancelled = TexEngine.new(source)
+        assert cancelled.next()?.is_some()
+        cancelled.set_cancellation_check(stop_now)
+        cancelled.next_cancel_check = count + 272
+        let .Err(stop) = try cancelled.next() else { fail NotFound {} }
+        assert stop.message == "TeX execution cancelled" && stop.span == err.span && stop.notes == err.notes
+        assert !cancelled.scanning_csname
+    }
+}

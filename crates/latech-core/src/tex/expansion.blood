@@ -288,12 +288,15 @@ priv fn csname_text<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, a
     defer { e.scanning_csname = previous }
     let name = ""
     loop {
+        scan_name_replay(mut e, mut name)
         let t = expanded(mut e)? ?? fail e.source_map.error(at, "missing \\endcsname")
-        if meaning(e, t.kind) == .Primitive(.Endcsname) { break }
         match t.kind {
             .Character(ch, _) => name.push_scalar(ch)
             .Space => name.push(" ")
-            _ => fail e.source_map.error(t.origin, "non-character token in \\csname")
+            _ => {
+                if meaning(e, t.kind) == .Primitive(.Endcsname) { break }
+                fail e.source_map.error(t.origin, "non-character token in \\csname")
+            }
         }
     }
     name
