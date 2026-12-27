@@ -5,7 +5,7 @@ natively and in WebAssembly. The ES module loads its sibling WASM file once
 during import. Both render functions are synchronous after import. The browser
 handles layout and drawing using its available math fonts.
 
-The 49 native Blood tests compare exact MathML for 144 benchmark expressions
+The 51 native Blood tests compare exact MathML for 144 benchmark expressions
 and cover errors, macro expansion, text, tables and trust decisions. After building, run
 `npm test` in this package to run those tests and the original 2,228 feature
 assertions through the WebAssembly module. The port also matched the archived
@@ -158,7 +158,7 @@ by `5`.
 | Modular arithmetic | `a\bmod b`, `a\pmod{n^2}`, `a\mod b`, `a\pod x`, `\pod\frac12` |
 | Negation | `\not\in`, `\not=`, `\not b` |
 | Extended symbols and spacing | `\square`, `\blacksquare`, `\measuredangle`, `\therefore`, `\owns`, `\eqsim`, `\bigsqcup`, `\oiint`, `\space`, `\nobreakspace`, `\allowbreak`, `\tmspace+{3mu}{.1667em}`, `\colon`, `\dots`, `\dotso`, `\dotsc`, `\dotsb`, `\dotsm`, `\dotsi`, `\dotsx`, `\DOTSI`, `\DOTSB`, `\DOTSX`, `x^\dots` |
-| Local operator declarations | `\DeclareMathOperator{\rank}{rank}\rank A`, `\DeclareMathOperator*{\argmax}{arg\,max}\argmax_x f(x)` |
+| Local operator declarations | `\DeclareMathOperator{\rank}{rank}\rank A`, `\DeclareMathOperator*{\bestfit}{arg\,max}\bestfit_x f(x)` |
 | Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\'{e}`, `\~x`, `\textcircled{x}`, `\,`, `\!`, `\quad` |
 | Unicode tokens and operator labels | `😀`, `中`, `·`, `Α`, `ℂ`, `ℎ`, `𝒜`, `é`, `x` + U+0301, `😀` + U+0301, `\text{é}`, `\text{·}`, `\text{…}`, `\mathbf{é}`, `\operatorname{é}`, `\operatorname{😀}`, `\operatorname{x😀y}`, `\operatorname x` + U+0301 |
 | Fixed accents | `\acute{x}`, `\grave{x}`, `\breve{x}`, `\check{x}`, `\mathring{x}`, `\dddot{x}`, `\ddddot{x}` |
@@ -771,16 +771,21 @@ The control word must be new. The declaration follows the same scope rules
 as [local macros](#local-macros). A star selects the starred operator form.
 
 ```tex
-\DeclareMathOperator*{\argmax}{arg\,max}
-\argmax_{x} f(x) + \argmax_{y} g(y)
+\DeclareMathOperator*{\bestfit}{arg\,max}
+\bestfit_{x} f(x) + \bestfit_{y} g(y)
 ```
 
 The operator names include `\arcctg`, `\arctg`, `\ch`, `\cosec`, `\cotg`,
-`\ctg`, `\cth`, `\sh`, `\th`, and `\tg`. `\argmax`, `\argmin`, `\injlim`,
-`\projlim`, `\varlimsup`, `\varliminf`, `\varinjlim`, `\varprojlim`, and
-`\plim` follow the AMS and KaTeX definitions, with display-style limits and
-inline side scripts unless `\limits` is used. `\plim` is a `\mathop` with
+`\ctg`, `\cth`, `\sh`, `\th`, and `\tg`. `\plim` is a `\mathop` with
 explicit limits.
+
+The built-in AMS names `\argmax`, `\argmin`, `\injlim`, `\projlim`,
+`\varlimsup`, `\varliminf`, `\varinjlim` and `\varprojlim` put scripts
+beside the operator inline and stack them in display style. For these
+names, `\limits` forces stacking and `\nolimits` restores the default
+for the current style. For example, `\varlimsup\nolimits_i` still puts
+`i` underneath in display math, while `\lim\nolimits_i` puts it beside
+the name.
 
 In a group such as `\sqrt{\varlimsup}`, the letters inside `lim` belong
 to one operator label. Fast Math keeps that operator and its application
@@ -1585,8 +1590,8 @@ checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
 It still fails at `\renewcommand{\colorbox}{z}\colorbox` in inline mode. A separate
 [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list after the operator grouping fix.
-MathML matched after normalization for 53,337 of 56,662 expression
+continued through the full list after the AMS limit fixes.
+MathML matched after normalization for 53,351 of 56,662 expression
 and mode pairs. Both renderers rejected 5,393 of 6,367 inputs expected
 to fail.
 

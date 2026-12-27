@@ -168,6 +168,34 @@ test "operator groups distinguish a nested label from multiple operators" {
     }
 }
 
+test "decorated limits give scripts one base and keep spacing outside it" {
+    let display = Options { display_mode: true }
+    let open = r#" style="margin-inline:0.166667em"><mrow><mi mathvariant="normal">"#
+    let close = r#"</mi><mo lspace="0" rspace="0">⁡</mo></mrow>"#
+    for op in [r"\varlimsup", r"\varliminf", r"\varinjlim", r"\varprojlim"] {
+        let inline = render_to_string("${op}_i^2")?
+        assert inline.contains("<msubsup$open")
+        assert inline.contains("$close<mi>i</mi><mn>2</mn></msubsup>")
+        let stacked = render_to_string("${op}_i^2", display)?
+        assert stacked.contains("<munderover$open")
+        assert stacked.contains("$close<mi>i</mi><mn>2</mn></munderover>")
+        assert render_to_string("$op\\limits_i")?.contains("<munder$open")
+    }
+}
+
+test "AMS limit names retain stacked scripts after nolimits in display style" {
+    let display = Options { display_mode: true }
+    for op in [r"\varlimsup", r"\varliminf", r"\varinjlim", r"\varprojlim",
+            r"\argmax", r"\argmin", r"\injlim", r"\projlim"] {
+        assert render_to_string("$op\\nolimits^2", display)?.contains("<mover style=")
+        assert render_to_string("$op\\nolimits^2")?.contains("<msup style=")
+        assert render_to_string("$op\\limits\\nolimits_i^2", display)?.contains("<munderover style=")
+        assert render_to_string("$op\\limits\\nolimits_i^2")?.contains("<msubsup style=")
+    }
+    assert render_to_string(r"\lim\nolimits_i", display)?.contains("<msub ")
+    assert render_to_string(r"\sum\nolimits_i", display)?.contains("<msub>")
+}
+
 test "named operators select side and stacked scripts without consuming the internal alias label" {
     let display = Options { display_mode: true }
     let starred = r"\operatorname*{\text{lim}}_x"

@@ -195,7 +195,7 @@ priv fn variant(markup: str, font: str) -> str {
 }
 
 @derive(Copy, Eq)
-priv enum Limits { None, Side, Movable, Fixed, Over, Under }
+priv enum Limits { None, Side, Movable, Display, Fixed, Over, Under }
 
 priv struct Atom {
     xml: str
@@ -207,10 +207,14 @@ priv struct Atom {
 
 priv fn plain(move xml: str) -> Atom { Atom { xml } }
 
+priv fn named_base(label: str) -> str {
+    "<mrow><mi mathvariant=\"normal\">$label</mi><mo lspace=\"0\" rspace=\"0\">⁡</mo></mrow>"
+}
+
 priv fn named(label: str, limits: Limits) -> Atom {
     Atom {
         xml: "<mi mathvariant=\"normal\" style=\"margin-inline-start:0.166667em\">$label</mi>$APPLY"
-        base: "<mrow><mi mathvariant=\"normal\">$label</mi><mo lspace=\"0\" rspace=\"0\">⁡</mo></mrow>"
+        base: named_base(label)
         limits
     }
 }
@@ -225,7 +229,10 @@ priv fn operator(name: str) -> Option<Atom> {
     let movable = lookup(LARGE_MOVABLE, name)
     if movable != "" { return .Some(big(movable, .Movable)) }
     let label = lookup(FUNCTION_LIMITS, name)
-    if label != "" { return .Some(named(label, .Movable)) }
+    if label != "" {
+        let display = name is "argmax" | "argmin" | "injlim" | "projlim"
+        return .Some(named(label, if display { Limits.Display } else { Limits.Movable }))
+    }
     match name {
         "sin" | "cos" | "tan" | "cot" | "sec" | "csc" | "arcsin" | "arccos" | "arctan" |
         "sinh" | "cosh" | "tanh" | "coth" | "exp" | "log" | "ln" | "lg" | "arg" |

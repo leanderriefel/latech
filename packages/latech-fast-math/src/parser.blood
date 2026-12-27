@@ -384,7 +384,8 @@ priv fn script_token(s: str) -> bool { s == "^" || s == "_" || s == "'" }
 priv fn scripts(mut p: Parser, move atom: Atom, depth: u64, font: str, style: u64) -> str fails { ParseError } {
     let sub = ""
     let sup = ""
-    let place = atom.limits
+    // AMS display-limit names keep their style-dependent placement after \nolimits.
+    let place = if atom.limits == .Display { Limits.Movable } else { atom.limits }
     let small = script_style(style)
     while true {
         next_math_token(mut p)?
@@ -410,7 +411,9 @@ priv fn scripts(mut p: Parser, move atom: Atom, depth: u64, font: str, style: u6
             p.spacing_style = saved
         } else if place != .None && place != .Over && place != .Under &&
                 (s == "\\limits" || s == "\\nolimits" || s == "\\displaylimits") {
-            place = if s == "\\limits" { Limits.Fixed } else if s == "\\nolimits" { Limits.Side } else { Limits.Movable }
+            place = if s == "\\limits" { Limits.Fixed }
+                else if s == "\\nolimits" && atom.limits != .Display { Limits.Side }
+                else { Limits.Movable }
             p.at += 1
         } else if s.len() > 1 && !s.starts_with("\\") {
             let under = lookup(SUBS, s) != ""

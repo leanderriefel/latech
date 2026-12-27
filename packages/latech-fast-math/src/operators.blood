@@ -374,5 +374,5 @@ priv fn limit_op(name: str) -> Atom {
     let accent = if op == "mover" { "accent" } else { "accentunder" }
     let glyph = if name == "varinjlim" { "→" } else if name == "varprojlim" { "←" } else { "‾" }
     let inner = "<$op $accent=\"true\">${upright("lim")}<mo stretchy=\"true\">$glyph</mo></$op>"
-    Atom { xml: "<mi mathvariant=\"normal\">$inner</mi>$APPLY", limits: .Movable }
+    Atom { xml: "<mi mathvariant=\"normal\">$inner</mi>$APPLY", base: named_base(inner), limits: .Display }
 }
