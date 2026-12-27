@@ -55,3 +55,59 @@ test "shorthands hide the old meaning before equals and preserve local and globa
     let job = TexEngine.new_initialization(source)
     assert drain(mut job)? == "6:2.0pt:4.0pt:5.0mu:3:3:Xdonedone"
 }
+
+test "repeated unread preserves active lookahead frames and charges each source token once" {
+    let job = TexEngine.new("ABC")
+    job.set_execution_token_budget(2)?
+    let a = read_raw(mut job, .Scan)? ?? fail NotFound {}
+    let b = read_raw(mut job, .Scan)? ?? fail NotFound {}
+    unread(mut job, b)
+    for i in 0..64 {
+        job.frozen = i % 2 == 0
+        unread(mut job, a)
+        let again = read_raw(mut job, .Inspect)? ?? fail NotFound {}
+        assert again.kind == a.kind && again.origin == a.origin && job.frozen == (i % 2 == 0)
+    }
+    let next = read_raw(mut job, .Scan)? ?? fail NotFound {}
+    assert next.kind == b.kind && next.origin == b.origin && !job.frozen
+    assert job.execution_token_count() == 2
+    let .Err(err) = try read_raw(mut job, .Scan) else { fail NotFound {} }
+    assert err.message == "TeX token budget exceeded" && err.span.start == 2
+}
+
+test "partial keyword rollback stays intact under nested lookahead" {
+    let job = TexEngine.new("WIDTHEX")
+    assert !keyword(mut job, "widths")?
+    for ch in "WIDTHE".chars() {
+        let t = read_raw(mut job, .Scan)? ?? fail NotFound {}
+        assert t.kind == .Character(ch, .Letter)
+        unread(mut job, t)
+        let reread = read_raw(mut job, .Scan)? ?? fail NotFound {}
+        assert reread.kind == t.kind && reread.origin == t.origin
+    }
+    let x = read_raw(mut job, .Scan)? ?? fail NotFound {}
+    assert x.kind == .Character('X', .Letter) && job.execution_token_count() == 7
+    for list in job.expansion.unread_buffers {
+        assert list.is_empty() && list.cap() <= MAX_UNREAD_CAPACITY
+    }
+}
+
+test "deep lookahead releases excess buffers and replays in reverse order" {
+    let job = TexEngine.new("ABCDEFGHIJKL")
+    for group in ["ABCDEF", "GHIJKL"] {
+        let saved: Vec<TexToken> = []
+        for ch in group.chars() {
+            let item = read_raw(mut job, .Scan)? ?? fail NotFound {}
+            assert item.kind == .Character(ch, .Letter)
+            saved.push(item)
+        }
+        for item in saved { unread(mut job, item) }
+        while saved.try_pop() is .Some(expected) {
+            let item = read_raw(mut job, .Scan)? ?? fail NotFound {}
+            assert item.origin == expected.origin && item.kind == expected.kind
+        }
+        trim_replay(mut job)
+        assert job.expansion.unread_buffers.len() <= MAX_UNREAD_BUFFERS
+    }
+    assert job.execution_token_count() == 12
+}
