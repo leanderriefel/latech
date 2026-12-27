@@ -8,12 +8,17 @@ priv fn assert_lossless(source: str, tree: SyntaxTree) {
         offset = token.span.end
     }
     assert offset == source.len()
+    let reconstructed = ""
     for id in 0..tree.nodes.len() {
         let parent = tree.nodes[id]
         assert parent.start <= parent.end && parent.end <= source.len()
         assert parent.first_token <= parent.end_token && parent.end_token <= tree.tokens.len()
         assert parent.after > id && parent.after <= tree.nodes.len()
         let children = tree.children(id)
+        if children.is_empty() && id != tree.root {
+            assert reconstructed.len() == parent.start
+            reconstructed.push(text(source, parent.span()))
+        }
         for child in children {
             let item = tree.nodes[child]
             assert item.parent() == .Some(id)
@@ -22,6 +27,7 @@ priv fn assert_lossless(source: str, tree: SyntaxTree) {
             assert item.after <= parent.after
         }
     }
+    assert reconstructed == source
 }
 
 priv fn assert_errors(source: str, expected: [str]) {
@@ -396,6 +402,74 @@ test "forward references keep the first label across duplicates and verbatim" {
         assert d.severity == .Warning
         if i == 0 { assert d.code == "L0011" && text(source, d.span) == "missing" }
         else { assert d.code == "L0010" && text(source, d.span) == "β" }
+    }
+}
+
+test "hyperref links in both repository articles resolve to the literal label" {
+    for (path, key) in [
+        ("conformance/fixtures/document-matrix/package-hyperref.tex", "sec:linked"),
+        ("examples/source-latex/hyperref.tex", "intro")
+    ] {
+        let source = provide { std.sys.Host } { std.sys.Fs.read_text(path)? }
+        let tree = parse(source)
+        assert_lossless(source, tree)
+        assert tree.diagnostics.is_empty()
+        let opening = source.find(r"\hyperref[")? + r"\hyperref".len()
+        assert tree.label_reference_list(opening) == .Some(false)
+        let links: u64 = 0
+        for item in tree.symbols {
+            if item.kind != .LabelReference || item.span.start != opening + 1 { continue }
+            assert text(source, item.span) == key
+            assert item.target is .Some(target) && tree.symbols[target].kind == .LabelDefinition &&
+                tree.symbols[target].name == key
+            links += 1
+        }
+        assert links == 1
+    }
+}
+
+test "hyperref follows a single bracketed key and keeps link text live" {
+    let source = "\\hyperref % note\r\n[sec:a,b]{\\ref{other}}\\hyperref[{end]key}]{B}\\hyperref[open[key]{C}\n\\label{sec:a,b}\\label{other}\\label{end]key}\\label{open[key}"
+    let tree = parse(source)
+    assert_lossless(source, tree)
+    assert tree.diagnostics.is_empty()
+    let keys: Vec<str> = []
+    for item in tree.symbols {
+        if item.kind != .LabelReference { continue }
+        assert item.target is .Some(target) && tree.symbols[target].name == item.name
+        keys.push(text(source, item.span).to_owned())
+    }
+    assert keys.view_of().eq(["sec:a,b", "other", "end]key", "open[key"])
+}
+
+test "hyperref excludes the external URL form and nonliteral or protected keys" {
+    let source = r"\hyperref{url}{category}{name}{link}\href{url}{title}\hyperlink{anchor}{text}\hyperref[\prefix:key]{dynamic}\hyperref[sec:{part}]{mixed}\hyperref[]{empty}\string\hyperref[ignored]\verb|\hyperref[hidden]{raw}|"
+    let tree = parse(source)
+    assert_lossless(source, tree)
+    assert tree.diagnostics.is_empty()
+    assert !tree.symbols.any({ item => item.kind == .LabelReference })
+}
+
+test "hyperref missing keys and truncated brackets use exact source ranges" {
+    let source = r"😀\hyperref[β:😀]{text}"
+    let tree = parse(source)
+    assert_lossless(source, tree)
+    assert tree.diagnostics.len() == 1
+    let issue = tree.diagnostics[0]
+    assert issue.code == "L0011" && issue.span == span(14, 21)
+    let lines = latech.core.source.LineIndex.new(source)
+    assert lines.position(issue.span.start) == .Some(latech.core.source.Position { line: 0, character: 12 })
+    assert lines.position(issue.span.end) == .Some(latech.core.source.Position { line: 0, character: 16 })
+    let broken = r"😀\hyperref[β:😀"
+    tree.reparse(broken)
+    assert_lossless(broken, tree)
+    assert tree.diagnostics.len() == 1
+    assert tree.diagnostics[0].code == "L0005" && tree.diagnostics[0].span == span(13, 14)
+    assert !tree.symbols.any({ item => item.kind == .LabelReference })
+    for end in 0..=source.len() {
+        if !source.is_char_boundary(end) { continue }
+        let prefix = source[..end].clone()
+        assert_lossless(prefix, parse(prefix))
     }
 }
 

@@ -456,10 +456,11 @@ pub fn parse(source: str) -> SyntaxTree {
 }
 
 @derive(Copy)
-priv enum Reference { Single, List, Range }
+priv enum Reference { Single, List, Range, Bracketed }
 
 priv fn reference(command: str) -> Option<(Reference, bool, u64)> {
     match command {
+        "\\hyperref" => .Some((.Bracketed, false, 0))
         "\\ref" | "\\pageref" | "\\autoref" | "\\autopageref" | "\\nameref" | "\\fullref" |
         "\\Fullref" => .Some((.Single, true, 0))
         "\\eqref" | "\\namecref" | "\\nameCref" | "\\lcnamecref" | "\\namecrefs" |
@@ -509,8 +510,39 @@ priv struct Bindings {
     strict: Map<u64, u64> = []
 }
 
+priv fn bracketed_key(source: str, start: u64) -> Option<latech.core.source.Span> {
+    if start < source.len() && source.byte(start) == '{' {
+        let group = literal_span(source, start)?
+        if group.1 < source.len() && source.byte(group.1) == ']' { return .Some(group.0) }
+        return .None
+    }
+    for end in start..source.len() {
+        match source.byte(end) {
+            ']' => return .Some(span(start, end))
+            '{' | '}' | '\\' | '%' => return .None
+            _ => ()
+        }
+    }
+    .None
+}
+
+priv fn add_reference(mut tree: SyntaxTree, mut bindings: Bindings, scan: Scan, i: u64, range: latech.core.source.Span) {
+    let key = trim_span(scan.source, range)
+    if key.start == key.end || text(scan.source, key).contains("#") { return }
+    let id = add_symbol(mut tree, scan.source, .LabelReference, key, scan.scopes[i].to_u64(), 0)
+    if scan.flags[i] & TEMPLATE != 0 { let _ = bindings.tentative.insert(id) }
+}
+
 priv fn references(mut tree: SyntaxTree, mut bindings: Bindings, scan: Scan, i: u64, form: (Reference, bool, u64)) {
     let next = argument_start(scan, i, form.1, form.2)
+    if form.0 is .Bracketed {
+        if spelling(scan, next) != "[" { return }
+        let open = scan.tokens[next].span
+        tree.reference_arguments.insert(open.start, false)
+        let key = bracketed_key(scan.source, open.end) ?? return
+        add_reference(mut tree, mut bindings, scan, i, key)
+        return
+    }
     let count: u64 = if form.0 is .Range { 2 } else { 1 }
     let list = form.0 is .List
     for _ in 0..count {
@@ -525,11 +557,7 @@ priv fn references(mut tree: SyntaxTree, mut bindings: Bindings, scan: Scan, i: 
         let start = open.end
         for at in open.end..=end {
             if at != end && (!list || scan.source.byte(at) != ',') { continue }
-            let key = trim_span(scan.source, span(start, at))
-            if key.start < key.end && !text(scan.source, key).contains("#") {
-                let id = add_symbol(mut tree, scan.source, .LabelReference, key, scan.scopes[i].to_u64(), 0)
-                if scan.flags[i] & TEMPLATE != 0 { let _ = bindings.tentative.insert(id) }
-            }
+            add_reference(mut tree, mut bindings, scan, i, span(start, at))
             start = at + 1
         }
     }

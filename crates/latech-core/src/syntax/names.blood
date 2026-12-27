@@ -76,7 +76,7 @@ priv fn reports_optional(command: str) -> bool {
         "\\renewenvironment" | "\\provideenvironment" | "\\NewDocumentCommand" | "\\RenewDocumentCommand" |
         "\\ProvideDocumentCommand" | "\\NewDocumentEnvironment" | "\\RenewDocumentEnvironment" |
         "\\cite" | "\\citep" | "\\citet" | "\\citeauthor" | "\\citeyear" | "\\parencite" | "\\textcite" |
-        "\\autocite" | "\\item" | "\\sqrt" | "\\begin"
+        "\\autocite" | "\\hyperref" | "\\item" | "\\sqrt" | "\\begin"
 }
 
 priv fn blocks_optional(command: str) -> bool {

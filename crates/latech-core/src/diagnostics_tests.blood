@@ -58,6 +58,15 @@ test "provider resolves visible nested labels once through cycles and leaves oth
     assert source[items[0].span.start..items[0].span.end] == "hidden"
 }
 
+test "hyperref resolves included labels and reports only the missing key" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("part.tex", r"\label{sec:one}")?
+    let source = r"\hyperref[sec:one]{First}\input{part}\hyperref[sec:two]{Second}"
+    let items = lint_with_provider("main.tex", source, mut files)
+    assert items.len() == 1 && items[0].code == UNDEFINED_LABEL
+    assert source[items[0].span.start..items[0].span.end] == "sec:two"
+}
+
 test "provider keeps matches before a gap and stops after the first uncertain input" {
     let files = latech.core.project.MemoryFiles.new()
     files.insert("a.tex", r"\label{x}")?

@@ -66,6 +66,7 @@ test "semantic changes refresh definitions raw operands diagnostics and resource
         r"\section{Title \cite{old}} \ref{old}", r"\def\foo{\label{old}}\foo \ref{new}",
         r"\csname old\endcsname \cite{a}", r"\font\foo=old \foo",
         r"\bibliography{old}\cite{old}", r"\addbibresource[label={old}]{old.bib}",
+        r"\label{new} \hyperref[old]{text}",
         r"\usepackage[old]{geometry}\usepackage[new]{geometry}",
         r"\newenvironment{old}{}{}\begin{old}\end{old}", r"\endinput old \cite{a}",
         r"\begin{verbatim}old\end{verbatim} \cite{old}",
