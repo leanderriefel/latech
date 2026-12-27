@@ -1,0 +1,46 @@
+namespace latech.cli
+
+test "watched files hash exactly across read boundaries and charge only complete inputs" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-watched")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.resolve(tmp.path())?
+        let path = std.path.join(root, "part.tex")
+        let bytes = std.bytes.Bytes.new()
+        for i in 0..196609 { bytes.push_byte((i % 251).to_u8()) }
+        let inputs = Observations {}
+        for size in [196609u64, 0, 65535, 65536, 65537, 1024, 1] {
+            std.sys.Fs.write(path, bytes.view_of()[..size].to_vec())?
+            let file = std.sys.Fs.lstat(path)?
+            let key = ResultKey {}
+            key_identity(mut key, file)
+            key_field(mut key, std.hash.blake3(bytes.view_of()[..size]))
+            let before = inputs.remaining
+            assert observation(path, mut inputs, .None) == .Some((.Present, key.digest.finish()))
+            assert inputs.remaining == before - size
+            assert observed_digest(path, size + 1, mut inputs.scratch).is_none()
+            if size > 0 { assert observed_digest(path, size - 1, mut inputs.scratch).is_none() }
+        }
+        inputs.remaining = 0
+        assert observation(path, mut inputs, .None).is_none()
+        assert observed_digest(root, std.sys.Fs.lstat(root)?.len, mut inputs.scratch).is_none()
+    }
+}
+
+@target(os: "linux")
+test "watched file opens reject symlinks and bytes past a zero-length stat" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-probe")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("source.tex")?
+        let link = tmp.join("alias.tex")?
+        std.sys.write_text(path, "x")?
+        std.sys.Fs.symlink(path, link)?
+        let scratch = std.bytes.Bytes.new()
+        assert observed_digest(link, 1, mut scratch).is_none()
+        // procfs exposes nonempty content with a zero stat length.
+        if std.sys.Fs.exists("/proc/self/cmdline")? {
+            assert observed_digest("/proc/self/cmdline", 0, mut scratch).is_none()
+        }
+    }
+}

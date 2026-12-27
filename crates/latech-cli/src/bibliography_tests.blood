@@ -15,10 +15,10 @@ test "a missing bibliography candidate cannot become an alias to a staged path" 
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.path.resolve(tmp.path())?
         let path = std.path.join(root, "alias/staged.bib")
-        let budget = MAX_STOCK_INPUT_BYTES
-        assert observation(path, mut budget, .None) is .Some((.Missing, _))
+        let inputs = Observations {}
+        assert observation(path, mut inputs, .None) is .Some((.Missing, _))
         std.sys.Fs.symlink(root, std.path.join(root, "alias"))?
-        assert observation(path, mut budget, .None).is_none()
+        assert observation(path, mut inputs, .None).is_none()
     }
 }
 
