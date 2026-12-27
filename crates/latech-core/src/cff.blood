@@ -2,12 +2,12 @@ namespace latech.core.cff
 
 // Adobe Technical Note 5176. INDEX offsets are one-based relative to the data area.
 @derive(Copy)
-priv struct Budget { entries: u64 = 262144, bytes: u64 = 67108864 }
+priv struct Budget { entries: u64 = 262144, bytes: u64 = 67108864, count_size: u64 = 2 }
 priv fn index(d: [u8], mut at: u64, mut budget: Budget) -> Vec<Vec<u8>> fails { Error } {
-    let count = unsigned(d, mut at, 2)?
+    let count = unsigned(d, mut at, budget.count_size)?
     if count == 0 { return [] }
     let stride = byte(d, mut at)?.to_u64()
-    if stride < 1 || stride > 4 || count > budget.entries || unsigned(d, mut at, stride)? != 1 {
+    if stride < 1 || stride > 4 || count > budget.entries || at + (count + 1) * stride > d.len() || unsigned(d, mut at, stride)? != 1 {
         fail Error { message: "invalid CFF INDEX" }
     }
     budget.entries -= count
@@ -43,6 +43,13 @@ priv fn real(d: [u8], mut at: u64) -> f64 fails { Error } {
     }
     fail Error { message: "CFF decimal too long" }
 }
+priv fn dict_number(d: [u8], mut at: u64, b: u8) -> f64 fails { Error } {
+    match b {
+        29 => unsigned(d, mut at, 4)?.to_i32().to_f64(),
+        30 => real(d, mut at)?,
+        _ => number(d, mut at, b, false)?
+    }
+}
 priv fn dictionary(d: [u8], private_dict: bool) -> Map<u16, Vec<f64>> fails { Error } {
     if d.len() > 65535 { fail Error { message: "CFF dictionary too large" } }
     let dict: Map<u16, Vec<f64>> = []
@@ -52,11 +59,7 @@ priv fn dictionary(d: [u8], private_dict: bool) -> Map<u16, Vec<f64>> fails { Er
         let b = byte(d, mut at)?
         if (b >= 28 && b <= 30) || (b >= 32 && b <= 254) {
             if args.len() >= 48 { fail Error { message: "CFF operand stack overflow" } }
-            args.push(match b {
-                29 => unsigned(d, mut at, 4)?.to_i32().to_f64(),
-                30 => real(d, mut at)?,
-                _ => number(d, mut at, b, false)?
-            })
+            args.push(dict_number(d, mut at, b)?)
             continue
         }
         let op: u16 = if b == 12 { 256 + byte(d, mut at)?.to_u16() } else { b.to_u16() }
@@ -190,7 +193,7 @@ priv fn fdselect(d: [u8], start: u64, glyphs: u64, count: u64) -> Vec<u8> fails 
             values.resize_u8(end, fd)
         }
         if values.len() != glyphs { fail Error { message: "invalid FDSelect sentinel" } }
-    } else { fail Error { message: "unsupported FDSelect format" } }
+    } else { fail Error { message: "unsupported FDSelect format $fmt" } }
     for fd in values { if fd.to_u64() >= count { fail Error { message: "unknown FDSelect dictionary" } } }
     values
 }

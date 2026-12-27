@@ -189,6 +189,7 @@ priv fn prepare(d: [u8], start: u64, coords: [f32]) -> Store fails { Error } {
     let at = start + u32be(d,start+2)?
     let count = u16be(d,start+6)?
     check(count > 0 && count <= 4096 && start+8+4*count <= d.len(), "invalid item variation data count")?
+    check(at >= start + 8 + 4 * count, "variation regions overlap store header")?
     let axes = u16be(d,at)?
     let n = u16be(d,at+2)?
     check(axes == coords.len() && n > 0 && n < 32768 && at+4+6*n*axes <= d.len(), "invalid variation regions")?
@@ -202,6 +203,32 @@ priv fn prepare(d: [u8], start: u64, coords: [f32]) -> Store fails { Error } {
         scales.push(factor)
     }
     Store { start, count, scales }
+}
+
+// CFF2 carries the deltas in the operand stream. Each ItemVariationData
+// selects an ordered list of scalars shared by all blends at that vsindex.
+pub fn cff2_scalars(d: [u8], coords: [f32]) -> Vec<Vec<f32>> fails { Error } {
+    check(!coords.is_empty() && coords.len() <= 64, "CFF2 variation store requires fvar axes")?
+    check(u16be(d,0)? + 2 == d.len(), "invalid CFF2 variation store length")?
+    let store = prepare(d,2,coords)?
+    let scales: Vec<Vec<f32>> = []
+    let regions = 2 + u32be(d,4)?
+    let end = regions + 4 + 6 * coords.len() * store.scales.len()
+    for i in 0..store.count {
+        let at = 2 + u32be(d,10 + 4 * i)?
+        check(at >= 10 + 4 * store.count && u32be(d,at)? == 0, "invalid CFF2 variation data header")?
+        let n = u16be(d,at + 4)?
+        let limit = at + 6 + 2 * n
+        check(n <= 511 && limit <= d.len() && (limit <= regions || at >= end), "invalid CFF2 region index list")?
+        let row = Vec.with_capacity<f32>(n)
+        for j in 0..n {
+            let index = u16be(d,at + 6 + 2 * j)?
+            check(index < store.scales.len(), "CFF2 region index out of bounds")?
+            row.push(store.scales[index])
+        }
+        scales.push(row)
+    }
+    scales
 }
 priv fn item(mut store: Store, d: [u8], outer: u64, inner: u64) -> f32 fails { Error } {
     if outer == 65535 && inner == 65535 { return 0.0 }
@@ -506,6 +533,10 @@ pub fn Variation.instantiate(v: Variation, f: latech.core.font.Font, coords: [f3
         check(f.vertical_metrics().is_some(), "VVAR requires vertical metrics")?
         metric_deltas(d,norm,n,true)?
     } else { [] }
+    if f.outline_format() == .Cff2 {
+        check(horizontal.is_empty() || horizontal[2].is_empty(), "CFF2 HVAR right side-bearing map unsupported")?
+        check(vertical.is_empty() || vertical[2].is_empty(), "CFF2 VVAR bottom side-bearing map unsupported")?
+    }
     let metrics = if f.table_bytes("MVAR") is .Some(d) { global_deltas(d,norm)? } else { [] }
     let cvt = if f.table_bytes("cvar") is .Some(d) {
         let .Some(base) = f.cvt_values() else { fail Error { message: "cvar requires a cvt table" } }
@@ -518,7 +549,7 @@ pub fn Variation.parse(f: latech.core.font.Font) -> Variation fails { Error } {
         check(f.table_bytes("cvar").is_none(),"cvar requires fvar")?
         return Variation {}
     }
-    check(f.outline_format() == .TrueType, "variable CFF unsupported")?
+    check(f.outline_format() != .Cff1, "variable CFF1 unsupported")?
     let .Some(names) = f.table_bytes("name") else { fail Error { message: "missing variation names" } }
     let v = parse_fvar(d,names)?
     if f.table_bytes("STAT") is .Some(s) { stat(mut v,s,names)? }
@@ -620,7 +651,11 @@ priv fn instance(base: Font, move coords: Vec<f32>) -> Font fails { Error } {
     if !(for x in changes.normalized { if x != 0.0 { break true } } else { false }) { return f }
     vary_metrics(mut f.horizontal,changes.horizontal,changes.points,false)?
     vary_metrics(mut f.vertical,changes.vertical,changes.points,true)?
-    if changes.horizontal.is_empty() || (!f.vertical.is_empty() && changes.vertical.is_empty()) {
+    f.outlines = match move f.outlines {
+        .Cff2(c) => .Cff2(c.at_location(changes.normalized) catch { e => fail Error { message: e.message } }),
+        other => other
+    }
+    if f.outline_format() == .TrueType && (changes.horizontal.is_empty() || (!f.vertical.is_empty() && changes.vertical.is_empty())) {
         let n = f.horizontal.len()
         let parents: Vec<Option<u16>> = []
         for i in 0..n {

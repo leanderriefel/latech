@@ -36,14 +36,17 @@ priv fn require(ok: bool) fails { Error } {
     if !ok { fail Error { message: "invalid charstring operands or path state" } }
 }
 
+@derive(Copy, Eq)
+priv enum Dialect { Type1, Cff1, Cff2 }
 priv struct Machine {
-    type1: bool, path: Path, pos: [f64; 2] = [0.0; 2]
+    dialect: Dialect, blend: Blend = Blend {}, path: Path, pos: [f64; 2] = [0.0; 2]
     open: bool = false, width: bool = false, hints: u64 = 0, work: u64 = 0
     stack: Vec<f64>, results: Vec<f64>, flex: Vec<[f64; 2]>, flexing: bool = false
     transient: Vec<Option<f64>>
 }
 priv fn push(mut s: Machine, v: f64) fails { Error } {
-    if s.stack.len() >= 48 || (s.type1 && s.stack.len() >= 24) || (!s.type1 && v.abs() > 16777216.0) || !(v.abs() <= 2147483648.0) {
+    let limit: u64 = match s.dialect { .Type1 => 24, .Cff1 => 48, .Cff2 => 513 }
+    if s.stack.len() >= limit || (s.dialect != .Type1 && v.abs() > 16777216.0) || !(v.abs() <= 2147483648.0) {
         fail Error { message: "charstring operand or stack limit exceeded" }
     }
     s.stack.push(v)
@@ -73,7 +76,7 @@ priv fn draw(mut s: Machine, op: u16, a: [f64]) fails { Error } {
         require(n == (if op == 21 { 2 } else { 1 }))?
         let p = step(mut s, if op == 4 { 0.0 } else { a[0] }, if op == 22 { 0.0 } else { a[n - 1] })?
         if !s.flexing {
-            if !s.type1 { close(mut s) }
+            if s.dialect != .Type1 { close(mut s) }
             s.path.commands.push(.Move(p))
             s.open = true
         }
@@ -228,48 +231,66 @@ priv fn other_subr(mut s: Machine) fails { Error } {
     } else { fail Error { message: "unsupported Type 1 OtherSubr $id" } }
 }
 
-priv fn run(mut s: Machine, d: [u8], local: [Vec<u8>], global: [Vec<u8>], depth: u64) -> bool fails { Error } {
-    if depth > 32 || (!s.type1 && depth > 10) { fail Error { message: "charstring recursion limit exceeded" } }
+priv fn run(mut s: Machine, d: [u8], local: [Vec<u8>], global: [Vec<u8>], scales: [Vec<f32>], depth: u64) -> bool fails { Error } {
+    let type1 = s.dialect == .Type1
+    let cff2 = s.dialect == .Cff2
+    if depth > 32 || (!type1 && depth > 10) { fail Error { message: "charstring recursion limit exceeded" } }
     let at: u64 = 0
     while at < d.len() {
         s.work += 1
         if s.work > 1000000 || s.path.commands.len() > 262144 { fail Error { message: "charstring work limit exceeded" } }
         let first = byte(d, mut at)?
-        if first >= 32 || (!s.type1 && first == 28) {
-            push(mut s, number(d, mut at, first, s.type1)?)?
+        if first >= 32 || (!type1 && first == 28) {
+            push(mut s, number(d, mut at, first, type1)?)?
             continue
         }
         let op: u16 = if first == 12 { 256 + byte(d, mut at)?.to_u16() } else { first.to_u16() }
+        if cff2 {
+            if op == 15 {
+                select_regions(mut s.blend, mut s.stack, scales.len())?
+                continue
+            }
+            if op == 16 {
+                blend_values(mut s.blend, mut s.stack, scales)?
+                continue
+            }
+            if (op is 11 | 14) || (op >= 256 && !(op is 290 | 291 | 292 | 293)) {
+                fail Error { message: "unsupported CFF2 charstring operator $op" }
+            }
+            if (op is 10 | 29) && s.blend.blended_end == s.stack.len() {
+                fail Error { message: "missing or blended CFF2 subroutine index" }
+            }
+        }
         if op == 11 {
             require(depth > 0)?
             return false
         }
-        if op == 10 || (!s.type1 && op == 29) {
+        if op == 10 || (!type1 && op == 29) {
             let subrs = if op == 10 { local } else { global }
-            let bias: i64 = if s.type1 { 0 } else if subrs.len() < 1240 { 107 } else if subrs.len() < 33900 { 1131 } else { 32768 }
+            let bias: i64 = if type1 { 0 } else if subrs.len() < 1240 { 107 } else if subrs.len() < 33900 { 1131 } else { 32768 }
             let i = integer(pop(mut s)?)? + bias
             if i < 0 || i.to_u64() >= subrs.len() { fail Error { message: "invalid charstring subroutine index" } }
-            if s.type1 { let _ = s.path.called.insert(i.to_u64()) }
-            if run(mut s, subrs[i.to_u64()], local, global, depth + 1)? { return true }
+            if type1 { let _ = s.path.called.insert(i.to_u64()) }
+            if run(mut s, subrs[i.to_u64()], local, global, scales, depth + 1)? { return true }
             continue
         }
-        if op == 268 || (!s.type1 && op > 256 && op < 290) {
+        if op == 268 || (!type1 && op > 256 && op < 290) {
             arithmetic(mut s, op)?
             continue
         }
-        if s.type1 && op == 272 { other_subr(mut s)?
+        if type1 && op == 272 { other_subr(mut s)?
             continue }
-        if s.type1 && op == 273 {
+        if type1 && op == 273 {
             let v = s.results.pop() catch { NotFound {} => fail Error { message: "Type 1 pop without result" } }
             push(mut s, v)?
             continue
         }
         let n = s.stack.len()
         let stem = op is 1 | 3 | 18 | 19 | 20 | 23
-        let start = if !s.type1 && !s.width && ((stem && n % 2 == 1) || (op == 21 && n == 3) || ((op is 4 | 22) && n == 2) || (op == 14 && (n is 1 | 5))) { 1 } else { 0 }
-        if !s.type1 && (stem || (op is 4 | 21 | 22 | 14)) { s.width = true }
+        let start = if s.dialect == .Cff1 && !s.width && ((stem && n % 2 == 1) || (op == 21 && n == 3) || ((op is 4 | 22) && n == 2) || (op == 14 && (n is 1 | 5))) { 1 } else { 0 }
+        if s.dialect == .Cff1 && (stem || (op is 4 | 21 | 22 | 14)) { s.width = true }
         let a = s.stack[start..n]
-        if s.type1 && (op is 13 | 263) {
+        if type1 && (op is 13 | 263) {
             require(!s.width && ((op == 13 && n == 2) || (op == 263 && n == 4)))?
             s.path.sidebearing = a[0]
             if n == 4 {
@@ -281,9 +302,9 @@ priv fn run(mut s: Machine, d: [u8], local: [Vec<u8>], global: [Vec<u8>], depth:
             s.width = true
         } else if op == 256 {
             require(n == 0)?
-        } else if s.type1 && (op is 1 | 3 | 257 | 258) {
+        } else if type1 && (op is 1 | 3 | 257 | 258) {
             require(n == (if op <= 3 { 2 } else { 6 }))?
-        } else if !s.type1 && stem {
+        } else if !type1 && stem {
             let mask = op is 19 | 20
             require((mask || !a.is_empty()) && a.len() % 2 == 0)?
             s.hints += a.len() / 2
@@ -292,21 +313,21 @@ priv fn run(mut s: Machine, d: [u8], local: [Vec<u8>], global: [Vec<u8>], depth:
                 at += (s.hints + 7) / 8
                 require(at <= d.len())?
             }
-        } else if s.type1 && op == 289 {
+        } else if type1 && op == 289 {
             require(n == 2)?
             s.pos = [a[0], a[1]]
-        } else if s.type1 && op == 9 {
+        } else if type1 && op == 9 {
             require(n == 0 && s.open && !s.flexing)?
             close(mut s)
-        } else if op == 14 || (s.type1 && op == 262) {
+        } else if op == 14 || (type1 && op == 262) {
             require(s.width && !s.flexing)?
             if op == 262 && n == 5 { s.path.composite = .Some([a[0], a[1], a[2], a[3], a[4]]) }
-            else if !s.type1 && a.len() == 4 { s.path.composite = .Some([0.0, a[0], a[1], a[2], a[3]]) }
+            else if !type1 && a.len() == 4 { s.path.composite = .Some([0.0, a[0], a[1], a[2], a[3]]) }
             else { require(op == 14 && a.is_empty())? }
-            if !s.type1 { close(mut s) }
+            if !type1 { close(mut s) }
             return true
         } else {
-            if s.type1 {
+            if type1 {
                 require(s.width && match op { 4 | 6 | 7 | 22 => n == 1, 21 | 5 => n == 2, 8 => n == 6, 30 | 31 => n == 4, _ => false })?
             }
             let operands = std.mem.take(mut s.stack)
@@ -314,12 +335,29 @@ priv fn run(mut s: Machine, d: [u8], local: [Vec<u8>], global: [Vec<u8>], depth:
             s.stack = operands
         }
         s.stack.clear()
+        s.blend.blended_end = 0
+    }
+    if cff2 {
+        if depth > 0 { return false }
+        if !s.stack.is_empty() { fail Error { message: "unused CFF2 charstring operands" } }
+        close(mut s)
+        return true
     }
     fail Error { message: "unterminated charstring" }
 }
 
 pub fn interpret(d: [u8], local: [Vec<u8>], global: [Vec<u8>], type1: bool) -> Path fails { Error } {
-    let s = Machine { type1, path: Path { commands: [] }, stack: [], results: [], flex: [], transient: Vec.filled<Option<f64>>(32, .None) }
-    let _ = run(mut s, d, local, global, 0)?
+    let dialect: Dialect = if type1 { .Type1 } else { .Cff1 }
+    let s = Machine { dialect, path: Path { commands: [] }, stack: [], results: [], flex: [], transient: Vec.filled<Option<f64>>(32, .None) }
+    let _ = run(mut s, d, local, global, [], 0)?
+    s.path
+}
+
+priv fn interpret_cff2(d: [u8], local: [Vec<u8>], global: [Vec<u8>], scales: [Vec<f32>], vsindex: u64) -> Path fails { Error } {
+    let s = Machine {
+        dialect: .Cff2, blend: Blend { index: vsindex }, path: Path { commands: [] },
+        stack: [], results: [], flex: [], transient: []
+    }
+    let _ = run(mut s, d, local, global, scales, 0)?
     s.path
 }

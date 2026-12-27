@@ -1,17 +1,16 @@
-# Native OpenType CFF1 outlines and PDF fonts
+# Native OpenType CFF outlines and CFF1 PDF fonts
 
-`Font::parse` accepts TrueType `glyf` faces (including the bounded variable-font
-profile in [SOURCE-PDF.md](SOURCE-PDF.md#variable-truetype-fonts)) and static
-OpenType `OTTO` faces containing CFF version 1.0 Type 2 charstrings. Both use
-the same Unicode lookup, metric, exact outline, SVG and native unhinted RGBA
-APIs. The reader, interpreter, coverage renderer and PNG encoder use Rust's
-standard library.
+Latech reads [TrueType `glyf` faces](SOURCE-PDF.md#variable-truetype-fonts), static OpenType CFF1 faces and
+[variable CFF2 outlines](#variable-cff2-outlines). All three use the same
+Blood APIs for Unicode lookup, glyph advances, SVG paths and unhinted RGBA
+rendering. PDF embedding supports TrueType and static CFF1.
 
-```powershell
-cargo build -p latech-cli --locked
-./target/debug/latech glyph A --font conformance/fixtures/cff/lmroman10-regular.otf -o target/cff-A.svg --size 96
-./target/debug/latech glyph é --font conformance/fixtures/cff/lmroman10-regular.otf -o target/cff-eacute.png --size 96
-./target/debug/latech compile examples/hello.tex --font conformance/fixtures/cff/lmroman10-regular.otf -o target/cff-hello.pdf
+```sh
+mkdir -p target
+blood build --dev latech.cli.main -o target/latech
+./target/latech glyph A --font conformance/fixtures/cff/lmroman10-regular.otf -o target/cff-A.svg --size 96
+./target/latech glyph é --font conformance/fixtures/cff/lmroman10-regular.otf -o target/cff-eacute.png --size 96
+./target/latech compile examples/hello.tex --font conformance/fixtures/cff/lmroman10-regular.otf -o target/cff-hello.pdf
 ```
 
 Without `--font`, `glyph` still uses the bundled Libertinus TrueType face.
@@ -20,32 +19,62 @@ ink retains its advance; PNG represents it as a transparent 1×1 canvas. Font
 inputs, including filesystem aliases, are protected against output replacement.
 Publication is atomic and follows successful decoding and painting.
 
-## Shared Rust API
+## Variable CFF2 outlines
 
-```rust
-use latech_core::{Font, FontOutlineFormat, RasterOptions};
+For an OpenType font with a `CFF2` version 2.0 table, `Font.parse` returns a
+face with `outline_format() == .Cff2`. Select axes with `with_variation` or
+use `with_named_instance`. The glyph command accepts the same coordinates.
+This example uses a local copy of Adobe Source Serif 4 Variable.
 
-let font = Font::parse(&font_bytes)?;
-let glyph = font.glyph('é').ok_or("font has no eacute")?;
-let outline = font.outline(glyph.id)?;
-let path = outline.svg_path();
-let image = font.rasterize(glyph.id, RasterOptions::default())?;
-assert_eq!(font.outline_format(), FontOutlineFormat::Cff1);
+```sh
+./target/latech glyph A --font SourceSerif4Variable-Roman.otf --variation wght=650 --variation opsz=40 -o target/serif-A.svg
+```
+
+Latech uses the normalized `fvar` and `avar` coordinates to evaluate the
+[OpenType CFF2 variation store](https://learn.microsoft.com/en-us/typography/opentype/spec/cff2#opentype-font-variations-in-cff2).
+Each `vsindex` selects an ordered list of regions. A glyph inherits the
+Private DICT selection unless its charstring overrides it before the first
+`blend`. Local and global subroutines share that selection and operand stack.
+The renderer applies the weighted deltas to each operand before drawing.
+Advances come from `hmtx` and optional `HVAR`, independently of the outline.
+
+The reader accepts up to 256 font dictionaries, FDSelect formats 0 and 3,
+513 operands and 4,096 region lists. It rejects FDSelect format 4, HVAR
+right side-bearing maps, VVAR bottom side-bearing and vertical-origin maps,
+and mixed CFF2 and TrueType outline data. Hints are consumed without grid
+fitting. CFF2 PDF embedding and math layout remain unsupported.
+
+Run the CFF2 examples without installing a font. At normalized weight 0.75
+the two example lines end at 159 and 177 design units, matching the one-
+and two-region examples in the OpenType specification.
+
+```sh
+blood test crates/latech-core/src/variation_tests.blood crates/latech-core/src/cff -k CFF2 --engine native
+```
+
+## Shared Blood API
+
+```blood
+let font = latech.core.font.Font.parse(font_bytes)?
+let glyph = font.glyph('é') ?? fail NotFound {}
+let outline = font.outline(glyph.id)?
+let path = outline.svg_path()
+let image = font.rasterize(glyph.id, latech.core.font_outline.RasterOptions {})?
 ```
 
 Coordinates are in OpenType design units, relative to the pen, with y increasing
 up. CFF FontMatrix is applied using the face's units per em. Horizontal advances
-come from `hmtx`, as required by the OpenType layout contract. Type 2 optional
+come from `hmtx`, as required by the OpenType layout contract. CFF1 optional
 widths/defaults are still interpreted when decoding the charstrings.
 
-`GlyphOutline::cubic_commands()` exposes exact CFF Move/Line/Curve/Close data;
-its public `contours` remain the quadratic TrueType representation.
+`GlyphOutline.cubic_commands()` exposes exact CFF Move/Line/Curve/Close data.
+Its public `contours` remain the quadratic TrueType representation.
 `point_count()`, `is_empty()`, `bounds`, `ink_bounds()` and `svg_path()` work for
 both forms. Cubics are subdivided only during rasterization, using a 0.05-pixel
 control-hull distance bound and explicit precision/work limits. Synthetic math
 styles use the same shared path preparation and coverage renderer.
 
-## Supported profile and boundaries
+## CFF1 profile and boundaries
 
 The bounded CFF reader validates INDEX/DICT structures, charsets, encoding
 tables, private widths and local/global subroutine data. The dedicated Type 2
@@ -62,10 +91,9 @@ Limits include 64 MiB of CFF data, 262,144 cumulative INDEX entries, 48 operands
 Malformed or unsupported execution reports an error. Parsing is lazy and does
 not establish that every unused charstring will execute successfully.
 
-CFF2 and variable CFF fonts, per-FD FontMatrix, synthetic/multiple-master
-programs, PaintType stroking and the Type 2 random operator remain explicit
-rejections. Variable TrueType instancing is separate from this CFF reader. Hints
-are consumed without grid fitting. The article layout first applies bounded
+The CFF1 reader rejects variable CFF1, per-FD FontMatrix, synthetic and
+multiple-master programs, PaintType stroking and the Type 2 random operator.
+It consumes hints without grid fitting. The article layout first applies bounded
 canonical combining-class ordering to accepted U+0300–036F marks, then applies
 GSUB default-feature substitutions (`ccmp`, `locl`, `rlig`, `liga`, `clig`,
 `calt`, `rclt` and the required feature): SingleSubst formats 1–2,
@@ -146,7 +174,7 @@ layout metrics and PDF output. Source-page Type1 bindings are separate.
   Alias-bearing documents also use bounded `/ActualText` spans because some
   readers cache ToUnicode by CID. No CIDToGIDMap is attached to CIDFontType0.
 
-`Font::cff1_info()` exposes borrowed original table bytes, CFF name, FontMatrix,
+`Font.cff1_info()` exposes borrowed original table bytes, CFF name, FontMatrix,
 and the parsed charset/character collection. The writer does not subset, rewrite,
 rename or replace outlines with drawing paths. The original licensed fixture is
 unchanged. No external font library or runtime process is used.

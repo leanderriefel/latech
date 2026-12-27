@@ -1,0 +1,181 @@
+namespace latech.core.cff
+
+priv struct Cff2Private { subrs: Vec<Vec<u8>>, vsindex: u64 }
+pub struct Cff2 {
+    priv programs: Vec<Vec<u8>>, priv global: Vec<Vec<u8>>
+    priv select: Vec<u8>, priv dictionaries: Vec<Cff2Private>
+    priv store: Vec<u8>, priv scales: Vec<Vec<f32>>
+}
+
+@derive(Copy)
+priv struct Blend {
+    index: u64 = 0, locked: bool = false, blended_end: u64 = 0
+}
+
+priv fn select_regions(mut b: Blend, mut stack: Vec<f64>, count: u64) fails { Error } {
+    if b.locked || stack.len() != 1 { fail Error { message: "duplicate, late or malformed CFF2 vsindex" } }
+    let i = natural(stack[0])?
+    if i >= count { fail Error { message: "CFF2 vsindex outside variation store" } }
+    b.index = i
+    b.locked = true
+    stack.clear()
+}
+
+priv fn blend_values(mut b: Blend, mut stack: Vec<f64>, scales: [Vec<f32>]) fails { Error } {
+    if b.index >= scales.len() { fail Error { message: "CFF2 blend without variation data" } }
+    let row = scales[b.index].view_of()
+    let count = stack.pop() catch { NotFound {} => fail Error { message: "missing CFF2 blend count" } }
+    let n = natural(count)?
+    if n == 0 || n > stack.len() / (1 + row.len()) || stack.len() < b.blended_end {
+        fail Error { message: "invalid CFF2 blend operands" }
+    }
+    let start = stack.len() - n * (1 + row.len())
+    let delta = start + n
+    for i in 0..n {
+        let value = stack[start + i]
+        for k in 0..row.len() { value += stack[delta + i * row.len() + k] * row[k].to_f64() }
+        if !(value.abs() <= 16777216.0) { fail Error { message: "CFF2 blend result out of range" } }
+        stack[start + i] = value
+    }
+    stack.truncate(delta)
+    b.blended_end = delta
+    b.locked = true
+}
+
+@derive(Copy, Eq)
+priv enum DictKind { Top, Font, Private }
+
+priv fn cff2_dictionary(d: [u8], kind: DictKind, scales: [Vec<f32>]) -> Map<u16,Vec<f64>> fails { Error } {
+    if d.len() > 65535 { fail Error { message: "CFF2 dictionary too large" } }
+    let dict: Map<u16,Vec<f64>> = []
+    let args: Vec<f64> = []
+    let blend = Blend {}
+    let at: u64 = 0
+    while at < d.len() {
+        let b = byte(d, mut at)?
+        if (b >= 28 && b <= 30) || (b >= 32 && b <= 254) {
+            if args.len() >= 513 { fail Error { message: "CFF2 dictionary stack overflow" } }
+            args.push(dict_number(d, mut at, b)?)
+            continue
+        }
+        let op: u16 = if b == 12 { 256 + byte(d, mut at)?.to_u16() } else { b.to_u16() }
+        if kind == .Private && op == 23 {
+            blend_values(mut blend, mut args, scales)?
+            continue
+        }
+        if kind == .Private && op == 22 {
+            select_regions(mut blend, mut args, scales.len())?
+            dict.insert(op, [blend.index.to_f64()])
+            continue
+        }
+        let n = args.len()
+        let valid = match kind {
+            .Top => match op {
+                17 | 24 | 292 | 293 => n == 1,
+                263 => n == 6,
+                _ => fail Error { message: "unsupported CFF2 Top DICT operator $op" }
+            },
+            .Font => op == 18 && n == 2,
+            .Private => match op {
+                6 | 8 => n <= 14 && n % 2 == 0,
+                7 | 9 => n <= 10 && n % 2 == 0,
+                268 | 269 => n <= 12,
+                19 => n == 1 && blend.blended_end == 0,
+                10 | 11 | 265 | 266 | 267 | 273 | 274 => n == 1,
+                _ => fail Error { message: "unsupported CFF2 Private DICT operator $op" }
+            }
+        }
+        if !valid || dict.contains(op) { fail Error { message: "invalid or duplicate CFF2 dictionary operator $op" } }
+        dict.insert(op, std.mem.take(mut args))
+        blend.blended_end = 0
+    }
+    if !args.is_empty() { fail Error { message: "unterminated CFF2 dictionary" } }
+    dict
+}
+
+priv fn cff2_private(d: [u8], fd: [u8], base: u64, scales: [Vec<f32>], mut budget: Budget) -> Cff2Private fails { Error } {
+    let font = cff2_dictionary(fd, .Font, [])?
+    let .Some(values) = font.get_view(18) else { fail Error { message: "missing CFF2 Private DICT" } }
+    let size = natural(values[0])?
+    let start = natural(values[1])?
+    if start + size > d.len() || (size != 0 && start < base) || size > budget.bytes {
+        fail Error { message: "invalid CFF2 Private DICT bounds" }
+    }
+    budget.bytes -= size
+    let private_dict = cff2_dictionary(d[start..start + size], .Private, scales)?
+    let vsindex = if private_dict.contains(22) { offset(private_dict,22)? } else { 0 }
+    let subrs = if private_dict.contains(19) {
+        let at = start + offset(private_dict,19)?
+        if at < start + size { fail Error { message: "CFF2 subroutines overlap Private DICT" } }
+        index(d, mut at, mut budget)?
+    } else { [] }
+    Cff2Private { subrs, vsindex }
+}
+
+priv fn blend_scales(store: [u8], coords: [f32]) -> Vec<Vec<f32>> fails { Error } {
+    if store.is_empty() { return [] }
+    latech.core.variation.cff2_scalars(store, coords) catch { e => fail Error { message: e.message } }
+}
+
+pub fn Cff2.parse(d: [u8], glyphs: u16, units: u16, axes: u64) -> Cff2 fails { Error } {
+    if d.len() > 67108864 || d.len() < 5 || d.load_u16_be(0) != 512 || d[2] != 5 {
+        fail Error { message: "expected CFF2 version 2.0 with a five-byte header" }
+    }
+    let at = 5 + d.load_u16_be(3).to_u64()
+    if at > d.len() || axes > 64 { fail Error { message: "invalid CFF2 Top DICT size or axis count" } }
+    let top = cff2_dictionary(d[5..at], .Top, [])?
+    if top.get_view(263) is .Some(m) {
+        if m[0] != m[3] || (m[0] * units.to_f64() - 1.0).abs() > 0.00001 ||
+            m[1] != 0.0 || m[2] != 0.0 || m[4] != 0.0 || m[5] != 0.0 {
+            fail Error { message: "CFF2 FontMatrix must match unitsPerEm" }
+        }
+    } else if units != 1000 { fail Error { message: "missing CFF2 FontMatrix" } }
+    let budget = Budget { count_size: 4 }
+    let global = index(d, mut at, mut budget)?
+    let base = at
+    let offsets: [u16;4] = [17,24,292,293]
+    for key in offsets {
+        if top.contains(key) && offset(top,key)? < base { fail Error { message: "CFF2 offset overlaps header or global subroutines" } }
+    }
+    let store: Vec<u8> = []
+    if top.contains(24) {
+        let start = offset(top,24)?
+        at = start
+        let size = unsigned(d, mut at, 2)?
+        if at + size > d.len() { fail Error { message: "truncated CFF2 variation store" } }
+        store = d[start..at + size].to_vec()
+    }
+    let scales = blend_scales(store, Vec.filled<f32>(axes,0.0))?
+    at = offset(top,17)?
+    let programs = index(d, mut at, mut budget)?
+    let count = glyphs.to_u64()
+    if count == 0 || programs.len() != count { fail Error { message: "CFF2 glyph count differs from maxp" } }
+    at = offset(top,292)?
+    let fds = index(d, mut at, mut budget)?
+    if fds.is_empty() || fds.len() > 256 { fail Error { message: "unsupported CFF2 font dictionary count" } }
+    let select = if top.contains(293) {
+        if fds.len() == 1 { fail Error { message: "unexpected CFF2 FDSelect for one dictionary" } }
+        fdselect(d, offset(top,293)?, count, fds.len())?
+    } else {
+        if fds.len() != 1 { fail Error { message: "missing CFF2 FDSelect" } }
+        Vec.filled<u8>(count,0)
+    }
+    let dictionaries: Vec<Cff2Private> = []
+    for fd in fds { dictionaries.push(cff2_private(d, fd, base, scales, mut budget)?) }
+    Cff2 { programs, global, select, dictionaries, store, scales }
+}
+
+pub fn Cff2.at_location(move c: Cff2, coords: [f32]) -> Cff2 fails { Error } {
+    c.scales = blend_scales(c.store, coords)?
+    c
+}
+
+pub fn Cff2.outline(c: Cff2, id: u16, advance: u16) -> latech.core.font_outline.GlyphOutline fails { latech.core.font_outline.Error } {
+    let i = id.to_u64()
+    if i >= c.programs.len() { fail latech.core.font_outline.Error { message: "invalid CFF2 glyph ID" } }
+    let fd = c.dictionaries[c.select[i].to_u64()]
+    let path = interpret_cff2(c.programs[i], fd.subrs, c.global, c.scales, fd.vsindex) catch {
+        e => fail latech.core.font_outline.Error { message: e.message }
+    }
+    latech.core.font_outline.GlyphOutline.from_cubic_commands(move path.commands, advance.to_f32())?
+}
