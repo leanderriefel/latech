@@ -263,7 +263,7 @@ stream
       </dc:publisher>
       <dc:date>
         <rdf:Seq>
-          <rdf:li>2026-12-27T03:58:33Z</rdf:li>
+          <rdf:li>2026-12-27T07:12:12Z</rdf:li>
         </rdf:Seq>
       </dc:date>
       <dc:type>
@@ -290,12 +290,12 @@ stream
           <rdf:li>en</rdf:li>
         </rdf:Bag>
       </dc:language>
-      <xmp:CreateDate>2026-12-27T03:58:33Z</xmp:CreateDate>
-      <xmp:ModifyDate>2026-12-27T03:58:33Z</xmp:ModifyDate>
-      <xmp:MetadataDate>2026-12-27T03:58:33Z</xmp:MetadataDate>
+      <xmp:CreateDate>2026-12-27T07:12:12Z</xmp:CreateDate>
+      <xmp:ModifyDate>2026-12-27T07:12:12Z</xmp:ModifyDate>
+      <xmp:MetadataDate>2026-12-27T07:12:12Z</xmp:MetadataDate>
       <xmp:CreatorTool>LaTeX with acmart 2025/08/27 v2.16 Typesetting articles for the Association for Computing Machinery and hyperref 2025-07-12 v7.01o Hypertext links for LaTeX</xmp:CreatorTool>
       <xmpMM:DocumentID>uuid:75fd75f2-b182-4bbb-ac9b-620a88d7aeae</xmpMM:DocumentID>
-      <xmpMM:InstanceID>uuid:9595f200-546c-4ea3-9541-39541dc418dc</xmpMM:InstanceID>
+      <xmpMM:InstanceID>uuid:7a3ea3ef-d759-4595-9bbb-bbb6ce46c46c</xmpMM:InstanceID>
       <xmpMM:VersionID>1</xmpMM:VersionID>
       <xmpMM:RenditionClass>default</xmpMM:RenditionClass>
       <Iptc4xmpCore:CreatorContactInfo rdf:parseType="Resource">
@@ -1176,7 +1176,7 @@ endobj
 << /Type /Catalog /Pages 60 0 R /Outlines 122 0 R /Names 124 0 R /PageMode/UseOutlines/ViewerPreferences<</DisplayDocTitle true>>/Lang(en)/Metadata 35 0 R /OpenAction 26 0 R >>
 endobj
 126 0 obj
-<< /Title(\376\377\000W\000h\000a\000t\000\040\000a\000\040\000L\000o\000s\000t\000\040\000S\000a\000m\000p\000l\000e\000\040\000C\000o\000s\000t\000s)/Subject()/Creator(\376\377\000L\000a\000T\000e\000X\000\040\000w\000i\000t\000h\000\040\000a\000c\000m\000a\000r\000t\000\040\0002\0000\0002\0005\000/\0000\0008\000/\0002\0007\000\040\000v\0002\000.\0001\0006\000\040\000T\000y\000p\000e\000s\000e\000t\000t\000i\000n\000g\000\040\000a\000r\000t\000i\000c\000l\000e\000s\000\040\000f\000o\000r\000\040\000t\000h\000e\000\040\000A\000s\000s\000o\000c\000i\000a\000t\000i\000o\000n\000\040\000f\000o\000r\000\040\000C\000o\000m\000p\000u\000t\000i\000n\000g\000\040\000M\000a\000c\000h\000i\000n\000e\000r\000y\000\040\000a\000n\000d\000\040\000h\000y\000p\000e\000r\000r\000e\000f\000\040\0002\0000\0002\0005\000-\0000\0007\000-\0001\0002\000\040\000v\0007\000.\0000\0001\000o\000\040\000H\000y\000p\000e\000r\000t\000e\000x\000t\000\040\000l\000i\000n\000k\000s\000\040\000f\000o\000r\000\040\000L\000a\000T\000e\000X)/Producer(LuaHBTeX, Version 1.22.0 (TeX Live 2025/Debian)) /CreationDate (D:20261227035833Z) /ModDate (D:20261227035833Z) /Trapped /False /PTEX.FullBanner (This is LuaHBTeX, Version 1.22.0 (TeX Live 2025/Debian)) >>
+<< /Title(\376\377\000W\000h\000a\000t\000\040\000a\000\040\000L\000o\000s\000t\000\040\000S\000a\000m\000p\000l\000e\000\040\000C\000o\000s\000t\000s)/Subject()/Creator(\376\377\000L\000a\000T\000e\000X\000\040\000w\000i\000t\000h\000\040\000a\000c\000m\000a\000r\000t\000\040\0002\0000\0002\0005\000/\0000\0008\000/\0002\0007\000\040\000v\0002\000.\0001\0006\000\040\000T\000y\000p\000e\000s\000e\000t\000t\000i\000n\000g\000\040\000a\000r\000t\000i\000c\000l\000e\000s\000\040\000f\000o\000r\000\040\000t\000h\000e\000\040\000A\000s\000s\000o\000c\000i\000a\000t\000i\000o\000n\000\040\000f\000o\000r\000\040\000C\000o\000m\000p\000u\000t\000i\000n\000g\000\040\000M\000a\000c\000h\000i\000n\000e\000r\000y\000\040\000a\000n\000d\000\040\000h\000y\000p\000e\000r\000r\000e\000f\000\040\0002\0000\0002\0005\000-\0000\0007\000-\0001\0002\000\040\000v\0007\000.\0000\0001\000o\000\040\000H\000y\000p\000e\000r\000t\000e\000x\000t\000\040\000l\000i\000n\000k\000s\000\040\000f\000o\000r\000\040\000L\000a\000T\000e\000X)/Producer(LuaHBTeX, Version 1.22.0 (TeX Live 2025/Debian)) /CreationDate (D:20261227071212Z) /ModDate (D:20261227071212Z) /Trapped /False /PTEX.FullBanner (This is LuaHBTeX, Version 1.22.0 (TeX Live 2025/Debian)) >>
 endobj
 2 0 obj
 << /Type /ObjStm /N 13 /First 83 /Filter /FlateDecode /Length 311 >>        
@@ -1187,7 +1187,7 @@ Z¨¿ßİMx»Å³ğ˜yó²ËÁBrdĞWà\‚3¦aŞ„4K)2p™šE#M4Gªt$”6ìšs–V2Z­ß!¾­ïkÄ×˜5Å¾
 endstream
 endobj
 127 0 obj
-<< /Type /XRef /Index [ 0 128 ] /Size 128 /W [ 1 3 1 ] /Root 125 0 R /Info 126 0 R /ID [ <1E1C2F75D616B271771194D7591D2698> <1E1C2F75D616B271771194D7591D2698> ] /Filter /FlateDecode /Length 414 >>        
+<< /Type /XRef /Index [ 0 128 ] /Size 128 /W [ 1 3 1 ] /Root 125 0 R /Info 126 0 R /ID [ <9BCB09D138591AA50FFE7B957B72BC86> <9BCB09D138591AA50FFE7B957B72BC86> ] /Filter /FlateDecode /Length 414 >>        
 stream
 xÚÑÍKTqÆñsfltªM¢‚(XåBB‹0Z
 ºp4R‹j¤«p1:©£AM¥…ï6Q6å ”™!Hù–¶h¡¨!¹Ñïs7Î}~—ó;÷\3³ÃYÈÜ'î™[ÇÕØ¢)srëœT–²°Èqë:¯¬"È‰Ù:ÙèBåŠ<·Ô5e­AÇÉ~*»d'ÄI·Äm.o«Ÿ¡=.˜Å’YxpUl‚@w=Ü}¯q´:}
