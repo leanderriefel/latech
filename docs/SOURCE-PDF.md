@@ -2146,7 +2146,7 @@ roles, and mapping chains that return to an earlier explicit namespace.
 PDF 2.0 files with these structure links are subject to the same `/MarkInfo`
 and artifact ownership limits.
 
-Stock `graphicx` with its `dvips` driver can include plain ASCII EPSF vector
+Stock `graphicx` with its `dvips` driver can include plain ASCII EPSF
 figures. Grant each requested `PSfile` name with `--eps figure.eps=figure.eps`
 and supply the actual `special.pro` header. The name is case-sensitive and
 quoted names can contain spaces. The CLI and LSP resolve mapped paths through
@@ -2160,14 +2160,22 @@ The backend runs one inclusion at its position in the shipped page. It passes
 the bounding box, sizing, offsets, scaling, rotation and clipping options to
 `special.pro` in the order they appear. Each placement executes the EPS in
 an isolated PostScript VM with the transform and clip produced by the real
-`@setspecial`. Drawing operations enter the native PDF as vector fills and
-strokes. Each placement starts from fresh dictionaries, even when it reuses
-the same cached EPS bytes. `special.pro` suppresses ordinary page operators
-such as `showpage` inside the EPS.
+`@setspecial`. Each placement starts from fresh dictionaries, even when it
+reuses the same cached EPS bytes. `special.pro` suppresses ordinary `showpage`
+calls. The VM rejects direct calls to the underlying page operator.
 
-EPS supports the existing bounded paths, colors, clip, affine transform,
-and procedure operators. Text and font programs, raster images, binary EPS
-and DSC data sections are unsupported. Each figure must define the
+EPS supports bounded paths, colors, clipping, affine transforms, procedures
+and one-bit `imagemask` stencils. The stencil paints in the current color.
+With `true` polarity it paints bits set to 1. With `false` it paints bits set to 0.
+Each row starts on a byte boundary. Supply all rows in one string or a
+procedure that leaves one string on the stack without changing graphics
+state. The procedure can use `exit` only for loops it starts.
+The VM limits strings to 65,535 bytes and each dimension to 1 through
+16,384 pixels. It rejects masks requiring more than 1 MiB of row data and
+charges one step per pixel against the shared one-million-step budget.
+
+Incremental data sources, `image`, `colorimage`, text and font programs,
+binary EPS and DSC data sections are unsupported. Each figure must define the
 PostScript procedures it uses outside the supported language. Unknown
 executed operations fail with the EPS name at the source special.
 

@@ -724,6 +724,7 @@ priv fn operation(mut vm: Vm, op: str) fails { latech.pdf.Error } {
             let i = vm.tasks.len()
             while i > 0 {
                 i -= 1
+                if vm.tasks[i] is .ImageMask(_) { fail error("PostScript invalidexit: cannot exit an imagemask datasource") }
                 if vm.tasks[i] is .ForAll(_,_,_) | .For(_,_,_,_,_) | .Repeat(_,_) { vm.tasks.truncate(i); return }
             }
             fail error("PostScript invalidexit")

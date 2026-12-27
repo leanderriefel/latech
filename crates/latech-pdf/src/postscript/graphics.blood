@@ -425,9 +425,6 @@ priv fn color(mut vm: Vm, op: str) fails { latech.pdf.Error } {
 }
 
 priv fn graphics_operation(mut vm: Vm, op: str) fails { latech.pdf.Error } {
-    if vm.graphics.encapsulated && op is "imagemask" | "showpage" {
-        fail error("EPS supports vector paint without direct page submission")
-    }
     if !(op is "matrix" | "currentmatrix" | "defaultmatrix" | "invertmatrix" | "concatmatrix" |
          "transform" | "itransform" | "dtransform" | "idtransform" | "currentpoint" | "currentlinewidth" |
          "currentlinecap" | "currentlinejoin" | "currentmiterlimit" | "currentdash" |
@@ -499,6 +496,7 @@ priv fn graphics_operation(mut vm: Vm, op: str) fails { latech.pdf.Error } {
         "show" => show_glyph(mut vm)?
         "imagemask" => image_mask(mut vm)?
         "showpage" => {
+            if vm.graphics.encapsulated { fail error("EPS cannot submit a page through showpage") }
             vm.graphics.showpages += 1
             vm.graphics.state = .{ ctm: vm.graphics.initial }
         }

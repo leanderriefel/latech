@@ -26,6 +26,8 @@ test "driver header syntax accepts nested procedures and rejects unsupported var
     }
     let b = DvipsBackend.new(programs())
     b.begin_document(.{})?
+    assert (try b.preflight(0,"PSfile=`cmd",at(2))) is .Err(e) && e.message.contains("shell commands")
+    assert b.failure_origin() == .Some(at(2))
     for payload in ["ps: plotfile file.ps", "PSfile=missing.eps", "unsupported"] {
         assert (try b.preflight(0,payload,at(1))).is_err()
         assert b.failure_origin() == .Some(at(1))
@@ -280,6 +282,39 @@ test "ps:: specials render continued paths and end-form relative geometry into t
     let first = "10.0000000000 10.0000000000 m\n20.0000000000 10.0000000000 l\n20.0000000000 20.0000000000 l\n10.0000000000 20.0000000000 l\nh\nf\nQ\n"
     assert text.contains(first)
     assert text.contains("0.0000000000 0.0000000000 m\n2.0000000000 0.0000000000 l\n2.0000000000 2.0000000000 l\n0.0000000000 2.0000000000 l\nh\nf\nQ\n")
+}
+
+test "PSfile transports both EPS imagemask polarities and reports the failing special" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=0
+\shipout\hbox{\special{PSfile=mask.eps}}\end"
+    let engine = latech.core.tex.TexEngine.new_initialization(source)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let job = latech.pdf.execute_source(mut engine)?
+    let r = programs()
+    r.eps_files.insert("mask.eps",std.bytes.of_str("%!PS-Adobe-3.0 EPSF-3.0
+1 0 0 setrgbcolor
+4 4 true [1 0 0 -1 0 4] <80C02070> imagemask
+5 0 translate 0 0 1 setrgbcolor
+4 4 false matrix {<A050E030>} imagemask
+showpage"))
+    let b = DvipsBackend.new(move r)
+    let painted = job.paint_dvips(.{},mut b)?
+    let data = painted.pdf.view_of()
+    let doc = pdf.parse_doc(data)?
+    assert pdf.check_doc(data,mut doc)?.pages == 1
+    let text = std.text.from_utf8_lossy(data)
+    assert text.contains("1.0000000000 0.0000000000 0.0000000000 rg\n")
+    assert text.contains("cm\nBI /W 4 /H 4 /IM true /BPC 1 /D [1 0] /F /AHx ID\n80C02070>\nEI\nQ\n")
+    assert text.contains("0.0000000000 0.0000000000 1.0000000000 rg\n")
+    assert text.contains("cm\nBI /W 4 /H 4 /IM true /BPC 1 /D [0 1] /F /AHx ID\nA050E030>\nEI\nQ\n")
+    let bad = programs()
+    bad.eps_files.insert("mask.eps",std.bytes.of_str("%!PS-Adobe-3.0 EPSF-3.0\n4 2 true matrix <FF> imagemask"))
+    let failed = DvipsBackend.new(move bad)
+    let .Err(e) = try job.paint_dvips(.{},mut failed) else { fail std.NotFound {} }
+    assert e.message.contains("PostScript EPS \"mask.eps\"") && e.message.contains("shorter")
+    let origin = failed.failure_origin() ?? fail std.NotFound {}
+    assert job.map.source_slice(origin.span) == .Some(r"\special")
 }
 
 test "the source driver carries setup UUID metadata into the final PDF" {

@@ -95,9 +95,14 @@ test "PostScript show only transports the bound source glyph and advances the pa
     assert (try vm.run("(A) show")).is_err()
 }
 
-test "PostScript EPS transport uses special procedures and isolates all figure state" {
+priv fn eps_vm() -> Vm fails { latech.pdf.Error } {
     let vm = Vm.new()
     vm.run("/showpage {} def /erasepage {} def /copypage {} def /setpagedevice {pop} bind def")?
+    vm
+}
+
+test "PostScript EPS transport uses special procedures and isolates all figure state" {
+    let vm = eps_vm()?
     vm.run("/@beginspecial {gsave} def /@setspecial {} def /@endspecial {grestore} def /x 42 def [2] 1 setdash")?
     let .Some(i) = latech.pdf.dvips.eps.Inclusion.parse("PSfile=figure.eps")? else { fail std.NotFound {} }
     i.render_eps(mut vm, "%!PS-Adobe-3.0 EPSF-3.0\n/x 9 def 1 setgray 1 2 moveto 3 4 lineto stroke showpage 5 6")?
@@ -108,6 +113,87 @@ test "PostScript EPS transport uses special procedures and isolates all figure s
     assert (try vm.run_eps("systemdict /showpage get exec")).is_err()
     vm.run("/showpage {1} def")?
     assert (try vm.run_eps("showpage")).is_err()
+}
+
+test "EPS imagemask inherits the clip and transform and isolates the figure" {
+    let vm = eps_vm()?
+    vm.run("/data 42 def 17 .5 setgray 10 20 translate 2 4 scale")?
+    vm.run("0 0 moveto 4 0 lineto 4 2 lineto closepath clip newpath 5 6 moveto")?
+    vm.run_eps("/data <008040FF> def 1 0 0 setrgbcolor
+        4 2 true [1 0 0 -1 0 2] data 1 2 getinterval imagemask
+        4 2 false matrix {data 1 2 getinterval} imagemask
+        2 1 true matrix <C0> imagemask
+        2 1 true matrix <3F> imagemask
+        showpage 9 9 translate 99")?
+    let draws = vm.draws()
+    assert draws.len() == 3 && vm.showpages() == 0
+    let first = graphics_text(draws[0].1)?
+    assert first.contains("18.0000000000 28.0000000000 l\nh\nW n\n1.0000000000 0.0000000000 0.0000000000 rg\n")
+    assert first.contains("8.0000000000 0.0000000000 0.0000000000 8.0000000000 10.0000000000 20.0000000000 cm\n")
+    assert first.ends_with("BI /W 4 /H 2 /IM true /BPC 1 /D [1 0] /F /AHx ID\n8040>\nEI\nQ\n")
+    let second = graphics_text(draws[1].1)?
+    assert second.contains("8.0000000000 0.0000000000 0.0000000000 -8.0000000000 10.0000000000 28.0000000000 cm\n")
+    assert second.ends_with("BI /W 4 /H 2 /IM true /BPC 1 /D [0 1] /F /AHx ID\n8040>\nEI\nQ\n")
+    assert graphics_text(draws[2].1)?.ends_with("10.0000000000 24.0000000000 m\n14.0000000000 24.0000000000 l\n14.0000000000 20.0000000000 l\n10.0000000000 20.0000000000 l\nh f\nQ\n")
+    vm.run("data currentpoint currentgray")?
+    let expected: Vec<Value> = [.Int(17), .Int(42), .Real(5.0), .Real(6.0), .Real(0.5)]
+    assert vm.operands().to_vec() == expected
+    vm.graphics_balanced()?
+}
+
+test "EPS imagemask enforces dimensions, row padding and the shared pixel budget" {
+    let vm = eps_vm()?
+    vm.run_eps("16384 1 true matrix 2048 string imagemask 1 16384 true matrix 16384 string imagemask")?
+    for size in ["0 1", "1 -1", "16385 1", "1 16385", "16384 513"] {
+        assert (try vm.run_eps("$size true matrix <> imagemask")) is .Err(e) && e.message.contains("bounded dimensions")
+    }
+    assert (try vm.run_eps("4 2 true matrix <F0> imagemask")) is .Err(e) && e.message.contains("shorter")
+    assert (try vm.run_eps("9 2 false matrix {<FFFF00>} imagemask")) is .Err(e) && e.message.contains("shorter")
+    let large = "501 1000 true matrix 63000 string imagemask"
+    vm.run_eps(large)?
+    assert (try vm.run_eps(large)) is .Err(e) && e.message.contains("1000000")
+    assert vm.draws().is_empty()
+}
+
+test "imagemask allows exit from a local loop but never across the data source" {
+    let vm = eps_vm()?
+    vm.run_eps("1 {2 1 true matrix {1 {exit} repeat <80>} imagemask} repeat")?
+    assert vm.draws().len() == 1
+    for source in [
+        "1 {1 1 true matrix {1 setgray exit} imagemask} repeat",
+        "1 1 1 {pop 1 1 true matrix {exit} imagemask} for",
+        "[1] {pop 1 1 true matrix {<80> exit} imagemask} forall"
+    ] {
+        assert (try vm.run_eps(source)) is .Err(e) && e.message.contains("invalidexit")
+        assert rejects(source, "invalidexit")
+    }
+    assert vm.draws().is_empty()
+}
+
+test "EPS imagemask rejects invalid operands and discards all paint on failure" {
+    let vm = eps_vm()?
+    for bad in [
+        ("1 true matrix <80> imagemask", "stackunderflow"),
+        ("1 1 true matrix imagemask", "matrix array required"),
+        ("1 1 1 matrix <80> imagemask", "boolean required"),
+        ("1 1 true [0 0 0 0 0 0] <80> imagemask", "singular"),
+        ("1 1 true matrix [128] imagemask", "string/procedure"),
+        ("1 1 true matrix {} imagemask", "leave one string"),
+        ("1 1 true matrix {1 <80>} imagemask", "leave one string"),
+        ("1 1 true matrix {42} imagemask", "return a string"),
+        ("1 1 true matrix {1 setgray <80>} imagemask", "changes graphics state"),
+        ("1 1 true matrix {gsave grestore <80>} imagemask", "changes graphics state"),
+        ("1 1 true matrix {(mask) (r) file} imagemask", "unsupported executed PostScript operator \"file\""),
+        ("1 1 true matrix {systemdict /showpage get exec <80>} imagemask", "showpage"),
+        ("image", "undefined executable name \"image\""),
+        ("colorimage", "undefined executable name \"colorimage\""),
+        ("plotfile", "undefined executable name \"plotfile\"")
+    ] {
+        let .Err(e) = try vm.run_eps("1 1 true matrix <80> imagemask ${bad.0}") else { fail error("accepted ${bad.0}") }
+        if !e.message.contains(bad.1) { fail error("expected ${bad.1} for ${bad.0}, got ${e.message}") }
+    }
+    assert vm.draws().is_empty() && vm.showpages() == 0
+    vm.graphics_balanced()?
 }
 
 test "PostScript page device snapshots preserve string aliases and freeze exported bytes" {
