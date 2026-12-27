@@ -84,11 +84,15 @@ glyphs and are rejected when painting is requested.
   glyph. Reverse-chaining lookups substitute one covered glyph per position and
   process a lookup from the last glyph to the first, so a glyph's lookahead
   observes substitutions already made to its right while its backtrack sees
-  unsubstituted glyphs to the left. GPOS `kern`
+  unsubstituted glyphs to the left. GPOS SinglePos format 1 and format 2 subtables (including lookup type 9
+  wrapping type 1), GPOS `kern`
   PairPos format 1 and format 2 subtables (including lookup type 9 wrapping
   type 2) and GPOS `curs` CursivePos format 1 subtables (including lookup type
   9 wrapping type 3) are applied in lookup-index order on the substituted
-  glyph sequence. PairPos adjusts horizontal `xPlacement` and `xAdvance` in
+  glyph sequence. SinglePos and PairPos apply signed x and y placement and
+  horizontal advance adjustments in font design units, mark attachments follow
+  the final base position and intervening advances, and SinglePos reports
+  unsupported device and variation adjustments explicitly. PairPos adjusts horizontal `xPlacement` and `xAdvance` in
   font design units; CursivePos connects a covered glyph's entry anchor to the
   nearest preceding visible covered glyph's exit anchor, setting the preceding
   advance to the exit x anchor and applying the entry anchor as an x offset and

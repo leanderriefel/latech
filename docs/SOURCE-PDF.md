@@ -880,11 +880,16 @@ standard one as in Biber 2.21. BCF datalist filters support
 written as `\keyw` nodes. Names support BibTeX comma, von-part, suffix, braced
 literal and `and others` forms; fields cover BibTeX lists, names, standard
 literal fields, verbatim URI/DOI fields, `--` page ranges, numeric month names
-and simple ISO `date`/`urldate` parts. `@xdata` entries are read as dependencies
+and ISO calendar dates and intervals in `date`, `eventdate`, `origdate`
+and `urldate`. Each endpoint supports year, month or day precision and
+four-digit CE or negative BCE years. Empty endpoints mark unknown dates,
+while `..` marks an open bound. Invalid or unsupported endpoints warn;
+a valid start is retained when the end is invalid. Seasons, uncertain
+or masked dates and timestamps remain unsupported. `@xdata` entries are read as dependencies
 through the same source maps and omitted from output with other `skip_output`
 entry types. Whole-entry `xdata={key,...}` references copy all resolved
 datafields, including names, lists and split date parts but not derived date-era
-flags, onto the referring entry in reference order, overriding local fields as
+or unknown-date flags, onto the referring entry in reference order, overriding local fields as
 Biber does. Granular `xdata=key-field[-position]` references replace scalar,
 list and name fields by whole value, list/name item or explicit position;
 nesting is recursive, cycle detection reports an error, and missing entries,
