@@ -60,15 +60,36 @@ priv fn prepare(control: str, lookup: latech.host.bibtex.BibliographyLookup, ove
         fail latech.core.project.InputError { message: "$path exceeds its input limit" }
     }
     if observe(name, main.path, main.bytes) is .Err(error) { fail error }
-    let job = latech.core.biblatex.prepare_job(main) { reference, limit =>
-        let result = open_datasource(root, lookup, overlays, reference, limit, mut inputs, mut watch)
-        if result is .Ok(file) {
-            let requested = std.text.from_utf8_lossy(file.name())
-            if observe(requested, file.path, file.bytes) is .Err(error) {
-                return .Err(latech.core.bibtex.ResolveError { message: error.message, host: true })
+    let tracking = watch.is_some()
+    let glob_watch: Option<latech.host.Watched> = if tracking { .Some(latech.host.Watched {}) } else { .None }
+    let job = latech.core.biblatex.prepare_job_with_glob(main,
+        { reference, limit =>
+            let result = open_datasource(root, lookup, overlays, reference, limit, mut inputs, mut watch)
+            if result is .Ok(file) {
+                let requested = std.text.from_utf8_lossy(file.name())
+                if observe(requested, file.path, file.bytes) is .Err(error) {
+                    return .Err(latech.core.bibtex.ResolveError { message: error.message, host: true })
+                }
+            } else { watch = .None }
+            result
+        },
+        { reference =>
+            let pattern = std.text.from_utf8_lossy(reference.name)
+            let result = lookup.expand_database_glob_watched(root, pattern, overlays, mut glob_watch)
+            if result is .Err(_) { glob_watch = .None }
+            result
+        })
+    if tracking {
+        match glob_watch {
+            .Some(record) => {
+                for path in record.paths.keys_view() {
+                    if record.paths.lookup(path.clone()) is .Some(presence) {
+                        latech.host.watch_candidate(mut watch, path, presence)
+                    }
+                }
             }
-        } else { watch = .None }
-        result
+            .None => { watch = .None }
+        }
     }
     latech.host.bibtex.PreparedBibliography { bbl: job.bbl, log: job.log, diagnostics: job.diagnostics,
         messages: job.messages, status: job.status, inputs }

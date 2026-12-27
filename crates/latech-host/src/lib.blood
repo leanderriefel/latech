@@ -464,6 +464,19 @@ pub fn LocalFiles.overlay_path(files: LocalFiles, path: str) -> Option<str> {
     overlay_name(files, path)
 }
 
+pub fn LocalFiles.overlay_children(files: LocalFiles, directory: str) -> Vec<str> {
+    let names: Vec<str> = []
+    let flavor = std.path.host_flavor()
+    for path in files.overlays.keys_view() {
+        let parent = std.path.parent_in(flavor, path) ?? continue
+        if same_identity(parent, directory) {
+            let name = std.path.file_name_in(flavor, path) ?? continue
+            names.push(name)
+        }
+    }
+    names
+}
+
 pub fn LocalFiles.overlay_text(files: LocalFiles, path: str) -> Option<view latech.core.source.SourceText> from { files } {
     files.overlays.get_view(path)
 }

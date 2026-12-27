@@ -99,9 +99,14 @@ priv fn schema_for(ctrl: BcfControl) -> latech.core.bibtex.ReadSchema {
     schema
 }
 
+priv struct SectionSource {
+    reference: latech.core.bibtex.Reference
+    glob: bool
+}
+
 priv struct Section {
     number: u64
-    sources: Vec<latech.core.bibtex.Reference> = []
+    sources: Vec<SectionSource> = []
     citations: Vec<latech.core.bibtex.Reference> = []
     keys: Map<str, Citekey> = Map.new()
     count: u64 = 0
@@ -115,9 +120,12 @@ priv fn section_for(ctrl: BcfControl, number: u64, path: str) -> Section {
     let seen: Set<str> = Set.new()
     for source in ctrl.sources {
         if source.section == number && seen.insert(source.path.clone()) {
-            section.sources.push(latech.core.bibtex.Reference {
-                name: std.bytes.of_str(source.path)
-                location: latech.core.bibtex.Location { path: path.clone(), span: source.span }
+            section.sources.push(SectionSource {
+                reference: latech.core.bibtex.Reference {
+                    name: std.bytes.of_str(source.path)
+                    location: latech.core.bibtex.Location { path: path.clone(), span: source.span }
+                }
+                glob: source.glob
             })
         }
     }
@@ -143,6 +151,14 @@ priv fn section_for(ctrl: BcfControl, number: u64, path: str) -> Section {
 }
 
 pub fn prepare_job(main: latech.core.bibtex.InputFile, resolve: (latech.core.bibtex.Reference, u64) -> Result<latech.core.bibtex.InputFile, latech.core.bibtex.ResolveError>) -> PreparedJob {
+    prepare_job_with_glob(main, resolve) { _reference =>
+        .Err(latech.core.bibtex.ResolveError { message: "BibLaTeX glob datasources are unsupported", host: true })
+    }
+}
+
+pub fn prepare_job_with_glob(main: latech.core.bibtex.InputFile,
+    resolve: (latech.core.bibtex.Reference, u64) -> Result<latech.core.bibtex.InputFile, latech.core.bibtex.ResolveError>,
+    expand: latech.core.bibtex.Reference -> Result<Vec<str>, latech.core.bibtex.ResolveError>) -> PreparedJob {
     let r = Reporter { path: main.path.clone() }
     let base = basename(main.path)
     let span = latech.core.source.Span { start: 0, end: main.bytes.len() }
@@ -176,8 +192,7 @@ pub fn prepare_job(main: latech.core.bibtex.InputFile, resolve: (latech.core.bib
             r.issue(source.span, "unsupported BibLaTeX datasource type \"${source.kind}\" (only file datasources are supported)", false)
         } else if source.datatype != "bibtex" {
             r.issue(source.span, "unsupported BibLaTeX datasource datatype \"${source.datatype}\" (only bibtex is supported)", false)
-        } else if source.glob { r.issue(source.span, "BibLaTeX glob datasources are unsupported", false) }
-        else { let _ = sources.insert(source.path.clone()) }
+        } else if !source.glob { let _ = sources.insert(source.path.clone()) }
     }
     if r.errors > 0 { return r.finish(.None) }
     let sections: Vec<Section> = []
@@ -199,7 +214,39 @@ pub fn prepare_job(main: latech.core.bibtex.InputFile, resolve: (latech.core.bib
         }
         r.info("Biber.pm:4487", "Processing section $number")
         let wildcard: Option<u64> = if section.wildcard.is_some() { .Some(section.citations.len()) } else { .None }
-        let raw = latech.core.bibtex.read_biblatex_databases(main, section.sources, section.citations, wildcard, schema, resolve)
+        let files: Vec<latech.core.bibtex.Reference> = []
+        let seen_files: Set<str> = Set.new()
+        for source in section.sources {
+            let pattern = std.text.from_utf8_lossy(source.reference.name)
+            if !source.glob {
+                if seen_files.insert(pattern.clone()) { files.push(source.reference.clone()) }
+            } else {
+                r.info("Utils.pm:146", "Globbing data source '$pattern'")
+                let expanded = expand(source.reference.clone())
+                let names = match expanded {
+                    .Ok(names) => names
+                    .Err(error) => {
+                        r.issue(source.reference.location.span, error.message, false)
+                        return r.finish(.None)
+                    }
+                }
+                r.info("Utils.pm:156", "Globbed data source '$pattern' to '${std.text.join(names, ",")}'")
+                if names.is_empty() {
+                    r.issue(source.reference.location.span, "BibLaTeX glob datasource \"$pattern\" matched no files", false)
+                    return r.finish(.None)
+                }
+                for name in names {
+                    if seen_files.insert(name.clone()) {
+                        let _ = sources.insert(name.clone())
+                        files.push(latech.core.bibtex.Reference {
+                            name: std.bytes.of_str(name)
+                            location: source.reference.location.clone()
+                        })
+                    }
+                }
+            }
+        }
+        let raw = latech.core.bibtex.read_biblatex_databases(main, files, section.citations, wildcard, schema, resolve)
         let .Some(data) = consume_read(raw, mut r) else { return r.finish(.None) }
         let rows: Vec<Pending> = []
         let known: Set<str> = Set.new()
@@ -216,7 +263,7 @@ pub fn prepare_job(main: latech.core.bibtex.InputFile, resolve: (latech.core.bib
             }
         }
         missing.sort()
-        resolve_dependencies(main, ctrl, section, schema, mut rows, mut known, mut generated, mut uniq, mut r, resolve)
+        resolve_dependencies(main, ctrl, section, files, schema, mut rows, mut known, mut generated, mut uniq, mut r, resolve)
         if r.errors > 0 { return r.finish(.None) }
         let entries: Vec<EntryData> = []
         for row in rows {
@@ -955,7 +1002,8 @@ priv fn inherit(ctrl: BcfControl, section: u64, mut row: Pending, source: Pendin
     inherit_value(mut row, mut size, x.target, std.text.join(target, " and "), mut r)
 }
 
-priv fn resolve_dependencies(main: latech.core.bibtex.InputFile, ctrl: BcfControl, section: Section, schema: latech.core.bibtex.ReadSchema, mut rows: Vec<Pending>, mut known: Set<str>, mut generated: u64, mut uniq: Unique, mut r: Reporter, resolve: (latech.core.bibtex.Reference, u64) -> Result<latech.core.bibtex.InputFile, latech.core.bibtex.ResolveError>) {
+priv fn resolve_dependencies(main: latech.core.bibtex.InputFile, ctrl: BcfControl, section: Section,
+    sources: [latech.core.bibtex.Reference], schema: latech.core.bibtex.ReadSchema, mut rows: Vec<Pending>, mut known: Set<str>, mut generated: u64, mut uniq: Unique, mut r: Reporter, resolve: (latech.core.bibtex.Reference, u64) -> Result<latech.core.bibtex.InputFile, latech.core.bibtex.ResolveError>) {
     let index: Map<str,u64> = Map.new()
     let missing: Set<str> = Set.new()
     let refs: Vec<Vec<XdataRef>> = []
@@ -977,7 +1025,7 @@ priv fn resolve_dependencies(main: latech.core.bibtex.InputFile, ctrl: BcfContro
             cursor.push(0)
         }
         if needed.is_empty() { break }
-        let raw = latech.core.bibtex.read_biblatex_databases(main, section.sources, needed, .None, schema, resolve)
+        let raw = latech.core.bibtex.read_biblatex_databases(main, sources, needed, .None, schema, resolve)
         let .Some(data) = consume_read(raw, mut r) else { return }
         let found: Set<str> = Set.new()
         for entry in data.entries {

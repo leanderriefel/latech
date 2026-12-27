@@ -94,3 +94,12 @@ pub fn BibliographyLookup.resolve_database_watched(lookup: BibliographyLookup, r
     let requested = bytes.view_of().to_str() ?? fail latech.core.project.InputError { message: "invalid bibliography filename" }
     select_watched(lookup, root, requested, .Database, overlays, mut watch)?
 }
+
+pub fn BibliographyLookup.expand_database_glob_watched(lookup: BibliographyLookup, root: str, pattern: str,
+    overlays: Option<view latech.host.LocalFiles>, mut watch: Option<latech.host.Watched>)
+    -> Result<Vec<str>, latech.core.bibtex.ResolveError> needs { std.sys.Fs } {
+    let names = expand_bibliography_glob(root, lookup.includes, pattern, overlays, mut watch) catch {
+        latech.core.project.InputError { message } => return .Err(latech.core.bibtex.ResolveError { message, host: true })
+    }
+    .Ok(names)
+}

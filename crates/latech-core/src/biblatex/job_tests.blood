@@ -320,6 +320,41 @@ test "malformed XML, unsupported version, unavailable and glob sources" {
     }
 }
 
+test "glob expansion resolves every matched datasource and reports empty or failed globs" {
+    let source = bcf("none", "${cite(1,1,"a")}${cite(1,2,"b")}")
+        .replace("glob=\"false\"", "glob=\"true\"")
+        .replace(">refs.bib<", ">*.bib<")
+    let input = latech.core.bibtex.InputFile.new("job/main.bcf", source)
+    let observed: Vec<str> = []
+    let job = prepare_job_with_glob(input,
+        { reference, _limit =>
+            let name = std.text.from_utf8_lossy(reference.name)
+            observed.push(name.clone())
+            if name == "a.bib" { .Ok(latech.core.bibtex.InputFile.new("job/a.bib", "@book{a,title={Alpha}}").with_name(reference.name.clone())) }
+            else if name == "b.bib" { .Ok(latech.core.bibtex.InputFile.new("job/b.bib", "@book{b,title={Beta}}").with_name(reference.name.clone())) }
+            else { .Err(latech.core.bibtex.ResolveError { message: "missing", host: true }) }
+        },
+        { reference =>
+            let pattern = std.text.from_utf8_lossy(reference.name)
+            if pattern == "*.bib" { .Ok(["a.bib", "b.bib"]) } else { .Ok([]) }
+        })
+    assert job.status == .Success
+    assert observed.len() == 2 && observed[0] == "a.bib" && observed[1] == "b.bib"
+    assert keys_in(output(job), false) == "a,b"
+    let log = std.text.from_utf8_lossy(job.log)
+    assert log.contains("Globbing data source '*.bib'") && log.contains("Globbed data source '*.bib' to 'a.bib,b.bib'")
+    assert log.contains("Found BibTeX data source 'a.bib'") && log.contains("Found BibTeX data source 'b.bib'")
+    let empty = prepare_job_with_glob(latech.core.bibtex.InputFile.new("job/main.bcf", source),
+        { _reference, _limit => .Err(latech.core.bibtex.ResolveError { message: "unexpected", host: true }) },
+        { _reference => .Ok([]) })
+    assert empty.status == .BibliographyError && empty.bbl.is_none()
+    assert empty.diagnostics[0].severity == .Error && empty.diagnostics[0].message.contains("matched no files")
+    let refused = prepare_job_with_glob(latech.core.bibtex.InputFile.new("job/main.bcf", source),
+        { _reference, _limit => .Err(latech.core.bibtex.ResolveError { message: "unexpected", host: true }) },
+        { _reference => .Err(latech.core.bibtex.ResolveError { message: "glob denied", host: true }) })
+    assert refused.status == .BibliographyError && refused.diagnostics[0].message == "glob denied"
+}
+
 test "repeated sections and missing references retain section-specific ordering" {
     let source = bcf("none", "${cite(1,1,"b")}${cite(1,2,"a")}")
     let extra = """

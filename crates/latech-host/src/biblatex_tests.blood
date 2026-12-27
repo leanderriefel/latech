@@ -16,6 +16,213 @@ priv const BCF: str = """
 """
 priv const DATABASE: str = "@book{A,title={A real title}}"
 
+priv fn glob_control(pattern: str, glob: bool, keys: [str]) -> str {
+    let citations = ""
+    for i in 0..keys.len() {
+        citations.push("<bcf:citekey order=\"${i + 1}\" intorder=\"${i + 1}\">${keys[i]}</bcf:citekey>")
+    }
+    let enabled = if glob { "true" } else { "false" }
+    BCF
+        .replace("glob=\"false\">references.data", "glob=\"$enabled\">$pattern")
+        .replace("<bcf:citekey order=\"1\" intorder=\"1\">A</bcf:citekey>", citations)
+}
+
+priv fn prepared_bbl(prepared: latech.host.bibtex.PreparedBibliography) -> str {
+    if prepared.bbl is .Some(bytes) { std.text.from_utf8_lossy(bytes) } else { "" }
+}
+
+test "BibLaTeX glob datasources include matching files in deterministic order" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-biber")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let chapter_dir = tmp.join("chapters")?
+        std.sys.Fs.make_dir_all(chapter_dir)?
+        let control = tmp.join("main.bcf")?
+        let lookup = latech.host.bibtex.BibliographyLookup.new([], [])?
+        let files = latech.host.LocalFiles.new(tmp.path())
+        std.sys.write_text(tmp.join("chapters/z.bib")?, "@book{Z,title={Zulu}}")?
+        std.sys.write_text(tmp.join("chapters/m.bib")?, "@book{M,title={Mike}}")?
+        std.sys.write_text(tmp.join("chapters/a.bib")?, "@book{A,title={Alpha}}")?
+        std.sys.write_text(tmp.join("chapters/.hidden.bib")?, "@book{H,title={Hidden}}")?
+        std.sys.write_text(control, glob_control("chapters/*.bib", true, ["A", "M", "Z"]))?
+        let observed: Vec<str> = []
+        let prepared = prepare_biblatex_observed(control, lookup, files) { name, _, _ =>
+            observed.push(name.clone())
+            .Ok(())
+        }?
+        assert prepared.status == .Success && prepared.bbl.is_some()
+        assert observed.len() == 4 && observed[0] == "main.bcf"
+        assert observed[1] == "chapters/a.bib" && observed[2] == "chapters/m.bib" && observed[3] == "chapters/z.bib"
+        let bbl = prepared_bbl(prepared)
+        assert bbl.contains("\\entry{A}{book}") && bbl.contains("\\entry{M}{book}") && bbl.contains("\\entry{Z}{book}")
+        assert !bbl.contains("\\entry{H}")
+        let log = std.text.from_utf8_lossy(prepared.log)
+        assert log.contains("Globbing data source 'chapters/*.bib'")
+        assert log.contains("Globbed data source 'chapters/*.bib' to 'chapters/a.bib,chapters/m.bib,chapters/z.bib'")
+        assert log.contains("Found BibTeX data source 'chapters/a.bib'")
+        let absolute_pattern = std.path.join(std.path.join(std.path.resolve(tmp.path())?, "chapters"), "*.bib")
+        std.sys.write_text(control, glob_control(absolute_pattern, true, ["A"]))?
+        let absolute = prepare_biblatex(control, lookup, files)?
+        assert absolute.status == .Success && prepared_bbl(absolute).contains("\\entry{A}{book}")
+    }
+}
+
+test "BibLaTeX glob supports brace, question and class patterns" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-biber")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let control = tmp.join("main.bcf")?
+        std.sys.write_text(tmp.join("bibfile1.bib")?, "@book{one,title={One}}")?
+        std.sys.write_text(tmp.join("bibfile2.bib")?, "@book{two,title={Two}}")?
+        std.sys.write_text(tmp.join("bibfile3.bib")?, "@book{three,title={Three}}")?
+        let lookup = latech.host.bibtex.BibliographyLookup.new([], [])?
+        let files = latech.host.LocalFiles.new(tmp.path())
+        std.sys.write_text(control, glob_control("bibfile{1,2}.bib", true, ["one", "two"]))?
+        let braced: Vec<str> = []
+        let first = prepare_biblatex_observed(control, lookup, files) { name, _, _ =>
+            braced.push(name.clone())
+            .Ok(())
+        }?
+        assert first.status == .Success && braced.len() == 3
+        assert braced[1] == "bibfile1.bib" && braced[2] == "bibfile2.bib"
+        let first_bbl = prepared_bbl(first)
+        assert first_bbl.contains("\\entry{one}{book}") && first_bbl.contains("\\entry{two}{book}") && !first_bbl.contains("\\entry{three}")
+        std.sys.write_text(control, glob_control("bibfile?.bib", true, ["one", "three"]))?
+        let questioned: Vec<str> = []
+        let second = prepare_biblatex_observed(control, lookup, files) { name, _, _ =>
+            questioned.push(name.clone())
+            .Ok(())
+        }?
+        assert second.status == .Success && questioned.len() == 4
+        assert questioned[1] == "bibfile1.bib" && questioned[2] == "bibfile2.bib" && questioned[3] == "bibfile3.bib"
+        std.sys.write_text(control, glob_control("bibfile[13].bib", true, ["one", "three"]))?
+        let classified = prepare_biblatex(control, lookup, files)?
+        assert classified.status == .Success && prepared_bbl(classified).contains("\\entry{three}{book}")
+        assert !prepared_bbl(classified).contains("\\entry{two}")
+    }
+}
+
+test "BibLaTeX glob nonmatches, missing literals and non-glob patterns report errors" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-biber")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let control = tmp.join("main.bcf")?
+        let lookup = latech.host.bibtex.BibliographyLookup.new([], [])?
+        let files = latech.host.LocalFiles.new(tmp.path())
+        std.sys.write_text(control, glob_control("missing/*.bib", true, ["A"]))?
+        let empty = prepare_biblatex(control, lookup, files)?
+        assert empty.status == .BibliographyError && empty.bbl.is_none()
+        assert empty.diagnostics[0].severity == .Error && empty.diagnostics[0].message.contains("matched no files")
+        let empty_log = std.text.from_utf8_lossy(empty.log)
+        assert empty_log.contains("Globbing data source 'missing/*.bib'")
+        assert empty_log.contains("Globbed data source 'missing/*.bib' to ''")
+        assert empty_log.contains("ERROR")
+        std.sys.write_text(control, glob_control("absent.bib", true, ["A"]))?
+        let absent = prepare_biblatex(control, lookup, files)?
+        assert absent.status == .BibliographyError && absent.bbl.is_none()
+        assert absent.diagnostics[0].message.contains("absent.bib")
+        assert std.text.from_utf8_lossy(absent.log).contains("Globbed data source 'absent.bib' to 'absent.bib'")
+        std.sys.write_text(tmp.join("a.bib")?, "@book{A,title={Alpha}}")?
+        std.sys.write_text(control, glob_control("*.bib", false, ["A"]))?
+        let literal = prepare_biblatex(control, lookup, files)?
+        assert literal.status == .BibliographyError && literal.bbl.is_none()
+        assert !std.text.from_utf8_lossy(literal.log).contains("Globbing data source")
+        assert literal.diagnostics[0].message.contains("*.bib")
+    }
+}
+
+test "BibLaTeX globs prefer the control directory, fall back to includes and watch directories" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-biber")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.resolve(tmp.path())?
+        let control = std.path.join(root, "main.bcf")
+        let includes = std.path.join(root, "include")
+        let chapters = std.path.join(includes, "chapters")
+        std.sys.Fs.make_dir_all(chapters)?
+        std.sys.write_text(std.path.join(chapters, "a.bib"), "@book{A,title={Alpha}}")?
+        std.sys.write_text(std.path.join(chapters, "b.bib"), "@book{B,title={Beta}}")?
+        std.sys.write_text(control, glob_control("chapters/*.bib", true, ["A", "B"]))?
+        let lookup = latech.host.bibtex.BibliographyLookup.new([includes.clone()], [])?
+        let files = latech.host.LocalFiles.new(root)
+        let watch: Option<latech.host.Watched> = .Some(latech.host.Watched {})
+        let included = prepare_biblatex_watched(control, lookup, files, mut watch)?
+        assert included.status == .Success && prepared_bbl(included).contains("\\entry{B}{book}")
+        let record = watch ?? fail latech.core.project.InputError { message: "lost Biber observations" }
+        assert record.paths.get_cloned(std.path.join(chapters, "a.bib")) == .Some(.Present)
+        assert record.paths.get_cloned(std.path.join(root, "chapters")) == .Some(.Missing)
+        let local_chapters = std.path.join(root, "chapters")
+        std.sys.Fs.make_dir_all(local_chapters)?
+        std.sys.write_text(std.path.join(local_chapters, "local.bib"), "@book{Local,title={Local}}")?
+        std.sys.write_text(control, glob_control("chapters/*.bib", true, ["Local"]))?
+        let local = prepare_biblatex(control, lookup, files)?
+        assert local.status == .Success && prepared_bbl(local).contains("\\entry{Local}{book}")
+        assert !prepared_bbl(local).contains("\\entry{A}")
+    }
+}
+
+test "BibLaTeX globs bound symlink traversal and pattern expansion" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-biber")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let control = tmp.join("main.bcf")?
+        let lookup = latech.host.bibtex.BibliographyLookup.new([], [])?
+        let files = latech.host.LocalFiles.new(tmp.path())
+        std.sys.Fs.make_dir_all(tmp.join("real")?)?
+        std.sys.write_text(tmp.join("real/inside.bib")?, "@book{Inside,title={Inside}}")?
+        std.sys.Fs.symlink(tmp.path(), tmp.join("loop")?)?
+        std.sys.write_text(control, glob_control("*/*.bib", true, ["Inside"]))?
+        let looped = prepare_biblatex(control, lookup, files)?
+        assert looped.status == .Success && prepared_bbl(looped).contains("\\entry{Inside}{book}")
+        std.sys.write_text(tmp.join("target.bib")?, "@book{Target,title={Target}}")?
+        std.sys.Fs.symlink(tmp.join("missing.bib")?, tmp.join("broken.bib")?)?
+        std.sys.write_text(control, glob_control("*.bib", true, ["Target"]))?
+        let linked = prepare_biblatex(control, lookup, files)?
+        assert linked.status == .BibliographyError && linked.bbl.is_none()
+        assert linked.diagnostics[0].message.contains("broken.bib")
+        let alternatives = "bib{"
+        for i in 0..70 { if i > 0 { alternatives.push(",") }; alternatives.push("$i") }
+        alternatives.push("}.bib")
+        std.sys.write_text(control, glob_control(alternatives, true, ["Target"]))?
+        let braces = prepare_biblatex(control, lookup, files)?
+        assert braces.status == .BibliographyError && braces.bbl.is_none()
+        assert braces.diagnostics[0].message.contains("too many brace alternatives")
+        let deep = ""
+        for _ in 0..130 { deep.push("a/") }
+        deep.push("*.bib")
+        std.sys.write_text(control, glob_control(deep, true, ["Target"]))?
+        let nested = prepare_biblatex(control, lookup, files)?
+        assert nested.status == .BibliographyError && nested.bbl.is_none()
+        assert nested.diagnostics[0].message.contains("path component limit")
+    }
+}
+
+test "BibLaTeX glob datasources preserve staged overlay conflicts and previous outputs" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-biber")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.resolve(tmp.path())?
+        let control = std.path.join(root, "main.bcf")
+        let staged_path = std.path.join(root, "b.bib")
+        std.sys.write_text(std.path.join(root, "a.bib"), "@book{A,title={Alpha}}")?
+        std.sys.write_text(control, glob_control("*.bib", true, ["A", "B"]))?
+        let lookup = latech.host.bibtex.BibliographyLookup.new([], [])?
+        let files = latech.host.LocalFiles.new(root)
+        files.overlay(staged_path, "@book{B,title={Beta}}")?
+        let conflict = prepare_biblatex(control, lookup, files)?
+        assert conflict.status == .BibliographyError && conflict.bbl.is_none()
+        assert conflict.diagnostics[0].message.contains("conflicts with a staged file")
+        let private = latech.host.LocalFiles.new(root)
+        private.keep_intermediates_in_memory()
+        let generated = latech.core.source.GeneratedFile { path: staged_path.clone(), text: "@book{B,title={Beta}}", origin: latech.core.source.SourceMap.new().main_origin() }
+        let pass = private.for_pass([generated])?
+        let previous = prepare_biblatex(control, lookup, pass)?
+        assert previous.status == .Success
+        let bbl = prepared_bbl(previous)
+        assert bbl.contains("\\entry{A}{book}") && bbl.contains("\\entry{B}{book}")
+    }
+}
+
 test "BibLaTeX selects exact names, protects disk inputs and retains a successful BBL when a datasource disappears" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("latech-biber")?

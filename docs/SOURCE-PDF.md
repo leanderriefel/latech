@@ -826,9 +826,20 @@ latech biber main.bcf -I . --texlive-root /path/to/texlive
 
 The native backend covers a bounded subset of BibLaTeX/Biber. It accepts
 multiple refsections with per-section bibdata and citekeys merged from BCF
-section nodes, multiple datalists per refsection, file bibtex datasources
-(non-glob), one or more citekeys per section, `\nocite{*}` per section, and the
-standard entry-type and field source maps. BCF source-map expressions cover
+section nodes, multiple datalists per refsection, file bibtex datasources,
+including bounded BSD-style glob expansion for `glob="true"` datasources, one
+or more citekeys per section, `\nocite{*}` per section, and the standard
+entry-type and field source maps. Glob patterns support `*`, `?`, `[...]`
+classes (with `!` negation), `{a,b}` alternatives and POSIX backslash quoting.
+Relative patterns search the control-file directory first and then include
+directories, while absolute patterns expand directly; TeX Live trees are not
+globbed. Wildcards do not match leading dots, do not recurse through `**`, and
+do not traverse symlinked directories; matched non-regular files are rejected.
+Matches are ordered deterministically with Biber's case-insensitive name order,
+and the walk is bounded by pattern length, component count, alternatives,
+visited entries and match count. A wildcard pattern with no matches reports an
+error, while a literal `glob=true` name behaves like a normal missing-file
+lookup as in Biber. BCF source-map expressions cover
 `map_match`/`map_replace`, `map_matchi`, `map_notmatch`/`map_notmatchi`,
 `map_matches`/`map_matchesi`, and capture references in `fieldvalue`. The
 bounded expression grammar supports literals, character classes, groups,
@@ -875,9 +886,10 @@ reference and append BBL `\warn` nodes. Standard default and `none` sorting
 templates are implemented with deterministic text/numeric ordering. Missing
 citekeys produce per-section warnings and `\missing{key}` nodes in the BBL, and
 sections with no resolved entries are omitted. Empty filtered datalists are
-omitted as in Biber 2.21. BCF versions other than 3.21, glob or non-BibTeX
-datasources, and unsupported source map expressions or actions are rejected or
-reported rather than silently accepted. Remaining gaps include Perl
+omitted as in Biber 2.21. BCF versions other than 3.21, non-BibTeX
+datasources, unsupported glob syntax or limits, and unsupported source map
+expressions or actions are rejected or reported rather than silently accepted.
+Remaining gaps include Perl
 regular-expression extensions such as recursive or conditional patterns, code
 blocks, script-specific Unicode properties and `\G`, full Biber data-model
 features (sets, annotations, label/extra-date computation, Biber byte-identical
