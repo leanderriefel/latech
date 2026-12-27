@@ -5,7 +5,7 @@ natively and in WebAssembly. The ES module loads its sibling WASM file once
 during import. Both render functions are synchronous after import. The browser
 handles layout and drawing using its available math fonts.
 
-The 48 native Blood tests compare exact MathML for 144 benchmark expressions
+The 49 native Blood tests compare exact MathML for 144 benchmark expressions
 and cover errors, macro expansion, text, tables and trust decisions. After building, run
 `npm test` in this package to run those tests and the original 2,228 feature
 assertions through the WebAssembly module. The port also matched the archived
@@ -781,6 +781,11 @@ The operator names include `\arcctg`, `\arctg`, `\ch`, `\cosec`, `\cotg`,
 `\plim` follow the AMS and KaTeX definitions, with display-style limits and
 inline side scripts unless `\limits` is used. `\plim` is a `\mathop` with
 explicit limits.
+
+In a group such as `\sqrt{\varlimsup}`, the letters inside `lim` belong
+to one operator label. Fast Math keeps that operator and its application
+marker together without adding an outer `mrow`. A group with two operators,
+such as `\sqrt{\sin\cos}`, keeps the row.
 
 `\mathop{x}` treats its argument as an operator. It puts scripts beside the
 base by default; `\limits` stacks a single script in any style and both scripts
@@ -1578,10 +1583,10 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-It still fails at `\sqrt{\varlimsup}` in inline mode. A separate
+It still fails at `\renewcommand{\colorbox}{z}\colorbox` in inline mode. A separate
 [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list after the enclosure and accent fix.
-MathML matched after normalization for 53,291 of 56,662 expression
+continued through the full list after the operator grouping fix.
+MathML matched after normalization for 53,337 of 56,662 expression
 and mode pairs. Both renderers rejected 5,393 of 6,367 inputs expected
 to fail.
 

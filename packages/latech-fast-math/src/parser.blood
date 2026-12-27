@@ -43,7 +43,10 @@ priv fn style_number(name: str) -> u64 {
 }
 
 priv fn group(content: str) -> str {
-    if content.starts_with("<mi ") && content.ends_with(APPLY) && !content.contains("</mi><mi") {
+    // A named operator and its application marker form a single atom.
+    // Its label may itself contain several identifiers, as in \varlimsup.
+    if content.starts_with("<mi ") && content.ends_with(APPLY) &&
+        single_element(content[..content.len() - APPLY.len()]) {
         return content.clone()
     }
     row(content)

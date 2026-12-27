@@ -152,6 +152,22 @@ test "operator names flatten single grouped tokens and preserve multi-token rows
     assert spaced.contains("<mrow><mo>:</mo></mrow>")
 }
 
+test "operator groups distinguish a nested label from multiple operators" {
+    for display in [false, true] {
+        let options = Options { display_mode: display }
+        for source in [r"\sqrt{\varlimsup}", r"\sqrt{\varliminf}", r"\sqrt{\varinjlim}", r"\sqrt{\varprojlim}"] {
+            let xml = render_to_string(source, options)?
+            assert xml.contains("<msqrt><mi ")
+            assert xml.contains("$APPLY</msqrt>")
+        }
+        for source in [r"\sqrt{\sin\cos}", r"\sqrt{x\varlimsup}"] {
+            let xml = render_to_string(source, options)?
+            assert xml.contains("<msqrt><mrow>")
+            assert xml.contains("$APPLY</mrow></msqrt>")
+        }
+    }
+}
+
 test "named operators select side and stacked scripts without consuming the internal alias label" {
     let display = Options { display_mode: true }
     let starred = r"\operatorname*{\text{lim}}_x"

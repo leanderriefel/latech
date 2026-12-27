@@ -178,23 +178,23 @@ The other seven runtime files matched byte for byte.
 
 ## Fast Math comparison
 
-The enclosure and accent fix passed all 48 native tests and 2,228 feature
+The operator grouping fix passed all 49 native tests and 2,228 feature
 assertions. Comparing the rebuilt WASM module to the frozen package at
-`a8bf8a8e` preserved all 38,972 differential results. The 12,468 successful
+`72500a28` preserved all 38,972 differential results. The 12,468 successful
 renders had identical MathML and the 26,504 rejections had identical errors.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md)
 checks a larger corpus. It still fails on the first mismatch,
-`\sqrt{\varlimsup}` in inline mode. Fast Math emits an extra `mrow`
-inside `msqrt`. A separate local diagnostic run
+`\renewcommand{\colorbox}{z}\colorbox` in inline mode. Fast Math reports
+an undefined `\colorbox`. A separate local diagnostic run
 continued after each failed assertion and still exited unsuccessfully.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 53,291 | 3,371 | 56,662 |
+| Normalized MathML by expression and display mode | 53,337 | 3,325 | 56,662 |
 | Both engines reject the input | 5,393 | 974 | 6,367 |
 
-Of the 3,371 failures, 1,966 returned different trees and 1,405 failed
+Of the 3,325 failures, 1,920 returned different trees and 1,405 failed
 before a tree comparison. In the 974 rejection differences, Fast Math
 accepted an input KaTeX rejected. These results cover more cases than the
 160 expression and mode pairs used for browser timing.
@@ -216,15 +216,16 @@ spacing on grouped numeric separators recovered another four. Keeping an
 empty `mrow` for `\text{\html@mathml{x}{}}` and `\text{\html@mathml{x}{\relax}}`
 fixed both expressions in inline and display mode. Treating an unbraced
 `\relax` as an empty argument to `\cancel`, `\hat`, `\overline` and `\underline`
-recovered eight more pairs. No previous matches were lost and the same
-974 rejection differences remain.
+recovered eight more pairs at `a0778e51`. Counting only top-level elements
+when grouping a named operator fixed 46 pairs involving `\varlimsup`.
+No previous matches were lost and the same 974 rejection differences remain.
 
 An independent XML check found no duplicate attributes in 10,340 generated
 cases covering nested classes, delimiters and numeric separators. The
 previous build at `979588a6` emitted duplicate spacing attributes in 2,220
 of those cases. An XML parser checked 68,699 rendered outputs across the
 comparison corpora. The same 66 outputs still contain characters XML
-disallows, including NUL. Those outputs were byte-identical to `a8bf8a8e`.
+disallows, including NUL. Those outputs were byte-identical to `72500a28`.
 
 ## Gallery reference verification
 
