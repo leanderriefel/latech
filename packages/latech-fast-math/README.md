@@ -1210,11 +1210,11 @@ to built-in commands. For example, with `\def\term{xy}`, `\sqrt\term` gives
 An indexed root such as `\sqrt[3]\term` already takes the whole expansion.
 
 `\def` is local to the current group. `\gdef` defines globally. `\edef` and
-`\xdef` also expand macros in the replacement while the definition is read;
-an undefined control sequence encountered during that expansion raises a
-`ParseError`. Prefix `\def`, `\gdef`, `\edef`, `\xdef`, `\let`, or
-`\futurelet` with `\global` to make the definition global. `\long` is accepted
-as a definition prefix. Braces, groups, and `\begingroup...\endgroup` restore
+`\xdef` also expand macros while reading the replacement. An undefined control
+sequence during that expansion raises a `ParseError`. The commands `\def`,
+`\gdef`, `\edef`, `\xdef`, `\let` and `\futurelet` accept repeated `\global`
+and `\long` prefixes in either order. For example, `\long\global\def\a{x}`
+defines `\a` globally. Braces, groups, and `\begingroup...\endgroup` restore
 local definitions when they close, while definitions inside `\left...\right`
 remain visible after the closing delimiter like KaTeX.
 

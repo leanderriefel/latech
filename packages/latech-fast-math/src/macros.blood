@@ -126,12 +126,14 @@ priv fn macro_id(env: Expansion, key: str) -> Option<u64> {
     .None
 }
 
+priv fn definition_prefix(t: str) -> bool { t is "\\global" | "\\long" }
+
+priv fn prefixable_definition(t: str) -> bool {
+    t is "\\def" | "\\gdef" | "\\edef" | "\\xdef" | "\\let" | "\\futurelet"
+}
+
 priv fn is_definition(t: str) -> bool {
-    match t {
-        "\\def" | "\\gdef" | "\\edef" | "\\xdef" | "\\let" | "\\futurelet" |
-        "\\newcommand" | "\\renewcommand" | "\\providecommand" | "\\DeclareMathOperator" => true
-        _ => false
-    }
+    prefixable_definition(t) || (t is "\\newcommand" | "\\renewcommand" | "\\providecommand" | "\\DeclareMathOperator")
 }
 
 priv fn known(t: str) -> bool {
@@ -467,16 +469,16 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
             if output > MAX_SOURCE { fail ParseError { message: "Expanded expression exceeds 32768 UTF-16 code units", position: env.end } }
             continue
         }
-        if !eager && html_braces == 0 && (is_definition(s) || s == "\\global" || s == "\\long") {
+        if !eager && html_braces == 0 && (is_definition(s) || definition_prefix(s)) {
             mark_assigned(mut result, openings)
             let kind = s.clone()
             let global = false
-            while kind == "\\global" || kind == "\\long" {
+            while definition_prefix(kind) {
                 global = global || kind == "\\global"
                 trim_stack(mut stack)
                 let op = pop_token(mut stack, env.end)?
                 kind = op.text
-                if !is_definition(kind) || kind.ends_with("command") {
+                if !definition_prefix(kind) && !prefixable_definition(kind) {
                     fail ParseError { message: "Invalid token after macro prefix", position: op.pos }
                 }
             }
@@ -632,7 +634,7 @@ priv fn expand(move tokens: Vec<Token>, end: u64) -> Vec<Token> fails { ParseErr
     let env = Expansion { end }
     for t in tokens {
         if t.text.starts_with("\\") && (is_definition(t.text) || conditional(t.text) || t.text == "\\begingroup" ||
-            t.text == "\\global" || t.text == "\\long" || t.text == "\\noexpand" || t.text == "\\show" ||
+            definition_prefix(t.text) || t.text == "\\noexpand" || t.text == "\\show" ||
             t.text == "\\expandafter" || t.text == "\\bra@set" || t.text == "\\bra@ket" || lookup(BUILTINS, t.text[1..]) != "") {
             return expand_tokens(mut env, move tokens, false)?
         }

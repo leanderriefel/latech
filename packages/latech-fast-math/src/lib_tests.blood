@@ -87,6 +87,16 @@ test "unicode accents, operators and text boxes" {
     assert_body(r"\not=", "<mo>≠</mo>")?
 }
 
+test "chained definition prefixes preserve global scope and reject invalid targets at their own position" {
+    assert_body(r"\global\long\def\a{x}\a", "<mi>x</mi>")?
+    assert_body(r"{\long\global\def\a{x}}\a", "<mrow></mrow><mi>x</mi>")?
+    assert_body(r"\long\long\def\a{x}\a", "<mi>x</mi>")?
+    assert_body(r"\global\global\let\a=\frac\a12", "<mfrac><mn>1</mn><mn>2</mn></mfrac>")?
+    assert_error(r"\global\long x", "Invalid token after macro prefix", 13)
+    assert_error(r"\long\global\newcommand{\a}{x}", "Invalid token after macro prefix", 12)
+    assert_error(r"\global\DeclareMathOperator{\foo}{foo}", "Invalid token after macro prefix", 7)
+}
+
 test "protected arguments, frozen aliases and conditional expansion" {
     assert_body(r"\def\f{abc}\frac\f2", "<mfrac><mrow><mi>a</mi><mi>b</mi><mi>c</mi></mrow><mn>2</mn></mfrac>")?
     assert_body(r"\let\a=\alpha\def\alpha{x}\a", "<mi>α</mi>")?
