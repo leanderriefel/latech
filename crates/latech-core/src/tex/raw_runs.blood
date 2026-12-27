@@ -69,6 +69,58 @@ priv fn replay_arguments<P>(mut e: TexEngine<P>, id: u64,
     let (last, start, end) = bounded_replay_range(e, false) ?? return .None
     let tokens: [TexToken] = e.replay[last].tokens.view_of()
     let m: view Macro = e.state.definitions[id]
+    let pos = if m.delimited {
+        delimited_replay_end(e, m, tokens, start, end, mut starts, mut lengths) ?? return .None
+    } else {
+        undelimited_replay_end(e, m, tokens, start, end, mut starts, mut lengths) ?? return .None
+    }
+    e.replay[last].pos = pos
+    e.tokens += pos - start
+    e.raw_noexpand = false
+    e.frozen = false
+    e.converted_alias = .None
+    .Some(last)
+}
+
+// With no delimiters, each argument is exactly one non-space token or one
+// balanced group. The bounds include both braces even though the span we
+// substitute omits them. A failed probe leaves the caller's cursor intact.
+priv fn undelimited_replay_end<P>(e: TexEngine<P>, m: Macro, tokens: [TexToken], start: u64, end: u64,
+                                   mut starts: [u64; 9], mut lengths: [u32; 9]) -> Option<u64> {
+    let pos = start
+    for i in 0..m.delimiters.len() {
+        while pos < end && tokens[pos].kind == .Space { pos += 1 }
+        let first = pos
+        let limit = std.num.min(end, first + MAX_WHATSIT_TOKENS)
+        let depth: u64 = 0
+        loop {
+            if pos == limit { return .None }
+            let kind = tokens[pos].kind
+            pos += 1
+            match kind {
+                .Character(_, .BeginGroup) => depth += 1
+                .Character(_, .EndGroup) => {
+                    if depth == 0 { return .None }
+                    depth -= 1
+                }
+                .Control(name) => if !m.long && e.name(name) == "par" { return .None }
+                _ => ()
+            }
+            if depth == 0 { break }
+        }
+        if pos == first + 1 {
+            starts[i] = first
+            lengths[i] = 1
+        } else {
+            starts[i] = first + 1
+            lengths[i] = (pos - first - 2).to_u32()
+        }
+    }
+    .Some(pos)
+}
+
+priv fn delimited_replay_end<P>(e: TexEngine<P>, m: Macro, tokens: [TexToken], start: u64, end: u64,
+                                 mut starts: [u64; 9], mut lengths: [u32; 9]) -> Option<u64> {
     let pos = start
     for i in 0..m.delimiters.len() {
         let delimiter: [TexTokenKind] = m.delimiters[i].tokens.view_of()
@@ -114,12 +166,7 @@ priv fn replay_arguments<P>(mut e: TexEngine<P>, id: u64,
         lengths[i] = if grouped { (pos - first - 2).to_u32() } else { (pos - first).to_u32() }
         pos += delimiter.len()
     }
-    e.replay[last].pos = pos
-    e.tokens += pos - start
-    e.raw_noexpand = false
-    e.frozen = false
-    e.converted_alias = .None
-    .Some(last)
+    .Some(pos)
 }
 
 // Walk an already tokenized group up to the next scanner action. Leave the

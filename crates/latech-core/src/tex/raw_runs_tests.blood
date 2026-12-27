@@ -178,6 +178,55 @@ test "one replay supplies nine undelimited arguments with exact charging and nes
     assert drain(mut job)? == "{D}BAIHGFE"
 }
 
+test "undelimited calls agree with scalar scans for all arities and category-defined groups" {
+    let values = [r"[a[b]]", "{}", "~", r"\alias ", "q", r"{\par}", "[{z}]", "[ ]", "β"]
+    let signature = ""
+    let args = ""
+    for i in 0..values.len() {
+        let n = i + 1
+        signature.push("#$n")
+        args.push(" ")
+        args.push(values[i])
+        let source = r"\catcode91=1 \catcode93=2 \catcode126=13 \def~{T}\let\alias=A\def\par{P}"
+        source.push("\\long\\def\\choose$signature{#$n:#1:#$n}\\def\\run{\\choose$args}X\\run!")
+        let fast = TexEngine.new(source)
+        let scalar = TexEngine.new(source)
+        assert fast.next()? == scalar.next()?
+        // Force the checkpoint just after \run and \choose, before argument one.
+        scalar.next_cancel_check = scalar.execution_token_count() + 2
+        loop {
+            let t = fast.next()?
+            assert t == scalar.next()?
+            assert fast.execution_token_count() == scalar.execution_token_count()
+            assert fast.frozen == scalar.frozen && fast.raw_noexpand == scalar.raw_noexpand
+            if t.is_none() { break }
+        }
+        assert fast.source_map.expansions.len() == scalar.source_map.expansions.len()
+        for id in 0..fast.source_map.expansions.len() {
+            assert fast.source_map.expansions.get(id) == scalar.source_map.expansions.get(id)
+        }
+    }
+}
+
+test "a later undelimited group stops at the original budget and cancellation token" {
+    let source = r"\def\pair#1#2{#2:#1}\def\run{\pair{ok} {Y{Z}}}X\run"
+    for extra in 8..13 {
+        let job = TexEngine.new(source)
+        assert job.next()?.is_some()
+        let limit = job.execution_token_count() + extra
+        job.set_execution_token_budget(limit)?
+        let .Err(err) = try job.next() else { fail NotFound {} }
+        assert job.execution_token_count() == limit + 1 && err.message == "TeX token budget exceeded"
+        assert err.span.start == source.rfind(r"\run")? && err.notes[0].span.start == source.find("Y")? + extra - 8
+        let cancelled = TexEngine.new(source)
+        assert cancelled.next()?.is_some()
+        cancelled.set_cancellation_check(stop_now)
+        cancelled.next_cancel_check = limit
+        let .Err(stop) = try cancelled.next() else { fail NotFound {} }
+        assert stop.message == "TeX execution cancelled" && stop.span == err.span && stop.notes == err.notes
+    }
+}
+
 test "partial replay argument matches restart before the first argument" {
     let job = TexEngine.new(r"\def\pair#1#2{#2:#1}\def\run{\pair{ABC}}\run{D}")
     assert drain(mut job)? == "D:ABC"
