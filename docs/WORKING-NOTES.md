@@ -17,19 +17,22 @@ before relying on it, especially after changing a format or a driver.
 
 ## Local workflow
 
-Use the pinned Rust toolchain and local workspace crates. Keep large
-conformance, PDF rendering, and benchmark jobs local. Use the user's installed
-TeX distribution as a reference and an explicit source-data provider. Record
-the exact compiler, inputs, and outputs for each comparison. Keep the
-compatibility class of each result in the report.
+Start from the current `main` revision and the root [Blood workspace](../workspace.blood).
+Use Blood 0.0.23 for `blood check`, `blood lint`, `blood test` and
+`blood build`. Give parallel workers disjoint paths. Verify each batch
+against its actual source revision before integrating it. The
+[release record](RELEASES.md#platform-verification-status) identifies
+the revisions and hashes of the verified native artifacts.
 
-The main checkout has an unborn HEAD. Verified snapshots live on local
-`codex/*-verified` refs. Use isolated managed worktrees for implementation and
-leave the main index alone. Preserve the user inputs under `output/`. Store
-temporary fixtures, rendered comparisons, and process ownership logs under
-`target/`.
+Keep large conformance, rendering and benchmark jobs local. Use installed
+TeX files as explicit inputs and external engines only for comparison.
+Record the compiler, inputs, output hashes and compatibility class.
+Distinguish format capture, ordinary execution, edits and
+[finished PDF reuse](SOURCE-PDF.md#reuse-finished-builds) in timing reports.
+Preserve user inputs under `output/`. Store temporary fixtures, rendered
+comparisons and process ownership logs under `target/`.
 
-## Verified anchors
+## Historical Rust verification
 
 | Ref | Evidence |
 | --- | --- |
@@ -47,11 +50,11 @@ and exact AUX bytes.
 
 ## Browser tracks
 
-- The document workbench uses the Rust-backed browser package for analysis and
-  compilation. Its worker owns interpreter state and passes results to the UI.
-  The source-format profile takes a same-revision native format and explicit
-  virtual files and font data.
-- The standalone fast math package renders a documented TeX subset as MathML.
+- [Workbench](WEB.md) uses the shared Blood engine compiled to WebAssembly.
+  Separate workers handle source checks and compilation. Include dependencies
+  and font data in the virtual project and use formats from the same revision.
+- The standalone [Fast Math package](../packages/latech-fast-math/README.md)
+  renders a documented TeX subset as MathML.
   Measure cold startup and equivalent warm rendering against a pinned KaTeX
   reference. Keep output and workload scope in every reported ratio.
 - The local launcher serves both apps on loopback. Track owned preview PIDs and
