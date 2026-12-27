@@ -123,13 +123,9 @@ Resource pairs show **Latech / TexLab** medians.
 <!-- benchmarks:end -->
 
 **Build options.** The [build driver](docs/SOURCE-PDF.md#preamble-reuse-and-timings)
-can resume a checked preamble within a multi-pass job. Linux builds can
-also [reuse eligible preambles across processes](docs/SOURCE-PDF.md#reuse-preambles-across-native-builds)
-with `LATECH_BUILD_CACHE=1`. Eligible stock LaTeX builds can reuse the
-cache across UTC minutes when the observed clock values still match and
-Latech can refresh the kernel's startup constants. An unchanged project
-can [republish its finished PDF](docs/SOURCE-PDF.md#reuse-finished-builds)
-without running TeX. Use
+can resume a checked preamble within a multi-pass job. On Linux, set
+`LATECH_BUILD_CACHE=1` to [reuse a finished PDF](docs/SOURCE-PDF.md#reuse-finished-builds)
+across identical builds. Editing the body runs TeX again. Use
 `LATECH_TIMINGS=1` to see where time goes.
 
 **Render gallery.** Compare [16 PDFs from four engines](docs/showcase/README.md).
