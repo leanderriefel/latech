@@ -104,6 +104,38 @@ test "PDF Flate validates predictor rows, exact sizes, checksum and trailing byt
     assert (try decode_fixture(plain, encoded, .None, mut b)) is .Err(e) && e.message.contains("trailing bytes")
 }
 
+test "PDF Flate predictors cover PNG/TIFF colors and 16-bit samples" {
+    let b = Budget {}
+    let png = "<</Filter/FlateDecode/DecodeParms<</Predictor 12/Colors 3/Columns 2/BitsPerComponent 8>>>>"
+    let png_bytes: Vec<u8> = [1, 10, 20, 30, 30, 30, 30, 2, 5, 5, 5, 5, 5, 5]
+    let png_target: Vec<u8> = [10, 20, 30, 40, 50, 60, 15, 25, 35, 45, 55, 65]
+    assert decode_fixture(png, std.compress.deflate.deflate_zlib(png_bytes), .Some(12), mut b)? == png_target
+
+    let wide = "<</Filter/FlateDecode/DecodeParms<</Predictor 12/Colors 1/Columns 2/BitsPerComponent 16>>>>"
+    let wide_bytes: Vec<u8> = [1, 16, 0, 16, 0]
+    let wide_target: Vec<u8> = [16, 0, 32, 0]
+    assert decode_fixture(wide, std.compress.deflate.deflate_zlib(wide_bytes), .Some(4), mut b)? == wide_target
+
+    let tiff = "<</Filter/FlateDecode/DecodeParms<</Predictor 2/Colors 3/Columns 2/BitsPerComponent 8>>>>"
+    let tiff_bytes: Vec<u8> = [10, 20, 30, 30, 30, 30, 15, 25, 35, 30, 30, 30]
+    let tiff_target: Vec<u8> = [10, 20, 30, 40, 50, 60, 15, 25, 35, 45, 55, 65]
+    assert decode_fixture(tiff, std.compress.deflate.deflate_zlib(tiff_bytes), .Some(12), mut b)? == tiff_target
+
+    let tiff16 = "<</Filter/FlateDecode/DecodeParms<</Predictor 2/Colors 1/Columns 2/BitsPerComponent 16>>>>"
+    let tiff16_bytes: Vec<u8> = [16, 0, 16, 0]
+    let tiff16_target: Vec<u8> = [16, 0, 32, 0]
+    assert decode_fixture(tiff16, std.compress.deflate.deflate_zlib(tiff16_bytes), .Some(4), mut b)? == tiff16_target
+
+    let bad_tiff = "<</Filter/FlateDecode/DecodeParms<</Predictor 2/BitsPerComponent 4>>>>"
+    assert (try decode_fixture(bad_tiff, std.compress.deflate.deflate_zlib([0, 0]), .None, mut b)) is .Err(e) && e.message.contains("TIFF")
+    let bad_colors = "<</Filter/FlateDecode/DecodeParms<</Predictor 12/Colors 0>>>>"
+    assert (try decode_fixture(bad_colors, std.compress.deflate.deflate_zlib([0, 0]), .None, mut b)) is .Err(e) && e.message.contains("color count")
+    let truncated_tiff = "<</Filter/FlateDecode/DecodeParms<</Predictor 2/Columns 4>>>>"
+    assert (try decode_fixture(truncated_tiff, std.compress.deflate.deflate_zlib([1, 2, 3]), .None, mut b)) is .Err(e) && e.message.contains("truncated PDF TIFF")
+    let bad_row = "<</Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 2>>>>"
+    assert (try decode_fixture(bad_row, std.compress.deflate.deflate_zlib([5, 1, 2]), .None, mut b)) is .Err(e) && e.message.contains("invalid PDF PNG predictor row filter")
+}
+
 test "PDF structural filters reject opaque, external and malformed streams" {
     let b = Budget {}
     for key in ["ASCIIHexDecode", "ASCII85Decode", "LZWDecode", "RunLengthDecode", "DCTDecode"] {

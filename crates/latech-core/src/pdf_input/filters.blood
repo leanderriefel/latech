@@ -57,17 +57,45 @@ priv fn parameter(d: latech.core.pdf_input.syntax.Dictionary, key: str, fallback
     n
 }
 
+@derive(Copy)
+priv struct Predictor {
+    priv kind: u8 = 0
+    priv bits: u64 = 0
+    priv row_bytes: u64 = 0
+    priv bpp: u64 = 0
+}
+
 priv fn predictor(d: latech.core.pdf_input.syntax.Dictionary, mut budget: latech.core.pdf_input.Budget,
-    resolve: (latech.core.pdf_input.syntax.Value, mut latech.core.pdf_input.Budget) -> Result<latech.core.pdf_input.syntax.Value, latech.core.pdf_input.Error>) -> u64 fails { latech.core.pdf_input.Error } {
+    resolve: (latech.core.pdf_input.syntax.Value, mut latech.core.pdf_input.Budget) -> Result<latech.core.pdf_input.syntax.Value, latech.core.pdf_input.Error>) -> Predictor fails { latech.core.pdf_input.Error } {
     let p = parameter(d, "Predictor", 1, mut budget, resolve)?
-    if p == 1 { return 0 }
-    if p < 10 || p > 15 || parameter(d, "Colors", 1, mut budget, resolve)? != 1 ||
-        parameter(d, "BitsPerComponent", 8, mut budget, resolve)? != 8 {
-        fail latech.core.pdf_input.Error { message: "unsupported PDF Flate predictor; expected none or 8-bit grayscale PNG" }
+    if p == 1 { return Predictor {} }
+    if p != 2 && (p < 10 || p > 15) {
+        fail latech.core.pdf_input.Error { message: "unsupported PDF Flate predictor; expected none, TIFF 2 or PNG 10..15" }
+    }
+    let colors = parameter(d, "Colors", 1, mut budget, resolve)?
+    if colors < 1 || colors > 32 {
+        fail latech.core.pdf_input.Error { message: "PDF Flate predictor color count out of range" }
+    }
+    let bits = parameter(d, "BitsPerComponent", 8, mut budget, resolve)?
+    if !(bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 16) {
+        fail latech.core.pdf_input.Error { message: "PDF Flate predictor bits per component must be 1, 2, 4, 8 or 16" }
+    }
+    if p == 2 && !(bits == 8 || bits == 16) {
+        fail latech.core.pdf_input.Error { message: "PDF TIFF Flate predictor requires 8 or 16 bits per component" }
     }
     let cols = parameter(d, "Columns", 1, mut budget, resolve)?
     if cols <= 0 || cols > 65536 { fail latech.core.pdf_input.Error { message: "PDF PNG predictor column count out of range" } }
-    cols.to_u64()
+    let columns = cols.to_u64()
+    let components = colors.to_u64() * bits.to_u64()
+    let row_bytes = (columns * components + 7) / 8
+    if row_bytes == 0 || row_bytes > 4194304 {
+        fail latech.core.pdf_input.Error { message: "PDF Flate predictor row size out of range" }
+    }
+    let bpp = if p == 2 { colors.to_u64() * (bits.to_u64() / 8) } else {
+        let value = (components + 7) / 8
+        if value == 0 { 1 } else { value }
+    }
+    Predictor { kind: p.to_u8(), bits: bits.to_u64(), row_bytes, bpp }
 }
 
 priv fn paeth(left: u8, up: u8, corner: u8) -> u8 {
@@ -79,17 +107,48 @@ priv fn paeth(left: u8, up: u8, corner: u8) -> u8 {
     if da <= db && da <= dc { left } else if db <= dc { up } else { corner }
 }
 
-priv fn reverse_rows(mut data: Vec<u8>, columns: u64) fails { latech.core.pdf_input.Error } {
-    let stride = columns + 1
+priv fn reverse_tiff(mut data: Vec<u8>, predictor: Predictor) fails { latech.core.pdf_input.Error } {
+    if data.len() % predictor.row_bytes != 0 {
+        fail latech.core.pdf_input.Error { message: "truncated PDF TIFF predictor row" }
+    }
+    let rows = data.len() / predictor.row_bytes
+    for row in 0..rows {
+        let base = row * predictor.row_bytes
+        if predictor.bits == 8 {
+            let at = predictor.bpp
+            while at < predictor.row_bytes {
+                let current = base + at
+                data[current] = data[current].wrapping_add(data[current - predictor.bpp])
+                at += 1
+            }
+        } else {
+            let at = predictor.bpp
+            while at < predictor.row_bytes {
+                let current = base + at
+                let previous = current - predictor.bpp
+                let p = (data[previous].to_u32() << 8) | data[previous + 1].to_u32()
+                let c = (data[current].to_u32() << 8) | data[current + 1].to_u32()
+                let sum = (p + c) & 65535
+                data[current] = (sum >> 8).to_u8()
+                data[current + 1] = (sum & 255).to_u8()
+                at += 2
+            }
+        }
+    }
+}
+
+priv fn reverse_png(mut data: Vec<u8>, predictor: Predictor) fails { latech.core.pdf_input.Error } {
+    let stride = predictor.row_bytes + 1
     if data.len() % stride != 0 { fail latech.core.pdf_input.Error { message: "truncated PDF PNG predictor row" } }
     let rows = data.len() / stride
     for row in 0..rows {
-        let kind = data[row * stride]
-        let left: u8 = 0
-        let corner: u8 = 0
-        for col in 0..columns {
-            let at = row * columns + col
-            let up: u8 = if row == 0 { 0 } else { data[at - columns] }
+        let source = row * stride
+        let kind = data[source]
+        let base = row * predictor.row_bytes
+        for col in 0..predictor.row_bytes {
+            let left: u8 = if col >= predictor.bpp { data[base + col - predictor.bpp] } else { 0 }
+            let up: u8 = if row == 0 { 0 } else { data[base - predictor.row_bytes + col] }
+            let corner: u8 = if row == 0 || col < predictor.bpp { 0 } else { data[base - predictor.row_bytes + col - predictor.bpp] }
             let guess: u8 = match kind {
                 0 => 0
                 1 => left
@@ -98,12 +157,10 @@ priv fn reverse_rows(mut data: Vec<u8>, columns: u64) fails { latech.core.pdf_in
                 4 => paeth(left, up, corner)
                 _ => fail latech.core.pdf_input.Error { message: "invalid PDF PNG predictor row filter" }
             }
-            left = data[at + row + 1].wrapping_add(guess)
-            corner = up
-            data[at] = left
+            data[base + col] = data[source + 1 + col].wrapping_add(guess)
         }
     }
-    data.truncate(rows * columns)
+    data.truncate(rows * predictor.row_bytes)
 }
 
 priv fn overrun() -> latech.core.pdf_input.Error {
@@ -166,22 +223,26 @@ pub fn decode(data: [u8], chain: [Filter], expected: Option<u64>, mut budget: la
         let .Flate(d) = chain[i] else {
             fail latech.core.pdf_input.Error { message: "this PDF stream requires a structural filter other than FlateDecode" }
         }
-        let columns = predictor(d, mut budget, resolve)?
+        let spec = predictor(d, mut budget, resolve)?
         let limit = budget.decode_limit()
         let exact = false
         if expected is .Some(n) && i + 1 == chain.len() {
-            if columns > 0 && n % columns != 0 {
+            if spec.kind != 0 && n % spec.row_bytes != 0 {
+                if spec.kind == 2 {
+                    fail latech.core.pdf_input.Error { message: "PDF xref length does not match the TIFF predictor row size" }
+                }
                 fail latech.core.pdf_input.Error { message: "PDF xref length does not match the PNG predictor columns" }
             }
             if n > limit { fail overrun() }
-            let encoded = if columns > 0 { n + n / columns } else { n }
+            let encoded = if spec.kind == 0 { n } else if spec.kind == 2 { n } else { n + n / spec.row_bytes }
             if encoded > limit { fail overrun() }
             limit = encoded
             exact = true
         }
         output = if i == 0 { inflate(data, limit, exact)? } else { inflate(output, limit, exact)? }
         budget.decoded(output.len())?
-        if columns > 0 { reverse_rows(mut output, columns)? }
+        if spec.kind == 2 { reverse_tiff(mut output, spec)? }
+        else if spec.kind != 0 { reverse_png(mut output, spec)? }
     }
     output
 }
