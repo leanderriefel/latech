@@ -144,6 +144,12 @@ priv fn capture_snapshot<P: latech.core.project.InputProvider>(mut engine: latec
 priv fn prepare_files(path: str, options: SourceOptions) -> latech.host.LocalFiles
     needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let files = local_files(path, options.execution)
+    attach_trees(mut files, options)?
+    files
+}
+
+priv fn attach_trees(mut files: latech.host.LocalFiles, options: SourceOptions)
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let digest = std.hash.Blake3.new()
     digest.update(latech.core.tex.TexFormat.producer_id())
     for i in 0..options.trees.paths.len() {
@@ -159,7 +165,6 @@ priv fn prepare_files(path: str, options: SourceOptions) -> latech.host.LocalFil
         }
         files.add_texmf_tree(move index)
     }
-    files
 }
 
 priv fn initialize_source(options: SourceOptions, mut files: latech.host.LocalFiles)

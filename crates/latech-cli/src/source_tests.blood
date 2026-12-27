@@ -347,6 +347,41 @@ test "TFM source fonts share a Type 1 program and protect explicit mappings" {
     }
 }
 
+@target(os: "linux")
+test "completed results require the installation index even when no provider lookup used the tree" {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-index-result")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.resolve(tmp.path())?
+        std.sys.Fs.create_dir_mode(tmp.join("private")?, 448)?
+        let index = tmp.join("ls-R")?
+        let output = tmp.join("job.pdf")?
+        std.sys.write_text(index, "one.tex\n")?
+        let entry = BuildResult {
+            path: tmp.join("private/job.cache")?, output: output.clone(), key: std.crypto.sha256("index"),
+            registers: [2026, 12, 27, 13], indexes: [index.clone()],
+            before: std.time.Timestamp { ns: std.sys.Clock.wall().ns + 1000000000 }
+        }
+        let files = latech.host.LocalFiles.new(root)
+        files.start_watching()
+        let pdf = latech.pdf.demo_pdf()?
+        assert save_result(entry, mut files, latech.core.source.SourceMap.new(), [.None; 4], "", "", pdf)
+        assert reuse_result(entry, output, .None)?
+        assert std.sys.Fs.read(output)? == pdf
+        std.sys.write_text(output, "previous")?
+        entry.indexes.push(tmp.join("other-index")?)
+        assert !reuse_result(entry, output, .None)?
+        let _ = entry.indexes.pop()?
+        std.sys.write_text(index, "two.tex\n")?
+        assert !reuse_result(entry, output, .None)?
+        std.sys.Fs.remove(index)?
+        assert !reuse_result(entry, output, .None)?
+        files.start_watching()
+        assert !save_result(entry, mut files, latech.core.source.SourceMap.new(), [.None; 4], "", "", pdf)
+        assert std.sys.Fs.read_text(output)? == "previous"
+    }
+}
+
 test "completed result reuse rechecks input bytes and missing candidates before publishing" {
     if !(std.os.target() is .Linux) { return }
     provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {

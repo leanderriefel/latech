@@ -9,14 +9,18 @@ priv struct BuildResult {
     before: std.time.Timestamp
     registers: [i64; 4]
     stock: Option<StockIdentity> = .None
+    indexes: Vec<str> = []
+}
+
+priv fn result_enabled(options: SourceOptions) -> bool needs { std.sys.Env } {
+    options.build && !options.fresh && !options.verbose && !(options.paint.backend is .Dvips { .. }) &&
+        options.execution.interaction.is_none() && !options.bibtex && !options.biber &&
+        std.sys.Env.var("LATECH_BUILD_CACHE") == .Some("1")
 }
 
 priv fn open_result(options: SourceOptions, args: [str], source: latech.core.project.InputSnapshot, output: str,
-    files: latech.host.LocalFiles, before: std.time.Timestamp) -> Option<BuildResult>
+    files: latech.host.LocalFiles, before: std.time.Timestamp, saved: Option<Captured>) -> Option<BuildResult>
     needs { StockCache, std.sys.Fs, std.sys.Env } {
-    if !options.build || options.fresh || options.verbose || options.paint.backend is .Dvips { .. } ||
-        options.execution.interaction.is_some() ||
-        options.bibtex || options.biber || std.sys.Env.var("LATECH_BUILD_CACHE") != .Some("1") { return .None }
     let root = private_cache(options.trees, "results")?
     let cwd = options.relative.clone()?
     let destination = std.path.resolve(output) ?? return .None
@@ -38,7 +42,7 @@ priv fn open_result(options: SourceOptions, args: [str], source: latech.core.pro
     key_field(mut key, installation_key(options.trees))
     key_field(mut key, std.sys.Env.var("max_print_line") ?? "")
     let clock = files.job_clock()?
-    key_field(mut key, "observed-bibliography-v3")
+    key_field(mut key, "indexed-inputs-v4")
     // Include directories are resolved during option parsing. The same -I
     // spelling can point at a different directory on the next invocation.
     key_field(mut key, "${options.execution.roots.len()}")
@@ -46,9 +50,18 @@ priv fn open_result(options: SourceOptions, args: [str], source: latech.core.pro
     for arg in args { key_field(mut key, arg) }
     let budget = MAX_STOCK_INPUT_BYTES
     let stock: Option<StockIdentity> = if options.format is .Some(format) {
-        let (.Present, stamp) = observation(format, mut budget, .None)? else { return .None }
+        // The decoder has already verified the BLAKE3 digest of every byte
+        // preceding the footer. Bind the result to that exact snapshot.
+        let .Some(snapshot) = saved else { return .None }
+        let .Some(bytes) = snapshot.fallback else { return .None }
+        let file = std.sys.Fs.lstat(format) ?? return .None
+        if file.kind != .File || file.file_id().is_none() || file.len != bytes.len() || file.len > budget ||
+            file.changed.ns >= before.ns || file.modified.ns >= before.ns ||
+            (std.path.resolve(format) ?? return .None) != format { return .None }
+        budget -= file.len
         key_field(mut key, format)
-        key_field(mut key, stamp)
+        key_identity(mut key, file)
+        key_field(mut key, snapshot.format.stored_identity()?)
         .None
     } else {
         let path = stock_path(options.trees)?
@@ -57,20 +70,31 @@ priv fn open_result(options: SourceOptions, args: [str], source: latech.core.pro
         key_identity(mut key, stamp)
         .Some(StockIdentity { path, stamp })
     }
+    let indexes: Vec<str> = []
     for tree in options.trees.paths {
-        let (.Present, database) = observation(std.path.join(tree, "ls-R"), mut budget, .Some(before))? else { return .None }
-        key_field(mut key, database)
+        let path = std.path.join(tree, "ls-R")
+        let file = std.sys.Fs.lstat(path) ?? return .None
+        if file.kind != .File || file.file_id().is_none() || file.len > budget ||
+            file.changed.ns >= before.ns || file.modified.ns >= before.ns { return .None }
+        budget -= file.len
+        indexes.push(path)
     }
     let index = std.text.fmt_hex_u64(std.bytes.load_u64_le(std.crypto.sha256(source.path), 0), 16)
     .Some(BuildResult {
         path: std.path.join(root, "$index.cache"), output: destination, key: key.digest.finish(), before,
-        registers: [clock.year(), clock.month(), clock.day(), clock.time()], stock
+        registers: [clock.year(), clock.month(), clock.day(), clock.time()], stock, indexes
     })
 }
 
 priv fn save_result(cache: BuildResult, mut files: latech.host.LocalFiles, map: latech.core.source.SourceMap,
     required: [Option<i64>; 4], stdout: str, stderr: str, pdf: [u8]) -> bool needs { std.sys.Fs } {
     let .Some(watched) = files.finish_watching() else { return false }
+    // Include all indexes, even for an explicit format without a stock
+    // dependency set. check_inputs verifies each file exactly once.
+    for path in cache.indexes {
+        if watched.paths.get_cloned(path) is .Some(.Missing | .NotADirectory) { return false }
+        watched.paths.insert(path.clone(), .Present)
+    }
     if watched.paths.contains(cache.path) || (try latech.host.validate_outputs(map, .Some(cache.path.clone()))).is_err() { return false }
     if pdf.len() > MAX_RESULT_BYTES || stdout.len() + stderr.len() > MAX_RECORD_BYTES { return false }
     let data = std.bytes.Bytes.new()
@@ -102,7 +126,7 @@ priv fn reuse_result(cache: BuildResult, output: str, started: Option<u64>) -> b
         let expected = reader.u64_le() ?? return false
         if expected != std.u64.MAX && expected != current.to_u64() { return false }
     }
-    let count = check_inputs(mut reader) ?? return false
+    let count = check_inputs(mut reader, cache.indexes) ?? return false
     let out_size = reader.u64_le() ?? return false
     let out_at = 32 + reader.pos()
     let _ = reader.skip(out_size) ?? return false

@@ -25,7 +25,7 @@ priv fn observation(path: str, mut budget: u64, before: Option<std.time.Timestam
     budget -= data.len()
     let key = ResultKey {}
     key_identity(mut key, file)
-    key_field(mut key, data)
+    key_field(mut key, std.hash.blake3(data))
     .Some((.Present, key.digest.finish()))
 }
 
@@ -54,16 +54,20 @@ priv fn record_inputs(mut watched: latech.host.Watched, map: latech.core.source.
     true
 }
 
-priv fn check_inputs(mut reader: std.bytes.Reader) -> Option<u64> needs { std.sys.Fs } {
+priv fn check_inputs(mut reader: std.bytes.Reader, indexes: [str]) -> Option<u64> needs { std.sys.Fs } {
     let count = reader.u64_le()?
     if count > MAX_WATCHED_PATHS { return .None }
+    let pending: Set<str> = []
+    for path in indexes { let _ = pending.insert(path.clone()) }
     let budget = MAX_STOCK_INPUT_BYTES
     for _ in 0..count {
         let len = reader.u64_le()?
         let path = reader.take(len)?.to_str() ?? return .None
         let expected = reader.take(32)?
-        let (_, digest) = observation(path, mut budget, .None)?
+        let (presence, digest) = observation(path, mut budget, .None)?
         if !expected.eq(digest) { return .None }
+        if presence == .Present && !pending.is_empty() { let _ = pending.remove(path) }
     }
+    if !pending.is_empty() { return .None }
     .Some(count)
 }
