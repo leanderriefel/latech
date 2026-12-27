@@ -1,0 +1,124 @@
+namespace latech.fast_bench
+
+priv const NODE_ROUNDS: u64 = 21
+priv const BROWSER_ROUNDS: u64 = 10
+
+@derive(std.Json)
+priv struct Trial {
+    round: u64
+    engine: u64
+    operation: str
+    cold: bool
+}
+
+@derive(std.Json)
+priv struct Plan {
+    baselineVersion: str = "0.19.1"
+    startupSource: str
+    workloads: Workloads
+    corpus: Vec<BrowserFormula>
+    nodeOrder: Vec<Trial>
+    browserOrder: Vec<Trial>
+}
+
+priv fn schedule(browser: bool) -> Vec<Trial> {
+    let order: Vec<Trial> = []
+    let rounds = if browser { BROWSER_ROUNDS } else { NODE_ROUNDS }
+    for i in 0..rounds {
+        for op in ["firstString", "firstLayout", "warmString", "warmLayout"] {
+            if !browser && op != "warmString" { continue }
+            for j in 0u64..2u64 {
+                order.push(Trial { round: i, engine: (i + j) % 2, operation: op.clone(), cold: op.starts_with("first") })
+            }
+        }
+    }
+    order
+}
+
+priv fn plan() -> Plan {
+    let groups = workloads()
+    let startup = groups.mixed[1].source.clone()
+    let corpus = browser_items(groups)
+    Plan { startupSource: startup, workloads: groups, corpus, nodeOrder: schedule(false), browserOrder: schedule(true) }
+}
+
+@derive(std.Json, Copy)
+priv struct Batch {
+    browser: bool
+    passes: u64
+    ms: f64
+}
+
+@derive(std.Json, Copy)
+priv struct Calibration {
+    passes: u64
+    ready: bool
+}
+
+priv fn calibrate(batch: Batch) -> Calibration {
+    let target: f64 = if batch.browser { 35.0 } else { 80.0 }
+    let limit: u64 = if batch.browser { 8192 } else { 1048576 }
+    if batch.passes == 0 || batch.passes > limit || batch.ms < 0.0 || !std.f64.is_finite(batch.ms) {
+        return Calibration { passes: 0, ready: false }
+    }
+    if batch.ms < target {
+        let next = batch.passes * 2
+        return Calibration { passes: if next <= limit { next } else { 0 }, ready: false }
+    }
+    let n = if batch.browser { batch.passes } else { (batch.passes.to_f64() * target / batch.ms).round().to_u64() }
+    Calibration { passes: std.num.max(1u64, n), ready: true }
+}
+
+@derive(std.Json)
+priv struct Series {
+    values: Vec<f64>
+    calls: u64
+}
+
+@derive(std.Json, Copy)
+priv struct Stats {
+    min: f64
+    median: f64
+    p95: f64
+    max: f64
+}
+
+priv fn stats(move series: Series) -> Option<Stats> {
+    let n = series.values.len()
+    if n == 0 { return .None }
+    // A positive divisor denotes batch milliseconds to convert to µs per call.
+    let values: Vec<f64> = []
+    for value in series.values {
+        if value < 0.0 || !std.f64.is_finite(value) { return .None }
+        values.push(if series.calls == 0 { value } else { value * 1000.0 / series.calls.to_f64() })
+    }
+    std.perf.stats.sort_f64(mut values)
+    .Some(Stats {
+        min: values[0], median: std.perf.stats.median_sorted(values),
+        p95: values[(n * 95 + 99) / 100 - 1], max: values[n - 1]
+    })
+}
+
+priv fn response(task: u32, input: [u8]) -> str {
+    match task {
+        0 => std.json.encode(plan())
+        1 => {
+            let batch = std.json.decode_bytes<Batch>(input) ?? return ""
+            std.json.encode(calibrate(batch))
+        }
+        2 => {
+            let series = std.json.decode_bytes<Series>(input) ?? return ""
+            let .Some(summary) = stats(move series) else { return "" }
+            std.json.encode(summary)
+        }
+        3 => encode_cases(expressions())
+        _ => ""
+    }
+}
+
+@export("latech_benchmark")
+pub fn benchmark(task: u32, input: [u8], mut out: [u8]) -> u32 {
+    let text = response(task, input)
+    if text.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, text) }
+    text.len().to_u32()
+}

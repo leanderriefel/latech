@@ -365,6 +365,14 @@ can also use a mapped `binaryFiles` entry when TeX does not read it as text.
 
 ## Fast Math benchmark
 
+Build the [Blood benchmark controller](../packages/latech-fast-math/README.md#build-the-local-benchmark-controller)
+before running the Node or browser comparison. The Node workload has 144
+expressions. The standalone HTML report adds 16 inline and display cases,
+checks normalized MathML and layout, and records 10 alternating pairs.
+The page embeds the same benchmark module as the Node host.
+
+### Historical measurements
+
 The local benchmark compares the same 144 supported expressions against
 KaTeX 0.19.1 in MathML output mode. The corpus produces equivalent normalized
 MathML structures. Named-function spacing can differ in the browser.

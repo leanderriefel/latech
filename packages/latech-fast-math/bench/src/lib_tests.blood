@@ -1,0 +1,47 @@
+namespace latech.fast_bench
+
+test "workloads preserve the ordered browser corpus and alternate engine order by pair" {
+    let run = plan()
+    assert run.workloads.compact.len() == 24
+    assert run.workloads.mixed.len() == 88
+    assert run.workloads.dense.len() == 32
+    assert run.corpus.len() == 160
+    assert run.corpus[144].group == "extra" && !run.corpus[144].displayMode && run.corpus[145].displayMode
+    assert std.enc.hex_32(std.crypto.sha256(std.json.encode(run.corpus))) == "7cfa98e9932a633dc850debd524c459806eb42b1572a1e1312a4dcf492817b07"
+    assert run.nodeOrder.len() == 42 && run.browserOrder.len() == 80
+    for i in 0..run.browserOrder.len() {
+        let trial = run.browserOrder[i]
+        assert trial.round == i / 8
+        assert trial.engine == (i + trial.round) % 2
+        assert trial.cold == (i % 8 < 4)
+    }
+}
+
+test "differential generator retains edge cases including isolated UTF-16 code units" {
+    let all = expressions()
+    assert all.len() == 19486
+    let encoded = encode_cases(all)
+    assert encoded.contains("\\ud800") && encoded.contains("\\udc00")
+    assert std.enc.hex_32(std.crypto.sha256(encoded)) == "a1ebc2d7bda6cbb0543fae45b143ccf2923aff044936623a5e41096d1fad3692"
+}
+
+test "browser calibration keeps a full pass and Node rescales at the target" {
+    let small = calibrate(Batch { browser: true, passes: 2, ms: 34.99 })
+    assert !small.ready && small.passes == 4
+    let full = calibrate(Batch { browser: true, passes: 4, ms: 35.0 })
+    assert full.ready && full.passes == 4
+    assert calibrate(Batch { browser: true, passes: 8192, ms: 0.0 }).passes == 0
+    let node = calibrate(Batch { browser: false, passes: 32, ms: 96.0 })
+    assert node.ready && node.passes == 27
+}
+
+test "batch statistics use the nearest rank for p95 and the middle pair for even counts" {
+    let .Some(sample) = stats(Series { calls: 100, values: [7.0, 1.0, 5.0, 2.0] }) else { assert false; return }
+    assert sample.min == 10.0 && sample.max == 70.0
+    assert sample.median == 35.0 && sample.p95 == 70.0
+    let times: Vec<f64> = []
+    for i in 1u64..22u64 { times.push(i.to_f64()) }
+    let .Some(warm) = stats(Series { calls: 0, values: times }) else { assert false; return }
+    assert warm.median == 11.0 && warm.p95 == 20.0
+    assert stats(Series { calls: 1, values: [] }).is_none()
+}

@@ -1,0 +1,88 @@
+namespace latech.fast_bench
+
+@derive(std.Json)
+priv struct Formula {
+    source: str
+    displayMode: bool
+}
+
+@derive(std.Json)
+priv struct Workloads {
+    compact: Vec<Formula> = []
+    mixed: Vec<Formula> = []
+    dense: Vec<Formula> = []
+}
+
+@derive(std.Json)
+priv struct BrowserFormula {
+    group: str
+    source: str
+    displayMode: bool
+}
+
+priv fn append(mut group: Vec<Formula>, move source: str) {
+    let display = group.len() % 2 == 1
+    group.push(Formula { source, displayMode: display })
+}
+
+priv fn workloads() -> Workloads {
+    let groups = Workloads {}
+    for source in [
+        "x", "42", "1+2",
+        "x^2", "a-b=c", "x_i",
+        "a_n^2", "y=mx+b", "(a+b)^2",
+        "3.14r^2", "\\alpha+\\beta", "\\pi r^2",
+        "\\sqrt{2}", "\\frac{1}{2}", "n\\ge 0",
+        "x\\to 0", "E=mc^2", "x\\neq 0",
+        "\\sin x", "\\log x", "a\\times b",
+        "a\\pm b", "\\theta\\le\\pi", "\\infty",
+    ] { groups.compact.push(Formula { source: source.clone(), displayMode: false }) }
+    for source in [
+        "x^2+y^2=r^2", "\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a}", "\\int_0^1 x^2\\,dx=\\frac{1}{3}",
+        "\\sum_{k=1}^n k=\\frac{n(n+1)}{2}", "\\lim_{x\\to 0}\\frac{\\sin x}{x}=1", "\\sqrt[3]{x_1^2+x_2^2}",
+        "\\left(\\frac{a+b}{c+d}\\right)^2", "\\alpha+\\beta\\le\\gamma", "\\left|\\frac{a-b}{c+d}\\right|",
+        "e^{i\\pi}+1=0", "\\prod_{k=1}^{n}\\frac{1}{k}", "f(x)=\\log(1+x)",
+        "s(t)=s_0+v_0t+\\frac{at^2}{2}", "\\cos^2\\theta+\\sin^2\\theta=1", "a^2+b^2=c^2",
+        "\\sum_{j=0}^{m}r^j=\\frac{1-r^{m+1}}{1-r}", "\\int_{-\\pi}^{\\pi}\\cos x\\,dx=0", "\\frac{\\sqrt{x^2+y^2}}{\\sqrt{u^2+v^2}}",
+        "x_i^2+x_{i+1}^2\\ge 0", "d=\\sqrt{(x_2-x_1)^2+(y_2-y_1)^2}", "\\left[\\frac{x^2}{a^2}+\\frac{y^2}{b^2}\\right]=1",
+        "\\lim_{x\\to\\infty}\\frac{1}{x}=0", "\\frac{x^2-1}{x-1}=x+1", "\\frac{1}{a+b\\sqrt{c}}",
+    ] { append(mut groups.mixed, source.clone()) }
+    for i in 2u64..18u64 {
+        append(mut groups.mixed, "x_{$i}^2+\\alpha x_{$i}+\\beta=0")
+        append(mut groups.mixed, "\\sqrt[$i]{a^2+b^2}+\\frac{x_{$i}}{y^2}")
+        append(mut groups.mixed, "\\sum_{j=1}^{$i}\\frac{1}{j^2}")
+        append(mut groups.mixed, "\\int_0^{$i} \\left(\\sin x+\\cos x\\right)\\,dx")
+        let terms: Vec<str> = []
+        for term in 0u64..10u64 {
+            terms.push("${i + term}x^{${term + 1}}")
+        }
+        let polynomial = std.text.join(terms, "+")
+        append(mut groups.dense, "p(x)=$polynomial+\\frac{\\sqrt{a^2+b^2}}{1+x^{$i}}")
+        append(mut groups.dense, "\\sum_{j=1}^{$i}\\frac{\\sqrt{j^2+\\alpha^2}+\\sqrt[3]{j^3+1}}{\\left(\\frac{j^2+\\beta^2}{1+j}+\\frac{\\sqrt{j+1}}{1+j^2}\\right)^2}+\\int_0^{$i}\\frac{t^2+\\cos^2 t}{1+t^4}\\,dt")
+    }
+    groups
+}
+
+priv fn browser_items(groups: Workloads) -> Vec<BrowserFormula> {
+    let out: Vec<BrowserFormula> = []
+    for (name, items) in [("compact", groups.compact.view_of()), ("mixed", groups.mixed.view_of()), ("dense", groups.dense.view_of())] {
+        for item in items {
+            out.push(BrowserFormula { group: name.clone(), source: item.source.clone(), displayMode: item.displayMode })
+        }
+    }
+    for source in [
+        "\\int_0^1 x^2 dx=\\frac13",
+        "\\prod_{k=1}^n k=n!",
+        "\\def\\sq#1{#1^2}\\sq{x}+\\sq{y}",
+        "\\newcommand{\\samplefrac}[2]{\\frac{#1}{#2}}\\samplefrac{x}{y}",
+        "\\begin{pmatrix}1&2\\\\3&4\\end{pmatrix}",
+        "\\begin{bmatrix}\\frac{a}{b}&\\sqrt{c}\\\\x_i&y^2\\end{bmatrix}",
+        "\\begin{array}{cc}x&y\\\\a&b\\end{array}",
+        "\\begin{aligned}ax+by&=c\\\\d&=e\\end{aligned}",
+    ] {
+        for display in [false, true] {
+            out.push(BrowserFormula { group: "extra", source: source.clone(), displayMode: display })
+        }
+    }
+    out
+}

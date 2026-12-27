@@ -86,19 +86,30 @@ are declarations. No product Rust, Python or PowerShell sources remain.
 | `packages/latech-fast-math/src` and `packages/latech-math/src` | 5 | npm exports, type declarations, WASM loading, buffer lifetimes and conversions between JS values and Blood requests |
 | Both math packages' `demo/` directories | 4 | Browser examples, styles and interactive render controls |
 | `packages/latech-workbench` | 12 | DOM, styles, icons, editor events, workers, structured cloning, browser file access and IndexedDB. |
-| `packages/latech-fast-math/bench`, `packages/latech-math/test/parity.mjs`, `conformance/check-wasm.mjs` | 8 | npm API assertions, differential cases, benchmark inputs, browser layout measurements and native/WASM comparisons |
+| `packages/latech-fast-math/bench`, `packages/latech-math/test/parity.mjs`, `conformance/check-wasm.mjs` | 8 | npm API assertions, differential cases, WASM transfer, npm and browser timing calls, layout measurements and native/WASM comparisons |
 
 The npm bindings pass requests into Blood's WASM modules and handle
 JavaScript callbacks, retained buffers and worker transfers. There is no
 second TeX, PDF or Fast Math engine in these files. One C shim,
 [`storage.c`](../crates/latech-wasm/src/storage.c), stores a WASM instance
-handle (thread-local in native tests) and exposes a byte address for the ABI.
+handle and exposes a byte address for the v1 ABI. That ABI supplies no
+context parameter. Calls such as `latech_input_begin`, `latech_input_ptr`
+and `latech_execute` must reach the same Blood-owned buffers. Blood 0.0.23
+provides `std.hot` boxes but no user-defined mutable global or thread-local
+slot for the handle. A Blood slice can cross an FFI boundary as `@ptr`,
+but the language cannot return a slice from an export or expose its raw
+address directly. The shim uses a per-instance static on single-threaded
+WASM, a C11 thread-local slot on native targets, and `uintptr_t` for the
+pointer width. All allocations and request handling stay in Blood.
 
 [Workbench](../packages/latech-workbench/BLOOD.md#browser-and-verification-hosts)
 plans file and tab edits, request cancellation, saved bundle contents and
 compilation inputs in Blood. Chromium and Firefox verified the browser
 bindings with real WASM modules, including format capture and reuse. The
-benchmark drivers still contain portable corpus and timing logic. The npm
+[Fast Math benchmark](../packages/latech-fast-math/bench/src/lib.blood)
+uses a separate Blood module for corpus generation, calibration, trial
+order and statistics. The Node and browser adapters time actual npm calls
+and browser layout. The controller runs outside the timed interval. The npm
 parity gaps are listed in [the package checks](BLOOD-SCRIPTS.md#web-build-and-remaining-package-failures).
 Milestones 5–7 remain open. The [web commands](WEB.md) and their
 [cross-platform checks](CONFORMANCE.md#cross-platform-regression-checks)

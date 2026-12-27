@@ -1,0 +1,164 @@
+namespace latech.fast_bench
+
+// JS tests include deliberate lone UTF-16 units. Blood strings are valid UTF-8,
+// so use reserved markers until the final JSON serialization.
+priv fn encode_cases(cases: Vec<str>) -> str {
+    std.json.encode(cases).replace("\u{e000}", "\\ud800").replace("\u{e001}", "\\udc00")
+        .replace("\u{e002}", "\\ud83d").replace("\u{e003}", "\\ude00")
+}
+
+priv fn command_cases(mut out: Vec<str>) {
+    for name in [
+        "alpha", "sin", "sum", "le", "frac", "dfrac", "binom", "sqrt", "left", "right", "begin",
+        "end", "limits", "phantom", "substack", "mathchoice", "mathrm", "text", "operatorname",
+        "overbrace", "underline", "over", "xrightarrow", "hat", "overrightarrow", "def", "begingroup",
+        "arraystretch", "constructor", "__proto__", ",", "|", "{", "}", "@", "1", "~", " ", "\t",
+        "\r\n", "\r", "\n", "π", "😀", "\u{e000}"
+    ] {
+        let head = ""
+        let tail = ""
+        let upper = name.clone()
+        let reverse = name.clone()
+        if name == "😀" {
+            head = "\u{e002}"
+            tail = "\u{e003}"
+        } else if name == "π" { upper = "Π" }
+        else if name.is_ascii() {
+            head = name[..name.len() - 1].clone()
+            tail = name[1..].clone()
+            upper = "${name[..1].clone().ascii_upper_str()}$tail"
+            reverse = ""
+            for i in 0..name.len() {
+                let j = name.len() - i - 1
+                reverse.push(name[j..j + 1])
+            }
+        }
+        for command in [name.clone(), head, tail, "${name}a", "${name}Z", "$name$name", upper, reverse] {
+            for rest in ["", "x", " {x}{y}", "{x}_i^2", "1", "%c\r\n{x}", "[3]{x}", "(x)"] {
+                out.push("\\$command$rest")
+                out.push("\\frac\\$command$rest")
+                out.push("\\left(a^\\$command$rest\\right)")
+            }
+        }
+    }
+}
+
+// Reproduce the original 32-bit LCG sequence using exact 64-bit products.
+priv fn pick(mut state: u64, choices: [str]) -> str {
+    state = (state * 1664525 + 1013904223) & 0xffffffff
+    choices[(state * choices.len()) >> 32].clone()
+}
+
+priv fn generated_cases(mut out: Vec<str>) {
+    let state: u64 = 0x243f6a88
+    let terms: Vec<str> = ["x", "1.25", "π", "∞", "\\sum_{k=1}^n", "x_i^2", "a''", "\\text{A \\& β😀}",
+        "\\sqrt{a}", "\\sin^2 x", "\\frac12", "\\text{\u{e000}}", "\\unknown", "x^^", "}", "{", ""]
+    for _ in 0u64..2048u64 {
+        let a = pick(mut state, terms)
+        let b = pick(mut state, terms)
+        let gap = pick(mut state, ["", " ", "%c\r\n", "\t"])
+        let env = pick(mut state, ["pmatrix", "matrix*", "smallmatrix", "aligned", "cases", "gathered"])
+        let op = pick(mut state, ["^", "_", "'", "\\over ", "\\", "\\limits", "+"])
+        out.push("\\begin{$env}$a&$b\\\\${gap}c\\end{$env}")
+        out.push("\\def\\a#1{#1^2}\\a$gap{$a}+\\a{$b}")
+        out.push("\\newcommand{\\f}[2][x]{#1+#2}\\f[$a]$gap{$b}")
+        out.push("$a$gap$op$b")
+        out.push("\\def\\id#1{#1}\\id{$a}_i$gap$b")
+    }
+}
+
+priv fn expressions() -> Vec<str> {
+    let out: Vec<str> = []
+    let groups = workloads()
+    for item in groups.compact { out.push(item.source.clone()) }
+    for item in groups.mixed { out.push(item.source.clone()) }
+    for item in groups.dense { out.push(item.source.clone()) }
+    for n in 32767u64..32770u64 {
+        out.push("x${" ".repeat(n - 1)}")
+        out.push("${" ".repeat(n - 9)}\\text{😀}")
+        let extra = if n % 2 == 1 { "+" } else { "" }
+        out.push("\\def\\a{${"x".repeat(n / 2)}}\\a\\a$extra")
+    }
+    for depth in 62u64..67u64 {
+        let left = "{".repeat(depth)
+        let right = "}".repeat(depth)
+        let group = "${left}x$right"
+        out.push(group.clone())
+        out.push("\\def\\a#1{#1}\\a{$group}")
+        out.push("\\def\\a#1{#1}\\a x+\\a{$group}")
+        let start = "\\left.".repeat(depth)
+        let end = "\\right|".repeat(depth)
+        out.push("$start.25$end")
+        out.push("x^$group")
+        out.push("${left}x^2$right")
+    }
+    let recursive = "\\${"f".repeat(57)}"
+    for padding in ["y", "yy", "yyy"] {
+        out.push("\\def\\g{$padding}\\def$recursive#1{$recursive{#1}}$recursive{x}")
+    }
+    for n in 4095u64..4098u64 {
+        let calls = "\\a".repeat(n)
+        out.push("\\def\\a{}$calls")
+    }
+    for n in 28u64..30u64 { out.push("\\def\\f#1{\\f{#1}}\\f{${"x".repeat(n)}}") }
+    for n in 999u64..1002u64 { out.push("\\begin{matrix}${"x&".repeat(n - 1)}x\\end{matrix}") }
+    for n in 511u64..514u64 {
+        let cells = "x\\\\".repeat(n)
+        out.push("\\begin{array}{*{512}{c}}$cells\\end{array}")
+    }
+    out.push("\\begin{array}{|l|r|c|}\\multicolumn{2}{c}{x}&y\\\\a&b&c\\\\d\\\\e&f\\end{array}")
+    out.push("\\renewcommand{\\arraystretch}{1.5}\\begin{pmatrix}a&b\\\\[2pt]c&d\\end{pmatrix}")
+    for end in ["matrix", "matrix*", "mat%comment\r\nrix", "matrix%comment\n", "matrix{", ""] {
+        out.push("\\begin{matrix}x\\end {${end}}")
+    }
+    for op in ["\\sin", "\\lim", "\\sum", "\\overbrace{x}", "\\underbracket{x}"] {
+        for script in ["_i", "^2", "_i^2", "\\limits_i^2", "\\nolimits_i"] { out.push("${op}${script}") }
+    }
+    out.push("\\def\\a:#1;{#1}\\a:{x;y};")
+    out.push("\\def\\a#1\\stop{#1}\\a{a\\stop b}\\stop")
+    out.push("\\def\\a#1ab#2;{#2+#1}\\a{ab}ab{c;};")
+    out.push("\\def\\a#1,#2;{#2+#1}\\a{x,y},z;")
+    out.push("\\def\\a#1{#1}\\a{\\unknown}")
+    out.push("\\newcommand{\\pair}[2][n]{#1+#2}\\pair[{a]b}]{x}")
+    out.push("\\def\\f#1{#1}\\def\\g#1#2{#2+#1}\\g{\\f{y}}{\\f{x}}")
+    for arg in ["", "x", "{x}", "{}", "\\}", "π", "😀", "\u{e000}", "\u{e001}", "%c\r\n x", "\\unknown"] {
+        out.push("\\def\\f#1{\\text{#1}}\\f{${arg}}")
+        out.push("\\def\\f#1{#1}\\f{${arg}}}")
+        out.push("\\def\\f#1;{#1}\\f{${arg}};")
+    }
+    for base in ["x", "\\sum", "\\sin", "\\mathrm{x_i}", "{a+b}", "π"] {
+        for tail in ["", "+1", "_i", "%c\n_i", " ^3", "'", "\\limits", "\\right)", "}", "]"] {
+            out.push("${base}^2${tail}")
+            out.push("\\left(${base}_i${tail}")
+            out.push("\\sqrt[${base}^2${tail}{x}")
+        }
+    }
+    out.push("\\def\\f{x}{\\def\\f{y}\\f}\\f")
+    out.push("\\def\\def{x}")
+    out.push("\\def\\f#1{\\left(#1\\right)}\\f{{x_i}}")
+    for value in [".", ".0", "..2", "1.2.3", "12.", "x_i", "π", "∑", "😀", "\\text{A & β}"] {
+        out.push("a+${value}% gap\r\n^2")
+        out.push("\\mathrm{${value}}")
+        out.push("\\frac ${value}12")
+        out.push("\\sqrt[${value}]{x}")
+        out.push("\\begin{matrix}${value}&.5\\\\.1&2\\end{matrix}")
+    }
+    for opening in [".", "(", "\\rangle", "\\{", "∥", "\\lVert", "\\unknown", "😀"] {
+        for closing in [".", "]", "\\lfloor", "\\}", "\\Vert", "⟩", "\\right", ""] {
+            out.push("\\left${opening} {x+\\left.π\\right|}\\right${closing}")
+        }
+    }
+    for arg in ["x", "{y}", "{{a+b}}", "{}", "\\alpha", "\\text{β😀}", "{\\unknown}", "{", "}"] {
+        out.push("\\def\\f#1#2{#2+#1+#2}\\f{ab}c+\\f ${arg}{de}+\\f{}x")
+        out.push("\\def\\f#1{#1#1}\\def\\g#1#2{\\f{#1}+#2}\\g{${arg}}{\\f x}")
+        out.push("\\newcommand{\\f}[2][n]{#1+#2}\\f[a]{b}+\\f ${arg}+\\f[cd]e")
+        out.push("\\def\\f#1,#2;{#2+#1}\\f{x,y},z;+\\f{${arg}},q;")
+    }
+    out.push("\\def\\f#1#2#3#4#5#6#7#8#9{#9+#1}\\def\\g#1{#1#1}\\f abcdefghi+\\g{x}+\\f 12345678{yz}")
+    command_cases(mut out)
+    let list = "a+.1-".repeat(6553)
+    out.push("${list}x_i")
+    out.push("${list}x_i2")
+    generated_cases(mut out)
+    out
+}

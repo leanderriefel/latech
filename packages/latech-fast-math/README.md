@@ -1564,6 +1564,26 @@ rejection cases, and reports mismatches with both normalized trees. The feature 
 documented subset rather than full KaTeX coverage; matching all listed parity
 inputs does not claim compatibility with unlisted KaTeX commands or packages.
 
+## Build the local benchmark controller
+
+From the repository root, build the npm distribution and the separate
+Blood module that supplies inputs, trial order, calibration and statistics.
+
+```sh
+blood run latech.scripts.web.main -- build fast
+blood build latech-fast-bench --target wasm32 --emit cdylib -o target/latech-fast-math-benchmark/bench.wasm
+blood test packages/latech-fast-math/bench/src --engine native
+cd packages/latech-fast-math
+node bench/benchmark.mjs /path/to/katex/dist/katex.mjs
+```
+
+The benchmark module stays outside the npm distribution. The Node host
+runs fresh processes for cold imports and alternates the two renderers
+over 21 pairs for each warm workload. It times only npm calls and output
+consumption within a batch. Blood computes each batch size and the median
+and nearest-rank p95 from the raw times. Run the same build before the
+differential and browser checks below.
+
 ## Compare two Fast Math builds
 
 Before editing the renderer, build the package and save `dist/index.js` as

@@ -1,10 +1,12 @@
-const { modules, ...report } = JSON.parse(document.querySelector("#inputs").textContent);
+const { modules, controllerBytes, ...report } = JSON.parse(document.querySelector("#inputs").textContent);
 const { corpus, startupSource, baselineVersion } = report;
 const status = document.querySelector("#status");
 const results = document.querySelector("#results");
 const target = document.querySelector("#target");
 const names = Object.keys(modules);
-const pairs = 10;
+const bench = await controller(Uint8Array.from(atob(controllerBytes), ch => ch.charCodeAt(0)));
+const {browserOrder} = bench.plan;
+const pairs = browserOrder.at(-1).round + 1;
 const samples = [];
 const first = { source: startupSource, displayMode: true };
 const sources = Object.fromEntries(
@@ -150,56 +152,32 @@ async function measure() {
   await document.fonts.ready;
 
   for (const engine of engines) {
-    let passes = 1;
-    while (strings(engine, corpus, passes).ms < 35) {
-      if (passes >= 8192) throw new Error("Cannot calibrate the browser timer");
-      passes *= 2;
-    }
-    engine.passes = passes;
-    engine.checksum = strings(engine, corpus, passes).checksum;
+    engine.passes = bench.calibrate(count => strings(engine, corpus, count).ms, true);
+    engine.checksum = strings(engine, corpus, engine.passes).checksum;
     engine.firstChecksum = strings(engine, [first], 1).checksum;
     layout(engine, corpus, slots, expected);
   }
-  const operations = [
-    {
-      operation: "firstString",
-      cold: true,
-      run: (engine) => strings(engine, [first], 1),
-      checksum: (engine) => engine.firstChecksum,
-    },
-    {
-      operation: "firstLayout",
-      cold: true,
-      run: (engine) => layout(engine, [first], [preview], [firstTree]),
-    },
-    {
-      operation: "warmString",
-      run: (engine) => strings(engine, corpus, engine.passes),
-      checksum: (engine) => engine.checksum,
-    },
-    { operation: "warmLayout", run: (engine) => layout(engine, corpus, slots, expected) },
-  ];
-  for (let round = 0; round < pairs; round++) {
-    status.textContent = "Measuring pair " + (round + 1) + " of " + pairs;
-    await new Promise(requestAnimationFrame);
-    const order = round % 2 ? engines.slice().reverse() : engines;
-    for (const { operation, cold, run, checksum } of operations) {
-      for (const engine of order) {
-        const { name } = engine;
-        const renderer = cold ? await load(name) : engine;
-        const sample = run(renderer);
-        if (checksum && sample.checksum !== checksum(engine)) {
-          throw new Error(name + " string checksum changed");
-        }
-        samples.push({
-          round,
-          name,
-          operation,
-          importMs: cold ? renderer.importMs : undefined,
-          ...sample,
-        });
-      }
+  const operations = {
+    firstString: renderer => strings(renderer, [first], 1),
+    firstLayout: renderer => layout(renderer, [first], [preview], [firstTree]),
+    warmString: renderer => strings(renderer, corpus, renderer.passes),
+    warmLayout: renderer => layout(renderer, corpus, slots, expected),
+  };
+  let shown;
+  for (const {round, engine:index, operation, cold} of browserOrder) {
+    if (round !== shown) {
+      status.textContent = "Measuring pair " + (round + 1) + " of " + pairs;
+      await new Promise(requestAnimationFrame);
+      shown = round;
     }
+    const engine = engines[index];
+    const {name} = engine;
+    const renderer = cold ? await load(name) : engine;
+    const sample = operations[operation](renderer);
+    if (operation.endsWith("String") && sample.checksum !== (cold ? engine.firstChecksum : engine.checksum)) {
+      throw new Error(name + " string checksum changed");
+    }
+    samples.push({round, name, operation, importMs:cold ? renderer.importMs : undefined, ...sample});
   }
 }
 
@@ -207,19 +185,16 @@ function summarize() {
   const lines = ["Operation               Renderer  Median us/call   Range"];
   for (const operation of new Set(samples.map((row) => row.operation))) {
     for (const name of names) {
-      const values = samples
-        .filter((row) => row.operation === operation && row.name === name)
-        .map((row) => (1000 * row.ms) / row.calls)
-        .sort((a, b) => a - b);
-      const median = (values[pairs / 2 - 1] + values[pairs / 2]) / 2;
+      const group = samples.filter(row => row.operation === operation && row.name === name);
+      const {median, min, max} = bench.stats(group.map(row => row.ms), group[0].calls);
       lines.push(
         operation.padEnd(24) +
           name.padEnd(10) +
           median.toFixed(2).padStart(14) +
           "   " +
-          values[0].toFixed(2) +
+          min.toFixed(2) +
           " to " +
-          values.at(-1).toFixed(2),
+          max.toFixed(2),
       );
     }
   }

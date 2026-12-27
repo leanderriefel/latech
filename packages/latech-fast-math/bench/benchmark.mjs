@@ -2,11 +2,11 @@ import { spawnSync } from "node:child_process";
 import { availableParallelism, cpus, release } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { startupSource, workloads } from "./corpus.mjs";
+import { controller } from "./controller.mjs";
 
-const katexVersion = "0.19.1";
-const sampleCount = 21;
-const sampleTargetMs = 80;
+const bench = await controller();
+const { startupSource, workloads, baselineVersion:katexVersion, nodeOrder } = bench.plan;
+const sampleCount = nodeOrder.at(-1).round + 1;
 const latechUrl = new URL("../dist/index.js", import.meta.url);
 const katexUrl = process.argv[2]
   ? pathToFileURL(resolve(process.argv[2]))
@@ -50,11 +50,6 @@ const engines = [
   },
 ];
 
-function percentile(values, fraction) {
-  const sorted = values.slice().sort((left, right) => left - right);
-  return sorted[Math.ceil(sorted.length * fraction) - 1];
-}
-
 function validateCorpus(engine, corpus) {
   const sizes = [];
   for (const { source, displayMode } of corpus) {
@@ -66,7 +61,7 @@ function validateCorpus(engine, corpus) {
     }
     sizes.push(Buffer.byteLength(markup));
   }
-  return percentile(sizes, 0.5);
+  return bench.stats(sizes).median;
 }
 
 let checksum = 0;
@@ -87,27 +82,13 @@ function measureBatch(engine, corpus, passes) {
   return elapsed;
 }
 
-function calibrate(engine, corpus) {
-  let passes = 1;
-  let elapsed = measureBatch(engine, corpus, passes);
-  while (elapsed < sampleTargetMs) {
-    passes *= 2;
-    elapsed = measureBatch(engine, corpus, passes);
-  }
-  return Math.max(1, Math.round(passes * sampleTargetMs / elapsed));
-}
-
 function measureWarm(corpus) {
-  const passes = engines.map((engine) => calibrate(engine, corpus));
+  const passes = engines.map(engine => bench.calibrate(count => measureBatch(engine, corpus, count), false));
   const measurements = engines.map(() => []);
-  for (let sample = 0; sample < sampleCount; sample++) {
-    const order = sample % 2 === 0 ? [0, 1] : [1, 0];
-    for (const index of order) {
-      const duration = measureBatch(engines[index], corpus, passes[index]);
-      measurements[index].push(duration * 1_000 / (passes[index] * corpus.length));
-    }
+  for (const {engine} of nodeOrder) {
+    measurements[engine].push(measureBatch(engines[engine], corpus, passes[engine]));
   }
-  return measurements;
+  return measurements.map((times, index) => bench.stats(times, passes[index] * corpus.length));
 }
 
 const coldScript = [
@@ -155,16 +136,14 @@ const warm = [];
 for (const [workload, corpus] of Object.entries(workloads)) {
   const sizes = engines.map((engine) => validateCorpus(engine, corpus));
   const [ours, theirs] = measureWarm(corpus);
-  const candidateMedian = percentile(ours, 0.5);
-  const baselineMedian = percentile(theirs, 0.5);
   warm.push({
     workload,
     expressions: corpus.length,
-    "LaTech p50 µs": fixed(candidateMedian),
-    "LaTech p95 µs": fixed(percentile(ours, 0.95)),
-    "KaTeX p50 µs": fixed(baselineMedian),
-    "KaTeX p95 µs": fixed(percentile(theirs, 0.95)),
-    "p50 ratio": fixed(baselineMedian / candidateMedian) + "x",
+    "LaTech p50 µs": fixed(ours.median),
+    "LaTech p95 µs": fixed(ours.p95),
+    "KaTeX p50 µs": fixed(theirs.median),
+    "KaTeX p95 µs": fixed(theirs.p95),
+    "p50 ratio": fixed(theirs.median / ours.median) + "x",
     "LaTech p50 bytes": sizes[0],
     "KaTeX p50 bytes": sizes[1],
   });
@@ -173,12 +152,7 @@ console.log("\nWarm parse and serialization, " + sampleCount + " batches per wor
 console.table(warm);
 
 const cold = engines.map(() => []);
-for (let sample = 0; sample < sampleCount; sample++) {
-  const order = sample % 2 === 0 ? [0, 1] : [1, 0];
-  for (const index of order) {
-    cold[index].push(measureCold(engines[index]));
-  }
-}
+for (const {engine} of nodeOrder) cold[engine].push(measureCold(engines[engine]));
 
 console.log(
   "\nFresh Node processes with a warm filesystem, "
@@ -193,9 +167,9 @@ const coldMetrics = [
 console.table(engines.map((engine, index) => {
   const row = { renderer: engine.name };
   for (const [label, key] of coldMetrics) {
-    const values = cold[index].map((run) => run[key]);
-    row[label + " p50 ms"] = fixed(percentile(values, 0.5));
-    row[label + " p95 ms"] = fixed(percentile(values, 0.95));
+    const values = bench.stats(cold[index].map((run) => run[key]));
+    row[label + " p50 ms"] = fixed(values.median);
+    row[label + " p95 ms"] = fixed(values.p95);
   }
   return row;
 }));

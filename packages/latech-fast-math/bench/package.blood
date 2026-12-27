@@ -1,0 +1,6 @@
+Package {
+    name: "latech-fast-bench"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi { symbols: ["latech_benchmark"] }
+}

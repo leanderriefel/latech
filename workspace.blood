@@ -10,6 +10,7 @@ Workspace {
         "crates/latech-wasm",
         "crates/latech-alloc-observer",
         "packages/latech-fast-math",
+        "packages/latech-fast-math/bench",
         "packages/latech-math",
         "packages/latech-math/renderer",
         "packages/latech-workbench",
