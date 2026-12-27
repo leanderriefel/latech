@@ -212,3 +212,19 @@ test "literal runs count towards the replacement limit before an argument is cop
     let job = TexEngine.new(source)
     assert (try job.next()) is .Err(err) && err.message == "macro replacement token budget exceeded"
 }
+
+test "nine arguments preserve empty and grouped matches across short and long delimiters" {
+    for tail in ["jklmno", "jklmnop", "jklmnopq"] {
+        let source = r"\def\mix#1ab#2#3cd#4e#5f#6gh#7#8i#9"
+        source.push(tail)
+        source.push(r"{[#9:#8:#7:#6:#5:#4:#3:#2:#1]}\def\start{\mix ab{B}{cd}cdDeEfFgh{G}Hi{I}}\start ")
+        source.push(tail)
+        let e = TexEngine.new(source)
+        assert drain(mut e)? == "[I:H:G:F:E:D:cd:B:]"
+    }
+}
+
+test "multi-token parameter matches retain catcodes and overlap across raw input frames" {
+    let e = TexEngine.new(r"\catcode126=13 \def~{A}\def\match#1~~b#2:{[#1:#2]}\def\begin{\match~}\begin~~b{Q:}:")
+    assert drain(mut e)? == "[A:Q:]"
+}
