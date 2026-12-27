@@ -256,11 +256,14 @@ priv fn math_list(mut p: Parser, end: str, depth: u64, font: str, style: u64, de
     body
 }
 
-priv fn argument(mut p: Parser, depth: u64, font: str, style: u64, simple: bool = false, mode: str = "") -> str fails { ParseError } {
+priv fn argument(mut p: Parser, depth: u64, font: str, style: u64, simple: bool = false,
+        mode: str = "", relax_as_group: bool = false) -> str fails { ParseError } {
     check_depth(p, depth)?
     next_math_token(mut p)?
     if peek(p) == "" || peek(p) == "}" || script_token(peek(p)) { fail error(p, "Expected a math argument") }
     if eat(mut p, "\\not") { return "<mi mathvariant=\"normal\"≯</mi>" }
+    // Accents and enclosures need a base node even for an inert token.
+    if relax_as_group && eat(mut p, "\\relax") { return EMPTY_ROW.clone() }
     let direct = mode == "direct" || mode == "^" || mode == "_"
     let protected = simple || mode == "protected"
     if peek(p).starts_with("\\") {

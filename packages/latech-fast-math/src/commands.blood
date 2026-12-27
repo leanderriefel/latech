@@ -279,14 +279,14 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
         return plain("<mover accent=\"true\">$body<mo>$glyph</mo></mover>")
     }
     if accent != "" {
-        let body = argument(mut p, next, font, style, false, "protected")?
+        let body = argument(mut p, next, font, style, false, "protected", true)?
         return plain("<mover accent=\"true\">$body$accent</mover>")
     }
     let fixed = lookup(FIXED_FIELDS, name)
     let over = lookup(OVER_FIELDS, name)
     let under = lookup(UNDER_FIELDS, name)
     if fixed != "" || over != "" || under != "" || name == "underline" {
-        let body = argument(mut p, next, font, style)?
+        let body = argument(mut p, next, font, style, false, "", true)?
         if under != "" || name == "underline" {
             let glyph = if name == "underline" { "‾" } else { under }
             return plain("<munder accentunder=\"true\">$body<mo stretchy=\"true\">$glyph</mo></munder>")
@@ -322,7 +322,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
     }
     let notation = lookup(ENCLOSURES, name)
     if notation != "" {
-        let body = argument(mut p, next, font, style)?
+        let body = argument(mut p, next, font, style, false, "", true)?
         return plain("<menclose notation=\"$notation\">$body</menclose>")
     }
     fail ParseError { message: "Unsupported command \\${short_name(name)}", position: pos }

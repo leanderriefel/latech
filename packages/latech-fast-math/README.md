@@ -5,7 +5,7 @@ natively and in WebAssembly. The ES module loads its sibling WASM file once
 during import. Both render functions are synchronous after import. The browser
 handles layout and drawing using its available math fonts.
 
-The 47 native Blood tests compare exact MathML for 144 benchmark expressions
+The 48 native Blood tests compare exact MathML for 144 benchmark expressions
 and cover errors, macro expansion, text, tables and trust decisions. After building, run
 `npm test` in this package to run those tests and the original 2,228 feature
 assertions through the WebAssembly module. The port also matched the archived
@@ -1186,11 +1186,13 @@ scaled `mu` glue and text mode uses the width in `em`, matching KaTeX's
 `\mskip` and `\kern` behavior. `\colon` expands to KaTeX's punctuation relation
 with its style-dependent kerning. `\relax` is accepted by the math parser and
 can receive scripts on an empty base, matching KaTeX's internal-node handling.
-Unbraced `\relax` follows KaTeX's node rules in arguments: fractions, fonts,
-accents, text boxes, and phantoms accept it, while `\sqrt`, `\mathop`, the
-math class commands, and script operands such as `x^\relax` reject it. Empty
-text boxes (`\fbox{}`), phantoms (`\phantom{}`), and bold math arguments
-produce KaTeX's empty nodes.
+Fractions, fonts, math accents, enclosures, text boxes and phantoms accept
+an unbraced `\relax`. Enclosures and math accents consume it as one empty
+group, so `\cancel\relax x` leaves `x` outside the strike and `\hat\relax^2`
+attaches the exponent to the accent over an empty row. Direct arguments
+such as `\sqrt\relax`, `\mathop\relax`, `\mathord\relax` and `x^\relax`
+still raise a `ParseError`. Empty text boxes (`\fbox{}`), phantoms
+(`\phantom{}`) and bold math arguments produce KaTeX's empty nodes.
 
 ## Local macros
 
@@ -1576,10 +1578,10 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-It still fails at `\cancel\relax` in inline mode. A separate
+It still fails at `\sqrt{\varlimsup}` in inline mode. A separate
 [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list after the empty text row fix.
-MathML matched after normalization for 53,283 of 56,662 expression
+continued through the full list after the enclosure and accent fix.
+MathML matched after normalization for 53,291 of 56,662 expression
 and mode pairs. Both renderers rejected 5,393 of 6,367 inputs expected
 to fail.
 

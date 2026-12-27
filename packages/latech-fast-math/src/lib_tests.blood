@@ -253,6 +253,20 @@ test "math classes distinguish delimiter spacing from the spacing of a simple ch
     assert_body(r"\let\z=\relax 1\mathopen{{,}}2", "<mn>1,2</mn>")?
 }
 
+test "enclosures and math accents consume relax as one empty argument" {
+    assert_body(r"\cancel\relax x", r#"<menclose notation="updiagonalstrike"><mrow></mrow></menclose><mi>x</mi>"#)?
+    assert_body(r"\hat\relax", r#"<mover accent="true"><mrow></mrow><mo stretchy="false">^</mo></mover>"#)?
+    for command in [r"\cancel", r"\bcancel", r"\xcancel", r"\sout", r"\phase", r"\hat", r"\overline",
+            r"\acute", r"\overrightarrow", r"\underline", r"\underleftarrow"] {
+        let empty = render_to_string("$command{}^2x")?
+        assert render_to_string("$command\\relax^2x")? == empty
+        assert render_to_string("$command % comment\n\\relax^2x")? == empty
+        assert render_to_string("\\def\\a{\\relax}$command\\a^2x")? == empty
+    }
+    assert_error(r"\sqrt\relax", "Got group of unknown type: 'internal'", 5)
+    assert_error(r"x^\relax", "Expected group after '^'", 2)
+}
+
 test "equation number controls form empty scanned arguments but fail in direct positions" {
     for command in [r"\underline", r"\acute", r"\cancel", r"\pmb", r"\mathllap", r"\vcenter", r"\@binrel{=}"] {
         let empty = render_to_string("$command{}x")?
