@@ -35,8 +35,9 @@ priv fn raster_options(object: latech.json.Object) -> latech.core.font_outline.R
         options.pixels_per_em = number.to_f32()
     }
     if object.get("subpixelRows") is .Some(value) {
-        let rows = value.as_u64() ?? 0
-        if rows == 0 || rows > 16 { fail Error { code: "options", message: "subpixelRows must be an integer in 1..16" } }
+        // The glyph and math rasterizers report distinct errors for bytes outside 1..16.
+        let rows = value.as_u64() ?? 256
+        if rows > 255 { fail Error { code: "options", message: "subpixelRows must be an integer in 1..16" } }
         options.subpixel_rows = rows.to_u8()
     }
     if object.get("color") is .Some(value) {

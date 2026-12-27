@@ -29,6 +29,26 @@ test "source uploads respect the separate job and large format budgets" {
     assert_error(r#"{"operation":"loadSourceFormat"}"#, "protocol")?
 }
 
+test "subpixel row counts distinguish invalid bytes from glyph and math raster errors" {
+    for rows in ["0", "17", "255"] {
+        let glyph = run("{\"operation\":\"rasterizeGlyph\",\"source\":\"x\",\"subpixelRows\":$rows}")
+        let math = run("{\"operation\":\"rasterizeMath\",\"source\":\"x\",\"options\":{\"subpixelRows\":$rows}}")
+        for (response, code, message) in [
+            (glyph, "raster", "raster subpixel rows must be between 1 and 16"),
+            (math, "compile", "math raster subpixel rows must be between 1 and 16")
+        ] {
+            assert !response.ok && response.binary.is_empty()
+            let wire = latech.json.parse(response.json, latech.json.Limits {})?
+            let error = wire.get("error").get()?
+            assert error.get("code").get()?.as_str() == .Some(code)
+            assert error.get("message").get()?.as_str() == .Some(message)
+        }
+    }
+    for rows in ["-1", "256", "1.5"] {
+        assert_error("{\"operation\":\"rasterizeGlyph\",\"source\":\"x\",\"subpixelRows\":$rows}", "options")?
+    }
+}
+
 test "render and rasterize math with the same macro source map" {
     let rendered = run(r##"{"operation":"renderMath","source":"\\twice{x}","options":{"macros":{"\\twice":"#1+#1"}}}"##)
     assert rendered.ok && rendered.json.view_of().to_str()?.contains("macroDefinitions")
