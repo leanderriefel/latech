@@ -204,18 +204,18 @@ The unchanged l3build `plain-pdftex.lvt` also has a reviewed, opt-in adapter for
 its complete 17-line `.tlg`, including its configuration-file check and both
 intentional diagnostic contexts. The LaTeX3 `m3plain002.lvt` adapter checks
 recovery from an explicit error and the five group-restoration records that
-follow it. One-pass source-format adapters cover 159 LaTeX3 macro cases,
-and package-backed one-pass adapters cover ten xparse, seven xtemplate, one
-xfp, one l3keys2e and one xcoffins case, plus three LaTeX3 backend cases.
-Reviewed LaTeX2e adapters cover 351 base cases, one xparse-configured base
+follow it. One-pass adapters cover 169 LaTeX3 macro cases, six backend
+cases and 24 package cases across xparse (10), xtemplate (7), l3draw (3),
+xfp (2), l3keys2e (1) and xcoffins (1).
+Reviewed LaTeX2e adapters cover 359 base cases, one xparse-configured base
 case, 31 AMSMath cases, one AMSMath-TU case, 116 cases across nine additional
 base profiles, one base-TU case, 52 default tools cases, eight tools-search
 cases, one tools-legacy case, 19 graphics cases, one cyrillic case, one
 firstaid case and 105 latex-lab cases across fourteen profiles. Six
 l3build example cases and one l3build root test also replay
 from the pinned l3build repository. Together with the three source/protocol
-adapters above, 880 of the 1,961 upstream entries have reviewed execution
-adapters. The other 1,081 upstream entries still await adapters.
+adapters above, 905 of the 1,961 upstream entries have reviewed execution
+adapters. The other 1,056 upstream entries still await adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -426,11 +426,12 @@ error came from the extracted loader and that no document tokens remain.
 blood run latech.scripts.conformance.main -- --suite upstream --filter upstream.latex3.m3plain002 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 60 --binary target/release/latech.exe
 ```
 
-The `l3build-latex3-format` adapter selects from 159 reviewed macro tests in a
-one-pass DVI source-format replay. It extracts expl3 with the pinned `l3.ins`
-and uses the LaTeX base, Unicode data, and regression support bundled in the
-same LaTeX3 revision. The live pdfTeX oracle loads the pinned `latex.ini`.
-Latech loads the same `latex.ltx` with classic byte input. Each engine workspace
+The `l3build-latex3-format` adapter replays 169 reviewed macro tests once
+each. It extracts expl3 with the pinned `l3.ins` and uses the LaTeX base,
+Unicode data and regression support bundled in the same LaTeX3 revision.
+Live pdfTeX loads the pinned `latex.ini` for DVI mode or `pdflatex.ini` for
+PDF mode. Latech loads the same `latex.ltx` with classic byte input and reads
+`pdftexconfig.tex` first in PDF mode. Each engine workspace
 receives the reviewed l3kernel install-file copies, and native transcript
 extraction preserves TeX input file markers as well as message, write,
 diagnostic and recovered error events. Each engine must complete one log frame
@@ -595,15 +596,16 @@ diagnostic-exit adapter that requires the complete original `.tlg`.
 
 ### Running the format suites in Blood
 
-The checked catalog contains 877 format cases. There are 276 one-pass,
-500 two-pass, 92 three-pass and nine four-pass contracts. Of those, 164
-select PDF output mode during format initialization. These are log
-comparisons. They do not measure PDF compatibility. The other two l3build
+The checked catalog contains 902 format cases. There are 293 one-pass,
+508 two-pass, 92 three-pass and nine four-pass contracts. Of those, 173
+select PDF output mode during format initialization. This includes 98
+latex-lab cases, 66 other LaTeX2e cases and nine LaTeX3 cases. These log
+comparisons do not measure PDF compatibility. The other two l3build
 contracts use the separate plain adapter.
 
-The LaTeX3 format uses classic-byte input. LaTeX2e PDF-mode jobs enable
-`--pdftex-compat` when capturing the format so that the kernel can select
-its pdfTeX backend. LaTeX2e DVI-mode jobs use the native default.
+PDF-mode jobs use `--pdftex-compat` when capturing the native format.
+This selects classic-byte input and exposes the pdfTeX backend. DVI-mode
+jobs use classic-byte input for LaTeX3 and the native default for LaTeX2e.
 
 ```sh
 blood build --release latech.cli.main -o target/release/latech
@@ -841,6 +843,93 @@ for job in "target/conformance/runs/$run"/upstream.*; do
     cmp "$job/native-$pass.tlg" "$job/reference-$pass.tlg"
   done
   cmp "$job"/native/*.aux "$job"/reference/*.aux
+done
+```
+
+### Replay the 25 cases in batch 29
+
+All 25 cases passed with the Linux release CLI built from `23a9714c`
+and live pdfTeX 1.40.28 from TeX Live 2025. The 17 LaTeX3 cases use
+revision `519a404a` and run once. The eight LaTeX2e base cases use
+revision `04688cfa` and run twice. All 33 pairs of normalized logs matched
+their complete pinned `.tlg` byte for byte, including the first pass.
+
+| Comparison | Bytes per engine | Lines | Numbered test blocks |
+| --- | ---: | ---: | ---: |
+| Five `m3fp` cases | 55,270 | 1,407 | 49 |
+| All 25 cases, counted once | 111,625 | 3,344 | 129 |
+| All 33 passes | 117,874 | 3,512 | 129 |
+
+The 17 final `.aux` pairs matched byte for byte, totaling 136 bytes per
+engine. The other eight cases generated no `.aux`. A separate replay of
+the first LaTeX2e passes in clean directories also matched all seven
+intermediate `.aux` pairs (56 bytes per engine). Both engines exited 1
+on all 30 intentional diagnostic passes and 0 on the other three.
+Native replay used `--typeset` for 14 cases and left no residual tokens.
+
+- Eight LaTeX3 cases use DVI mode, including all five floating-point tests.
+  `m3fp-parse002` needs typesetting for its alignment.
+- Nine LaTeX3 cases use the pinned `pdflatex.ini` for PDF-mode kernel,
+  backend and drawing tests. The runner extracts `l3draw.sty` from the
+  pinned `l3draw.ins` and `.dtx` files. These checks cover source logs and
+  auxiliary files. They do not compare rendered PDFs.
+- Both engines run the eight LaTeX2e cases in DVI mode with the same
+  `\tracingonline=1` driver. It loads the original `.lvt` under its own
+  job name and sends box diagnostics to both the terminal and the log.
+  This preserves the complete box listing and `! OK.` context without
+  editing either transcript. Only seven jobs need permission to replace
+  an existing `.aux`. The eighth, `tlb0884`, writes none.
+
+`d3pdfmode`, `m3box004` and `m3draw003` through `m3draw007` remain
+unadapted. For example, native box diagnostics print `\pdfgraphics Ok(Save)`
+where pdfTeX prints `\pdfsave`.
+
+After [fetching the pinned inputs](#fetch-the-upstream-corpus), run from
+the repository root on Linux.
+
+```sh
+set -e
+blood build --release latech.cli.main -o target/release/latech
+blood run latech.scripts.conformance_corpus.main -- verify
+blood run latech.scripts.conformance_corpus.main -- catalog --output target/rebuilt-upstream.json
+cmp conformance/upstream.json target/rebuilt-upstream.json
+run="batch29-$(date +%s)-$$"
+blood run latech.scripts.conformance.main -- --suite upstream --reference --strict \
+  --binary target/release/latech --timeout 150 --run-id "$run" \
+  --reference-bin /usr/bin --texmf-root /usr/share/texlive/texmf-dist \
+  --case upstream.latex2e.github-0838.bc3444b877da \
+  --case upstream.latex2e.github-1037.ceeef5bb2270 \
+  --case upstream.latex2e.tlb-textcomposite-001-2016.578c7eb43cca \
+  --case upstream.latex2e.tlb-textcomposite-001.c8183218d5d0 \
+  --case upstream.latex2e.tlb0552.d5263013a3d9 \
+  --case upstream.latex2e.tlb0884.a2d57f97d7d5 \
+  --case upstream.latex2e.tlb2529.1fdee7517f06 \
+  --case upstream.latex2e.tlb2608.1ffc9690f82f \
+  --case upstream.latex3.m3box001.82496a73468a \
+  --case upstream.latex3.m3color002.c33c0bfcc36e \
+  --case upstream.latex3.m3color005.336d3d9cb1cb \
+  --case upstream.latex3.m3draw000.270415e65ecf \
+  --case upstream.latex3.m3draw001.468fc7c50f3c \
+  --case upstream.latex3.m3draw002.721b57391e1d \
+  --case upstream.latex3.m3fp-logic005.f13c2e739dfa \
+  --case upstream.latex3.m3fp-parse001.acf0d5e1bb50 \
+  --case upstream.latex3.m3fp-parse002.a43bd88d0b35 \
+  --case upstream.latex3.m3fp-symbolic001.29e534f27d99 \
+  --case upstream.latex3.m3fp-symbolic002.196a8265a06d \
+  --case upstream.latex3.m3graphics002.457a01b70a55 \
+  --case upstream.latex3.m3int003.8f2d14de2dad \
+  --case upstream.latex3.m3opacity001.7b149a66fc11 \
+  --case upstream.latex3.m3pdf001.44ca0d2b5bc7 \
+  --case upstream.latex3.m3text003.c16505508891 \
+  --case upstream.latex3.xfp001.288841cad087
+for job in "target/conformance/runs/$run"/upstream.*; do
+  for log in "$job"/native-*.tlg; do
+    cmp "$log" "$job/reference-${log##*/native-}"
+  done
+  for file in "$job"/native/*.aux "$job"/reference/*.aux; do
+    [ -f "$file" ] || continue
+    cmp "$job/native/${file##*/}" "$job/reference/${file##*/}"
+  done
 done
 ```
 
@@ -1235,17 +1324,17 @@ native typesetting with a diagnostic exit and the case's own
 complete normalized `.tlg` baseline.
 
 The `l3build-latex3-xparse`, `l3build-latex3-xtemplate`,
-`l3build-latex3-xfp`, `l3build-latex3-l3keys2e` and
+`l3build-latex3-xfp`, `l3build-latex3-l3keys2e`, `l3build-latex3-l3draw` and
 `l3build-latex3-xcoffins` adapters extract their pinned package sources with
 the listed DocStrip drivers, supply the package install files and the pinned
 LaTeX3 vendor kernel, and replay one pass per reviewed case. The
 `l3build-latex3-backend` adapter uses `l3kernel/config-backend.lua` and the
-pinned backend support tree for three reviewed diagnostic DVI-source replays.
-All six profiles compare both engines' complete normalized baselines exactly;
-diagnostic cases require nonzero exits and complete recovered-error transcripts,
-and the other cases require exit zero. The newest `xparse002` case uses
-evaluated native typesetting with a reviewed diagnostic exit. Nine further
-cases (`xparse001`, `xparse003`, `xparse004`, `xparse005`, `xparse006`,
+pinned backend support tree for three DVI-mode and three PDF-mode cases.
+All seven profiles compare each engine's complete normalized log with the
+original baseline. Diagnostic cases require nonzero exits and complete
+recovered-error transcripts. Other cases require exit zero. The `xparse002`
+case uses evaluated native typesetting with a reviewed diagnostic exit.
+Nine further cases (`xparse001`, `xparse003`, `xparse004`, `xparse005`, `xparse006`,
 `xtemplate001`, `xtemplate003`, `xtemplate004`, and `d3dvisvgm`) use evaluated
 native typesetting with reviewed diagnostic exits; all grant only their own
 `.aux` files except `xparse006`, which grants no managed output. The newest

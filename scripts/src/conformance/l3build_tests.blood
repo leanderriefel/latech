@@ -54,7 +54,7 @@ test "upstream runtime staging rejects changed membership, modified bytes, colli
     }
 }
 
-test "l3kernel format replay requires the exact pinned suite, DVI mode and reviewed output grants" {
+test "l3kernel format replay requires the exact pinned suite, reviewed mode and output grants" {
     let source = "l3kernel/testfiles/m3fixture.lvt"
     let contract = std.json.decode<Contract>(r#"{"path":"target/conformance/upstream/latex3/l3kernel/testfiles/m3fixture.lvt","expectedfile":"target/conformance/upstream/latex3/l3kernel/testfiles/m3fixture.tlg","profile":"l3build-latex3-format","max_tokens":512000000,"managed_outputs":["m3fixture.aux"]}"#)?
     let config = L3Config { configuration: "review", checkruns: 1, diagnostics: true }
@@ -67,6 +67,9 @@ test "l3kernel format replay requires the exact pinned suite, DVI mode and revie
     spec.l3build.pdf_output = true
     assert (try check_format_contract(contract, spec, plan)).is_err()
     spec.l3build.pdf_output = false
+    spec.l3build.tracing_online = true
+    assert (try check_format_contract(contract, spec, plan)).is_err()
+    spec.l3build.tracing_online = false
     spec.l3build.diagnostics = false
     assert (try check_format_contract(contract, spec, plan)).is_err()
     spec.l3build.diagnostics = true
@@ -159,6 +162,7 @@ test "package evidence requires each declared output and pattern, excluding unre
 }
 
 test "native formats advertise pdfTeX only for reviewed PDF output and use classic bytes for LaTeX3" {
+    assert kernel_mode(true, true) == ["--pdftex-compat"]
     assert kernel_mode(true, false) == ["--input-mode", "classic-bytes"]
     assert kernel_mode(false, true) == ["--pdftex-compat"]
     assert kernel_mode(false, false).is_empty()
@@ -213,8 +217,8 @@ test "the checked catalog binds every format case to its reviewed directory, gra
                 if tree.stage == "package-unpack" { assert !packages.drivers.is_empty() }
             }
         }
-        assert counts == [0, 276, 500, 92, 9]
-        assert outputs == 164
+        assert counts == [0, 293, 508, 92, 9]
+        assert outputs == 173
     }
 }
 

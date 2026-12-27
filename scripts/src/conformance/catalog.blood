@@ -36,6 +36,7 @@ priv struct ReviewedCase {
     @std.Json(omit_empty) managed_outputs: Vec<str> = []
     @std.Json(omit_empty) typeset: Option<bool> = .None
     @std.Json(omit_empty) diagnostics: Option<bool> = .None
+    @std.Json(omit_empty) tracing_online: Option<bool> = .None
     @std.Json(omit_empty) compare_final_pass: Option<bool> = .None
     @std.Json(omit_empty) pdf_output: Option<bool> = .None
 }
@@ -321,6 +322,7 @@ priv fn adapter_fields(mut w: std.json.Writer, root: str, plan: CatalogPlan, sui
         if !suite.texmf_packages.is_empty() { w.field("texmf_packages", suite.texmf_packages) }
         w.field_opt("typeset", review.typeset)
         w.field_opt("diagnostics", review.diagnostics)
+        w.field_opt("tracing_online", review.tracing_online)
         w.field_opt("compare_final_pass", review.compare_final_pass)
         w.field_opt("pdf_output", review.pdf_output)
     }

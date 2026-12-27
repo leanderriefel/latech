@@ -19,6 +19,7 @@ priv fn driver_pin(name: str) -> str fails { Problem } {
         "graphics-drivers.ins" => "fbcca4b56fc86efe99ddbbb8ad89b0914a3d06b852d36e77b33351056e513e40",
         "latex-lab.ins" => "1eff3ade92123aa68f3740b1f1b15f70036c7668cb3ff75a26d6659227288888",
         "l3.ins" => "1799f398448216a9e14c1d419d3992635924ae94f1b58086f84f6a7a1826d5e7",
+        "l3draw.ins" => "8c6e76e651dad6f7843050bd8cc20f322ca2fa30c81084a784c8775e6fe16f29",
         "l3keys2e.ins" => "c8e3619202caf17827d5bb7763c7e09d90183ba0e0b050dcb56bc18cdcc4b2e1",
         "xfp.ins" => "56086668e7b3b752aead500fe2a4d09f9f8db376e1b617380b73ef8a86ddf2df",
         "xparse.ins" => "2991fab7b1886b2cfc4e1b73b3fa4cec02472bc484040d98e05fabd89d880a76",
@@ -86,7 +87,7 @@ priv fn package_plan(trees: Vec<CatalogTree>) -> PackagePlan fails { Problem } {
                 plan.outputs.append_cloned(["xparse.sty", "xparse.ltx", "xparse-generic.tex"])
             },
             "latex3/l3packages/l3keys2e" | "latex3/l3packages/xtemplate" | "latex3/l3packages/xfp" |
-                "latex3/l3experimental/xcoffins" => {
+                "latex3/l3experimental/l3draw" | "latex3/l3experimental/xcoffins" => {
                 let stem = std.path.file_name(source) ?? fail Problem { message: "expected a package module name" }
                 plan.drivers.push("$stem.ins")
                 plan.outputs.push("$stem.sty")

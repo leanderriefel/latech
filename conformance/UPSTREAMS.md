@@ -51,7 +51,15 @@ executing it: configurations, dependencies, helper roots, exclusions, multiple
 runs and normalization must be implemented by the corresponding execution
 adapter. Discovery alone does not establish that a test ran or passed.
 
-The catalog has 880 reviewed adapters and 1,081 entries awaiting adapters.
+The catalog has 905 reviewed adapters and 1,056 entries awaiting adapters.
+[Batch 29 and its replay commands](../docs/CONFORMANCE.md#replay-the-25-cases-in-batch-29)
+cover 17 one-pass LaTeX3 and eight two-pass LaTeX2e cases. All 33 log
+pairs matched the original baselines, and all 17 generated `.aux` pairs
+matched. Nine LaTeX3 cases use the pinned `pdflatex.ini`. The three
+`l3draw` cases use the package's own DocStrip driver and sources. The
+eight LaTeX2e cases enable `tracing_online` in the reviewed plan so both
+engines include box diagnostics on the terminal as well as in the log.
+
 [Batch 28 and its replay commands](../docs/CONFORMANCE.md#replay-the-20-footmisc-cases-in-batch-28)
 cover ten single-column and ten two-column LaTeX2e cases for footnote and
 float placement. Both passes must match the complete pinned log.
@@ -97,17 +105,18 @@ engines must report the single group-loading error, continue past `TIMO`, exit
 [local replay command](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
 The `l3build-latex3-format` adapter uses the pinned LaTeX3 vendor kernel and
-fresh DocStrip extraction for a one-pass DVI source replay. The catalog records
-the original tests, pdfTeX baselines, initialization files, regression support,
-Unicode data, and licenses. Cases reviewed as intentional diagnostics require
-matching nonzero exits and complete recovered-error transcripts; other cases
-require exit zero. Every transcript must match the full original normalized
-log. The newest five macro cases use evaluated native typesetting with
-reviewed diagnostic exits. The newest `m3keys008` and `m3show002` cases use
-non-typeset diagnostic-exit transcripts with no managed outputs. A further 32
-reviewed macro cases add
-diagnostic-exit transcripts across the remaining macro families; 31 use no
-typesetting, `m3skip005` uses evaluated native typesetting, and all 32 match
+fresh DocStrip extraction for one-pass DVI or PDF source replay. The catalog
+records the original tests, pdfTeX baselines, initialization files,
+regression support, Unicode data and licenses. Diagnostic cases require
+matching nonzero exits and complete recovered-error transcripts. Other
+cases require exit zero. Every transcript must match the full original
+normalized log. Of the 169 kernel tests, 166 use DVI mode and three use
+PDF mode (`m3box001`, `m3pdf001` and `m3text003`).
+
+Earlier additions include five macro cases with evaluated native typesetting
+and reviewed diagnostic exits. The `m3keys008` and `m3show002` cases run
+without typesetting or managed outputs. Of 32 further diagnostic cases, 31
+run without typesetting, `m3skip005` uses evaluated typesetting, and all 32 match
 complete recovered-error baselines under the reviewed `max_print_line=9999`
 environment without managed outputs. The non-typeset `m3fp-functions001`
 case covers user-defined floating-point functions and variables, exits zero,
@@ -296,7 +305,7 @@ evaluated typesetting and case-local managed outputs; `xr-properties-6` and
 `github-0212` also review diagnostic exits.
 
 The reviewed `l3build-latex3-xparse`, `l3build-latex3-xtemplate`,
-`l3build-latex3-xfp`, `l3build-latex3-l3keys2e` and
+`l3build-latex3-xfp`, `l3build-latex3-l3keys2e`, `l3build-latex3-l3draw` and
 `l3build-latex3-xcoffins` adapters extract their pinned package DocStrip
 drivers, install the declared package files into each job workspace, use the
 pinned LaTeX3 vendor kernel and replay one reviewed pass per case. The
@@ -308,9 +317,9 @@ own `.aux` files except `xparse006`, which grants no managed output. The newest
 `xparse009` case is a non-typeset diagnostic-exit transcript with no managed
 output. The
 `l3build-latex3-backend` adapter uses `l3kernel/config-backend.lua`
-and the pinned backend support tree for three reviewed diagnostic DVI source
-replays. The catalog pins every inspected source, configuration, runtime tree
-and baseline; other cases in these modules remain unadapted.
+and the pinned backend support tree for three DVI-mode and three PDF-mode
+diagnostic cases. The catalog pins every inspected source, configuration,
+runtime tree and baseline. Other cases in these modules remain unadapted.
 
 The six `l3build-example-*` adapters replay the pinned `Simple-Flat`,
 `Simple-Tree`, `Bundle-Flat` and `Bundle-Tree` example tests in one DVI

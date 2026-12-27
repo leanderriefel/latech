@@ -86,6 +86,7 @@ priv struct L3Config {
     configuration: str
     typeset: bool = false
     diagnostics: bool = false
+    tracing_online: bool = false
     compare_final_pass: bool = false
     pdf_output: bool = false
     runtime_files: Vec<CatalogFile> = []

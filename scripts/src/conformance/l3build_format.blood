@@ -12,6 +12,7 @@ priv struct KernelContext {
     managed_outputs: Vec<str>
     typeset: bool
     diagnostics: bool
+    tracing_online: bool
     compare_final_pass: bool
     pdf_output: bool
 }
@@ -97,8 +98,8 @@ priv fn check_format_contract(c: Contract, l: L3Case, plan: CatalogPlan) fails {
         fail Problem { message: "use the pinned generic or pdftex l3build baseline" }
     }
     let config = l.l3build
-    if config.checkruns < 1 || config.checkruns > 4 || (l.upstream == "latex3" && config.pdf_output) {
-        fail Problem { message: "unreviewed pass count or engine mode" }
+    if config.checkruns < 1 || config.checkruns > 4 {
+        fail Problem { message: "unreviewed pass count" }
     }
     for suite in plan.suites {
         if suite.profile != c.profile || suite.upstream != l.upstream || config.configuration != suite.configuration ||
@@ -117,6 +118,7 @@ priv fn check_format_contract(c: Contract, l: L3Case, plan: CatalogPlan) fails {
             if review.source != l.source { continue }
             if c.managed_outputs != review.managed_outputs || config.typeset != (review.typeset ?? false)
                 || config.diagnostics != (review.diagnostics ?? false)
+                || config.tracing_online != (review.tracing_online ?? false)
                 || config.compare_final_pass != (review.compare_final_pass ?? false)
                 || config.pdf_output != (review.pdf_output ?? false) {
                 fail Problem { message: "l3build replay flags or output grants differ from the review" }
@@ -135,8 +137,8 @@ priv fn kernel_roots(latex3: bool, pdf_output: bool) -> Vec<str> {
 }
 
 priv fn kernel_mode(latex3: bool, pdf_output: bool) -> Vec<str> {
-    if latex3 { return ["--input-mode", "classic-bytes"] }
-    if pdf_output { ["--pdftex-compat"] } else { [] }
+    if pdf_output { return ["--pdftex-compat"] }
+    if latex3 { ["--input-mode", "classic-bytes"] } else { [] }
 }
 
 priv fn kernel_session(directory: str, args: Conformance, spec: L3Case, binary: str, timeout: f64, mut result: Outcome) -> Option<KernelSession>
@@ -271,7 +273,7 @@ priv fn prepare_kernel(s: KernelSession, config: L3Config, mut evidence: SetupEv
     let reference = std.path.join(s.directory, "reference-format")
     copy_tree(support, reference, [], 0)?
     let content = if s.pdf_output { "\\input pdftexconfig.tex\n\\input latex.ltx\n" } else { "\\input latex.ltx\n" }
-    let wrapper = if s.latex3 { "latex.ini" } else { "init.tex" }
+    let wrapper = if !s.latex3 { "init.tex" } else if s.pdf_output { "pdflatex.ini" } else { "latex.ini" }
     if !s.latex3 { std.sys.Fs.write_atomic(std.path.join(reference, wrapper), content)? }
     let ref_init = recorded_process([s.pdftex.clone(), "-ini", "-etex", "-interaction=nonstopmode", "-halt-on-error",
         "-no-shell-escape", "-jobname=latex-reference", wrapper], reference, s.directory, "reference-init", s.timeout, s.env)?
@@ -344,6 +346,14 @@ priv fn replay_kernel_case(s: KernelSession, c: Contract, l: L3Case, dir: str, e
         let native = role == "native"
         let workspace = std.path.join(dir, role)
         let staged = stage_kernel_job(s, c, workspace)?
+        let job = name.clone()
+        if l.l3build.tracing_online {
+            if !safe_id(stem) { fail Problem { message: "invalid l3build driver name" } }
+            job = "$stem.tex"
+            staged = within(workspace, job)?
+            if std.sys.Fs.exists(staged)? { fail Problem { message: "l3build driver collides with job support" } }
+            std.sys.Fs.write_atomic(staged, "\\tracingonline=1 \\input $name\n")?
+        }
         let argv: Vec<str> = []
         if native {
             argv.append_cloned([s.binary.clone(), "run-format", "--format", s.native.clone(), staged])
@@ -353,7 +363,7 @@ priv fn replay_kernel_case(s: KernelSession, c: Contract, l: L3Case, dir: str, e
             for output in c.managed_outputs { argv.append_cloned(["--managed-output", output.clone()]) }
         } else {
             argv.append_cloned([s.pdftex.clone(), "-fmt=${s.reference}", "-translate-file", "./ascii.tcx",
-                "-interaction=nonstopmode", "-no-shell-escape", "-jobname=$stem", "\\input $name"])
+                "-interaction=nonstopmode", "-no-shell-escape", "-jobname=$stem", "\\input $job"])
         }
         // The upstream normalizer expects zero for passes that have not run yet.
         let exits: Vec<i64> = Vec.filled(l.l3build.checkruns, 0)
@@ -473,7 +483,7 @@ priv fn execute_kernel(item: Case, args: Conformance, binary: str, dir: str, tim
         configuration: spec.l3build.configuration.clone(), checkruns: spec.l3build.checkruns,
         source_sha256: c.sha256.clone() ?? "", baseline_sha256: c.expected_hash.clone() ?? "", runtime_manifest: setup.runtime_manifest.clone(),
         managed_outputs: c.managed_outputs.clone(), typeset: spec.l3build.typeset, diagnostics: spec.l3build.diagnostics,
-        compare_final_pass: spec.l3build.compare_final_pass, pdf_output: spec.l3build.pdf_output
+        tracing_online: spec.l3build.tracing_online, compare_final_pass: spec.l3build.compare_final_pass, pdf_output: spec.l3build.pdf_output
     })
     let report = KernelProcessReport {
         setup: std.path.join(s.directory, "setup.json"), reused_setup: reused,

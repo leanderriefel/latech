@@ -672,6 +672,28 @@
         "README.md",
         "manifest.txt"
       ]
+    },
+    {
+      "path": "latex3/texmf/tex/latex/tex-ini-files",
+      "stage": "latex-config",
+      "patterns": [
+        "pdflatex.ini"
+      ]
+    },
+    {
+      "path": "latex3/l3experimental/l3draw",
+      "stage": "package-unpack",
+      "patterns": [
+        "*.dtx",
+        "*.ins"
+      ]
+    },
+    {
+      "path": "latex3/l3experimental/l3draw",
+      "stage": "package-provenance",
+      "patterns": [
+        "build.lua"
+      ]
     }
   ],
   "suites": [
@@ -3414,6 +3436,15 @@
           ]
         },
         {
+          "source": "base/testfiles/github-0838.lvt",
+          "managed_outputs": [
+            "github-0838.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true
+        },
+        {
           "source": "base/testfiles/github-0862.lvt",
           "managed_outputs": [
             "github-0862.sty"
@@ -3520,6 +3551,15 @@
           ],
           "typeset": true,
           "diagnostics": true
+        },
+        {
+          "source": "base/testfiles/github-1037.lvt",
+          "managed_outputs": [
+            "github-1037.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true
         },
         {
           "source": "base/testfiles/github-1041.lvt",
@@ -3938,6 +3978,24 @@
           "compare_final_pass": true
         },
         {
+          "source": "base/testfiles/tlb-textcomposite-001-2016.lvt",
+          "managed_outputs": [
+            "tlb-textcomposite-001-2016.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true
+        },
+        {
+          "source": "base/testfiles/tlb-textcomposite-001.lvt",
+          "managed_outputs": [
+            "tlb-textcomposite-001.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true
+        },
+        {
           "source": "base/testfiles/tlb-theHcounter-001.lvt",
           "diagnostics": true
         },
@@ -4268,6 +4326,15 @@
           "typeset": true
         },
         {
+          "source": "base/testfiles/tlb0552.lvt",
+          "managed_outputs": [
+            "tlb0552.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true
+        },
+        {
           "source": "base/testfiles/tlb0554.lvt",
           "managed_outputs": [
             "tlb0554.aux"
@@ -4347,6 +4414,12 @@
             "tlb0881.aux"
           ],
           "typeset": true
+        },
+        {
+          "source": "base/testfiles/tlb0884.lvt",
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true
         },
         {
           "source": "base/testfiles/tlb0942.lvt",
@@ -4687,6 +4760,15 @@
           "compare_final_pass": true
         },
         {
+          "source": "base/testfiles/tlb2529.lvt",
+          "managed_outputs": [
+            "tlb2529.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true
+        },
+        {
           "source": "base/testfiles/tlb2558.lvt",
           "managed_outputs": [
             "tlb2558.aux"
@@ -4710,6 +4792,15 @@
           ],
           "typeset": true,
           "compare_final_pass": true
+        },
+        {
+          "source": "base/testfiles/tlb2608.lvt",
+          "managed_outputs": [
+            "tlb2608.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true
         },
         {
           "source": "base/testfiles/tlb2661.lvt",
@@ -6922,6 +7013,11 @@
           "diagnostics": true
         },
         {
+          "source": "l3kernel/testfiles/m3color002.lvt",
+          "typeset": true,
+          "diagnostics": true
+        },
+        {
           "source": "l3kernel/testfiles/m3color007.lvt"
         },
         {
@@ -7044,6 +7140,19 @@
           "diagnostics": true
         },
         {
+          "source": "l3kernel/testfiles/m3fp-logic005.lvt",
+          "diagnostics": true
+        },
+        {
+          "source": "l3kernel/testfiles/m3fp-parse001.lvt",
+          "diagnostics": true
+        },
+        {
+          "source": "l3kernel/testfiles/m3fp-parse002.lvt",
+          "typeset": true,
+          "diagnostics": true
+        },
+        {
           "source": "l3kernel/testfiles/m3fp-round001.lvt",
           "managed_outputs": [
             "m3fp-round001.aux"
@@ -7051,6 +7160,14 @@
         },
         {
           "source": "l3kernel/testfiles/m3fp-round002.lvt",
+          "diagnostics": true
+        },
+        {
+          "source": "l3kernel/testfiles/m3fp-symbolic001.lvt",
+          "diagnostics": true
+        },
+        {
+          "source": "l3kernel/testfiles/m3fp-symbolic002.lvt",
           "diagnostics": true
         },
         {
@@ -7095,6 +7212,10 @@
         },
         {
           "source": "l3kernel/testfiles/m3fparray001.lvt",
+          "diagnostics": true
+        },
+        {
+          "source": "l3kernel/testfiles/m3int003.lvt",
           "diagnostics": true
         },
         {
@@ -7740,6 +7861,10 @@
       "cases": [
         {
           "source": "l3packages/xfp/testfiles/xfp000.lvt"
+        },
+        {
+          "source": "l3packages/xfp/testfiles/xfp001.lvt",
+          "diagnostics": true
         }
       ]
     },
@@ -7888,6 +8013,131 @@
         {
           "source": "l3packages/xtemplate/testfiles/xtemplate006.lvt",
           "diagnostics": true
+        }
+      ]
+    },
+    {
+      "upstream": "latex3",
+      "profile": "l3build-latex3-format",
+      "resolution": "reviewed one-pass l3kernel/pdftex PDF source-log protocol; other configurations remain inventory-only",
+      "configuration": "l3kernel/build.lua + build-config.lua (PDF source-format replay)",
+      "checkruns": 1,
+      "trees": [
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        81,
+        60,
+        61,
+        62,
+        63,
+        64,
+        8
+      ],
+      "cases": [
+        {
+          "source": "l3kernel/testfiles/m3box001.lvt",
+          "typeset": true,
+          "diagnostics": true,
+          "pdf_output": true
+        },
+        {
+          "source": "l3kernel/testfiles/m3pdf001.lvt",
+          "pdf_output": true
+        },
+        {
+          "source": "l3kernel/testfiles/m3text003.lvt",
+          "pdf_output": true
+        }
+      ]
+    },
+    {
+      "upstream": "latex3",
+      "profile": "l3build-latex3-backend",
+      "resolution": "reviewed one-pass l3kernel/config-backend.lua pdftex PDF source-log protocol; other configurations remain inventory-only",
+      "configuration": "l3kernel/build.lua + build-config.lua + l3kernel/config-backend.lua (PDF source-format replay)",
+      "checkruns": 1,
+      "trees": [
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        81,
+        60,
+        61,
+        62,
+        63,
+        64,
+        8,
+        65
+      ],
+      "cases": [
+        {
+          "source": "l3kernel/testfiles-backend/m3color005.lvt",
+          "typeset": true,
+          "diagnostics": true,
+          "pdf_output": true
+        },
+        {
+          "source": "l3kernel/testfiles-backend/m3graphics002.lvt",
+          "typeset": true,
+          "diagnostics": true,
+          "pdf_output": true
+        },
+        {
+          "source": "l3kernel/testfiles-backend/m3opacity001.lvt",
+          "typeset": true,
+          "diagnostics": true,
+          "pdf_output": true
+        }
+      ]
+    },
+    {
+      "upstream": "latex3",
+      "profile": "l3build-latex3-l3draw",
+      "resolution": "reviewed one-pass l3draw/pdftex PDF source-log protocol; other configurations remain inventory-only",
+      "configuration": "l3experimental/l3draw/build.lua + build-config.lua (PDF source-format replay)",
+      "checkruns": 1,
+      "trees": [
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        81,
+        60,
+        61,
+        62,
+        63,
+        64,
+        8,
+        82,
+        83,
+        11
+      ],
+      "cases": [
+        {
+          "source": "l3experimental/l3draw/testfiles/m3draw000.lvt",
+          "pdf_output": true
+        },
+        {
+          "source": "l3experimental/l3draw/testfiles/m3draw001.lvt",
+          "diagnostics": true,
+          "pdf_output": true
+        },
+        {
+          "source": "l3experimental/l3draw/testfiles/m3draw002.lvt",
+          "diagnostics": true,
+          "pdf_output": true
         }
       ]
     }
