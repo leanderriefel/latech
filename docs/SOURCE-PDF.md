@@ -901,12 +901,21 @@ sections with no resolved entries are omitted. Empty filtered datalists are
 omitted as in Biber 2.21. BCF versions other than 3.21, non-BibTeX
 datasources, unsupported glob syntax or limits, and unsupported source map
 expressions or actions are rejected or reported rather than silently accepted.
-Remaining gaps include Perl
-regular-expression extensions such as recursive or conditional patterns, code
-blocks, script-specific Unicode properties and `\G`, full Biber data-model
-features (sets, annotations, label/extra-date computation, Biber byte-identical
-hashes and Unicode collation), and verified coverage of styles beyond numeric/
-`sorting=none`. Arbitrary external commands remain unsupported.
+With `labeldateparts` enabled, the native backend supports standard
+`authoryear` labels. It derives the label year from the configured date
+sources, including date intervals and the `nodate` fallback. It distinguishes
+authors by initials or given names and assigns `extradate` and `extraname`
+numbers in each sorted list after checking for duplicates across the
+refsection. Six multi-entry documents matched Biber 2.21 on BBL fields and
+flags and produced identical extracted PDF text with BibLaTeX 3.21 and
+pdfLaTeX 1.40.28.
+
+Remaining gaps include custom extra-date scopes, expansion of ambiguous
+truncated name lists, per-entry label overrides, sets, annotations,
+byte-identical name hashes, full Unicode collation and broader style coverage.
+Unsupported Perl regular-expression features include recursive or conditional
+patterns, code blocks, script-specific Unicode properties and `\G`.
+Arbitrary external commands remain unsupported.
 
 If TeX reports an error, bibliography processing fails, painting fails or the
 pass limit is reached, the build leaves the previous PDF and auxiliary files
