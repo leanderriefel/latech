@@ -202,17 +202,10 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
         "char" | "@char" => return plain(codepoint(mut p, name == "@char", font)?)
         "dots" | "dotsb" | "dotsm" | "dotsi" | "dotso" | "dotsc" | "dotsx" | "cdots" => return plain(dots(mut p, name))
         "overset" | "underset" | "stackrel" => return plain(stack_markup(mut p, name, next, font, style)?)
-        "TextOrMath" | "html@mathml" => {
-            if name == "TextOrMath" {
-                skip(mut p)
-                if peek(p) == "" { fail error(p, "Incomplete macro or argument") }
-                let _ = raw_argument(mut p)?
-                skip(mut p)
-                if peek(p) == "" { fail error(p, "Incomplete macro or argument") }
-            }
-            else { let _ = flat(mut p, next, font, style)? }
+        "html@mathml" => {
+            let _ = flat(mut p, next, font, style)?
             let value = flat(mut p, next, font, style)?
-            if name == "html@mathml" && !single_element(value) && !value.ends_with(APPLY) { return plain(row(value)) }
+            if !single_element(value) && !value.ends_with(APPLY) { return plain(row(value)) }
             return plain(move value)
         }
         "message" | "errmessage" => {

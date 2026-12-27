@@ -118,6 +118,25 @@ test "an unbraced operator control is one complete label" {
     assert_error(r"\operatorname@\frac12", "Expected a text group", 14)
 }
 
+test "math branches supply tokens to scripts and surrounding arguments" {
+    assert_body(r"\TextOrMath{T}{a+b}^2", "<mi>a</mi><mo>+</mo><msup><mi>b</mi><mn>2</mn></msup>")?
+    assert render_to_string(r"\TextOrMath{T}{{a+b}}^2")? == render_to_string("{a+b}^2")?
+    assert render_to_string(r"\TextOrMath{T}{\sin}^2")? == render_to_string(r"\sin^2")?
+    assert render_to_string(r"\TextOrMath{T}{\frac}12")? == render_to_string(r"\frac12")?
+    assert render_to_string(r"\TextOrMath{}{a+\TextOrMath{}{b-c}}_x")? == render_to_string("a+b-c_x")?
+    assert render_to_string(r"\sqrt\TextOrMath{T}{a+b}")? == render_to_string(r"\sqrt a+b")?
+    assert render_to_string(r"x^\TextOrMath{T}{a+b}")? == render_to_string("x^a+b")?
+    assert render_to_string(r"x\TextOrMath{T}{}^2")? == render_to_string("x^2")?
+    assert render_to_string(r"\TextOrMath{T}{\verb|%}|}")? == render_to_string(r"\verb|%}|")?
+    assert render_to_string("\\TextOrMath{T%}\nx}{a%}\nb}^2")? == render_to_string("ab^2")?
+}
+
+test "eager definitions recognize spacing primitives used by math branches" {
+    for space in [r"\mskip3mu", r"\mkern3mu", r"\hskip3em", r"\tmspace+{3mu}{.1667em}"] {
+        assert render_to_string("\\edef\\a{$space}\\a x")? == render_to_string("$space x")?
+    }
+}
+
 test "equation number controls form empty scanned arguments but fail in direct positions" {
     for command in [r"\underline", r"\acute", r"\cancel", r"\pmb", r"\mathllap", r"\vcenter", r"\@binrel{=}"] {
         let empty = render_to_string("$command{}x")?

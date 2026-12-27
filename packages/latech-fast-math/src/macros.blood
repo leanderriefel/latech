@@ -148,7 +148,7 @@ priv fn known(t: str) -> bool {
         "left" | "middle" | "right" | "begin" | "end" | "color" | "textcolor" |
         "tag" | "notag" | "nonumber" | "boxed" | "underline" | "mathop" |
         "operatorname" | "operatorname@" | "operatornamewithlimits" |
-        "relax" | "noexpand" | "expandafter" | "href" | "url" | "rule" | "kern" |
+        "relax" | "noexpand" | "expandafter" | "href" | "url" | "rule" | "kern" | "mkern" | "mskip" | "hskip" |
         "limits" | "nolimits" | "displaylimits" | "mathchoice" | "includegraphics" |
         "@char" | "char" | "i" | "j" | "TextOrMath" | "show" | "@ifnextchar" | "@firstoftwo" | "@secondoftwo" => true
         _ => false

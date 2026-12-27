@@ -74,6 +74,47 @@ priv fn list(mut p: Parser, end: str, depth: u64, font: str, style: u64, denomin
     body
 }
 
+// Move the closing brace before the selected tokens so they stay contiguous
+// with the following input. Scripts and arguments can cross that boundary.
+priv fn scan_branch(mut p: Parser, select: bool) fails { ParseError } {
+    skip(mut p)
+    if peek(p) == "" { fail error(p, "Incomplete macro or argument") }
+    if peek(p) == "}" { fail error(p, "Expected a math argument") }
+    if !eat(mut p, "{") {
+        if !select {
+            let pos = position(p)
+            if eat(mut p, "\\verb") { let _ = verb(mut p, pos)? }
+            else { p.at += 1 }
+        }
+        return
+    }
+    let first = p.at
+    let braces: u64 = 1
+    while braces > 0 {
+        if peek(p) == "" { fail error(p, "Expected }") }
+        if peek(p) == "%" { skip(mut p); continue }
+        let pos = position(p)
+        if eat(mut p, "\\verb") { let _ = verb(mut p, pos)?; continue }
+        if peek(p) == "{" { braces += 1; check_depth(p, braces)? }
+        if peek(p) == "}" { braces -= 1 }
+        p.at += 1
+    }
+    if select {
+        let end = p.at
+        std.slice.rotate(mut p.tokens[..], first, end-1, end)
+        p.at = first+1
+    }
+}
+
+priv fn next_math_token(mut p: Parser) fails { ParseError } {
+    skip(mut p)
+    while eat(mut p, "\\TextOrMath") {
+        scan_branch(mut p, false)?
+        scan_branch(mut p, true)?
+        skip(mut p)
+    }
+}
+
 priv fn math_list(mut p: Parser, end: str, depth: u64, font: str, style: u64, denominator: bool, outer: u64) -> str fails { ParseError } {
     check_depth(p, depth)?
     let start = p.at
@@ -81,7 +122,7 @@ priv fn math_list(mut p: Parser, end: str, depth: u64, font: str, style: u64, de
     let pending = Run {}
     let slashes = ""
     while true {
-        skip(mut p)
+        next_math_token(mut p)?
         let token = peek(p).to_owned()
         if token.is_empty() {
             if end == "" || end == "cell" || end == "equation" { break }
@@ -176,7 +217,7 @@ priv fn math_list(mut p: Parser, end: str, depth: u64, font: str, style: u64, de
                 plain("<mi mathvariant=\"normal\"≯</mi>")
             } else if script_token(token) { plain(EMPTY_ROW.clone()) }
             else { read_atom(mut p, depth, font, style, true, false)? }
-        skip(mut p)
+        next_math_token(mut p)?
         let next = peek(p).to_owned()
         if atom.xml == "<mtext></mtext>" && (depth > 0 || !body.is_empty() || pending.kind != .Empty || next != "") {
             atom.xml = EMPTY_ROW.clone()
@@ -217,7 +258,7 @@ priv fn math_list(mut p: Parser, end: str, depth: u64, font: str, style: u64, de
 
 priv fn argument(mut p: Parser, depth: u64, font: str, style: u64, simple: bool = false, mode: str = "") -> str fails { ParseError } {
     check_depth(p, depth)?
-    skip(mut p)
+    next_math_token(mut p)?
     if peek(p) == "" || peek(p) == "}" || script_token(peek(p)) { fail error(p, "Expected a math argument") }
     if eat(mut p, "\\not") { return "<mi mathvariant=\"normal\"≯</mi>" }
     let direct = mode == "direct" || mode == "^" || mode == "_"
@@ -339,7 +380,7 @@ priv fn scripts(mut p: Parser, move atom: Atom, depth: u64, font: str, style: u6
     let place = atom.limits
     let small = script_style(style)
     while true {
-        skip(mut p)
+        next_math_token(mut p)?
         let s = peek(p).to_owned()
         if s == "_" || s == "^" || s == "'" {
             if s == "_" && sub != "" { fail error(p, "Double subscript") }

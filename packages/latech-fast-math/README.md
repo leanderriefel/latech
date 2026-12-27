@@ -1125,9 +1125,9 @@ and `\bra@set` keep their documented internal helper behavior.
 
 `\TextOrMath{text}{math}` selects its first argument inside a text group and
 its second argument in math mode, including inside `$...$` or `\(...\)`
-within a text group. The selected tokens are substituted directly, so scripts
-and grouping attach as if the chosen branch had been written in place. The
-unselected branch is not parsed or expanded; a missing or unclosed argument
+within a text group. The selected math tokens join the surrounding expression.
+In `\TextOrMath{T}{a+b}^2`, the exponent applies to `b`. Use
+`\TextOrMath{T}{{a+b}}^2` to square the sum. A missing or unclosed argument
 raises a `ParseError`. The renderer tracks text and math scopes while expanding
 macros, including text arguments of `\text`, `\fbox`, `\colorbox`,
 `\fcolorbox`, `\raisebox`, `\reflectbox`, and `\tag`.
