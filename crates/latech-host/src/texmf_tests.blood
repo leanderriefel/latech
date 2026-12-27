@@ -46,6 +46,62 @@ test "ls-R cache reads live candidates, rejects corruption and invalidates same-
     }
 }
 
+test "repeated paths at the ls-R candidate limit do not consume another slot" {
+    let rows = "$HEADER\n"
+    for id in 0..64 { rows.push("./tex/latex/$id:\nx.tex\n") }
+    rows.push("x.tex\n./tex/latex/0:\nx.tex\n")
+    let cache = std.bytes.Bytes.new()
+    let tree = parse_database(".", rows, false, [], mut cache)?
+    assert tree.statistics().indexed_entries == 64 && tree.statistics().indexed_names == 1
+    rows.push("./tex/latex/other:\nx.tex\n")
+    assert (try parse_database(".", rows, false, [], mut cache)).is_err()
+}
+
+test "ls-R retains independent directory order when several basenames repeat" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-texmf-order")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let rows = "$HEADER\n./tex/latex/a:\nx.tex\n./tex/latex/b:\ny.tex\nx.tex\n./tex/latex/c:\ny.tex\nx.tex\n"
+        std.sys.write_text(tmp.join("ls-R")?, rows)?
+        for name in ["a/x.tex", "b/x.tex", "b/y.tex", "c/y.tex", "c/x.tex"] {
+            let path = tmp.join("tex/latex/$name")?
+            std.sys.Fs.make_dir_all(directory(path))?
+            std.sys.write_text(path, name)?
+        }
+        let tree = cached(tmp.path())?
+        assert tree.statistics().indexed_entries == 5 && tree.statistics().indexed_names == 2
+        assert tree.resolve("x", .Text)? == .Some(tmp.join("tex/latex/a/x.tex")?)
+        assert tree.resolve("y", .Text)? == .Some(tmp.join("tex/latex/b/y.tex")?)
+        std.sys.Fs.remove(tmp.join("tex/latex/a/x.tex")?)?
+        std.sys.Fs.remove(tmp.join("tex/latex/b/y.tex")?)?
+        assert tree.resolve("x", .Text)? == .Some(tmp.join("tex/latex/b/x.tex")?)
+        assert tree.resolve("y", .Text)? == .Some(tmp.join("tex/latex/c/y.tex")?)
+    }
+}
+
+test "ls-R pass copies resolve live single and multiple section inputs" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-texmf-pass")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.write_text(tmp.join("ls-R")?, "$HEADER\n./tex/latex/a:\nx.tex\ny.tex\n./tex/latex/b:\nx.tex\n")?
+        let path = tmp.join("main.tex")?
+        let first = tmp.join("tex/latex/a/x.tex")?
+        let next = tmp.join("tex/latex/b/x.tex")?
+        std.sys.Fs.make_dir_all(directory(first))?
+        std.sys.Fs.make_dir_all(directory(next))?
+        std.sys.write_text(first, "old")?
+        let files = LocalFiles.new(tmp.path())
+        files.add_texmf_tree(cached(tmp.path())?)
+        assert files.load(path, "x")?.text == "old"
+        let pass = files.for_pass([])?
+        std.sys.Fs.remove(first)?
+        std.sys.write_text(next, "new")?
+        std.sys.write_text(tmp.join("tex/latex/a/y.tex")?, "single")?
+        assert pass.load(path, "x")?.text == "new"
+        assert pass.load(path, "y")?.text == "single"
+    }
+}
+
 test "ls-R validates sections, relative names, length and fanout even in skipped namespaces" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("latech-texmf")?
