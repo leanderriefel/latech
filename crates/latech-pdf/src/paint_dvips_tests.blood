@@ -28,9 +28,9 @@ test "source dvips resolves document paper before page one and emits rules, path
 }
 
 test "dvips preserves external program failure origins and rejects positive PDF output before header access" {
-    let job = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=0 \shipout\hbox{\special{ps::unsupported}}\end")?
+    let job = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=0 \shipout\hbox{\special{ps: plotfile missing.ps}}\end")?
     let backend = latech.pdf.dvips.DvipsBackend.new(driver_resources())
-    assert (try job.paint_dvips(.{}, mut backend)) is .Err(e) && e.message.contains("ps::")
+    assert (try job.paint_dvips(.{}, mut backend)) is .Err(e) && e.message.contains("plotfile")
     let at = backend.failure_origin() ?? fail NotFound {}
     assert job.map.source_slice(at.span) == .Some(r"\special")
     let native = form_job(r"\catcode123=1 \catcode125=2 \pdfoutput=1 \shipout\hbox{}\end")?

@@ -26,10 +26,97 @@ test "driver header syntax accepts nested procedures and rejects unsupported var
     }
     let b = DvipsBackend.new(programs())
     b.begin_document(.{})?
-    for payload in ["ps:: 1 1 moveto", "ps: plotfile file.ps", "PSfile=missing.eps", "unsupported"] {
+    for payload in ["ps: plotfile file.ps", "PSfile=missing.eps", "unsupported"] {
         assert (try b.preflight(0,payload,at(1))).is_err()
         assert b.failure_origin() == .Some(at(1))
     }
+}
+
+priv fn positioned_programs() -> Resources {
+    let r = programs()
+    r.headers.insert("tex.pro", std.bytes.of_str("/TeXDict 300 dict def TeXDict begin
+/acount 0 def /ax 0 def /ay 0 def
+/@start { pop pop pop pop pop pop } def /bop { pop pop } def /eop { showpage } def
+/a { /ay exch def /ax exch def /acount acount 1 add def ax ay moveto } def /p { show } def
+/v { /h exch def /w exch def newpath moveto w 0 rlineto 0 h rlineto closepath fill } def end"))
+    r
+}
+
+priv fn take_operands(mut vm: latech.pdf.postscript.Vm) -> Vec<latech.pdf.postscript.Value> fails { latech.pdf.Error } {
+    let values = vm.operands().to_vec()
+    vm.run("clear")?
+    values
+}
+
+priv fn positioning_state(mut vm: latech.pdf.postscript.Vm) -> (i64, f64, f64) fails { latech.pdf.Error } {
+    vm.run("acount ax ay")?
+    let values = take_operands(mut vm)?
+    if values.len() != 3 { fail error("missing PostScript positioning state") }
+    let .Int(count) = values[0] else { fail error("invalid PostScript positioning count") }
+    let .Real(x) = values[1] else { fail error("invalid PostScript positioning x") }
+    let .Real(y) = values[2] else { fail error("invalid PostScript positioning y") }
+    (count.to_i64(),x,y)
+}
+
+priv fn current_point(mut vm: latech.pdf.postscript.Vm) -> [f64;2] fails { latech.pdf.Error } {
+    vm.run("currentpoint")?
+    let values = take_operands(mut vm)?
+    if values.len() != 2 { fail error("missing PostScript currentpoint") }
+    let .Real(x) = values[0] else { fail error("invalid PostScript currentpoint") }
+    let .Real(y) = values[1] else { fail error("invalid PostScript currentpoint") }
+    [x,y]
+}
+
+priv fn near(value: f64, expected: f64) -> bool { (value - expected).abs() < 1e-6 }
+
+test "page specials apply dvips ps: and ps:: positioning at the source point or continue the current point" {
+    let b = DvipsBackend.new(positioned_programs())
+    b.begin_document(.{})?
+    for payload in ["ps: 6 7 moveto", "ps::[begin] 1 2 moveto", "ps::[nobreak] 3 4 moveto",
+        "ps:: 2 0 rmoveto", "ps::[end] 1 0 rmoveto", "ps::", "\" 9 8 moveto"] {
+        b.preflight(0,payload,at(1))?
+    }
+    b.end_preflight()?
+    let output = std.bytes.Bytes.new()
+    b.begin_page(0,100.0,mut output)?
+    let p = position(b,[72.0,28.0])?
+    b.render(0,"ps: 6 7 moveto",[72.0,28.0],at(1),mut output)?
+    let state = positioning_state(mut b.vm)?
+    assert state.0 == 2 && state.1 == p[0] && state.2 == p[1]
+    let at1 = current_point(mut b.vm)?
+    assert near(at1[0],p[0]) && near(at1[1],p[1])
+    b.render(0,"ps::[begin] 1 2 moveto",[72.0,28.0],at(2),mut output)?
+    let state = positioning_state(mut b.vm)?
+    assert state.0 == 3 && state.1 == p[0] && state.2 == p[1]
+    let at2 = current_point(mut b.vm)?
+    assert near(at2[0],1.0) && near(at2[1],2.0)
+    b.render(0,"ps::[nobreak] 3 4 moveto",[72.0,28.0],at(3),mut output)?
+    let state = positioning_state(mut b.vm)?
+    assert state.0 == 4 && state.1 == p[0] && state.2 == p[1]
+    let at3 = current_point(mut b.vm)?
+    assert near(at3[0],3.0) && near(at3[1],4.0)
+    b.render(0,"ps:: 2 0 rmoveto",[72.0,28.0],at(4),mut output)?
+    let state = positioning_state(mut b.vm)?
+    assert state.0 == 4
+    let at4 = current_point(mut b.vm)?
+    assert near(at4[0],5.0) && near(at4[1],4.0)
+    b.render(0,"ps::[end] 1 0 rmoveto",[72.0,28.0],at(5),mut output)?
+    let state = positioning_state(mut b.vm)?
+    assert state.0 == 4
+    let at5 = current_point(mut b.vm)?
+    assert near(at5[0],6.0) && near(at5[1],4.0)
+    b.render(0,"ps::",[72.0,28.0],at(6),mut output)?
+    let state = positioning_state(mut b.vm)?
+    assert state.0 == 4
+    let at6 = current_point(mut b.vm)?
+    assert near(at6[0],6.0) && near(at6[1],4.0)
+    b.render(0,"\" 9 8 moveto",[72.0,28.0],at(7),mut output)?
+    let state = positioning_state(mut b.vm)?
+    assert state.0 == 5 && state.1 == p[0] && state.2 == p[1]
+    let at7 = current_point(mut b.vm)?
+    assert near(at7[0],p[0]) && near(at7[1],p[1])
+    b.end_page(0,mut output)?
+    b.end_document()?
 }
 
 test "preflight applies later headers once and records the failing prolog origin" {
@@ -173,6 +260,26 @@ test "shipped TeX specials drive the VM and produce a valid PDF page" {
     assert e.message.contains("requires matching --paper-sp")
     let origin = b.failure_origin() ?? fail std.NotFound {}
     assert job.map.source_slice(origin.span) == .Some(r"\special")
+}
+
+test "ps:: specials render continued paths and end-form relative geometry into the PDF" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=0
+\shipout\hbox{\special{papersize=200bp,100bp}
+\special{ps::[begin] newpath 10 10 moveto 10 0 rlineto}
+\special{ps:: 0 10 rlineto -10 0 rlineto}
+\special{ps::[end] closepath fill}
+\special{ps::[nobreak] newpath 0 0 moveto 2 0 rlineto 0 2 rlineto -2 0 rlineto closepath fill}}\end"
+    let engine = latech.core.tex.TexEngine.new_initialization(source)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let job = latech.pdf.execute_source(mut engine)?
+    let data = paint_rules(programs(),job.pages.pages())?
+    let doc = pdf.parse_doc(data)?
+    assert pdf.check_doc(data,mut doc)?.pages == 1
+    let text = std.text.from_utf8_lossy(data)
+    let first = "10.0000000000 10.0000000000 m\n20.0000000000 10.0000000000 l\n20.0000000000 20.0000000000 l\n10.0000000000 20.0000000000 l\nh\nf\nQ\n"
+    assert text.contains(first)
+    assert text.contains("0.0000000000 0.0000000000 m\n2.0000000000 0.0000000000 l\n2.0000000000 2.0000000000 l\n0.0000000000 2.0000000000 l\nh\nf\nQ\n")
 }
 
 test "the source driver carries setup UUID metadata into the final PDF" {

@@ -168,15 +168,20 @@ pub fn DvipsBackend.render<R>(mut b: DvipsBackend<R>, index: u64, payload: [u8],
     } else if b.colors.render(payload,origin)? is .Some(program) {
         if program is .Some(p) { color(mut b,p,false,mut content)? }
     } else if paper_arguments(payload) is .None && inline_prolog(payload) is .None {
+        let special = page_special(payload)?
         let p = position(b,xy)?
-        b.vm.call("a",p)?
-        match page_special(payload)? {
-            .Raw(code) => {
+        match special {
+            .Raw { code, positioning } => {
+                if positioning is .Before | .BeforeAndAfter { b.vm.call("a",p)? }
                 b.vm.run(code)?
-                b.vm.call("a",p)?
+                if positioning is .BeforeAndAfter { b.vm.call("a",p)? }
             }
-            .Restored(code) => restored(mut b.vm,code,false)?
+            .Restored(code) => {
+                b.vm.call("a",p)?
+                restored(mut b.vm,code,false)?
+            }
             .File(inclusion) => {
+                b.vm.call("a",p)?
                 let file = b.files.get_view(inclusion.name) ?? fail error("dvips PSfile resource was not loaded by document preflight")
                 match file {
                     .Eps(bytes) => inclusion.render_eps(mut b.vm,bytes) catch {

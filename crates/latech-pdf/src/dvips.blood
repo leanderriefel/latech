@@ -120,8 +120,15 @@ priv struct Header {
     post: [u8]
 }
 
+@derive(Copy, Eq)
+priv enum Positioning {
+    Unpositioned
+    Before
+    BeforeAndAfter
+}
+
 priv enum PageSpecial {
-    Raw([u8])
+    Raw { code: [u8], positioning: Positioning }
     Restored([u8])
     File(latech.pdf.dvips.eps.Inclusion)
 }
@@ -193,12 +200,24 @@ priv fn page_special(payload: [u8]) -> PageSpecial fails { latech.pdf.Error } {
     let text = payload.trim_ascii()
     if text.starts_with("\"") { return .Restored(text[1..]) }
     if text.starts_with("ps:") {
-        if text.starts_with("ps::") { fail error("dvips ps:: positioning variants are not implemented") }
+        if text.starts_with("ps::") {
+            let rest = text[4..]
+            if rest.starts_with("[nobreak]") {
+                return .Raw { code: rest[9..].trim_ascii(), positioning: .Before }
+            }
+            if rest.starts_with("[begin]") {
+                return .Raw { code: rest[7..].trim_ascii(), positioning: .Before }
+            }
+            if rest.starts_with("[end]") {
+                return .Raw { code: rest[5..].trim_ascii(), positioning: .Unpositioned }
+            }
+            return .Raw { code: rest.trim_ascii(), positioning: .Unpositioned }
+        }
         let code = text[3..].trim_ascii()
         if code.starts_with("plotfile") && (code.len() == 8 || std.text.is_ascii_space(code[8])) {
             fail error("dvips ps: plotfile requires unsupported external file access")
         }
-        return .Raw(code)
+        return .Raw { code, positioning: .BeforeAndAfter }
     }
     if latech.pdf.dvips.eps.Inclusion.parse(text)? is .Some(i) { return .File(i) }
     fail error("unsupported dvips special: expected header, color/background, papersize, PSfile, ! prolog, ps: program or quote program")

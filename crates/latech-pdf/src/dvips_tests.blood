@@ -17,3 +17,22 @@ test "papersize rejects malformed, ambiguous and out-of-range dimensions" {
     assert (try paper_size(b"papersize=1pt,2pt\x00")) is .Err(e) && e.message.contains("NUL")
     assert (try paper_size(b"papersize=\xff")) is .Err(e) && e.message.contains("ASCII")
 }
+
+test "ps positioning specials distinguish dvips begin, end, nobreak and continuation forms" {
+    let .Raw { code, positioning } = page_special(" ps: 1 2 moveto ")? else { fail std.NotFound {} }
+    assert code.eq("1 2 moveto") && positioning == .BeforeAndAfter
+    let .Raw { code, positioning } = page_special("ps:: 1 2 moveto")? else { fail std.NotFound {} }
+    assert code.eq("1 2 moveto") && positioning == .Unpositioned
+    let .Raw { code, positioning } = page_special("ps::[begin] 1 2 moveto")? else { fail std.NotFound {} }
+    assert code.eq("1 2 moveto") && positioning == .Before
+    let .Raw { code, positioning } = page_special("ps::[end] 1 2 moveto")? else { fail std.NotFound {} }
+    assert code.eq("1 2 moveto") && positioning == .Unpositioned
+    let .Raw { code, positioning } = page_special("ps::[nobreak] 1 2 moveto")? else { fail std.NotFound {} }
+    assert code.eq("1 2 moveto") && positioning == .Before
+    let .Raw { code, positioning } = page_special("ps::[other] 1 2 moveto")? else { fail std.NotFound {} }
+    assert code.eq("[other] 1 2 moveto") && positioning == .Unpositioned
+    let .Raw { code, positioning } = page_special("ps::[beginning] 1 2 moveto")? else { fail std.NotFound {} }
+    assert code.eq("[beginning] 1 2 moveto") && positioning == .Unpositioned
+    assert (try page_special("ps: plotfile file.ps")) is .Err(e) && e.message.contains("plotfile")
+    assert (try page_special("ps: plotfile")) is .Err(e) && e.message.contains("plotfile")
+}
