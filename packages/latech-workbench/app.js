@@ -408,12 +408,10 @@ async function editorDiagnostics({path: active, diagnostics, references, summary
   for (const [path, item] of referenceSummaries) {
     if (item.source === files.get(path)) summaries[path] = {labels:item.labels,inputs:item.inputs};
   }
+  const diagnosticKeys = diagnostics.map(({code,span}) => ({code,start:span?.start}));
   for (;;) {
-    const {pending,resolved} = workbench("references", {root,active,sizes,summaries,references});
-    if (!pending.length) {
-      const offsets = new Set(resolved);
-      return diagnostics.filter(item => item.code !== "L0011" || !offsets.has(item.span.start));
-    }
+    const {pending,keep} = workbench("references", {root,active,sizes,summaries,references,diagnosticKeys});
+    if (!pending.length) return keep.map(index => diagnostics[index]);
     const batch = Object.fromEntries(pending.map(path => [path,files.get(path)]));
     const reply = await analyzer.request("references", {files:batch});
     if (completion("analysis", id) !== "current") return diagnostics;

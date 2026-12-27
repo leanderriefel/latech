@@ -201,9 +201,14 @@ priv fn summary(call: latech.math.Fields) -> std.json.Value fails { latech.math.
     latech.math.Fields.value(move result)
 }
 
+priv fn undefined_label(row: latech.math.Fields) -> bool {
+    row.get("code") == .Str(latech.core.lint.UNDEFINED_LABEL)
+}
+
 priv fn diagnostics(call: latech.math.Fields) -> std.json.Value fails { latech.math.Error } {
     let path = call.text("path", "main.tex")?
     let rows = std.buf.new<std.json.Value>()
+    let needs_references = false
     if call.has("error") {
         let error = call.object("error")?
         error.put("severity", .Str("error"))
@@ -222,9 +227,13 @@ priv fn diagnostics(call: latech.math.Fields) -> std.json.Value fails { latech.m
                 } else if key == "warnings" { row.put("code", .Str("compileWarning")) }
                 if key != "diagnostics" { row.put("severity", .Str("warning")) }
                 if key == "diagnostics" || row.get("path").is_null() { row.put("path", .Str(path.clone())) }
+                if key == "diagnostics" && undefined_label(row) { needs_references = true }
                 rows.push(latech.math.Fields.value(move row))
             }
         }
     }
-    .List(move rows)
+    let out = latech.math.Fields {}
+    out.put("diagnostics", .List(move rows))
+    out.put("needsReferences", .Bool(needs_references))
+    latech.math.Fields.value(move out)
 }

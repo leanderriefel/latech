@@ -73,18 +73,28 @@ example `crates/latech-core/src/tex/boxes.rs` becomes
 
 ### Browser code still in the tree
 
-The 2026-12-27 audit at `4c3d02af` counted 29 tracked browser and
+The 2026-12-27 audit at `faae5452` counted 29 tracked browser and
 conformance files outside `.agents/`. The inventory includes 14 `.js`,
 seven `.mjs`, three `.d.ts`, three HTML and two CSS files. All TypeScript
 files are declarations. No product Rust, Python or PowerShell sources
 or Cargo manifests remain.
 
-| Files | Count | Responsibility |
+| Paths under `packages/` unless marked otherwise | Count | Responsibility |
 | --- | ---: | --- |
-| `packages/latech-fast-math/src` and `packages/latech-math/src` | 5 | npm exports, type declarations, WASM loading, buffer lifetimes and conversions between JS values and Blood requests |
-| Both math packages' `demo/` directories | 4 | Browser examples, styles and interactive render controls |
-| `packages/latech-workbench` | 12 | DOM, styles, icons, editor events, workers, structured cloning, browser file access and IndexedDB. |
-| `packages/latech-fast-math/bench`, `packages/latech-math/test/parity.mjs`, `conformance/check-wasm.mjs` | 8 | npm API assertions, differential cases, WASM transfer, npm and browser timing calls, layout measurements and native/WASM comparisons |
+| `latech-fast-math/src/{index.js,index.d.ts}`, `latech-math/src/{index.js,index.d.ts,wasm.js}` | 5 | npm exports, types, module loading and buffer lifetimes |
+| `latech-fast-math/demo/{index.html,playground.css,playground.js}`, `latech-math/demo/index.html` | 4 | Examples, styles and controls |
+| `latech-workbench/{app.js,index.html,styles.css}`, `latech-workbench/ui/{editor,icons,panels,project,source-bundle}.js` | 8 | DOM, editor events, file access and IndexedDB |
+| `latech-workbench/engine/{client.d.ts,client.js,source-request.js,worker.js}` | 4 | Workers, promises, structured cloning and transfers |
+| `latech-fast-math/bench/{benchmark,browser,controller,differential,features}.mjs`, `latech-fast-math/bench/measure.js` | 6 | npm calls, browser layout, timings and differential checks |
+| `latech-math/test/parity.mjs`, repository root `conformance/check-wasm.mjs` | 2 | Public API and native/WASM comparisons |
+
+Some JavaScript runs from other file types or generated pages. The math demo
+includes an inline module. Fast Math's `benchmark.mjs` passes a startup script to
+`node --eval` and `browser.mjs` embeds scripts in an offline HTML page.
+`features.mjs` and `measure.js` normalize MathML for comparison. The Blood
+[package checker](../scripts/src/package_probe.blood) writes two embedded
+npm consumer probes to temporary `check.mjs` files. Generated files are
+excluded from the count.
 
 The npm bindings pass requests into Blood's WASM modules and handle
 JavaScript callbacks, retained buffers and worker transfers. There is no
@@ -98,18 +108,35 @@ slot for the handle. A Blood slice can cross an FFI boundary as `@ptr`,
 but the language cannot return a slice from an export or expose its raw
 address directly. The shim uses a per-instance static on single-threaded
 WASM, a C11 thread-local slot on native targets, and `uintptr_t` for the
-pointer width. All allocations and request handling stay in Blood.
+pointer width. Seven `latech_*_ptr` exports cover the request, JSON response,
+binary output, font and source uploads, and packed analysis words and nodes.
+All allocations and request handling stay in Blood. Replacing the shim would
+require a way to retain the handle and return byte addresses, or a new ABI
+with explicit handles and caller-owned buffers.
 
 [Workbench](../packages/latech-workbench/BLOOD.md#browser-and-verification-hosts)
 plans file and tab edits, request cancellation, saved bundle contents and
-compilation inputs in Blood. Chromium and Firefox verified the browser
-bindings with real WASM modules, including format capture and reuse. The
+compilation inputs in Blood. At `faae5452`, `engine/worker.js` and `app.js`
+still checked `L0011` themselves. Blood now decides when to check labels in
+included files and which warnings to show. Chromium and Firefox verified the
+browser bindings with real WASM modules, including format capture and reuse. The
 [Fast Math benchmark](../packages/latech-fast-math/bench/src/lib.blood)
 uses a separate Blood module for corpus generation, calibration, trial
 order and statistics. The Node and browser adapters time actual npm calls
-and browser layout. The controller runs outside the timed interval. Both packed
-consumers and the full set of 23 [Node checks](BLOOD-SCRIPTS.md#web-build-and-package-checks)
-passed, including PDF and DVI output from retained formats.
+and browser layout. The controller runs outside the timed interval.
+
+Both npm package consumers and the 23 default
+[Node checks](BLOOD-SCRIPTS.md#web-build-and-package-checks) passed, including
+PDF and DVI output from retained formats. The three bridge checks are a
+subset of those 23. Three standalone renderer checks and one optional
+large-format upload bring the total to 27 distinct checks.
+
+The npm adapter uses JSON dispatch. The full engine also exposes
+`latech_execute_analysis_v3` and `latech_execute_source_job_v1`.
+[check-wasm.mjs](../conformance/check-wasm.mjs) gates some comparisons on
+the older `latech_execute_source_v1` and `latech_execute_math_v1` exports.
+The current module lacks both, so a passing run skips those branches and
+cannot establish parity for the packed interfaces. Milestone 7 remains open.
 The [web commands](WEB.md) and their
 [cross-platform checks](CONFORMANCE.md#cross-platform-regression-checks)
 now run directly in Blood.

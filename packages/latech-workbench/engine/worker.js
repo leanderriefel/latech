@@ -69,13 +69,13 @@ async function run(api, job, message) {
   }
   if (job.analysis) {
     const analysis = api.analyze(source,{includeNodes});
-    const diagnostics = workbench("diagnostics",{path,diagnostics:analysis.diagnostics});
+    const {diagnostics,needsReferences} = workbench("diagnostics",{path,diagnostics:analysis.diagnostics});
     const result = {path,diagnostics,backend:ready};
     if (type === "analyze") {
       if (!includeNodes) delete analysis.nodes;
       return {...analysis,...result};
     }
-    if (diagnostics.some(d => d.code === "L0011")) {
+    if (needsReferences) {
       const {references,...summary} = workbench("summary",{source,symbols:analysis.symbols,includeReferences:true});
       return {...result,summary,references};
     }
@@ -88,7 +88,7 @@ async function run(api, job, message) {
     result.profile = {mode:"source-format",formatPath:request.format?.path ?? compiler.path,backend:request.backend ?? "native"};
     result.diagnosticCount = result.diagnostics;
   }
-  const diagnostics = workbench("diagnostics",{path,warnings:result.sourceMap?.warnings,
+  const {diagnostics} = workbench("diagnostics",{path,warnings:result.sourceMap?.warnings,
     bibliography:result.bibliography?.warnings,blg:result.bibliography?.blg?.path});
   return {...result,path,diagnostics,backend:ready};
 }
@@ -117,7 +117,7 @@ async function respond(message) {
     if (error instanceof ParseError) {
       const {sourceMap,...item} = error;
       const errorPath = code === "format" ? message.request?.format?.path : undefined;
-      const diagnostics = workbench("diagnostics",{path:job.path,errorPath,error:{...item,message:reason},warnings:sourceMap?.warnings});
+      const {diagnostics} = workbench("diagnostics",{path:job.path,errorPath,error:{...item,message:reason},warnings:sourceMap?.warnings});
       return reject(id,code,reason,{diagnostics,sourceMap,backend:ready});
     }
     if (!job || error instanceof RequestError || (api && error instanceof TypeError)) {

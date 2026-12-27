@@ -91,13 +91,26 @@ priv fn references(call: latech.math.Fields) -> std.json.Value fails { latech.ma
         }
     }
     let resolved = std.buf.new<std.json.Value>()
+    let offsets: Set<u64> = []
     if seen.contains(call.text("active", "")?) && call.get("references") is .List(items) {
         for i in 0..items.len() {
             let item = latech.math.fields(items.get(i))?
-            if labels.contains(item.text("name", "")?) { resolved.push(item.get("start")) }
+            if labels.contains(item.text("name", "")?) && item.get("start").as_u64() is .Some(offset) {
+                let _ = offsets.insert(offset)
+                resolved.push(latech.math.number(offset))
+            }
         }
     }
     let out = latech.math.Fields {}
+    if pending.is_empty() && call.get("diagnosticKeys") is .List(keys) {
+        let keep = std.buf.new<std.json.Value>()
+        for i in 0..keys.len() {
+            let key = latech.math.fields(keys.get(i))?
+            if undefined_label(key) && key.get("start").as_u64() is .Some(offset) && offsets.contains(offset) { continue }
+            keep.push(latech.math.number(i))
+        }
+        out.put("keep", .List(move keep))
+    }
     out.put("pending", latech.math.strings(pending))
     out.put("resolved", .List(move resolved))
     latech.math.Fields.value(move out)

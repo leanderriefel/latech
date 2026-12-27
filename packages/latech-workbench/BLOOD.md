@@ -25,16 +25,17 @@ blood run latech.scripts.web.main -- serve 4173
 Open `http://127.0.0.1:4173/workbench/`. The math demo is at
 `http://127.0.0.1:4173/latech-math/demo/`. Editing, source diagnostics,
 Inspect source, SVG equations and local persistence work without a document
-compiler. Place the full engine at `packages/latech-math/latech_wasm.wasm`
-to enable document compilation.
+compiler. To include the full document engine, run
+`blood run latech.scripts.web.main -- build workbench`. This builds all four
+modules, including `packages/latech-math/latech_wasm.wasm`.
 
 ## Editor analysis
 
 `createLatechAnalyzer()` creates an isolated instance of the already compiled
 `dist/adapter.wasm` module. This module is also available as
 `@latech/math/analysis-wasm`. The factory accepts an explicit v1 module or URL
-for compatibility. The same slice ABI below serves both the analyzer and the
-future full engine. No extra download is needed for editor requests.
+for compatibility. The analyzer and the full document engine both implement
+the slice ABI below. Editor requests need no extra download.
 
 ```json
 {"operation":"analyze","source":"\\section{Notes}","includeTokens":true,"lint":{"L0011":"error"}}
@@ -50,7 +51,8 @@ results from engines without that capability.
 
 The Blood entry point `latech.math.analyze(call: latech.math.Fields)` takes
 the decoded request and returns a complete success envelope or raises
-`latech.math.Error`. A full engine can call it from its own dispatcher.
+`latech.math.Error`. The full document engine dispatches analysis to
+`latech.wasm.analyze`.
 The parser uses raw source, with UTF-8 byte spans and UTF-16 line positions.
 Its results describe editor syntax and do not execute TeX.
 
@@ -119,9 +121,12 @@ request and JSON response limits are 1 MiB and 32 MiB respectively.
 The v1 shared-buffer transport uses `latech_input_begin`, `latech_input_ptr`,
 `latech_execute`, `latech_output_ptr` and `latech_output_len`. Source-format
 uploads, retained snapshots and supplied fonts require the additional v1
-capability and buffer exports. These capabilities are opt-in. The adapter
-uses the JSON path for math and analysis. The old packed shortcuts and
-short-expression cache remain outside this port.
+capability and buffer exports. These capabilities are opt-in.
+
+The npm adapter sends math and analysis requests as JSON through
+`latech_dispatch` on the shipped modules. The full engine also exports
+`latech_execute_analysis_v3` for direct callers that read packed analysis
+buffers. The npm adapter does not use this export or cache short expressions.
 
 The two browser libraries use the same slice convention, with
 `latech_adapter` for request planning and markup, and `latech_workbench` for
@@ -144,6 +149,12 @@ superseded request from a build whose source changed. `assemble` plans the
 format capture and the inputs to retain. Reopening checks the saved name,
 byte length and file count. Multiple virtual resources sharing one file
 count separately toward job limits and share one browser read.
+
+For editor diagnostics, Blood decides whether undefined labels need project
+summaries. The browser sends the existing reference list, diagnostic codes
+and UTF-8 byte offsets with each summary batch. When no more summaries are
+pending, Blood returns the indices of the diagnostics to display. The
+browser keeps the original messages and ranges.
 
 | Location under packages | Responsibility |
 | --- | --- |
@@ -175,6 +186,10 @@ node packages/latech-math/test/parity.mjs --bridge-only
 node packages/latech-math/test/parity.mjs --renderer-only
 LATECH_PARITY_LARGE=1 node packages/latech-math/test/parity.mjs
 ```
+
+The default Node run has 23 checks. `--bridge-only` selects three of them,
+`--renderer-only` runs three separate checks and `LATECH_PARITY_LARGE=1`
+adds one large format upload to the default run.
 
 The bridge-only checks exercise the Blood adapter, buffer lifetimes and
 JSON responses and real editor analysis without a typesetting engine. The

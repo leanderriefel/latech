@@ -51,8 +51,33 @@ test "reference traversal resolves cycles and refuses ambiguous includes" {
     assert pending.get("pending")?.encode() == r#"["main.tex"]"#
 }
 
+test "editor diagnostics request summaries only for undefined labels" {
+    let json = r#"{"action":"diagnostics","path":"part.tex","diagnostics":[{"code":"L0010"},{"code":"L0011","span":{"start":24,"end":29}}]}"#
+    let result = run(json)?
+    assert result.get("needsReferences")? == .Bool(true)
+    let rows = result.get("diagnostics")?
+    assert rows.len() == 2
+    assert rows.at(0)?.get("code")? == .Str("L0010")
+    assert rows.at(1)?.get("span")?.get("start")?.as_u64() == .Some(24)
+    assert rows.at(1)?.get("path")? == .Str("part.tex")
+    assert run(json.replace("L0011","L0012"))?.get("needsReferences")? == .Bool(false)
+    assert run(r#"{"action":"diagnostics","diagnostics":[]}"#)?.get("needsReferences")? == .Bool(false)
+}
+
+test "editor diagnostics hide only resolved labels at the same byte offset" {
+    let json = r#"{"action":"references","root":"main.tex","active":"main.tex","sizes":{"main.tex":40,"a.tex":12},"summaries":{"main.tex":{"inputs":["a"]},"a.tex":{"labels":["x"]}},"references":[{"name":"x","start":0},{"name":"y","start":3}],"diagnosticKeys":[{"code":"L0011","start":0},{"code":"L0010","start":0},{"code":"L0011","start":3},{"code":"L0011","start":0},{"code":"L0011"}]}"#
+    assert run(json)?.get("keep")?.encode() == "[1,2,4]"
+    let outside = run(json.replace(r#""active":"main.tex""#,r#""active":"other.tex""#))?
+    assert outside.get("keep")?.encode() == "[0,1,2,3,4]"
+    let pending = run(json.replace(r#","a.tex":{"labels":["x"]}"#, ""))?
+    assert pending.get("pending")?.encode() == r#"["a.tex"]"#
+    assert (try pending.get("keep")).is_err()
+}
+
 test "warnings preserve dependency paths and bibliography output" {
-    let rows = run(r#"{"action":"diagnostics","path":"main.tex","warnings":[{"message":"a"},{"message":"b","path":"other.sty"}],"bibliography":["c"],"blg":"paper.blg"}"#)?
+    let result = run(r#"{"action":"diagnostics","path":"main.tex","warnings":[{"message":"a"},{"message":"b","path":"other.sty"}],"bibliography":["c"],"blg":"paper.blg"}"#)?
+    assert result.get("needsReferences")? == .Bool(false)
+    let rows = result.get("diagnostics")?
     assert rows.at(0)?.get("path")? == .Str("main.tex")
     assert rows.at(1)?.get("path")? == .Str("other.sty")
     assert rows.at(2)?.get("path")? == .Str("paper.blg")
