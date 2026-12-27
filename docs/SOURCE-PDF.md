@@ -248,10 +248,11 @@ Fourteen small expansion jobs matched pdfTeX on all 1,457 painted glyph
 origins and RGB pixels at 144 and 600 dpi.
 
 Expansion requires a TFM font with `\pdffontexpand` and `autoexpand`.
-Separate expanded font files and classic DVI output with expanded glyphs
-are unsupported. The engine executes `\partokencontext` and
-`\partokenname`, including the paragraph handling used by `microtype`
-with numbered displays.
+The engine does not load separate expanded font files. Classic DVI names
+expanded fonts `name+N` or `name-N` and sets their checksums to zero.
+Supply the driver with the matching TFM metrics and font programs.
+The engine executes `\partokencontext` and `\partokenname`, including the
+paragraph handling used by `microtype` with numbered displays.
 
 ## Map PDF glyphs to text
 
@@ -760,14 +761,20 @@ positions, eight-bit TFM glyphs and rules. It preserves `\special` payloads
 byte for byte. The downstream driver resolves fonts by their TeX names and
 interprets specials. Supply that driver with the matching metrics and font
 programs. The file contains no host font paths. Native image nodes, PDF
-graphics operations, changing magnification and empty jobs fail explicitly.
+graphics operations and changing magnification fail explicitly.
 The PDF-only map, paper, offset and backend options do not apply.
+
+If a job finishes without errors and ships no pages, `source-dvi` exits
+successfully and prints `No pages of output.` It publishes any generated
+auxiliary files without creating or replacing the DVI file.
 
 The default mode preserves earlier outputs on a fatal error. A single
 `--interaction=nonstopmode` or `--interaction=scrollmode` run can write
 recovered pages and return a nonzero status. Reruns require a stable pass
 without errors. The [browser API](../packages/latech-math/README.md#source-format-dvi)
-returns the same bytes from virtual inputs. See the [DVI comparison
+returns the same bytes from virtual inputs. For a job with no pages, it
+returns an empty `dvi` byte array and sets `pageCount` to zero.
+See the [DVI comparison
 tool](CONFORMANCE.md#compare-classic-dvi-files) to inspect a file locally.
 
 ## Resolve references and bibliographies
