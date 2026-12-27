@@ -112,11 +112,15 @@ publication readiness stays explicit.
    operator removes `"private": true` from both `package.json` files and reruns
    `blood run latech.scripts.packages.main -- --strict-release`.
 
-3. **Confirm registry access and scope ownership.** No npm credentials were
-   used and no publish occurred. An operator with access to the `@latech`
-   package scope must authenticate with npm (`npm login` or a token with 2FA
-   as required) and confirm the scope can be published publicly. Both manifests
-   set `"publishConfig": { "access": "public" }` for the first scoped publish;
+3. **Confirm registry access and scope ownership.** No package has been
+   published, and the npm registry returns `E404` for unscoped `latech`.
+   Local npm authentication was verified, but an attempt to publish a
+   placeholder `latech@0.0.0` was rejected with HTTP 403 because npm considers
+   the name too similar to existing packages `batch` and `watch`. Reserving
+   that exact unscoped name requires an npm support decision. An operator
+   with access to the `@latech` package scope must still confirm the scope can
+   be published publicly. Both manifests set
+   `"publishConfig": { "access": "public" }` for the first scoped publish;
    `npm publish --access public` remains a safe explicit form.
 
 4. **Prepare the release revision and artifacts.** Rebuild `dist/` and the
