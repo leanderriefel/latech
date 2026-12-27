@@ -593,10 +593,14 @@ Completion replaces the key under the cursor. A comma in `\ref{a,b}` is
 part of one key. Rename refuses a new name that would split a list entry.
 Computed arguments still require TeX execution.
 
-Go to Definition, hover, references and rename recognize literal labels in
-`\hyperref[key]{text}`. A comma belongs to the single key. Braces can
-protect a closing bracket, as in `\hyperref[{end]key}]{text}`.
-The external URL form does not create a label reference.
+Go to Definition, hover, references, completion and rename recognize literal
+labels in `\hyperref[key]{text}`. Typing `[` triggers completion. Suggestions
+include labels from input files and prefer a local definition of the same
+name. Completion replaces the whole key, including any commas, and preserves
+the link text. To complete a name containing `]`, put the key inside braces,
+as in `\hyperref[{end]key}]{text}`. Rename refuses a name containing `]` if
+any `\hyperref` use of that label lacks the protective braces. The external
+URL form `\hyperref{url}{cat}{name}{text}` does not take a label.
 
 ### Local aliases and constructed names
 

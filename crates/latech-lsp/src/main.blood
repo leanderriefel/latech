@@ -233,7 +233,7 @@ priv fn capabilities() -> latech.json.Value {
         ("definitionProvider", .Bool(true)),
         ("referencesProvider", .Bool(true)),
         ("renameProvider", object([("prepareProvider", .Bool(true))])),
-        ("completionProvider", object([("triggerCharacters", .Array([.String("\\"), .String("{"), .String(",")]))])),
+        ("completionProvider", object([("triggerCharacters", .Array([.String("\\"), .String("{"), .String("["), .String(",")]))])),
         ("documentLinkProvider", object([("resolveProvider", .Bool(false))])),
         ("selectionRangeProvider", .Bool(true)),
         ("foldingRangeProvider", .Bool(true)),

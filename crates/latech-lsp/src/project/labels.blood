@@ -1,18 +1,49 @@
 namespace latech.lsp
 
+@derive(Copy)
+priv enum KeyForm { Single, List, BareHyperref, BracedHyperref }
+
+priv fn key_fits(form: KeyForm, name: str) -> bool {
+    match form {
+        .List => !name.contains(",")
+        .BareHyperref => !name.contains("]")
+        .Single | .BracedHyperref => true
+    }
+}
+
+priv fn label_opening(doc: Document, offset: u64) -> Option<(u64, KeyForm)> {
+    let at = offset
+    while at > 0 {
+        at -= 1
+        let c = doc.text.byte(at)
+        if c is '}' | '%' | '\\' { return .None }
+        if c == '[' && doc.syntax.label_reference_list(at).is_some() { return .Some((at, .BareHyperref)) }
+        if c != '{' { continue }
+        if at > 0 && doc.text.byte(at - 1) == '[' && doc.syntax.label_reference_list(at - 1).is_some() {
+            return .Some((at, .BracedHyperref))
+        }
+        let list = doc.syntax.label_reference_list(at)?
+        return .Some((at, if list { KeyForm.List } else { KeyForm.Single }))
+    }
+    .None
+}
+
 priv struct Slot {
     priv prefix: str
     priv edit: latech.core.source.Span
     priv used: Set<str> = []
-    priv list: bool
+    priv form: KeyForm
 }
 
-priv fn key_slot(text: str, opening: u64, offset: u64, list: bool) -> Option<Slot> {
+priv fn key_slot(text: str, opening: u64, offset: u64, form: KeyForm) -> Option<Slot> {
+    let list = form is .List
+    let hyperref = form is .BareHyperref | .BracedHyperref
+    let close: u8 = if form is .BareHyperref { ']' } else { '}' }
     let start = opening + 1
     let used: Set<str> = []
     for i in start..offset {
         let c = text.byte(i)
-        if c is '{' | '}' | '%' | '\\' { return .None }
+        if c == close || c is '{' | '}' | '%' | '\\' || (hyperref && c == '#') { return .None }
         if list && c == ',' {
             let _ = used.insert(text[start..i].trim())
             start = i + 1
@@ -23,8 +54,14 @@ priv fn key_slot(text: str, opening: u64, offset: u64, list: bool) -> Option<Slo
     let closed = false
     while cursor < text.len() {
         let c = text.byte(cursor)
-        if c is '}' | '{' | '%' | '\\' | '\r' | '\n' || (list && c == ',') {
-            closed = c is '}' | ','
+        if c == close || (list && c == ',') {
+            if form is .BracedHyperref && cursor + 1 < text.len() && text.byte(cursor + 1) != ']' { return .None }
+            closed = true
+            break
+        }
+        if c is '\r' | '\n' { break }
+        if c is '}' | '{' | '%' | '\\' || (hyperref && c == '#') {
+            if hyperref { return .None }
             break
         }
         if !std.text.is_ascii_space(c) { end = cursor + 1 }
@@ -46,7 +83,7 @@ priv fn key_slot(text: str, opening: u64, offset: u64, list: bool) -> Option<Slo
     let prefix = text[start..offset].trim_start()
     if prefix.contains("\n") || prefix.contains("\r") { return .None }
     let edit = latech.core.source.Span { start: offset - prefix.len(), end }
-    .Some(Slot { prefix, edit, used, list })
+    .Some(Slot { prefix, edit, used, form })
 }
 
 priv fn completion_item(label: str, kind: u64, detail: str, range: Range, documentation: str) -> latech.json.Value {
@@ -72,18 +109,24 @@ priv fn completion_list(mut entries: Map<str, latech.json.Value>, list: bool, ma
 
 priv fn label_items(p: Project, docs: Documents, uri: str, slot: Slot, range: Range) -> latech.json.Value {
     let found: Map<str, latech.json.Value> = []
-    let names: Set<str> = []
+    let origins: Map<str, bool> = []
     let members = component_files(p, uri)
-    let local = for file in members { if p.gaps.contains(file) { break true } } else { false }
+    let local_only = for file in members { if p.gaps.contains(file) { break true } } else { false }
     for file in members {
-        if file != uri && local { continue }
+        let local = file == uri
+        if !local && local_only { continue }
         let .Some(doc) = p.document(docs, file) else { continue }
         let name = std.path.file_name(file) ?? file.clone()
-        let detail = if file == uri { "Document label" } else { "Project label in $name" }
+        let detail = if local { "Document label" } else { "Project label in $name" }
         for s in doc.syntax.symbols {
             if s.kind != .LabelDefinition || s.name.is_empty() || !s.name.starts_with(slot.prefix) { continue }
-            if slot.list && (s.name.contains(",") || slot.used.contains(s.name)) { continue }
-            if !names.insert(s.name.clone()) { let _ = found.remove(s.name); continue }
+            if !key_fits(slot.form, s.name) || slot.used.contains(s.name) || s.name.contains("#") ||
+                s.name.contains("\r") || s.name.contains("\n") { continue }
+            if origins.lookup(s.name) is .Some(was_local) {
+                if was_local == local { let _ = found.remove(s.name); continue }
+                if was_local { continue }
+            }
+            origins.insert(s.name.clone(), local)
             found.insert(s.name.clone(), completion_item(s.name, 18, detail, range, ""))
         }
     }
@@ -101,7 +144,6 @@ priv fn completion_suppressed(doc: Document, offset: u64) -> bool {
 priv fn completion(p: Project, docs: Documents, uri: str, doc: Document, offset: u64) -> latech.json.Value {
     if completion_suppressed(doc, offset) { return .Array([]) }
     let items: Map<str, latech.json.Value> = []
-    let members = component_files(p, uri)
     for t in doc.syntax.tokens {
         if t.span.start >= offset { break }
         if t.kind != .Command || t.span.end < offset { continue }
@@ -119,6 +161,7 @@ priv fn completion(p: Project, docs: Documents, uri: str, doc: Document, offset:
             let name = std.text.concat("\\", cmd)
             if !items.contains(name) { items.insert(name.clone(), completion_item(name, 3, "Native math command", range, "")) }
         }
+        let members = component_files(p, uri)
         for file in members {
             let .Some(other) = p.document(docs, file) else { continue }
             for s in other.syntax.symbols {
@@ -133,13 +176,13 @@ priv fn completion(p: Project, docs: Documents, uri: str, doc: Document, offset:
         }
         return completion_list(mut items, false, 2048)
     }
-    let opening = doc.text[..offset].rfind("{") ?? return .Array([])
-    if doc.syntax.label_reference_list(opening) is .Some(list) {
-        let slot = key_slot(doc.text, opening, offset, list) ?? return .Array([])
+    if label_opening(doc, offset) is .Some((opening, form)) {
+        let slot = key_slot(doc.text, opening, offset, form) ?? return .Array([])
         return label_items(p, docs, uri, slot, doc.range(slot.edit) ?? return .Array([]))
     }
+    let opening = doc.text[..offset].rfind("{") ?? return .Array([])
     if doc.text[..opening].ends_with("\\begin") || doc.text[..opening].ends_with("\\end") {
-        let slot = key_slot(doc.text, opening, offset, false) ?? return .Array([])
+        let slot = key_slot(doc.text, opening, offset, .Single) ?? return .Array([])
         let range = doc.range(slot.edit) ?? return .Array([])
         for s in doc.syntax.symbols {
             if s.kind == .EnvironmentDefinition && s.span.start < offset && s.name.starts_with(slot.prefix) {

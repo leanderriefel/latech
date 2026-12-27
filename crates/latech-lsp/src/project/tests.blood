@@ -1,8 +1,8 @@
 namespace latech.lsp
 
-priv fn query(p: Project, docs: Documents, uri: str, method: str, line: u32, character: u32) -> latech.json.Value {
+priv fn query(p: Project, docs: Documents, uri: str, method: str, line: u32, character: u32, new_name: str = "renamed") -> latech.json.Value {
     let doc = p.document(docs, uri) ?? return latech.json.Value.Null
-    let params = object([("position", position_json(pos(line, character))), ("newName", .String("renamed")),
+    let params = object([("position", position_json(pos(line, character))), ("newName", .String(new_name.clone())),
         ("context", object([("includeDeclaration", .Bool(true))]))])
     let req = latech.lsp.wire.Request { id: .Number(1), method: "textDocument/$method", params }
     let response = project_request(p, docs, uri, doc, req)

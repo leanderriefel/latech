@@ -1,0 +1,114 @@
+namespace latech.lsp
+
+test "hyperref completion triggers on a bracket and prefers local labels over imports" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/paper")?
+        std.sys.write_text("/paper/a.tex", r"\label{shared}\label{remote}\label{dup}\label{dup}")?
+        std.sys.write_text("/paper/z.tex", r"\label{shared}\label{end]key}")?
+        let uri = "file:///paper/main.tex"
+        let docs = Documents {}
+        let _ = docs.open(open_item(uri, r"\hyperref[]{text}\input{a}\label{shared}\input{z}")?)?
+        let result = query(Project.refresh(docs), docs, uri, "completion", 0, 10)
+        let rows = result.as_array() ?? fail NotFound {}
+        assert rows.len() == 2
+        assert string(rows[0], "label") == .Some("remote") && string(rows[0], "detail") == .Some("Project label in a.tex")
+        assert string(rows[1], "label") == .Some("shared") && string(rows[1], "detail") == .Some("Document label")
+        let edit = rows[1].get("textEdit") ?? fail NotFound {}
+        assert edit.get("range") is .Some(r) && Range.decode(r) == .Some(Range { start: pos(0, 10), end: pos(0, 10) })
+        let init = capabilities()
+        let caps = init.get("capabilities") ?? fail NotFound {}
+        let provider = caps.get("completionProvider") ?? fail NotFound {}
+        assert provider.get("triggerCharacters") is .Some(value) && value.as_array() is .Some(chars) &&
+            chars.any({ c => c.as_str() == .Some("[") })
+    }
+}
+
+test "hyperref completion replaces one literal UTF-16 key including its suffix and preserves delimiters" {
+    provide { std.sys.MemFs } {
+        let source = "\\label{β:😀,far}\\label{end]key}\\label{open[key}\r\n😀\\hyperref[ β:😀,old ]{text}\r\n\\hyperref[{end]old}]{text}\r\n\\hyperref[open[old]{text}\r\n\\hyperref % note\r\n[open prose"
+        let docs = Documents {}
+        let _ = docs.open(open_item("x", source)?)?
+        let p = Project.refresh(docs)
+        for (line, cursor, start, end, key) in [
+            (1u32, 18u32, 13u32, 21u32, "β:😀,far"),
+            (2, 15, 11, 18, "end]key"),
+            (3, 15, 10, 18, "open[key"),
+            (5, 5, 1, 5, "open[key")
+        ] {
+            let result = query(p, docs, "x", "completion", line, cursor)
+            let rows = result.as_array() ?? fail NotFound {}
+            assert rows.len() == 1 && string(rows[0], "label") == .Some(key)
+            let edit = rows[0].get("textEdit") ?? fail NotFound {}
+            assert string(edit, "newText") == .Some(key)
+            assert edit.get("range") is .Some(r) && Range.decode(r) == .Some(Range { start: pos(line, start), end: pos(line, end) })
+        }
+    }
+}
+
+test "unfinished hyperref keys and ordinary references filter only their own delimiters" {
+    provide { std.sys.MemFs } {
+        let docs = Documents {}
+        for (source, at, expected) in [
+            (r"\hyperref[", 10u32, "a,b"), (r"\hyperref[{c", 12, "c]d"),
+            (r"\ref{a,}", 7, "a,b"), (r"\cref{x,,y}", 8, "c]d")
+        ] {
+            let _ = docs.open(open_item("x", "\\label{a,b}\\label{c]d}\n$source")?)?
+            let result = query(Project.refresh(docs), docs, "x", "completion", 1, at)
+            assert result.as_array() is .Some(rows) && rows.len() == 1 && string(rows[0], "label") == .Some(expected)
+        }
+    }
+}
+
+test "hyperref completion stays out of URLs, link text, computed keys and protected commands" {
+    provide { std.sys.MemFs } {
+        let docs = Documents {}
+        for (source, at) in [
+            (r"\hyperref{url}{cat}{name}{text}", 10u32), (r"\hyperref{[url]}{cat}{name}{text}", 11),
+            (r"\hyperref[key]{text}", 15), (r"\hyperref[key]", 14),
+            (r"\hyperref[k\name]{text}", 11), (r"\hyperref[k{ey}]{text}", 11),
+            (r"\hyperref[{k}ey]{text}", 12), (r"\hyperref[k#1]{text}", 11),
+            (r"\string\hyperref[k]{text}", 18), (r"\verb|\hyperref[k]|", 17),
+            (r"% \hyperref[k]{text}", 13), (r"\other[k]", 8)
+        ] {
+            let _ = docs.open(open_item("x", "\\label{key}\n$source")?)?
+            let result = query(Project.refresh(docs), docs, "x", "completion", 1, at)
+            assert result.as_array() is .Some(items) && items.is_empty()
+        }
+    }
+}
+
+test "hyperref rename refuses a closing bracket at any bare use across files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/paper")?
+        let uri = "file:///paper/main.tex"
+        let part = "file:///paper/part.tex"
+        let docs = Documents {}
+        let _ = docs.open(open_item(uri, r"\label{old}\ref{old}\input{part}")?)?
+        let _ = docs.open(open_item(part, r"\hyperref[{old}]{A}\hyperref[ old ]{B}")?)?
+        let p = Project.refresh(docs)
+        for (file, at) in [(uri.clone(), 7u32), (uri, 16), (part.clone(), 12), (part, 31)] {
+            assert query(p, docs, file, "rename", 0, at, "bad]key").is_null()
+            let safe = query(p, docs, file, "rename", 0, at, "new[,key")
+            assert safe.get("documentChanges") is .Some(items) && items.as_array() is .Some(rows) && rows.len() == 2
+        }
+    }
+}
+
+test "hyperref braces protect closing brackets while list entries still reject commas" {
+    provide { std.sys.MemFs } {
+        let docs = Documents {}
+        let _ = docs.open(open_item("x", r"\label{old}\hyperref[{old}]{text}\cref{a,old}\ref{old}")?)?
+        let p = Project.refresh(docs)
+        let result = query(p, docs, "x", "rename", 0, 8, "end]key")
+        let changes = result.get("documentChanges") ?? fail NotFound {}
+        let change = changes.get_index(0) ?? fail NotFound {}
+        let edits = change.get("edits") ?? fail NotFound {}
+        assert edits.as_array() is .Some(rows) && rows.len() == 4
+        let edit = edits.get_index(1) ?? fail NotFound {}
+        assert string(edit, "newText") == .Some("end]key")
+        assert edit.get("range") is .Some(r) && Range.decode(r) == .Some(Range { start: pos(0, 22), end: pos(0, 25) })
+        for name in ["a,b", "a#b", "a%b", "a}b", "a\\b", "a b"] {
+            assert query(p, docs, "x", "rename", 0, 8, name).is_null()
+        }
+    }
+}

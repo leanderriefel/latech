@@ -449,9 +449,10 @@ priv fn symbol_action(p: Project, docs: Documents, uri: str, doc: Document, at: 
             let range = other.range(s.span)?
             if refs { rows.push(location_json(file, range)) }
             else {
-                if s.kind == .LabelReference && replacement.contains(",") &&
-                    (try other.text[..s.span.start].rfind("{")) is .Ok(opening) &&
-                    other.syntax.label_reference_list(opening) == .Some(true) { return .None }
+                if s.kind == .LabelReference {
+                    let (_, form) = label_opening(other, s.span.start)?
+                    if !key_fits(form, replacement) { return .None }
+                }
                 edits.push(edit_json(range, replacement))
             }
         }
