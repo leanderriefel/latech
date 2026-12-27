@@ -266,9 +266,16 @@ pub fn prepare_job_with_glob(main: latech.core.bibtex.InputFile,
         resolve_dependencies(main, ctrl, section, files, schema, mut rows, mut known, mut generated, mut uniq, mut r, resolve)
         if r.errors > 0 { return r.finish(.None) }
         let entries: Vec<EntryData> = []
+        let alpha_bytes: u64 = 0
         for row in rows {
             if !row.dependency && !ctrl.hidden.contains(row.kind) {
-                entries.push(parse_entry(ctrl, row, section, generated, data.entries.len()))
+                let entry = parse_entry(ctrl, row, section, generated, data.entries.len(), mut alpha_bytes) catch {
+                    AlphaError { message } => {
+                        report(mut r, row.location.clone(), "BibLaTeX labelalpha for '${row.key}': $message", .Error)
+                        return r.finish(.None)
+                    }
+                }
+                entries.push(entry)
             }
         }
         let body = render_section(ctrl, number, entries, mut r)
@@ -571,6 +578,7 @@ priv struct EntryData {
     location: latech.core.bibtex.Location
     fields: Map<str, str>
     dates: Vec<DateMetadata>
+    alpha: AlphaLabel = AlphaLabel {}
     labeldate: Option<LabelDate> = .None
     names: Map<str, NameList> = Map.new()
     lists: Map<str, Vec<str>> = Map.new()
@@ -583,7 +591,7 @@ priv struct EntryData {
     warnings: Vec<str>
 }
 
-priv fn parse_entry(ctrl: BcfControl, row: Pending, section: Section, generated: u64, count: u64) -> EntryData {
+priv fn parse_entry(ctrl: BcfControl, row: Pending, section: Section, generated: u64, count: u64, mut alpha_bytes: u64) -> EntryData fails { AlphaError } {
     let cite = section.keys.lookup(row.key.ascii_lower_str())
     let entry = EntryData {
         key: row.key.clone(), kind: row.kind.clone(), fields: row.fields.clone(), index: row.index
@@ -627,16 +635,26 @@ priv fn parse_entry(ctrl: BcfControl, row: Pending, section: Section, generated:
         } else if !pieces.is_empty() { entry.lists.insert(field.clone(), pieces) }
     }
     let rules = label_rules(ctrl, row.kind)
-    if rules.enabled { entry.labeldate = .Some(label_date(rules, entry.fields)) }
+    if rules.date_parts { entry.labeldate = .Some(label_date(rules, entry.fields)) }
     entry.labelname = for name in label_names() {
-        if entry.names.contains(name) && (!rules.enabled || !rules.excluded.contains(name)) { break name.clone() }
+        if entry.names.contains(name) && (!labels_active(rules) || !rules.excluded.contains(name)) { break name.clone() }
     } else { "" }
     entry.labeltitle = for name in label_titles() { if entry.fields.get_view(name) is .Some(t) && !t.is_empty() { break name.clone() } } else { "" }
+    if rules.alpha { entry.alpha = alpha_label(ctrl, rules, entry, mut alpha_bytes)? }
     entry
 }
 
-priv fn sort_initial(e: EntryData, sorting: str) -> str {
-    if sorting == "shorthand" {
+priv fn sort_initial(e: EntryData, source: InitialSource) -> str {
+    if source is .CiteOrder { return "${e.order}"[..1].clone() }
+    if source is .Alpha {
+        if !e.alpha.sort.is_empty() { return std.text.from_scalar(e.alpha.sort.decode_char(0).c) }
+        for field in ["sorttitle", "title"] {
+            if e.fields.get_view(field) is .Some(title) && first_letter(title) is .Some(c) {
+                return std.text.from_scalar(c)
+            }
+        }
+    }
+    if source is .Shorthand {
         for key in ["sortshorthand", "shorthand"] {
             if e.fields.get_view(key) is .Some(value) && !value.is_empty() {
                 return std.text.from_scalar(value.decode_char(0).c)
@@ -696,6 +714,7 @@ priv enum SortValue { Absent, Integer(i64), Text(str), MissingYear }
 priv fn sort_value(e: EntryData, item: SortItem, ctrl: BcfControl) -> SortValue {
     let key = item.field.clone()
     if !item.literal {
+        if key == "labelalpha" && !e.alpha.sort.is_empty() { return .Text(alpha_sort_key(e.alpha.sort)) }
         if key == "citeorder" { return .Integer(e.order.to_i64()) }
         if key == "intciteorder" { return .Integer(e.intorder.to_i64()) }
         if key == "labelyear" && e.labeldate is .Some(date) && date.year is .Some(year) {
@@ -786,7 +805,15 @@ priv fn render_section(ctrl: BcfControl, section: u64, entries: [EntryData], mut
         r.info("Biber.pm:4307", "Sorting list '${list.id.name}' of type '${list.id.kind}' with template '${list.id.sorting}'")
         if order.is_empty() { continue }
         out.push("  \\datalist[${list.id.kind}]{${list.id.name}}\n")
-        let counters = ListLabels { sorting: list.id.sorting.clone() }
+        let initial: InitialSource = for pass in passes.view_of() {
+            if pass.is_empty() || pass[0].field == "presort" { continue }
+            if pass[0].literal { break .Names }
+            if pass[0].field == "labelalpha" { break .Alpha }
+            if pass[0].field == "citeorder" { break .CiteOrder }
+            if list.id.sorting == "shorthand" { break .Shorthand }
+            break .Names
+        } else { .Names }
+        let counters = ListLabels { initial }
         for j in order { render_entry(mut out, ctrl, entries[j], labels[j], mut counters) }
         out.push("  \\enddatalist\n")
     }
@@ -885,7 +912,8 @@ priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData, labels: Disam
     }
     let extra_name = next_label(mut counters.names, labels.name_group)
     if extra_name > 0 { out.push("      \\field{extraname}{$extra_name}\n") }
-    let initial = sort_initial(e, counters.sorting)
+    if !e.alpha.text.is_empty() { out.push("      \\field{labelalpha}{${e.alpha.text}}\n") }
+    let initial = sort_initial(e, counters.initial)
     if !initial.is_empty() {
         out.push("      \\field{sortinit}{$initial}\n      \\field{sortinithash}{${sort_initial_hash(initial)}}\n")
     }
@@ -896,6 +924,8 @@ priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData, labels: Disam
         else if e.fields.contains("year") { out.push("      \\field{extradatescope}{year}\n") }
         if date.source is .Some(source) { out.push("      \\field{labeldatesource}{$source}\n") }
     }
+    let extra_alpha = next_label(mut counters.alphas, labels.alpha_group)
+    if extra_alpha > 0 { out.push("      \\field{extraalpha}{$extra_alpha}\n") }
     if !e.labelname.is_empty() { out.push("      \\field{labelnamesource}{${e.labelname}}\n") }
     if !e.labeltitle.is_empty() { out.push("      \\field{labeltitlesource}{${e.labeltitle}}\n") }
     let pages: Option<str> = .None

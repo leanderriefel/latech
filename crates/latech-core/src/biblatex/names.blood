@@ -175,7 +175,7 @@ priv fn sort_initial_hash(initial: str) -> str {
         0x20ab, 0x20c4, 0x20d6, 0x2109, 0x2118, 0x213c, 0x216b, 0x2180, 0x2193,
         0x21d2, 0x21f7, 0x2217, 0x2247, 0x2259, 0x2264, 0x2270, 0x2286
     ]
-    let c = initial.byte(0).to_u64()
+    let c = initial.upper().byte(0).to_u64()
     let weight = if c >= 'A' && c <= 'Z' { letter_weights[c-'A'] }
         else if c >= '0' && c <= '9' { 0x1f98 + (c-'0') }
         else { return hash_hex(initial) }

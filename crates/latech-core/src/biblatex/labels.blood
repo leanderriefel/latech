@@ -6,7 +6,12 @@ priv const MAX_LABEL_NAMES: u64 = 250000
 priv enum UniqueName { Off, Initials, Full }
 
 priv struct LabelRules {
-    enabled: bool = false
+    date_parts: bool = false
+    alpha: bool = false
+    max_alpha: u64 = 3
+    min_alpha: u64 = 1
+    others: str = "+"
+    sort_others: str = "+"
     sources: Vec<str> = ["date", "year", "eventdate", "origdate", "urldate", "nodate"]
     unique: UniqueName = .Off
     unique_list: bool = true
@@ -15,6 +20,12 @@ priv struct LabelRules {
     use_prefix: bool = false
     excluded: Set<str> = Set.new()
 }
+
+priv fn label_issue(mut ctrl: BcfControl, node: Node, move message: str, warning: bool) {
+    ctrl.issues.push(Issue { span: node.span, message, warning })
+}
+
+priv fn labels_active(rules: LabelRules) -> bool { rules.date_parts || rules.alpha }
 
 priv fn label_sources(option: Node) -> Option<Vec<str>> {
     let order: Vec<(u64,str)> = []
@@ -56,6 +67,15 @@ priv fn apply_label_option(mut rules: LabelRules, key: str, option: Node) -> boo
                 _ => return false
             }
         }
+        "alphaothers" | "sortalphaothers" if rules.alpha => {
+            if value.len() > 256 { return false }
+            if key == "alphaothers" { rules.others = value } else { rules.sort_others = value }
+        }
+        "maxalphanames" | "minalphanames" if rules.alpha => {
+            let n = std.num.parse_u64(value) ?? 0
+            if n == 0 || n > 256 { return false }
+            if key == "maxalphanames" { rules.max_alpha = n } else { rules.min_alpha = n }
+        }
         "maxcitenames" | "mincitenames" => {
             let n = std.num.parse_u64(value) ?? 0
             if n == 0 || n > 256 { return false }
@@ -78,19 +98,23 @@ priv fn label_options(mut ctrl: BcfControl, node: Node) {
     let kind = node.attr("type")
     let rules = ctrl.labels.clone()
     for option in node.children {
-        if option.local == "option" && option.child("key") is .Some(k) && k.text.trim() == "labeldateparts" {
+        if option.local != "option" { continue }
+        let .Some(k) = option.child("key") else { continue }
+        let key = k.text.trim()
+        if key is "labeldateparts" | "labelalpha" {
             let value = if option.child("value") is .Some(v) { v.text.trim() } else { "" }
-            if value is "true" | "false" | "1" | "0" { rules.enabled = parse_bool(value) }
-            else { ctrl.issues.push(Issue { span: option.span, message: "invalid BibLaTeX labeldateparts option for $kind", warning: true }) }
+            if value is "true" | "false" | "1" | "0" {
+                if key == "labelalpha" { rules.alpha = parse_bool(value) } else { rules.date_parts = parse_bool(value) }
+            } else { label_issue(mut ctrl, option, "invalid BibLaTeX $key option for $kind", true) }
         }
     }
-    if rules.enabled {
+    if labels_active(rules) {
         for option in node.children {
             if option.local != "option" { continue }
             let .Some(k) = option.child("key") else { continue }
             let key = k.text.trim()
             if !apply_label_option(mut rules, key, option) {
-                ctrl.issues.push(Issue { span: option.span, message: "unsupported BibLaTeX $key option for $kind; using standard label rules", warning: true })
+                label_issue(mut ctrl, option, "unsupported BibLaTeX $key option for $kind; using standard label rules", true)
             }
         }
     }
@@ -156,12 +180,17 @@ priv struct Disambiguation {
     given: Vec<u8> = []
     name_group: Option<u64> = .None
     date_group: Option<u64> = .None
+    alpha_group: Option<u64> = .None
 }
 
+@derive(Copy)
+priv enum InitialSource { Names, Shorthand, Alpha, CiteOrder }
+
 priv struct ListLabels {
-    sorting: str
+    initial: InitialSource
     names: Map<u64,u64> = Map.new()
     dates: Map<u64,u64> = Map.new()
+    alphas: Map<u64,u64> = Map.new()
 }
 
 priv fn next_label(mut counts: Map<u64,u64>, group: Option<u64>) -> u64 {
@@ -179,11 +208,13 @@ priv fn disambiguate(ctrl: BcfControl, entries: [EntryData], mut r: Reporter) ->
     let total: u64 = 0
     for e in entries {
         let rules = label_rules(ctrl, e.kind)
-        if !rules.enabled { continue }
+        if !labels_active(rules) { continue }
         if e.fields.get_view("options") is .Some(options) {
             for option in split_fixed_list(options) {
                 let key = option[..option.find("=") ?? option.len()].trim()
-                if key is "skiplab" | "labeldateparts" | "uniquelist" | "uniquename" | "maxcitenames" | "mincitenames" | "maxnames" | "minnames" | "useprefix" | "useauthor" | "useeditor" | "usetranslator" {
+                if key is "skiplab" | "labelalpha" | "maxalphanames" | "minalphanames" | "labelalphanametemplatename" |
+                    "labeldateparts" | "uniquelist" | "uniquename" | "maxcitenames" | "mincitenames" | "maxnames" |
+                    "minnames" | "useprefix" | "useauthor" | "useeditor" | "usetranslator" {
                     report(mut r, e.location.clone(), "unsupported entry option '$key' in '${e.key}'; using BCF label rules", .Warning)
                     break
                 }
@@ -208,13 +239,20 @@ priv fn disambiguate(ctrl: BcfControl, entries: [EntryData], mut r: Reporter) ->
 
     let names: Map<str,u64> = Map.new()
     let dates: Map<str,u64> = Map.new()
+    let alphas: Map<str,u64> = Map.new()
     let truncated = Variants {}
     let result: Vec<Disambiguation> = []
     for pos in 0..entries.len() {
         let e: view EntryData = entries[pos]
         result.push(Disambiguation {})
-        let .Some(date) = e.labeldate else { continue }
         let rules = label_rules(ctrl, e.kind)
+        if !labels_active(rules) { continue }
+        if !e.alpha.text.is_empty() {
+            if alphas.lookup(e.alpha.text) is .Some(first) {
+                result[first].alpha_group = .Some(first)
+                result[pos].alpha_group = .Some(first)
+            } else { alphas.insert(e.alpha.text.clone(), pos) }
+        }
         let context = ""
         if e.names.get_view(e.labelname) is .Some(list) {
             let visible = visible_names(list, rules)
@@ -244,6 +282,7 @@ priv fn disambiguate(ctrl: BcfControl, entries: [EntryData], mut r: Reporter) ->
         } else if e.fields.get_view(e.labeltitle) is .Some(title) {
             context = label_text(title)
         } else { continue }
+        let .Some(date) = e.labeldate else { continue }
         let year = date.year ?? (e.fields.get("year") ?? "")
         let key = "${context.len()}:$context$year"
         if dates.lookup(key) is .Some(first) {

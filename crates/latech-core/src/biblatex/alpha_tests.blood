@@ -1,0 +1,244 @@
+namespace latech.core.biblatex
+
+priv fn alpha_control() -> str {
+    let source = date_control().replace("nty", "anyt").replace("</bcf:fields>", """
+<bcf:field>label</bcf:field>
+<bcf:field>shorthand</bcf:field>
+<bcf:field fieldtype="list" datatype="name">shortauthor</bcf:field>
+<bcf:field skip_output="true">options</bcf:field>
+</bcf:fields>
+""").replace(">presort</bcf:sortitem>", ">labelalpha</bcf:sortitem>")
+    with_nodes(source, """
+<bcf:options component="biblatex" type="global">
+  <bcf:option><bcf:key>labelalpha</bcf:key><bcf:value>1</bcf:value></bcf:option>
+  <bcf:option><bcf:key>uniquelist</bcf:key><bcf:value>false</bcf:value></bcf:option>
+</bcf:options>
+<bcf:labelalphanametemplate name="global">
+  <bcf:namepart order="1" use="1" pre="1" substring_width="1" substring_compound="1">prefix</bcf:namepart>
+  <bcf:namepart order="2">family</bcf:namepart>
+</bcf:labelalphanametemplate>
+<bcf:labelalphatemplate type="global">
+  <bcf:labelelement order="1">
+    <bcf:labelpart final="1">shorthand</bcf:labelpart>
+    <bcf:labelpart>label</bcf:labelpart>
+    <bcf:labelpart substring_width="3" substring_side="left" ifnames="1">labelname</bcf:labelpart>
+    <bcf:labelpart substring_width="1" substring_side="left">labelname</bcf:labelpart>
+  </bcf:labelelement>
+  <bcf:labelelement order="2">
+    <bcf:labelpart substring_width="2" substring_side="right">year</bcf:labelpart>
+  </bcf:labelelement>
+</bcf:labelalphatemplate>
+""")
+}
+
+test "alphabetic labels sort and disambiguate distinct names and years independently of date labels" {
+    let job = run_bcf(alpha_control(), """
+@book{a,author={Jane Smith},title={Zoo},year=2021}
+@article{b,author={John Smith},title={March},date={2021-08}}
+@book{c,author={Jane Smith},title={Alpha},date={2021}}
+@book{d,author={Adam Smithson},title={Another},year=1921}
+@book{e,author={Jane Smith},title={Earlier},year=2010}
+@book{f,author={Jane Smith},title={Override},year=2021,shorthand={Alt}}
+""")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    assert keys_in(text, false) == "f,e,c,a,b,d"
+    assert record(text, "f").contains("\\field{labelalpha}{Alt}\n      \\field{sortinit}{A}")
+    assert record(text, "e").contains("\\field{labelalpha}{Smi10}")
+    assert !record(text, "e").contains("\\field{extraalpha}")
+    let colliding: Vec<str> = ["c", "a", "b", "d"]
+    for i in 0..colliding.len() {
+        let entry = record(text, colliding[i])
+        assert entry.contains("\\field{labelalpha}{Smi21}")
+        assert entry.contains("\\field{extraalpha}{${i+1}}")
+    }
+    assert record(text, "b").contains("\\field{extraname}{5}")
+    assert !record(text, "d").contains("\\field{extraname}")
+    assert !text.contains("labeldatesource") && !text.contains("extradate")
+}
+
+test "alphabetic name visibility, explicit label sources and years follow the standard template" {
+    let source = alpha_control().replace("</bcf:fields>", "<bcf:field>shorttitle</bcf:field></bcf:fields>")
+    let job = run_bcf(source, """
+@xdata{base,author={J. Adams and B. Bronte},date={1999-06}}
+@book{pair,xdata={base}}
+@book{three,author={J. Adams and B. Bronte and C. Cole},year=1999}
+@book{four,author={J. Adams and B. Bronte and C. Cole and N. Diaz},year=1999}
+@book{more,author={J. Adams and others},year=1999}
+@book{edit,editor={Lee, Sam},date={1991/1993}}
+@book{prefix,author={Ludwig van Beethoven},year=1750}
+@book{explicit,author={Kate Johnson},year=1750,label={LongLabel}}
+@book{short,author={Kate Johnson},year=1750,shortauthor={King, James}}
+@book{anonymous,title={No author},year=2004}
+@book{empty,title={No Author},shorttitle={Great Work}}
+@book{undated,author={Jane Brown}}
+@book{corp,author={{Open Data Project}},year=2001}
+@book{small,author={Jo Li},year=2001}
+@book{quote,author={T. O'Hara},year=2001}
+@book{accent,author={A. Muñoz},year=2001}
+@book{dash,author={Wu-Wong, J.},year=2001}
+""")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    let labels: Vec<(str,str)> = [
+        ("pair","AB99"), ("three","ABC99"), ("four","Ada+99"), ("more","Ada+99"),
+        ("edit","Lee91"), ("prefix","Bee50"), ("explicit","LongLabel50"), ("short","Kin50"),
+        ("anonymous","04"), ("undated","Bro"), ("corp","Ope01"), ("small","Li01"),
+        ("quote","OHa01"), ("accent","Muñ01"), ("dash","Wu-01")
+    ]
+    for (key,value) in labels { assert record(text, key).contains("\\field{labelalpha}{$value}") }
+    assert record(text, "more").contains("\\true{morelabelname}")
+    assert record(text, "more").contains("\\field{extraalpha}{1}")
+    assert record(text, "four").contains("\\field{extraalpha}{2}")
+    assert record(text, "empty").contains("\\field{sortinit}{N}")
+    assert !record(text, "empty").contains("\\field{labelalpha}")
+    assert record(text, "anonymous").contains("\\field{sortinit}{0}")
+}
+
+test "alphabetic type templates honor order, case, separators and distinct printed and sorted truncation marks" {
+    let source = with_nodes(alpha_control(), """
+<bcf:options component="biblatex" type="article">
+  <bcf:option><bcf:key>maxalphanames</bcf:key><bcf:value>2</bcf:value></bcf:option>
+  <bcf:option><bcf:key>minalphanames</bcf:key><bcf:value>2</bcf:value></bcf:option>
+  <bcf:option><bcf:key>alphaothers</bcf:key><bcf:value>XX</bcf:value></bcf:option>
+  <bcf:option><bcf:key>sortalphaothers</bcf:key><bcf:value>+</bcf:value></bcf:option>
+</bcf:options>
+<bcf:labelalphatemplate type="article">
+  <bcf:labelelement order="3"><bcf:labelpart substring_width="2" substring_side="right">year</bcf:labelpart></bcf:labelelement>
+  <bcf:labelelement order="1">
+    <bcf:labelpart final="1">shorthand</bcf:labelpart>
+    <bcf:labelpart substring_width="2" uppercase="1" namessep="/">labelname</bcf:labelpart>
+    <bcf:labelpart substring_width="4">title</bcf:labelpart>
+  </bcf:labelelement>
+  <bcf:labelelement order="2"><bcf:labelpart>-</bcf:labelpart></bcf:labelelement>
+</bcf:labelalphatemplate>
+""")
+    let job = run_bcf(source, """
+@article{g,author={J. Adams and others},year=1999}
+@article{e,author={J. Adams and B. Bronte and C. Cole},year=1999}
+@article{d,author={J. Adams and B. Bronte},year=1999}
+@article{h,author={J. Adams and William West},year=1999}
+@article{t,title={No author},year=2004}
+@book{b,author={P. Wilkes},year=2000}
+""")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    assert keys_in(text, false) == "d,e,h,g,t,b"
+    assert record(text, "d").contains("\\field{labelalpha}{AD/BR-99}")
+    assert record(text, "e").contains("\\field{labelalpha}{AD/BRXX-99}")
+    assert record(text, "g").contains("\\field{labelalpha}{ADXX-99}")
+    assert record(text, "t").contains("\\field{labelalpha}{No a-04}")
+    assert record(text, "b").contains("\\field{labelalpha}{Wil00}")
+}
+
+test "alphabetic prefixes contribute compound initials only when enabled" {
+    let control = alpha_control().replace("</bcf:options>", """
+<bcf:option><bcf:key>useprefix</bcf:key><bcf:value>1</bcf:value></bcf:option>
+</bcf:options>
+""")
+    let job = run_bcf(control, """
+@book{cruz,author={P. de la Cruz},year=2017}
+@book{berg,author={A. van den Berg and J. de Boer},year=2000}
+""")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    assert record(text, "cruz").contains("\\field{labelalpha}{dlCru17}\n      \\field{sortinit}{d}\n      \\field{sortinithash}{6f385f66841fb5e82009dc833c761848}")
+    assert record(text, "berg").contains("\\field{labelalpha}{vdBdB00}")
+}
+
+test "alphabetic numbering resets for each sorted list and refsection and coexists with extra dates" {
+    let control = with_nodes(alpha_control().replace("</bcf:options>", """
+<bcf:option><bcf:key>labeldateparts</bcf:key><bcf:value>1</bcf:value></bcf:option>
+</bcf:options>
+"""), """
+<bcf:datalist section="0" name="books" type="list" sortingtemplatename="anyt">
+  <bcf:filter type="type">book</bcf:filter>
+</bcf:datalist>
+<bcf:bibdata section="1"><bcf:datasource type="file" datatype="bibtex">refs.bib</bcf:datasource></bcf:bibdata>
+<bcf:section number="1"><bcf:citekey order="1" intorder="1">b</bcf:citekey></bcf:section>
+""")
+    let job = run_bcf(control, """
+@article{a,author={John Smith},year=2001,title={Alpha}}
+@book{b,author={John Smith},year=2001,title={Beta}}
+@book{c,author={John Smith},year=1901,title={Omega}}
+""")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let sections = output(job).split("\\refsection{")
+    let books = list_block(sections[1], "[list]{books}")
+    let all = list_block(sections[1], "[entry]{anyt/global//global/global/global}")
+    assert record(books, "b").contains("\\field{extraalpha}{1}")
+    assert record(books, "c").contains("\\field{extraalpha}{2}")
+    assert record(all, "b").contains("\\field{extradate}{2}")
+    assert record(all, "b").contains("\\field{labeldatesource}{}\n      \\field{extraalpha}{2}")
+    assert record(all, "c").contains("\\field{extraalpha}{3}")
+    assert !record(all, "c").contains("\\field{extradate}")
+    assert !sections[2].contains("extraalpha") && !sections[2].contains("extradate}")
+}
+
+test "unsupported alphabetic rules and large labels report their source without emitting partial BBL" {
+    let db = "@book{a,author={John Smith},year=2001}"
+    let invalid: Vec<(str,str)> = [
+        ("substring_width=\"3\"", "substring_width=\"v\""),
+        ("substring_width=\"3\"", "substring_width=\"257\""),
+        ("substring_width=\"3\"", "pad_char=\"x\""),
+        ("ifnames=\"1\"", "ifnames=\"1-3\""),
+        ("substring_compound=\"1\"", "substring_compound=\"0\"")
+    ]
+    for (from,to) in invalid {
+        let job = run_bcf(alpha_control().replace(from, to), db)
+        assert job.status == .BibliographyError && job.bbl.is_none()
+        assert job.diagnostics.len() == 1 && job.diagnostics[0].location.path == "job/main.bcf"
+        assert job.diagnostics[0].message.contains("labelalpha")
+    }
+    let long = std.text.repeat("A", 4097)
+    let job = run_bcf(alpha_control(), "@book{b,shorthand={$long}}")
+    assert job.status == .BibliographyError && job.bbl.is_none()
+    assert job.diagnostics[0].location.path == "job/refs.bib" && job.diagnostics[0].message.contains("4096")
+    let inactive = alpha_control().replace(">1</bcf:value>", ">0</bcf:value>").replace("ifnames=\"1\"", "ifnames=\"1-3\"")
+    let numeric = run_bcf(inactive, db)
+    assert numeric.status == .Success && numeric.diagnostics.is_empty()
+    assert !output(numeric).contains("\\field{labelalpha}")
+}
+
+test "alphabetic options flag invalid name limits and entry-level overrides" {
+    let control = alpha_control().replace("</bcf:options>", """
+<bcf:option><bcf:key>maxalphanames</bcf:key><bcf:value>0</bcf:value></bcf:option>
+</bcf:options>
+""")
+    let job = run_bcf(control, "@book{a,author={John Smith},year=2001,options={labelalpha=false}}")
+    assert job.status == .Success && job.diagnostics.len() == 2
+    assert job.diagnostics[0].message.contains("maxalphanames") && job.diagnostics[0].location.path == "job/main.bcf"
+    assert job.diagnostics[1].message.contains("labelalpha") && job.diagnostics[1].location.path == "job/refs.bib"
+    assert record(output(job), "a").contains("\\field{labelalpha}{Smi01}")
+}
+
+test "alphabetic labels restart numbering in citation order and derive sort initials from that list" {
+    let source = with_nodes(alpha_control(), """
+<bcf:datalist section="0" name="cited" type="entry" sortingtemplatename="none"/>
+""")
+    let job = run_bcf(source, """
+@book{a,author={J. Adams},title={Zebra},year=1999}
+@book{b,author={J. Adams},title={Alpha},year=1999}
+""")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let cited = list_block(output(job), "[entry]{cited}")
+    let sorted = list_block(output(job), "[entry]{anyt/global//global/global/global}")
+    assert record(cited, "a").contains("\\field{extraalpha}{1}")
+    assert record(cited, "a").contains("\\field{sortinit}{2}")
+    assert record(sorted, "a").contains("\\field{extraalpha}{2}")
+    assert record(sorted, "a").contains("\\field{sortinit}{A}")
+}
+
+test "alphabetic literals escape TeX punctuation while noalphaothers suppresses the truncation mark" {
+    let source = with_nodes(alpha_control(), """
+<bcf:labelalphatemplate type="article">
+  <bcf:labelelement order="1"><bcf:labelpart substring_width="2" lowercase="1" noalphaothers="1">labelname</bcf:labelpart></bcf:labelelement>
+  <bcf:labelelement order="2"><bcf:labelpart>&lt;</bcf:labelpart></bcf:labelelement>
+  <bcf:labelelement order="3"><bcf:labelpart substring_width="2" substring_side="right">year</bcf:labelpart></bcf:labelelement>
+  <bcf:labelelement order="4"><bcf:labelpart>&gt;</bcf:labelpart></bcf:labelelement>
+</bcf:labelalphatemplate>
+""")
+    let job = run_bcf(source, "@article{a,author={Alex Adams and others},year=1999}")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    assert record(output(job), "a").contains(r"\field{labelalpha}{ad{\textless}99{\textgreater}}")
+}

@@ -1,0 +1,271 @@
+namespace latech.core.biblatex
+
+priv struct AlphaError { message: str }
+
+priv struct AlphaLabel {
+    text: str = ""
+    sort: str = ""
+}
+
+priv enum AlphaSource { Names(str), Field(str), Key, Literal(AlphaLabel) }
+
+priv struct AlphaPart {
+    source: AlphaSource
+    final_part: bool
+    if_names: u64
+    separator: str
+    no_others: bool
+    width: u64
+    right: bool
+    uppercase: bool
+    lowercase: bool
+}
+
+priv struct AlphaElement {
+    order: u64
+    parts: Vec<AlphaPart> = []
+}
+
+priv fn alpha_number(node: Node, key: str) -> u64 fails { AlphaError } {
+    if !node.attrs.contains(key) { return 0 }
+    let n = std.num.parse_u64(node.attr(key)) ?? 0
+    if n == 0 || n > 256 { fail AlphaError { message: "unsupported $key (expected 1 to 256)" } }
+    n
+}
+
+priv fn alpha_literal(value: str) -> AlphaLabel {
+    let label = AlphaLabel {}
+    for (i,c) in value.char_indices() {
+        if c == '\\' && i+1 < value.len() && (value.byte(i+1) is '_' | '^' | '$' | '#' | '%' | '&' | '~') { continue }
+        label.sort.push_scalar(c)
+        match c {
+            '_' | '^' | '$' | '#' | '%' | '&' => {
+                label.text.push("\\")
+                label.text.push_scalar(c)
+            }
+            '~' => label.text.push(r"{\textasciitilde}")
+            '>' => label.text.push(r"{\textgreater}")
+            '<' => label.text.push(r"{\textless}")
+            _ => label.text.push_scalar(c)
+        }
+    }
+    label
+}
+
+priv fn alpha_part(ctrl: BcfControl, node: Node) -> AlphaPart fails { AlphaError } {
+    let field = node.text.trim()
+    if node.local != "labelpart" || field.is_empty() || field.len() > 256 || !node.children.is_empty() {
+        fail AlphaError { message: "expected a labelpart of 1 to 256 bytes" }
+    }
+    for key in node.attrs.keys_view() {
+        let valid = match key {
+            "final" | "uppercase" | "lowercase" | "noalphaothers" => node.attr(key) is "1" | "0" | "true" | "false"
+            "substring_side" => node.attr(key) is "left" | "right"
+            "namessep" => node.attr(key).len() <= 256
+            "substring_width" | "ifnames" => true
+            _ => false
+        }
+        if !valid { fail AlphaError { message: "unsupported labelpart attribute '$key'" } }
+    }
+    let source: AlphaSource = match field {
+        "entrykey" | "citekey" => .Key
+        "labelname" => .Names(field)
+        "label" | "shorthand" | "sortkey" => .Field(field)
+        "labelyear" | "labelmonth" | "labelday" | "labeltitle" => fail AlphaError { message: "unsupported derived field '$field'" }
+        _ => {
+            if ctrl.fields.get_view(field) is .Some(spec) {
+                if spec.fieldtype == "field" { .Field(field) }
+                else if spec.datatype == "name" { .Names(field) }
+                else { fail AlphaError { message: "unsupported list field '$field'" } }
+            } else { .Literal(alpha_literal(field)) }
+        }
+    }
+    AlphaPart {
+        source
+        final_part: parse_bool(node.attr("final"))
+        if_names: alpha_number(node, "ifnames")?
+        separator: node.attr("namessep")
+        no_others: parse_bool(node.attr("noalphaothers"))
+        width: alpha_number(node, "substring_width")?
+        right: node.attr("substring_side") == "right"
+        uppercase: parse_bool(node.attr("uppercase"))
+        lowercase: parse_bool(node.attr("lowercase"))
+    }
+}
+
+priv fn alpha_template(ctrl: BcfControl, node: Node) -> Vec<AlphaElement> fails { AlphaError } {
+    for key in node.attrs.keys_view() {
+        if key != "type" { fail AlphaError { message: "unsupported template attribute '$key'" } }
+    }
+    if node.children.is_empty() || node.children.len() > 16 {
+        fail AlphaError { message: "expected 1 to 16 label elements" }
+    }
+    let elements: Vec<AlphaElement> = []
+    for child in node.children {
+        let order = std.num.parse_u64(child.attr("order")) ?? 0
+        if child.local != "labelelement" || child.attrs.len() != 1 || order == 0 ||
+            child.children.is_empty() || child.children.len() > 16 {
+            fail AlphaError { message: "expected an ordered labelelement with 1 to 16 alternatives" }
+        }
+        let element = AlphaElement { order }
+        for part in child.children { element.parts.push(alpha_part(ctrl, part)?) }
+        elements.push(element)
+    }
+    elements.sort_by { a, b => a.order.cmp(b.order) }
+    elements
+}
+
+priv fn standard_alpha_names(node: Node) -> bool {
+    if node.attrs.len() != 1 || node.children.len() != 2 { return false }
+    let prefix: view Node = node.children[0]
+    let family: view Node = node.children[1]
+    prefix.local == "namepart" && prefix.text.trim() == "prefix" && prefix.attrs.len() == 5 &&
+        prefix.attr("order") == "1" && parse_bool(prefix.attr("use")) && parse_bool(prefix.attr("pre")) &&
+        prefix.attr("substring_width") == "1" && parse_bool(prefix.attr("substring_compound")) &&
+        family.local == "namepart" && family.text.trim() == "family" && family.attrs.len() == 1 && family.attr("order") == "2"
+}
+
+priv fn alpha_templates(mut ctrl: BcfControl, root: Node) {
+    for node in root.children {
+        if node.local == "labelalphanametemplate" && node.attr("name") == "global" && !standard_alpha_names(node) {
+            label_issue(mut ctrl, node, "unsupported BibLaTeX labelalphanametemplate (expected standard prefix and family)", false)
+        }
+        if node.local == "datalist" && node.attrs.contains("labelalphanametemplatename") && node.attr("labelalphanametemplatename") != "global" {
+            label_issue(mut ctrl, node, "unsupported named BibLaTeX labelalphanametemplate", false)
+        }
+        if node.local != "labelalphatemplate" { continue }
+        let kind = node.attrs.get("type") ?? "global"
+        let elements = alpha_template(ctrl, node) catch {
+            AlphaError { message } => {
+                label_issue(mut ctrl, node, "BibLaTeX labelalphatemplate for $kind: $message", false)
+                continue
+            }
+        }
+        ctrl.alpha_templates.insert(kind, elements)
+    }
+}
+
+priv fn alpha_sort_key(raw: str) -> str {
+    // Primary order of printable ASCII punctuation in Biber's default UCA locale.
+    let punctuation = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$"
+    let key = ""
+    for c in raw.lower().chars() {
+        let rank = if c < 128 { punctuation.find(std.text.from_scalar(c)) ?? punctuation.len() } else { punctuation.len() }
+        if rank < punctuation.len() { key.push_scalar(rank.to_u32()+1) }
+        else { key.push_scalar(c) }
+    }
+    key
+}
+
+priv fn alpha_text(raw: str) -> str {
+    let text = ""
+    let i: u64 = 0
+    while i < raw.len() {
+        let d = raw.decode_char(i)
+        i += d.len
+        if d.c == '\\' {
+            while i < raw.len() && std.text.is_ascii_alpha(raw.byte(i)) { i += 1 }
+        } else if unicode_space(d.c) || d.c == '~' {
+            if !text.is_empty() && !text.ends_with(" ") { text.push(" ") }
+        } else {
+            let kind = category(d.c)
+            if !(kind is "Pc" | "Ps" | "Pe" | "Pi" | "Pf" | "Po") && !kind.starts_with("S") && !kind.starts_with("C") {
+                text.push_scalar(d.c)
+            }
+        }
+    }
+    text.trim()
+}
+
+priv fn alpha_substring(text: str, part: AlphaPart) -> str {
+    let result = text.clone()
+    if part.width > 0 {
+        let offsets: Vec<u64> = []
+        for (i,c) in text.char_indices() {
+            if i == 0 || !category(c).starts_with("M") {
+                offsets.push(i)
+                if !part.right && offsets.len() > part.width { break }
+            }
+        }
+        if offsets.len() > part.width {
+            result = if part.right { text[offsets[offsets.len()-part.width]..].clone() } else { text[..offsets[part.width]].clone() }
+        }
+    }
+    if part.uppercase == part.lowercase { result }
+    else if part.uppercase { result.upper() }
+    else { result.lower() }
+}
+
+priv fn alpha_prefix(prefix: str) -> str {
+    let out = ""
+    let start = true
+    for c in alpha_text(prefix).chars() {
+        if unicode_space(c) || category(c) == "Pd" { start = true }
+        else if start {
+            out.push_scalar(c)
+            start = false
+        }
+    }
+    out
+}
+
+priv fn alpha_value(e: EntryData, rules: LabelRules, part: AlphaPart) -> AlphaLabel fails { AlphaError } {
+    let text = ""
+    let truncated = false
+    match part.source {
+        .Names(source) => {
+            let field = if source == "labelname" { e.labelname.clone() } else { source }
+            if e.labelname.is_empty() || rules.excluded.contains(field) { return AlphaLabel {} }
+            let .Some(list) = e.names.get_view(field) else { return AlphaLabel {} }
+            let count = list.names.len()
+            let visible = if count > rules.max_alpha { std.num.min(rules.min_alpha, count) } else { count }
+            if part.if_names != 0 && part.if_names != visible { return AlphaLabel {} }
+            for i in 0..visible {
+                let name: view Name = list.names[i]
+                if name.family.len() + name.prefix.len() > 16384 { fail AlphaError { message: "name exceeds 16384 bytes" } }
+                if i > 0 { text.push(part.separator) }
+                if rules.use_prefix { text.push(alpha_prefix(name.prefix)) }
+                text.push(alpha_substring(alpha_text(name.family), part))
+                if text.len() > 4096 { fail AlphaError { message: "name label exceeds 4096 bytes" } }
+            }
+            truncated = !part.no_others && (list.more || visible < count)
+        }
+        .Key => {
+            if e.key.len() > 16384 { fail AlphaError { message: "entry key exceeds 16384 bytes" } }
+            text = alpha_substring(e.key, part)
+        }
+        .Field(field) => {
+            let .Some(raw) = e.fields.lookup(field) else { return AlphaLabel {} }
+            if raw.len() > 16384 { fail AlphaError { message: "field '$field' exceeds 16384 bytes" } }
+            if field is "shorthand" | "label" | "sortkey" { text = alpha_substring(raw, part) }
+            else { text = alpha_substring(alpha_text(raw), part) }
+        }
+        .Literal(value) => return value.clone()
+    }
+    let sort = text.clone()
+    if truncated {
+        text.push(rules.others)
+        sort.push(rules.sort_others)
+    }
+    AlphaLabel { text, sort }
+}
+
+priv fn alpha_label(ctrl: BcfControl, rules: LabelRules, e: EntryData, mut total: u64) -> AlphaLabel fails { AlphaError } {
+    let kind = if ctrl.alpha_templates.contains(e.kind) { e.kind.clone() } else { "global" }
+    let .Some(elements) = ctrl.alpha_templates.get_view(kind) else { fail AlphaError { message: "missing labelalphatemplate" } }
+    let label = AlphaLabel {}
+    for element in elements.view_of() {
+        for part in element.parts {
+            let value = alpha_value(e, rules, part)?
+            if !truth(value.text) { continue }
+            label.text.push(value.text)
+            label.sort.push(value.sort)
+            if label.text.len() > 4096 || label.sort.len() > 4096 { fail AlphaError { message: "label exceeds 4096 bytes" } }
+            total += value.text.len() + value.sort.len()
+            if total > 16 * 1024 * 1024 { fail AlphaError { message: "section exceeds 16 MiB of labels and sort keys" } }
+            if part.final_part { return label }
+            break
+        }
+    }
+    label
+}

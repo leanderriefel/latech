@@ -96,6 +96,7 @@ pub struct BcfControl {
     pub lists: Vec<DataList> = []
     pub sections: Vec<u64> = []
     pub sorting: str = ""
+    alpha_templates: Map<str,Vec<AlphaElement>> = Map.new()
     labels: LabelRules = LabelRules {}
     type_labels: Map<str, LabelRules> = Map.new()
     pub issues: Vec<Issue> = []
@@ -369,7 +370,10 @@ pub fn parse_control(root: Node) -> BcfControl {
             label_options(mut ctrl, node)
         }
     }
-    if ctrl.labels.enabled || (for rules in ctrl.type_labels.values_view() { if rules.enabled { break true } } else { false }) {
+    if ctrl.labels.alpha || (for rules in ctrl.type_labels.values_view() { if rules.alpha { break true } } else { false }) {
+        alpha_templates(mut ctrl, root)
+    }
+    if ctrl.labels.date_parts || (for rules in ctrl.type_labels.values_view() { if rules.date_parts { break true } } else { false }) {
         if root.child("extradatespec") is .Some(spec) {
             let standard = spec.children.len() == 1 && spec.children[0].local == "scope" &&
                 spec.children[0].children.len() == 2 && spec.children[0].children[0].text.trim() == "labelyear" &&
