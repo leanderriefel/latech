@@ -209,3 +209,39 @@ test "diagnostic macro argument contexts double literal parameter markers" {
     let message = job.source_map.recovered_errors[0].diagnostic.message
     assert message.contains("<argument>") && message.contains("##1")
 }
+
+test "a character alias cannot silently become part of a control sequence name" {
+    let input = r"\def\ok{OK}\let\letter=X\csname ok\letter Y"
+    let strict = TexEngine.new(input)
+    let .Err(error) = try drain(mut strict) else { fail NotFound {} }
+    assert error.span.start == input.rfind(r"\letter")?
+    assert error.message == r"\letter cannot form a \csname name"
+    assert !strict.scanning_csname && !strict.names.contains("okX")
+    let recovered = TexEngine.new(input)
+    recovered.enable_error_recovery(.Nonstop)?
+    assert drain(mut recovered)? == "OKXY"
+    assert recovered.source_map.recovered_errors.len() == 1
+    let report = recovered.source_map.recovered_errors[0].diagnostic
+    assert report.span == error.span && report.message.contains(r"! Missing \endcsname inserted.")
+    assert report.message.contains("<to be read again>") && report.message.contains(r"not appear between \csname and \endcsname.")
+    assert !recovered.scanning_csname && !recovered.names.contains("okX")
+}
+
+test "missing endcsname recovery respects escapechar and completes the name before replay" {
+    let alias = TexEngine.new(r"\let\finish\endcsname\def\ok{Y}\csname ok\finish")
+    assert drain(mut alias)? == "Y"
+    for (input, expected) in [(r"\csname ok\relax Y", "OKY"), (r"\ifcsname ok\relax T\else F\fi", "T"),
+                              (r"\csname ok\noexpand\keep Y", "OKQY")] {
+        let source = r"\def\ok{OK}\def\keep{Q}\escapechar=33 "
+        source.push(input)
+        let job = TexEngine.new(source)
+        job.enable_error_recovery(.Nonstop)?
+        assert drain(mut job)? == expected
+        assert job.diagnostic_count() == 1 && !job.scanning_csname
+        assert job.source_map.recovered_errors[0].diagnostic.message.contains("! Missing !endcsname inserted.")
+    }
+    let eof = TexEngine.new(r"\csname unfinished")
+    eof.enable_error_recovery(.Nonstop)?
+    assert (try drain(mut eof)) is .Err(err) && err.message == r"missing \endcsname"
+    assert !eof.scanning_csname && eof.diagnostic_count() == 0
+}

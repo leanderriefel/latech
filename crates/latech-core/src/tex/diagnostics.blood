@@ -88,6 +88,30 @@ priv struct ShowPrinter {
     width: u64
 }
 
+priv fn recover_missing_endcsname<P>(mut e: TexEngine<P>, token: TexToken) fails { latech.core.source.CompileError } {
+    let escape = diagnostic_escape(e)
+    if !recovery_active(e) {
+        let text = match token.kind {
+            .Font(id) => {
+                let name = if id == 0 { "nullfont" } else { e.state.fonts.instances[id.to_u64() - 1].identifier.clone() }
+                "$escape$name"
+            }
+            .MathCharacter(code) => "${escape}mathchar\"${activity_hex(code.to_u32())}"
+            .Active(ch) => printable(ch, false)
+            _ => token_text(e, [token], false)
+        }
+        fail e.source_map.error(token.origin, "$text cannot form a \\csname name")
+    }
+    // Back up the original control before the scanner inserts the name.
+    // The name must expand before TeX reads the offending token again.
+    trim_replay(mut e)
+    if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(token.origin, "macro expansion depth exceeded") }
+    e.frozen = false
+    unread(mut e, token)
+    report_diagnostic(mut e, token.origin, "Missing ${escape}endcsname inserted", .None, false,
+        "The control sequence marked <to be read again> should\nnot appear between \\csname and \\endcsname.")?
+}
+
 priv fn diagnostic_escape<P>(e: TexEngine<P>) -> str {
     let n = number(e.state, .EscapeChar, 92)
     if n >= 0 && n <= 255 { std.text.from_scalar(n.to_u32()) } else { "" }
