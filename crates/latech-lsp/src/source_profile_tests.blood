@@ -47,7 +47,8 @@ priv fn test_compile_job(uri: str, text: str) -> CompileJob fails { PathError, U
     let source = object([("rootUri", .String(uri.clone())), ("format", .String("/base.fmt"))])
     let profile = SourceProfile.decode(source, 1)?
     let raw = PublishDiagnosticsParams { uri: Uri.parse(uri)?, version: .Some(1), diagnostics: [] }
-    CompileJob { raw, snapshot: SourceSnapshot { path: profile.root.clone(), profile: .Some(profile), text: text.clone() }, generation: 0 }
+    CompileJob { raw, snapshot: SourceSnapshot { path: profile.root.clone(), profile: .Some(profile), text: text.clone() },
+        generation: 0, root_revision: 1 }
 }
 
 test "automatic compiler admits the latest snapshot per URI and releases byte reservations on rejection" {
@@ -290,6 +291,75 @@ test "a direct root call finds a computed definition in an unsaved input" {
         publish_navigation_job(compiler, docs, uri)?
         assert source_definition(compiler, docs, uri, 13) ==
             .Some(location_json(part, Range { start: pos(1, 16), end: pos(1, 23) }))
+    }
+}
+
+test "executed input calls at identical offsets resolve independently in the root and a sibling" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/ws")?
+        let compiler = new_compiler()
+        defer release_compiler(move compiler)
+        let docs = Documents {}
+        let root = "file:///ws/main.tex"
+        let part = "file://localhost/ws/part.tex"
+        let other = "file:///ws/other.tex"
+        let sibling = "file:///ws/defs.tex"
+        let source = "\\def\\tag{😀}\\service"
+        std.sys.write_text("/ws/part.tex", r"\notdefined")?
+        let _ = docs.open(open_item(part, source)?)?
+        let _ = docs.open(open_item(other, "\\def\\tag{😀}\\example")?)?
+        let _ = docs.open(open_item(sibling, r"\def\ending{ple}\expandafter\def\csname exam\ending\endcsname{}")?)?
+        let definitions = "\\def\\suffix{ice}\r\n\\def\\tag{😀}\\expandafter\\def\\csname serv\\suffix\\endcsname{}"
+        let _ = docs.open(open_item(root, "$definitions\n\\input defs \\input part \\input other \\input part \\end")?)?
+        publish_navigation_job(compiler, docs, root)?
+        assert source_definition(compiler, docs, part, 15) ==
+            .Some(location_json(root, Range { start: pos(1, 28), end: pos(1, 35) }))
+        assert source_definition(compiler, docs, other, 15) ==
+            .Some(location_json(sibling, Range { start: pos(0, 32), end: pos(0, 39) }))
+        let _ = docs.open(open_item(part, source)?)?
+        assert source_definition(compiler, docs, part, 15).is_none()
+        docs.close(sibling)
+        assert source_definition(compiler, docs, other, 15).is_none()
+    }
+}
+
+test "executed input calls use local computed definitions only while the root is current" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/ws")?
+        let compiler = new_compiler()
+        defer release_compiler(move compiler)
+        let docs = Documents {}
+        let root = "file:///ws/main.tex"
+        let part = "file:///ws/part.tex"
+        let source = "\\def\\suffix{ice}\n\\expandafter\\def\\csname serv\\suffix\\endcsname{}\n\\csname serv\\suffix\\endcsname"
+        let call = source.rfind("\\csname")?
+        let _ = docs.open(open_item(root, r"\input part \end")?)?
+        let _ = docs.open(open_item(part, source)?)?
+        publish_navigation_job(compiler, docs, root)?
+        assert source_definition(compiler, docs, part, call) ==
+            .Some(location_json(part, Range { start: pos(1, 16), end: pos(1, 23) }))
+        invalidate_compile(compiler, root)
+        assert source_definition(compiler, docs, part, call).is_none()
+    }
+}
+
+test "executed input calls reject conflicting bindings across reads and duplicate open aliases" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/ws")?
+        let compiler = new_compiler()
+        defer release_compiler(move compiler)
+        let root = "file:///ws/main.tex"
+        let part = "file:///ws/part.tex"
+        let docs = Documents {}
+        let _ = docs.open(open_item(root, r"\def\a{}\input part \def\a{}\input part \end")?)?
+        let _ = docs.open(open_item(part, r"\a")?)?
+        publish_navigation_job(compiler, docs, root)?
+        assert source_definition(compiler, docs, part, 1) is .Some(.Null)
+        let alias = "file://localhost/ws/part.tex"
+        let _ = docs.open(open_item(alias, r"\a")?)?
+        publish_navigation_job(compiler, docs, root)?
+        assert source_definition(compiler, docs, part, 1).is_none()
+        assert source_definition(compiler, docs, alias, 1).is_none()
     }
 }
 

@@ -324,26 +324,34 @@ priv fn load_context(profile: SourceProfile) -> SourceContext needs { std.sys.Fs
     SourceContext { format, path, bytes: bytes.len(), revision: profile.revision }
 }
 
-// Only physically spelled macro calls in the open root are indexed.
-// A single template token may have run under more than one macro binding.
+@derive(Copy, Eq, Hash)
+priv struct ExecutedSite {
+    priv revision: u64
+    priv span: latech.core.source.Span
+}
+
 @derive(Copy, Eq)
 priv enum CallTarget {
-    Local(u32, latech.core.source.Span)
-    Included(u32, u64, latech.core.source.Span)
+    Bound(u32, ExecutedSite)
     Unavailable
     Ambiguous
 }
 
 priv struct Definitions {
+    priv root_uri: str
     priv generation: u64
-    priv calls: Map<latech.core.source.Span, CallTarget> = []
+    priv calls: Map<ExecutedSite, CallTarget> = []
 }
 
-priv fn physical_name(main: latech.core.source.SourceFile, span: latech.core.source.Span, name: str) -> Option<latech.core.source.Span> {
-    if span.start < main.span.start || span.end > main.span.end { return .None }
-    let local = latech.core.source.Span { start: span.start - main.span.start, end: span.end - main.span.start }
-    let spelling = local.slice(main.text)?
-    if spelling == "\\csname" || (spelling.starts_with("\\") && spelling[1..] == name) { .Some(local) } else { .None }
+priv fn physical_site(map: latech.core.source.SourceMap, revisions: Map<u64, u64>,
+                      span: latech.core.source.Span, name: str) -> Option<ExecutedSite> {
+    let index = map.source_index(span)?
+    let revision = revisions.lookup(index)?
+    let file = map.sources[index]
+    let local = latech.core.source.Span { start: span.start - file.span.start, end: span.end - file.span.start }
+    let spelling = local.slice(file.text)?
+    if spelling != "\\csname" && !(spelling.starts_with("\\") && spelling[1..] == name) { return .None }
+    .Some(ExecutedSite { revision, span: local })
 }
 
 // Compare each read once. Repeated inputs can share a buffer, but generated
@@ -366,19 +374,16 @@ priv fn collect_definitions(map: latech.core.source.SourceMap, first: u64, compi
     let root = map.main_source()?
     let generation = job.generation
     let revisions = input_revisions(map, job.snapshot.overlays, aliases)
-    let result = Definitions { generation }
+    revisions.insert(map.main_source, job.root_revision)
+    let result = Definitions { root_uri: job.raw.uri.as_str().to_owned(), generation }
     for i in first..map.expansions.len() {
         if (i - first) % 1024 == 0 && !compile_current(compiler, job.raw.uri.as_str(), generation) { return .None }
         let trace = map.expansions.get(i)?
-        if trace.call.span.start < root.span.start || trace.call.span.start >= root.span.end { continue }
+        if trace.call.span.start < root.span.start { continue }
         let name = map.names.get(trace.name.to_u64())?
-        let call = physical_name(root, trace.call.span, name) ?? continue
-        let target: CallTarget = if physical_name(root, trace.definition.span, name) is .Some(span) {
-            .Local(trace.name, span)
-        } else if !revisions.is_empty() && trace.definition.span.start > root.span.end &&
-            map.source_index(trace.definition.span) is .Some(index) && revisions.lookup(index) is .Some(revision) &&
-            physical_name(map.sources[index], trace.definition.span, name) is .Some(span) {
-            .Included(trace.name, revision, span)
+        let call = physical_site(map, revisions, trace.call.span, name) ?? continue
+        let target: CallTarget = if physical_site(map, revisions, trace.definition.span, name) is .Some(site) {
+            .Bound(trace.name, site)
         } else { .Unavailable }
         if result.calls.lookup(call) is .Some(old) {
             if old != target { result.calls.insert(call, .Ambiguous) }
@@ -424,20 +429,19 @@ priv fn source_definition(compiler: Compiler, docs: Documents, uri: str, at: u64
     let symbol = doc.syntax.symbols[index]
     if symbol.kind != .MacroReference { return .None }
     let selected: Option<CallTarget> = compiler.state.with { state =>
-        if state.definitions is .Some(defs) && state.latest.lookup(uri) == .Some(defs.generation) {
-            defs.calls.lookup(symbol.span)
+        if state.definitions is .Some(defs) && state.latest.lookup(defs.root_uri) == .Some(defs.generation) {
+            defs.calls.lookup(ExecutedSite { revision: doc.generation, span: symbol.span })
         } else { .None }
     }
     let target = selected?
     if target is .Ambiguous { return .Some(.Null) }
-    let local: Option<latech.core.source.Span> = if target is .Local(_, span) { .Some(span) } else { .None }
+    let .Bound(_, site) = target else { return .None }
+    let local: Option<latech.core.source.Span> = if site.revision == doc.generation { .Some(site.span) } else { .None }
     if symbol.target is .Some(id) && prefer_literal_binding(doc, doc.syntax.symbols[id].span, local) { return .None }
     if local is .Some(span) { return .Some(location_json(uri, doc.range(span)?)) }
-    if target is .Included(_, revision, span) {
-        for key in docs.uris() {
-            if docs.get(key) is .Some(input) && input.generation == revision {
-                return .Some(location_json(key, input.range(span)?))
-            }
+    for key in docs.uris() {
+        if docs.get(key) is .Some(input) && input.generation == site.revision {
+            return .Some(location_json(key, input.range(site.span)?))
         }
     }
     .None

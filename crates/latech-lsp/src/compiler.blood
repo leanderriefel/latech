@@ -4,6 +4,7 @@ priv struct CompileJob {
     priv snapshot: SourceSnapshot
     priv raw: PublishDiagnosticsParams
     priv generation: u64
+    priv root_revision: u64
 }
 
 priv struct Queued {
@@ -153,15 +154,16 @@ priv fn next_job(mut state: CompileState, now: u64) -> NextJob {
     let .Some(key) = move selected else { return .Idle }
     if now < deadline { return .Delay(deadline - now) }
     let job = state.pending.remove(key) ?? return .Idle
-    let text = ""
+    let root: Option<(u64, str)> = .None
     let overlays: Vec<SourceOverlay> = []
     for (uri, id) in job.inputs {
         let data = release_revision(mut state, id, true) ?? continue
-        if uri == key { text = move data }
+        if uri == key { root = .Some((id, move data)) }
         else { overlays.push(SourceOverlay { path: file_uri_path(uri) ?? continue, text: data, generation: id }) }
     }
+    let .Some((root_revision, text)) = move root else { return .Idle }
     let snapshot = SourceSnapshot { profile: job.profile, path: file_uri_path(key) ?? key.clone(), text, overlays }
-    .Ready(CompileJob { raw: job.raw, generation: job.generation, snapshot })
+    .Ready(CompileJob { raw: job.raw, generation: job.generation, root_revision, snapshot })
 }
 
 priv struct SourceReport {
