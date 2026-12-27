@@ -36,15 +36,15 @@ priv fn bounded_replay_range<P>(e: TexEngine<P>, allow_frozen: bool) -> Option<(
 
 // A control or active character may expand, change the name scanner or
 // terminate it. Literal character codes already reflect their TeX catcodes.
-priv fn scan_name_replay<P>(mut e: TexEngine<P>, mut name: str) {
+priv fn scan_name_replay<P>(mut e: TexEngine<P>, mut name: NameBuffer) {
     if e.expansion_depth >= MAX_EXPANSION_DEPTH { return }
     let (last, start, end) = bounded_replay_range(e, false) ?? return
     let tokens: [TexToken] = e.replay[last].tokens.view_of()
     let pos = start
     while pos < end {
         match tokens[pos].kind {
-            .Character(ch, _) => name.push_scalar(ch)
-            .Space => name.push(" ")
+            .Character(ch, _) => append_name_char(mut name, ch)
+            .Space => append_name_char(mut name, ' ')
             _ => break
         }
         pos += 1

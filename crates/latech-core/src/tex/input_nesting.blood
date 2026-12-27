@@ -103,18 +103,53 @@ priv fn advance(mut frame: InputFrame, item: InputChar) {
     if item.synthetic { frame.prepared = false }
 }
 
+// Buffer decoded ASCII across a control word or a constructed name. A full
+// chunk still fits in an inline Blood string. Other scalars use the normal
+// Unicode encoder, including bytes above 127 in classic input.
+priv struct NameBuffer {
+    text: str = ""
+    ascii: [u8; 23] = [0; 23]
+    used: u64 = 0
+}
+
+priv fn flush_name(mut name: NameBuffer) {
+    if name.used != 0 {
+        name.text.push(std.text.from_utf8_lossy(name.ascii[0..name.used]))
+        name.used = 0
+    }
+}
+
+@inline
+priv fn append_name_char(mut name: NameBuffer, ch: u32) {
+    if ch >= 128 {
+        flush_name(mut name)
+        name.text.push_scalar(ch)
+        return
+    }
+    if name.used == name.ascii.len() { flush_name(mut name) }
+    name.ascii[name.used] = ch.to_u8()
+    name.used += 1
+}
+
+priv fn finish_name(move name: NameBuffer) -> str {
+    if name.text.is_empty() { return std.text.from_utf8_lossy(name.ascii[0..name.used]) }
+    flush_name(mut name)
+    name.text
+}
+
 priv fn scan_name<P>(e: TexEngine<P>, mut frame: InputFrame, bytes: [u8]) -> str {
     let .Some((first, cat)) = decoded(e, frame, bytes) else { return "" }
     advance(mut frame, first)
-    let name = std.text.from_scalar(first.ch)
+    let name = NameBuffer {}
+    append_name_char(mut name, first.ch)
     if cat == .Letter {
         while decoded(e, frame, bytes) is .Some((item, .Letter)) {
-            name.push_scalar(item.ch)
+            append_name_char(mut name, item.ch)
             advance(mut frame, item)
         }
     }
     frame.line = if !frame.prepared { .NewLine } else if cat is .Letter | .Space { .SkipBlanks } else { .MidLine }
-    name
+    finish_name(move name)
 }
 
 priv fn scan_file<P>(mut e: TexEngine<P>, mut frame: InputFrame) -> Option<TexToken> fails { latech.core.source.CompileError } {

@@ -122,6 +122,20 @@ test "name replay joins Unicode, spaces, active expansions and aliased terminato
     assert drain(mut cross)? == "X"
 }
 
+test "constructed names span ASCII chunks, non-ASCII scalars and nested expansions" {
+    for n in [1u64, 22, 23, 24, 45, 46, 47, 127] {
+        let part = std.text.repeat("A", n)
+        let expected = "${part}Ω😀 B$part"
+        let source = r"\catcode126=13 \def~{Ω😀}\def\middle{ B}"
+        source.push("\\expandafter\\def\\csname $expected\\endcsname{X}")
+        source.push("\\def\\run{\\csname $part~\\middle $part\\endcsname")
+        source.push("\\ifcsname $part~\\middle $part\\endcsname Y\\fi}\\run")
+        let job = TexEngine.new(source)
+        assert drain(mut job)? == "XY"
+        assert job.names.contains(expected)
+    }
+}
+
 test "name replay stops at exact budget and cancellation positions in both scanners" {
     for opener in [r"\csname ", r"\ifcsname "] {
         let source = r"\def\run{"

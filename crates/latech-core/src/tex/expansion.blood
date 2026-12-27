@@ -349,14 +349,14 @@ priv fn csname_text<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, a
     let previous = e.scanning_csname
     e.scanning_csname = true
     defer { e.scanning_csname = previous }
-    let name = ""
+    let name = NameBuffer {}
     loop {
         scan_name_replay(mut e, mut name)
         let t = expanded(mut e)? ?? fail e.source_map.error(at, "missing \\endcsname")
         let original = restore_alias(mut e, t)
         match original.kind {
-            .Character(ch, _) => name.push_scalar(ch)
-            .Space => name.push(" ")
+            .Character(ch, _) => append_name_char(mut name, ch)
+            .Space => append_name_char(mut name, ' ')
             _ => {
                 if e.frozen || meaning(e, original.kind) != .Primitive(.Endcsname) {
                     recover_missing_endcsname(mut e, original)?
@@ -365,7 +365,7 @@ priv fn csname_text<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, a
             }
         }
     }
-    name
+    finish_name(move name)
 }
 
 priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) -> bool fails { latech.core.source.CompileError } {

@@ -20,6 +20,23 @@ test "physical CR, CRLF and decoded characters retain byte ranges in both modes"
     }
 }
 
+test "physical control words preserve decoded letters and byte spans across chunks" {
+    let modes: Vec<TexInputMode> = [.Unicode, .ClassicBytes]
+    for mode in modes {
+        for n in [1u64, 22, 23, 24, 45, 46, 47, 127] {
+            let part = std.text.repeat("A", n)
+            let source = "\\$part^^42$part  !"
+            let job = TexEngine.new(source)
+            job.set_input_mode(mode)?
+            let token = read_raw(mut job, .Scan)? ?? fail NotFound {}
+            assert token.kind is .Control(id) && job.name(id) == "${part}B$part"
+            assert token.origin.span.start == 0 && token.origin.span.end == source.len() - 3
+            let next = read_raw(mut job, .Scan)? ?? fail NotFound {}
+            assert next.kind == .Character('!', .Other) && next.origin.span.start == source.len() - 1
+        }
+    }
+}
+
 test "initialization and native profiles have independent budgets and categories" {
     let engine = TexEngine.new_initialization("{\\hel^^6co")
     assert engine.execution_token_budget() == 64_000_000
