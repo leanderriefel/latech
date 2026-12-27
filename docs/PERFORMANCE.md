@@ -4067,3 +4067,41 @@ Every PDF, AUX and diagnostic result matched across builds.
 Saved-format runs had equal median process CPU time of 640.625 ms. Wall medians
 were 665.509 and 693.015 ms, with overlapping ranges and higher desktop activity
 in the candidate samples.
+
+## Batched control-sequence names, 2026-12-27
+
+A 23-byte ASCII accumulator batches decoded characters while scanning control
+words and constructing names during expansion, including replay. Non-ASCII
+scalars flush it before the existing Unicode path; bytes above 127 in classic
+input retain that path. The tokenizer, categories, origins, token charging,
+cancellation, saved format and public API are unchanged.
+
+On the stock `pdflatex.ini` capture (`--pdftex-compat`, EeTeX code limits), the
+27,419,112-byte format matched byte for byte with 456,383,525 tokens, 57
+snapshots and one generated file (SHA-256
+`981d6bf47d4ef76bb6096187be357c6b209765e2ae78fc270c414b0f59d1f0d2`). All 24
+differential groups, 602 core tests, 80 warm builds and 496 short-document
+PDF/AUX comparisons matched.
+
+Alternating local release pairs on one CPU (warm OS cache) measured:
+
+| Job | Pairs | Baseline ms | Candidate ms | Median paired change | 95% resampled interval | Faster |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold format | 4 | 20421.939 | 19687.099 | −3.902% | [−4.368,−3.328] | 4/4 |
+| Research paper | 16 | 1257.159 | 1210.552 | −3.838% | [−4.563,+1.226] | 11/16 |
+| ACM paper | 16 | 1961.684 | 1904.552 | −2.116% | [−4.536,−0.375] | 13/16 |
+| Hello short build | 120 | 133.984 | 133.664 | −1.737% | [−2.672,+0.385] | 70/120 |
+| Article short build | 120 | 155.440 | 154.266 | −0.417% | [−1.867,+0.688] | 64/120 |
+
+Peak RSS increased modestly: +520 KiB median research, +422 KiB median ACM,
++626 KiB median cold (max +656 KiB), and +78/+132 KiB for hello/article. A
+separate `/proc` sample showed +72 KiB anonymous peak for research and −336 KiB
+for ACM. Cold allocation events fell 12.98% (requested bytes −1.11%); warm
+allocation events fell 2.23% research and 1.28% ACM. Hardware counters improved
+instructions on every pair (cold −3.82%, research −3.82%, ACM −2.82%); cycles
+improved on 2/2 cold, 7/8 research and 6/8 ACM pairs. Sampling profiles attributed
+reduced time to `csname_text` and `scan_file`.
+
+The cold and ACM timing gains held under these local conditions; four cold pairs
+limit precision, and research, hello and article wall intervals include zero. No
+general warm-document speedup is claimed.
