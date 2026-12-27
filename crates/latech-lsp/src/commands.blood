@@ -86,9 +86,9 @@ priv fn validate_command_outputs(job: PdfJob, map: latech.core.source.SourceMap,
         history.protect(profile.format)?
         for tree in profile.trees { history.protect(std.path.join(tree, "ls-R"))? }
     }
-    for (path, _) in job.snapshot.overlays {
-        let parent = std.path.parent(path) ?? continue
-        if std.sys.Fs.exists(parent) ?? false { history.protect(path)? }
+    for input in job.snapshot.overlays {
+        let parent = std.path.parent(input.path) ?? continue
+        if std.sys.Fs.exists(parent) ?? false { history.protect(input.path)? }
     }
     history.validate_pass(map, job.target.output, .None, [])?
 }
@@ -130,7 +130,7 @@ priv fn compile_pdf(job: PdfJob, runner: Runner, serial: u64) -> Compiled
 priv fn compile_source_pdf(job: PdfJob, context: SourceContext, runner: Runner, serial: u64)
     -> Compiled needs { std.sys.Fs, std.tasks.Tasks } fails { CommandError } {
     let .Some(profile) = job.snapshot.profile else { fail invalid_command("missing source profile") }
-    let files = source_files(job.snapshot) catch { e => fail invalid_command(e.message) }
+    let (files, _) = source_files(job.snapshot) catch { e => fail invalid_command(e.message) }
     let output = run_source(context, job.snapshot, mut files) catch { e => fail compile_failure(job.target.uri, e, true) }
     check_command(runner, serial, false)?
     if output.diagnostics != 0 { fail command_failure("source execution reported ${output.diagnostics} TeX diagnostics") }

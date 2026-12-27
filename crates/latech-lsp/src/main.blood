@@ -384,7 +384,7 @@ priv fn request(out: latech.lsp.wire.Outbound, compiler: Compiler, worker: Worke
     }
     if req.method == "textDocument/definition" && settings.profile is .Some(profile) && profile.root_uri == key &&
         req.params.get("position") is .Some(value) && decode_position(value) is .Some(position) && doc.offset(position) is .Some(at) &&
-        source_definition(compiler, doc, key, at) is .Some(location) {
+        source_definition(compiler, docs, key, at) is .Some(location) {
         respond(out, latech.lsp.wire.Response.new_ok(req.id.clone(), move location))?
         return
     }

@@ -154,11 +154,11 @@ priv fn next_job(mut state: CompileState, now: u64) -> NextJob {
     if now < deadline { return .Delay(deadline - now) }
     let job = state.pending.remove(key) ?? return .Idle
     let text = ""
-    let overlays: Vec<(str, str)> = []
+    let overlays: Vec<SourceOverlay> = []
     for (uri, id) in job.inputs {
         let data = release_revision(mut state, id, true) ?? continue
         if uri == key { text = move data }
-        else { overlays.push((file_uri_path(uri) ?? continue, data)) }
+        else { overlays.push(SourceOverlay { path: file_uri_path(uri) ?? continue, text: data, generation: id }) }
     }
     let snapshot = SourceSnapshot { profile: job.profile, path: file_uri_path(key) ?? key.clone(), text, overlays }
     .Ready(CompileJob { raw: job.raw, generation: job.generation, snapshot })
@@ -201,14 +201,14 @@ priv fn execution_report(root: Uri, context: SourceContext, map: latech.core.sou
 }
 
 priv fn diagnose_source(job: CompileJob, context: SourceContext, compiler: Compiler) -> SourceReport needs { std.sys.Fs, std.tasks.Tasks } {
-    let files = source_files(job.snapshot) catch { e => return configuration_error(e.message) }
+    let (files, aliases) = source_files(job.snapshot) catch { e => return configuration_error(e.message) }
     let output = run_source(context, job.snapshot, mut files) catch {
         failure => return execution_report(job.raw.uri, context, failure.source_map.view(), .Some(failure.error), 0, 0),
     }
     let report = execution_report(job.raw.uri, context, output.map, .None, output.pages.pages().len(), output.diagnostics)
     if report.succeeded {
         let first = context.format.source_map().expansions.len()
-        report.definitions = collect_definitions(output.map, first, compiler, job.raw.uri.as_str(), job.generation)
+        report.definitions = collect_definitions(output.map, first, compiler, job, aliases)
     }
     report
 }
@@ -320,10 +320,10 @@ priv fn compile_article(snapshot: SourceSnapshot, font: latech.core.font.Font) -
     needs { std.sys.Fs, std.tasks.Tasks } fails { latech.core.project.ProjectError, latech.core.project.InputError } {
     let dir = std.path.parent(snapshot.path) ?? "."
     let files = latech.host.LocalFiles.new(dir)
-    for (path, text) in snapshot.overlays {
-        let parent = std.path.parent(path) ?? continue
+    for input in snapshot.overlays {
+        let parent = std.path.parent(input.path) ?? continue
         if !((try std.sys.Fs.stat(parent)).ok() is .Some(meta) && meta.kind == .Dir) { continue }
-        files.overlay(path, text)?
+        files.overlay(input.path, input.text)?
     }
     let result: Result<latech.core.article.Document, latech.core.project.ProjectError> = files.with_provider { mut provider =>
         let client = provider

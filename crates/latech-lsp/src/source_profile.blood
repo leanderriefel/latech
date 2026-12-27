@@ -171,11 +171,17 @@ priv struct SourceContext {
     priv revision: u64
 }
 
+priv struct SourceOverlay {
+    priv path: str
+    priv text: str
+    priv generation: u64
+}
+
 priv struct SourceSnapshot {
     priv profile: Option<SourceProfile>
     priv path: str
     priv text: str
-    priv overlays: Vec<(str, str)> = []
+    priv overlays: Vec<SourceOverlay> = []
 }
 
 priv fn source_snapshot(docs: Documents, root: str, move profile: Option<SourceProfile>) -> Option<SourceSnapshot> {
@@ -185,12 +191,12 @@ priv fn source_snapshot(docs: Documents, root: str, move profile: Option<SourceP
         if uri == root { continue }
         let path = file_uri_path(uri) ?? continue
         let .Some(other) = docs.get(uri) else { continue }
-        result.overlays.push((path, other.text.clone()))
+        result.overlays.push(SourceOverlay { path, text: other.text.clone(), generation: other.generation })
     }
     .Some(result)
 }
 
-priv fn source_files(snapshot: SourceSnapshot) -> latech.host.LocalFiles
+priv fn source_files(snapshot: SourceSnapshot) -> (latech.host.LocalFiles, Map<str, u64>)
     needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let .Some(profile) = snapshot.profile else { fail latech.core.project.InputError { message: "source profile is absent" } }
     let dir = std.path.parent(profile.root) ?? fail latech.core.project.InputError { message: "source diagnostic root has no parent" }
@@ -203,27 +209,31 @@ priv fn source_files(snapshot: SourceSnapshot) -> latech.host.LocalFiles
     }
     for tree in profile.trees { files.add_texmf_tree(latech.host.TexLiveTree.from_directory(tree)?) }
     let aliases: Map<str, u64> = []
+    let duplicates: Vec<str> = []
     let root = workspace_key(std.path.resolve(profile.root) ?? profile.root.clone())
     files.overlay(profile.root, snapshot.text)?
     for i in 0..snapshot.overlays.len() {
-        let path = snapshot.overlays[i].0
+        let path = snapshot.overlays[i].path
         let parent = std.path.parent(path) ?? continue
         let folder = std.path.resolve(parent) ?? continue
         let absolute = std.path.resolve(path) ?? std.path.join(folder, std.path.file_name(path) ?? continue)
         let key = workspace_key(absolute)
         let prior = aliases.lookup(key)
         if key == root || prior.is_some() {
-            let previous = if prior is .Some(k) { snapshot.overlays[k].1 } else { snapshot.text }
-            if previous != snapshot.overlays[i].1 {
+            let previous = if prior is .Some(k) { snapshot.overlays[k].text } else { snapshot.text }
+            if previous != snapshot.overlays[i].text {
                 fail latech.core.project.InputError { message: "conflicting open buffers refer to the same physical input" }
             }
+            if prior.is_some() { duplicates.push(move key) }
             continue
         }
-        files.overlay(absolute, snapshot.overlays[i].1)?
+        files.overlay(absolute, snapshot.overlays[i].text)?
         aliases.insert(move key, i)
     }
     for path in profile.managed { files.manage_output(std.path.join(dir, path))? }
-    files
+    // Identical aliases are valid compilation inputs but have no unique editor URI.
+    for key in duplicates { let _ = aliases.remove(key) }
+    (files, aliases)
 }
 
 priv fn run_source(context: SourceContext, snapshot: SourceSnapshot, mut files: latech.host.LocalFiles)
@@ -314,11 +324,12 @@ priv fn load_context(profile: SourceProfile) -> SourceContext needs { std.sys.Fs
     SourceContext { format, path, bytes: bytes.len(), revision: profile.revision }
 }
 
-// Only physically spelled macro calls in the open root have a stable editor range.
+// Only physically spelled macro calls in the open root are indexed.
 // A single template token may have run under more than one macro binding.
 @derive(Copy, Eq)
 priv enum CallTarget {
     Local(u32, latech.core.source.Span)
+    Included(u32, u64, latech.core.source.Span)
     Unavailable
     Ambiguous
 }
@@ -335,17 +346,39 @@ priv fn physical_name(main: latech.core.source.SourceFile, span: latech.core.sou
     if spelling == "\\csname" || (spelling.starts_with("\\") && spelling[1..] == name) { .Some(local) } else { .None }
 }
 
-priv fn collect_definitions(map: latech.core.source.SourceMap, first: u64, compiler: Compiler, uri: str, generation: u64) -> Option<Definitions> {
+// Compare each read once. Repeated inputs can share a buffer, but generated
+// text and format snapshots must never point into live editor contents.
+priv fn input_revisions(map: latech.core.source.SourceMap, overlays: [SourceOverlay], aliases: Map<str, u64>) -> Map<u64, u64> {
+    let revisions: Map<u64, u64> = []
+    if aliases.is_empty() { return revisions }
+    for i in map.main_source + 1..map.sources.len() {
+        let file = map.sources[i]
+        let input = overlays[aliases.lookup(workspace_key(file.path)) ?? continue]
+        if file.span.end - file.span.start != input.text.len() || file.text != input.text ||
+            map.is_pseudo_input(i) || map.generated_sources.contains(i) || map.stream_sources.contains(i) { continue }
+        revisions.insert(i, input.generation)
+    }
+    revisions
+}
+
+priv fn collect_definitions(map: latech.core.source.SourceMap, first: u64, compiler: Compiler,
+                            job: CompileJob, aliases: Map<str, u64>) -> Option<Definitions> {
     let root = map.main_source()?
+    let generation = job.generation
+    let revisions = input_revisions(map, job.snapshot.overlays, aliases)
     let result = Definitions { generation }
     for i in first..map.expansions.len() {
-        if (i - first) % 1024 == 0 && !compile_current(compiler, uri, generation) { return .None }
+        if (i - first) % 1024 == 0 && !compile_current(compiler, job.raw.uri.as_str(), generation) { return .None }
         let trace = map.expansions.get(i)?
         if trace.call.span.start < root.span.start || trace.call.span.start >= root.span.end { continue }
         let name = map.names.get(trace.name.to_u64())?
         let call = physical_name(root, trace.call.span, name) ?? continue
         let target: CallTarget = if physical_name(root, trace.definition.span, name) is .Some(span) {
             .Local(trace.name, span)
+        } else if !revisions.is_empty() && trace.definition.span.start > root.span.end &&
+            map.source_index(trace.definition.span) is .Some(index) && revisions.lookup(index) is .Some(revision) &&
+            physical_name(map.sources[index], trace.definition.span, name) is .Some(span) {
+            .Included(trace.name, revision, span)
         } else { .Unavailable }
         if result.calls.lookup(call) is .Some(old) {
             if old != target { result.calls.insert(call, .Ambiguous) }
@@ -366,7 +399,7 @@ priv fn preceding_token(doc: Document, mut end: u64) -> Option<latech.core.lexer
     .None
 }
 
-priv fn prefer_literal_binding(doc: Document, raw: latech.core.source.Span, target: latech.core.source.Span) -> bool {
+priv fn prefer_literal_binding(doc: Document, raw: latech.core.source.Span, target: Option<latech.core.source.Span>) -> bool {
     let low: u64 = 0
     let high = doc.syntax.tokens.len()
     while low < high {
@@ -376,7 +409,7 @@ priv fn prefer_literal_binding(doc: Document, raw: latech.core.source.Span, targ
     let token = preceding_token(doc, mut low) ?? return false
     if doc.text.byte(raw.start) != '\\' && token.span.slice(doc.text) == .Some("\\csname") {
         // Keep the literal name between \csname and \endcsname selected.
-        if token.span == target { return true }
+        if target == .Some(token.span) { return true }
         token = preceding_token(doc, mut low) ?? return false
     }
     if token.kind == .OpenBrace { token = preceding_token(doc, mut low) ?? return false }
@@ -385,7 +418,8 @@ priv fn prefer_literal_binding(doc: Document, raw: latech.core.source.Span, targ
     token.kind == .Command && token.span.slice(doc.text) == .Some("\\let")
 }
 
-priv fn source_definition(compiler: Compiler, doc: Document, uri: str, at: u64) -> Option<latech.json.Value> {
+priv fn source_definition(compiler: Compiler, docs: Documents, uri: str, at: u64) -> Option<latech.json.Value> {
+    let doc = docs.get(uri)?
     let index = doc.symbol_at(at)?
     let symbol = doc.syntax.symbols[index]
     if symbol.kind != .MacroReference { return .None }
@@ -394,11 +428,17 @@ priv fn source_definition(compiler: Compiler, doc: Document, uri: str, at: u64) 
             defs.calls.lookup(symbol.span)
         } else { .None }
     }
-    let target = match selected? {
-        .Local(_, span) => span,
-        .Unavailable => return .None,
-        .Ambiguous => return .Some(.Null),
+    let target = selected?
+    if target is .Ambiguous { return .Some(.Null) }
+    let local: Option<latech.core.source.Span> = if target is .Local(_, span) { .Some(span) } else { .None }
+    if symbol.target is .Some(id) && prefer_literal_binding(doc, doc.syntax.symbols[id].span, local) { return .None }
+    if local is .Some(span) { return .Some(location_json(uri, doc.range(span)?)) }
+    if target is .Included(_, revision, span) {
+        for key in docs.uris() {
+            if docs.get(key) is .Some(input) && input.generation == revision {
+                return .Some(location_json(key, input.range(span)?))
+            }
+        }
     }
-    if symbol.target is .Some(id) && prefer_literal_binding(doc, doc.syntax.symbols[id].span, target) { return .None }
-    .Some(location_json(uri, doc.range(target)?))
+    .None
 }

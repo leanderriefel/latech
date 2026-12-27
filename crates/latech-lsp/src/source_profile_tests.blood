@@ -29,13 +29,13 @@ test "source profile execution uses unsaved includes and anchors errors to the r
         std.sys.write_text("/paper/part.tex", r"\notdefined")?
         let _ = docs.open(open_item(part, r"\shipout\vbox{\hrule width12pt height2pt}")?)?
         let snapshot = source_snapshot(docs, profile.root_uri, .Some(profile.clone())) ?? fail NotFound {}
-        let files = source_files(snapshot)?
+        let (files, _) = source_files(snapshot)?
         let execution = run_source(ctx, snapshot, mut files)?
         assert execution.pages.pages().len() == 1
         assert execution.pages.render(profile.paper)?.len() > 100
         docs.close(part)
         let changed = source_snapshot(docs, profile.root_uri, .Some(profile.clone())) ?? fail NotFound {}
-        let disk = source_files(changed)?
+        let (disk, _) = source_files(changed)?
         let .Err(failure) = try run_source(ctx, changed, mut disk) else { fail NotFound {} }
         let (root, item) = source_diagnostic(Uri.parse(profile.root_uri)?, failure.source_map.view(), failure.error, false, true)
         assert root.as_str() == profile.root_uri
@@ -66,7 +66,8 @@ test "automatic compiler admits the latest snapshot per URI and releases byte re
     assert schedule_compile(mut queue, docs, raw_a.clone(), .None, 5) is .QueuedJob
     assert queue.pending.len() == 2 && queue.bytes == 11 && queue.texts.len() == 3
     assert next_job(mut queue, 2) is .Delay(1)
-    assert next_job(mut queue, 3) is .Ready(row) && row.snapshot.text == "first" && row.snapshot.overlays[0].1 == "old"
+    assert next_job(mut queue, 3) is .Ready(row) && row.snapshot.text == "first" &&
+        row.snapshot.overlays[0].text == "old" && row.snapshot.overlays[0].generation == 1
     assert queue.bytes == 8 && queue.texts.len() == 2
     assert next_job(mut queue, 4) is .Delay(1)
     assert next_job(mut queue, 5) is .Ready(row) && row.snapshot.text == "new" && row.generation == 3
@@ -217,14 +218,15 @@ test "only current successful source executions override static macro definition
         for i in 0..cases.len() {
             let c = latech.lsp.wire.Connection.new(transport_options())?
             defer latech.lsp.wire.Connection.release(move c)
-            let doc = Document.new(cases[i].clone(), 1)
-            let job = test_compile_job(uri, doc.text)?
+            let docs = Documents {}
+            let _ = docs.open(open_item(uri, cases[i])?)?
+            let job = test_compile_job(uri, cases[i])?
             job.generation = i + 1
             compiler.state.with { mut queue => queue.latest.insert(uri.clone(), job.generation) }
             let report = diagnose_source(job, ctx, compiler)
             assert report.succeeded == (i != 2)
             publish_report(c.outgoing, compiler, move job.raw, job.generation, .Some(1), move report)
-            let result = source_definition(compiler, doc, uri, 17)
+            let result = source_definition(compiler, docs, uri, 17)
             if i == 0 {
                 let location = result ?? fail NotFound {}
                 assert location.get("range") is .Some(value) && Range.decode(value) is .Some(range) &&
@@ -232,7 +234,7 @@ test "only current successful source executions override static macro definition
             } else if i == 1 { assert result is .Some(.Null) }
             else { assert result.is_none() }
             invalidate_compile(compiler, uri)
-            assert source_definition(compiler, doc, uri, 17).is_none()
+            assert source_definition(compiler, docs, uri, 17).is_none()
         }
     }
 }
@@ -242,11 +244,63 @@ test "definition traces keep literal alias and constructed-name ranges" {
     let name = latech.core.source.Span { start: 14, end: 18 }
     let old = latech.core.source.Span { start: 19, end: 23 }
     assert name.slice(alias.text) == .Some("\\new")
-    assert prefer_literal_binding(alias, name, old)
+    assert prefer_literal_binding(alias, name, .Some(old))
+    assert prefer_literal_binding(alias, name, .None)
     let constructed = Document.new(r"\def\csname generated\endcsname{}", 1)
     let literal = latech.core.source.Span { start: 12, end: 21 }
     let call = latech.core.source.Span { start: 4, end: 11 }
     assert literal.slice(constructed.text) == .Some("generated")
-    assert prefer_literal_binding(constructed, literal, call)
-    assert !prefer_literal_binding(constructed, literal, old)
+    assert prefer_literal_binding(constructed, literal, .Some(call))
+    assert !prefer_literal_binding(constructed, literal, .Some(old))
+    assert !prefer_literal_binding(constructed, literal, .None)
+}
+
+test "root macro calls follow a single executed definition in an open input only" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/ws")?
+        let init = latech.core.tex.TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \dump")
+        init.enable_format_capture()?
+        init.run_format_initialization()?
+        let ctx = SourceContext { format: init.capture_format()?, path: "/ws/base.fmt", bytes: 0, revision: 1 }
+        let compiler = new_compiler()
+        defer release_compiler(move compiler)
+        let uri = "file:///ws/main.tex"
+        let part = "file:///ws/part.tex"
+        let text = "\\def\\suffix{ice}\r\n\\def\\tag{😀}\\expandafter\\def\\csname serv\\suffix\\endcsname{}"
+        std.sys.write_text("/ws/part.tex", r"\def\service{}")?
+        let docs = Documents {}
+        let _ = docs.open(open_item(part, text)?)?
+        let cases = [r"\def\go{\service}\input part \go\go\end",
+                     r"\def\go{\service}\input part \go\def\service{}\go\end",
+                     r"\def\go{\service}\input part \go\input other \go\end",
+                     r"\def\go{\service}\input part \go\end",
+                     r"\def\go{\service}\input part \go\end"]
+        let alias = "file://localhost/ws/part.tex"
+        for i in 0..cases.len() {
+            if i == 2 { let _ = docs.open(open_item("file:///ws/other.tex", text)?)? }
+            if i == 3 { let _ = docs.open(open_item(alias, text)?)? }
+            if i == 4 { docs.close(part); docs.close(alias) }
+            let _ = docs.open(open_item(uri, cases[i])?)?
+            let c = latech.lsp.wire.Connection.new(transport_options())?
+            defer latech.lsp.wire.Connection.release(move c)
+            let job = test_compile_job(uri, cases[i])?
+            job.snapshot = source_snapshot(docs, uri, job.snapshot.profile.take()) ?? fail NotFound {}
+            job.generation = i + 1
+            compiler.state.with { mut queue => queue.latest.insert(uri.clone(), job.generation) }
+            let report = diagnose_source(job, ctx, compiler)
+            assert report.succeeded
+            publish_report(c.outgoing, compiler, move job.raw, job.generation, .Some(1), move report)
+            let result = source_definition(compiler, docs, uri, 10)
+            if i == 0 {
+                assert result is .Some(location) && string(location, "uri") == .Some(part) &&
+                    location.get("range") is .Some(value) && Range.decode(value) is .Some(range) &&
+                    range.start == pos(1, 28) && range.end == pos(1, 35)
+                let _ = docs.open(open_item(part, text)?)?
+                assert source_definition(compiler, docs, uri, 10).is_none()
+            } else if i == 1 || i == 2 { assert result is .Some(.Null) }
+            else { assert result.is_none() }
+            invalidate_compile(compiler, uri)
+            assert source_definition(compiler, docs, uri, 10).is_none()
+        }
+    }
 }
