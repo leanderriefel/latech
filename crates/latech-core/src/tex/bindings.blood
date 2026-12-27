@@ -39,13 +39,13 @@ priv fn global_slot(pos: u64) -> ControlSlot {
     if pos < CONTROL_INDEX_LIMIT { .Global(pos.to_u16()) } else { .Unindexed }
 }
 
-// During initialization each newly interned name starts unbound. bind
-// updates its slot on first global assignment. Before the first token,
-// selecting pdfTeX can still change primitive availability. Enabling LaTeX
-// clears both tables, so a gap in the IDs must leave later names unindexed.
-priv fn index_initial_control<P>(mut e: TexEngine<P>, id: u32, name: str) {
+// Initialization and restored jobs can extend a contiguous control index.
+// Native bootstrap meanings depend on the current builder and resident font.
+// A sparse format or enabling LaTeX can leave a gap, so never skip an ID.
+priv fn index_new_control<P>(mut e: TexEngine<P>, id: u32, name: str) {
     if id.to_u64() >= CONTROL_INDEX_LIMIT || id.to_u64() != e.state.controls.len() { return }
-    if !e.pdftex && e.tokens == 0 {
+    if e.initialization && !e.pdftex && e.tokens == 0 {
+        // Initialization can still select pdfTeX before its first token.
         e.state.controls.push(.Unindexed)
     } else if initial_meaning(e, name) is .Primitive(op) {
         e.state.controls.push(.Builtin(e.state.builtins.len().to_u16()))
@@ -55,8 +55,8 @@ priv fn index_initial_control<P>(mut e: TexEngine<P>, id: u32, name: str) {
     }
 }
 
-// Bound the job index by the number of names and global bindings. Sparse IDs,
-// active characters and controls interned later keep using the map.
+// Bound the initial job index by the number of names and global bindings.
+// Sparse IDs and active characters keep using the map.
 priv fn index_job_controls<P>(mut e: TexEngine<P>) {
     let count = std.num.min(CONTROL_INDEX_LIMIT, std.num.min(e.source_map.names.len(), 2 * e.state.base.bindings.len()))
     let controls: Vec<ControlSlot> = Vec.filled(count, .Undefined)

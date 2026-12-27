@@ -42,6 +42,74 @@ test "restored controls retain aliases, global overrides and active meanings acr
     assert drain(mut second)? == "ATA"
 }
 
+test "controls first seen after restore match map lookup through nested overrides and csname" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \catcode126=13 \def\a{A}\def\b{B}\def\c{C}\def\d{D}\dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let saved = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let source = r"\begingroup\def\later{L}\let\alias\later\def\relax{R}\later\relax\alias\begingroup\global\let\later\relax\endgroup\later\endgroup\later\relax\ifdefined\alias X\else Y\fi\def~{T}~\expandafter\def\csname generated\endcsname{G}\generated\end"
+    let indexed = saved.start_job(source, "job.tex")?
+    let mapped = saved.start_job(source, "job.tex")?
+    mapped.state.controls = []
+    mapped.state.builtins = []
+    let text = ""
+    loop {
+        let token = indexed.next()?
+        assert token == mapped.next()?
+        assert indexed.execution_token_count() == mapped.execution_token_count()
+        let .Some(t) = token else { break }
+        if t.kind is .Character(ch, _) { text.push_scalar(ch) }
+    }
+    assert text == "LRLRRYTG"
+    assert indexed.state.controls.len() == indexed.source_map.names.len()
+    assert indexed.source_map.expansions.len() == mapped.source_map.expansions.len()
+    for i in 0..indexed.source_map.expansions.len() {
+        assert indexed.source_map.expansions.get(i) == mapped.source_map.expansions.get(i)
+    }
+}
+
+test "sparse restored control IDs leave later names on map lookup" {
+    let init = TexEngine.new_initialization(r"\dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let job = init.capture_format()?.start_job(r"\let\copy\relax\begingroup\let\copy=A\copy\endgroup\copy B\end", "job.tex")?
+    assert job.state.controls.len() < job.source_map.names.len()
+    assert drain(mut job)? == "AB"
+    assert job.state.controls.is_empty()
+}
+
+test "new job controls preserve the expansion checkpoint for budgets and cancellation" {
+    let init = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \def\a{}\def\b{}\def\c{}\dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let saved = init.capture_format()?
+    let source = r"\def\later{AB}\later\end"
+    for cancel in [false, true] {
+        let indexed = saved.start_job(source, "job.tex")?
+        let mapped = saved.start_job(source, "job.tex")?
+        mapped.state.controls = []
+        mapped.state.builtins = []
+        let first = indexed.next()?
+        assert first is .Some(t) && t.kind == .Character('A', .Letter)
+        assert first == mapped.next()?
+        assert indexed.state.controls.len() == indexed.source_map.names.len()
+        let count = indexed.execution_token_count()
+        if cancel {
+            indexed.set_cancellation_check(stop_now)
+            mapped.set_cancellation_check(stop_now)
+        } else {
+            indexed.set_execution_token_budget(count)?
+            mapped.set_execution_token_budget(count)?
+        }
+        let .Err(err) = try indexed.next() else { fail NotFound {} }
+        let .Err(reference) = try mapped.next() else { fail NotFound {} }
+        assert err == reference
+        assert err.message == (if cancel { "TeX execution cancelled" } else { "TeX token budget exceeded" })
+        assert indexed.source_map.source_slice(err.span) == .Some(r"\later")
+        assert indexed.execution_token_count() == count + 1 && mapped.execution_token_count() == count + 1
+    }
+}
+
 test "initialization respects primitive selection after a name was interned" {
     let init = TexEngine.new_initialization(r"\ifpdfabsnum-7>5 A\fi\end")
     init.set_input_mode(.ClassicBytes)?
