@@ -23,6 +23,7 @@ priv fn transcript(stderr: str, channel: Channel) -> str {
 priv fn select_transcript(stderr: str, channel: Channel, include_input: bool) -> str {
     let lines: Vec<str> = []
     let active = false
+    let message_open = false
     for line in stderr.lines() {
         let diagnostic = diagnostic_line(line)
         if diagnostic.starts_with("error:") || diagnostic.starts_with("warning:") || diagnostic.starts_with("note:") {
@@ -41,7 +42,16 @@ priv fn select_transcript(stderr: str, channel: Channel, include_input: bool) ->
                         (channel == .RecoveredEvents && message.before == "error" && label == "TeX diagnostic")
                 }
             }
-            if active { lines.push(event.after.clone()) }
+            if active {
+                if message_open && (label == "TeX message" || label == "TeX input") && !lines[lines.len() - 1].is_empty() {
+                    let last = lines.len() - 1
+                    if label == "TeX message" || event.after.starts_with("(") { lines[last].push(" ") }
+                    lines[last].push(event.after)
+                } else {
+                    lines.push(event.after.clone())
+                }
+                message_open = include_input && label == "TeX message"
+            }
         } else if line.starts_with("Shipped source page") || line.starts_with("Initialization execution") ||
             line.starts_with("Expanded source-format") || line.starts_with("Executed initialization") ||
             (channel != .Events && channel != .RecoveredEvents && (line.starts_with("Expanded ") || line.starts_with("Executed ") ||

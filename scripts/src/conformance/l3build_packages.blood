@@ -201,7 +201,8 @@ priv fn stage_support_file(stage: str, name: str) -> bool {
         if name.ends_with(suffix) { return true }
     }
     for file in ["checkencodingsubset.tex", "docstrip.tex", "idx.tex", "lablst.tex", "lppl.tex", "ltluatex.tex",
-            "ltxcheck.tex", "nfssfont.tex", "sample2e.tex", "small2e.tex", "testpage.tex", "glyphtounicode-cmex.tex"] {
+            "ltxcheck.tex", "nfssfont.tex", "sample2e.tex", "small2e.tex", "testpage.tex",
+            "glyphtounicode.tex", "glyphtounicode-cmex.tex"] {
         if name == file { return true }
     }
     false

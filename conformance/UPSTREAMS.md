@@ -51,6 +51,14 @@ executing it: configurations, dependencies, helper roots, exclusions, multiple
 runs and normalization must be implemented by the corresponding execution
 adapter. Discovery alone does not establish that a test ran or passed.
 
+The catalog has 860 reviewed adapters and 1,101 entries awaiting adapters.
+[Batch 27 and its replay commands](../docs/CONFORMANCE.md#replay-the-19-cases-in-batch-27)
+cover 11 LaTeX2e release rollbacks, two other base cases, three hook cases
+and three LaTeX3 regular expression cases. The rollback jobs stage the
+pinned `latex2e/support/glyphtounicode.tex` beside each test input. The
+format runner preserves inline TeX messages before passing the transcript
+to the unchanged l3build normalizer.
+
 TRIP and e-TRIP are separate multi-stage protocol entries. They require special
 font PL/TFM roundtrips, initialization and format restoration, deliberate-error
 transcripts, generated-file checks and DVItype comparison using documented
@@ -144,7 +152,7 @@ See the exact cases and local opt-in commands in
 [CONFORMANCE.md](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
 The `l3build-latex2e-1run`, `l3build-latex2e-lthooks`,
-`l3build-latex2e-ltcmd`, and `l3build-latex2e-lttemplates` adapters replay 82
+`l3build-latex2e-ltcmd`, and `l3build-latex2e-lttemplates` adapters replay 85
 reviewed one-pass cases from the pinned `config-1run.lua`,
 `config-lthooks.lua`, `config-ltcmd.lua`, and `config-lttemplates.lua` base
 configurations. The `l3build-latex2e-lthooks2` adapter adds nine reviewed

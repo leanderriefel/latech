@@ -204,18 +204,18 @@ The unchanged l3build `plain-pdftex.lvt` also has a reviewed, opt-in adapter for
 its complete 17-line `.tlg`, including its configuration-file check and both
 intentional diagnostic contexts. The LaTeX3 `m3plain002.lvt` adapter checks
 recovery from an explicit error and the five group-restoration records that
-follow it. One-pass source-format adapters cover 156 LaTeX3 macro cases,
+follow it. One-pass source-format adapters cover 159 LaTeX3 macro cases,
 and package-backed one-pass adapters cover ten xparse, seven xtemplate, one
 xfp, one l3keys2e and one xcoffins case, plus three LaTeX3 backend cases.
-Reviewed LaTeX2e adapters cover 338 base cases, one xparse-configured base
-case, 31 AMSMath cases, one AMSMath-TU case, 113 cases across nine additional
+Reviewed LaTeX2e adapters cover 351 base cases, one xparse-configured base
+case, 31 AMSMath cases, one AMSMath-TU case, 116 cases across nine additional
 base profiles, one base-TU case, 52 default tools cases, eight tools-search
 cases, one tools-legacy case, 19 graphics cases, one cyrillic case, one
 firstaid case and 85 latex-lab cases across fourteen profiles. Six
 l3build example cases and one l3build root test also replay
 from the pinned l3build repository. Together with the three source/protocol
-adapters above, 841 of the 1,961 upstream entries have reviewed execution
-adapters. The other 1,120 upstream entries still await adapters.
+adapters above, 860 of the 1,961 upstream entries have reviewed execution
+adapters. The other 1,101 upstream entries still await adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -426,7 +426,7 @@ error came from the extracted loader and that no document tokens remain.
 blood run latech.scripts.conformance.main -- --suite upstream --filter upstream.latex3.m3plain002 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 60 --binary target/release/latech.exe
 ```
 
-The `l3build-latex3-format` adapter selects from 156 reviewed macro tests in a
+The `l3build-latex3-format` adapter selects from 159 reviewed macro tests in a
 one-pass DVI source-format replay. It extracts expl3 with the pinned `l3.ins`
 and uses the LaTeX base, Unicode data, and regression support bundled in the
 same LaTeX3 revision. The live pdfTeX oracle loads the pinned `latex.ini`.
@@ -595,8 +595,8 @@ diagnostic-exit adapter that requires the complete original `.tlg`.
 
 ### Running the format suites in Blood
 
-The checked catalog contains 838 format cases. There are 270 one-pass,
-467 two-pass, 92 three-pass and nine four-pass contracts. Of those, 133
+The checked catalog contains 857 format cases. There are 276 one-pass,
+480 two-pass, 92 three-pass and nine four-pass contracts. Of those, 144
 select PDF output mode during format initialization. These are log
 comparisons. They do not measure PDF compatibility. The other two l3build
 contracts use the separate plain adapter.
@@ -702,6 +702,75 @@ blood run latech.scripts.conformance.main -- --suite upstream --reference --stri
   --case upstream.latex3.m3str-format002.e3255045a0b7
 ```
 
+### Replay the 19 cases in batch 27
+
+All 19 cases passed on Linux with the release CLI at `b5770649` and pdfTeX
+1.40.28 from TeX Live 2025. Both engines built fresh formats from the pinned
+LaTeX2e (`04688cfa`) and LaTeX3 (`519a404a`) sources. The baselines contain
+23 numbered test blocks and 16,136 lines totaling 955,358 bytes after
+line-ending normalization.
+
+- Eleven LaTeX2e release rollback cases cover June 2021 through June 2026.
+  Each runs twice in PDF mode with the pinned `glyphtounicode.tex` in the
+  job directory, as in the upstream build. The first pass creates the
+  auxiliary file. The second must match the complete pinned log.
+- The two DVI-mode base cases check loop counts (`tlb0642`) and font
+  encodings (`tlb1042`). Both passes must match the pinned log. Only
+  `tlb0642` uses native `--typeset`. Each rollback case and `tlb0642` may
+  replace only its own `.aux` file.
+- Three hook cases and three LaTeX3 regular expression cases run once.
+  Both engines exited 1 after the expected diagnostics in `lthooks-errors`,
+  `lthooks-errors-deprecated` and `m3regex002`. All other cases exited zero.
+
+The format runner now keeps successive `\message` events on the same line
+and preserves the space before an input file opens. All 32 pairs of
+normalized transcripts matched byte for byte, including the first rollback
+passes. Each engine produced 31,801 lines totaling 1,884,088 bytes. All
+18 pairs of generated `.aux` files matched (144 bytes per engine).
+`tlb1042` produced no auxiliary file. Neither engine wrote a DVI or PDF.
+
+After [fetching the pinned inputs](#fetch-the-upstream-corpus), run from
+the repository root on Linux.
+
+```sh
+set -e
+blood build --release latech.cli.main -o target/release/latech
+blood run latech.scripts.conformance_corpus.main -- verify
+blood run latech.scripts.conformance_corpus.main -- catalog --output target/rebuilt-upstream.json
+cmp conformance/upstream.json target/rebuilt-upstream.json
+run="batch27-$(date +%s)-$$"
+blood run latech.scripts.conformance.main -- --suite upstream --reference --strict \
+  --binary target/release/latech --timeout 150 --run-id "$run" \
+  --reference-bin /usr/bin --texmf-root /usr/share/texlive/texmf-dist \
+  --case upstream.latex2e.tlb-latexrelease-rollback-2021-06-01.88646bc3ba00 \
+  --case upstream.latex2e.tlb-latexrelease-rollback-2021-11-15.bb363d25e62a \
+  --case upstream.latex2e.tlb-latexrelease-rollback-2022-06-01.35350649d389 \
+  --case upstream.latex2e.tlb-latexrelease-rollback-2022-11-01.d2770fff7973 \
+  --case upstream.latex2e.tlb-latexrelease-rollback-2023-06-01.bd7f43f21d49 \
+  --case upstream.latex2e.tlb-latexrelease-rollback-2023-11-01.614d2c742189 \
+  --case upstream.latex2e.tlb-latexrelease-rollback-2024-06-01.bcf0264fdb7f \
+  --case upstream.latex2e.tlb-latexrelease-rollback-2024-11-01.ee00364dd797 \
+  --case upstream.latex2e.tlb-latexrelease-rollback-2025-06-01.4836fc1fcd0f \
+  --case upstream.latex2e.tlb-latexrelease-rollback-2025-11-01.3c79c632b2d4 \
+  --case upstream.latex2e.tlb-latexrelease-rollback-2026-06-01.6efabdb78784 \
+  --case upstream.latex2e.tlb0642.3e3c7c93044d \
+  --case upstream.latex2e.tlb1042.ccd4c85a4b3f \
+  --case upstream.latex2e.lthooks-012.14bc406058ac \
+  --case upstream.latex2e.lthooks-errors-deprecated.748cab9c2f90 \
+  --case upstream.latex2e.lthooks-errors.b50b32ace992 \
+  --case upstream.latex3.m3regex002.b4672283283a \
+  --case upstream.latex3.m3regex004.483979dcb1db \
+  --case upstream.latex3.m3regex008.a733b5bd6a30
+for job in "target/conformance/runs/$run"/upstream.*; do
+  for log in "$job"/native-*.tlg; do
+    cmp "$log" "$job/reference-${log##*/native-}"
+  done
+  if [ -f "$job"/native/*.aux ] || [ -f "$job"/reference/*.aux ]; then
+    cmp "$job"/native/*.aux "$job"/reference/*.aux
+  fi
+done
+```
+
 ### Historical baseline and reviewed cases
 
 The compatibility results in the following catalog history refer to the
@@ -750,7 +819,7 @@ also checks the following original logs.
   cases run with `run-format --typeset` and have the same case-local auxiliary
   grant. The contract still compares their log output.
 
-The reviewed base suite now records 338 cases. The 43 earlier additions
+The historical base suite recorded 338 cases. The 43 earlier additions
 covered diagnostic recovery, class and package loading, rollback, option
 handling, counters, callbacks and two typeset log replays. The next 115
 cover further typeset paragraph, box and shipout logs through
@@ -825,9 +894,9 @@ Seven use evaluated typesetting, four review intentional diagnostic exits,
 six use `compare_final_pass`, and all eight grant only case-local managed
 outputs.
 
-Eleven additional LaTeX2e base profiles record 115 more reviewed cases:
-82 one-pass cases in four configurations, nine two-pass cases in
-`l3build-latex2e-lthooks2`, 20 two-pass cases in the doc, legacy, and
+The historical review covered 115 cases across eleven additional LaTeX2e
+base profiles, including 82 one-pass cases in four configurations, nine
+two-pass cases in `l3build-latex2e-lthooks2`, 20 two-pass cases in the doc, legacy, and
 search configurations, one two-pass case in the reviewed TU configuration,
 one two-pass xparse-configured base case, and two one-pass xparse-configured
 ltcmd cases. Each profile names and stages its pinned configuration

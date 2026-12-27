@@ -1046,6 +1046,94 @@
           "pdf_output": true
         },
         {
+          "source": "base/testfiles/tlb-latexrelease-rollback-2021-06-01.lvt",
+          "managed_outputs": [
+            "tlb-latexrelease-rollback-2021-06-01.aux"
+          ],
+          "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlb-latexrelease-rollback-2021-11-15.lvt",
+          "managed_outputs": [
+            "tlb-latexrelease-rollback-2021-11-15.aux"
+          ],
+          "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlb-latexrelease-rollback-2022-06-01.lvt",
+          "managed_outputs": [
+            "tlb-latexrelease-rollback-2022-06-01.aux"
+          ],
+          "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlb-latexrelease-rollback-2022-11-01.lvt",
+          "managed_outputs": [
+            "tlb-latexrelease-rollback-2022-11-01.aux"
+          ],
+          "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlb-latexrelease-rollback-2023-06-01.lvt",
+          "managed_outputs": [
+            "tlb-latexrelease-rollback-2023-06-01.aux"
+          ],
+          "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlb-latexrelease-rollback-2023-11-01.lvt",
+          "managed_outputs": [
+            "tlb-latexrelease-rollback-2023-11-01.aux"
+          ],
+          "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlb-latexrelease-rollback-2024-06-01.lvt",
+          "managed_outputs": [
+            "tlb-latexrelease-rollback-2024-06-01.aux"
+          ],
+          "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlb-latexrelease-rollback-2024-11-01.lvt",
+          "managed_outputs": [
+            "tlb-latexrelease-rollback-2024-11-01.aux"
+          ],
+          "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlb-latexrelease-rollback-2025-06-01.lvt",
+          "managed_outputs": [
+            "tlb-latexrelease-rollback-2025-06-01.aux"
+          ],
+          "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlb-latexrelease-rollback-2025-11-01.lvt",
+          "managed_outputs": [
+            "tlb-latexrelease-rollback-2025-11-01.aux"
+          ],
+          "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlb-latexrelease-rollback-2026-06-01.lvt",
+          "managed_outputs": [
+            "tlb-latexrelease-rollback-2026-06-01.aux"
+          ],
+          "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
           "source": "base/testfiles/tlb-utf8-dec-cp1252-2017.lvt",
           "managed_outputs": [
             "tlb-utf8-dec-cp1252-2017.aux"
@@ -1972,6 +2060,9 @@
           "source": "base/testfiles-lthooks/lthooks-011.lvt"
         },
         {
+          "source": "base/testfiles-lthooks/lthooks-012.lvt"
+        },
+        {
           "source": "base/testfiles-lthooks/lthooks-016.lvt"
         },
         {
@@ -2001,6 +2092,14 @@
         },
         {
           "source": "base/testfiles-lthooks/lthooks-032.lvt"
+        },
+        {
+          "source": "base/testfiles-lthooks/lthooks-errors-deprecated.lvt",
+          "diagnostics": true
+        },
+        {
+          "source": "base/testfiles-lthooks/lthooks-errors.lvt",
+          "diagnostics": true
         },
         {
           "source": "base/testfiles-lthooks/shipout-000.lvt"
@@ -4004,6 +4103,13 @@
           "compare_final_pass": true
         },
         {
+          "source": "base/testfiles/tlb0642.lvt",
+          "managed_outputs": [
+            "tlb0642.aux"
+          ],
+          "typeset": true
+        },
+        {
           "source": "base/testfiles/tlb0667.lvt",
           "managed_outputs": [
             "tlb0667.aux"
@@ -4068,6 +4174,9 @@
         {
           "source": "base/testfiles/tlb1026.lvt",
           "diagnostics": true
+        },
+        {
+          "source": "base/testfiles/tlb1042.lvt"
         },
         {
           "source": "base/testfiles/tlb1061.lvt",
@@ -7006,11 +7115,18 @@
           "diagnostics": true
         },
         {
+          "source": "l3kernel/testfiles/m3regex002.lvt",
+          "diagnostics": true
+        },
+        {
           "source": "l3kernel/testfiles/m3regex003.lvt",
           "managed_outputs": [
             "m3regex003.aux"
           ],
           "diagnostics": true
+        },
+        {
+          "source": "l3kernel/testfiles/m3regex004.lvt"
         },
         {
           "source": "l3kernel/testfiles/m3regex006.lvt",
@@ -7019,6 +7135,9 @@
         {
           "source": "l3kernel/testfiles/m3regex007.lvt",
           "diagnostics": true
+        },
+        {
+          "source": "l3kernel/testfiles/m3regex008.lvt"
         },
         {
           "source": "l3kernel/testfiles/m3regex009.lvt",
