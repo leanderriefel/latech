@@ -42,58 +42,59 @@ remain open.
 
 ## Verified benchmarks
 
-pdfLaTeX finished fastest on all four gallery projects. Latech matched
-its RGB output on all nine pages at 144 dpi. REVTeX text extraction
-differed. XeLaTeX and LuaLaTeX used different fonts and produced
-different pixels and links. The ACM builds used fallback fonts.
+pdfLaTeX finished first in all five rounds on each gallery project.
+Latech matched its renders on all nine pages at 144 dpi. REVTeX text
+extraction differed. Latech finished ahead of XeLaTeX and LuaLaTeX
+on ACM and ahead of LuaLaTeX on REVTeX. ACM used fallback fonts.
+XeLaTeX and LuaLaTeX produced different pixels and links from Latech.
 
 <!-- benchmarks:start -->
 Median wall time in milliseconds. **Ratio** divides the competitor’s median by Latech’s. Above 1× favors Latech. Wins count rounds in which Latech finished sooner.
 
 ### Complete gallery builds
 
-Latech `e260d363` · 2026-12-26 · [Raw samples](docs/showcase/results.json) · [PDFs and method](docs/showcase/README.md#method)
+Latech `2825ac8a` · 2026-12-27 · [Raw samples](docs/showcase/results.json) · [PDFs and method](docs/showcase/README.md#method)
 
 | Task | Competitor | Competitor ms | Latech ms | Ratio | Latech wins |
 | --- | --- | ---: | ---: | ---: | ---: |
-| PGFPlots | pdfLaTeX | 1115.53 | 7393.07 | 0.151× | 0/5 |
-| PGFPlots | XeLaTeX | 1304.99 | 7393.07 | 0.177× | 0/5 |
-| PGFPlots | LuaLaTeX | 2003.27 | 7393.07 | 0.271× | 0/5 |
-| Beamer | pdfLaTeX | 1472.12 | 9430.69 | 0.156× | 0/5 |
-| Beamer | XeLaTeX | 1589.65 | 9430.69 | 0.169× | 0/5 |
-| Beamer | LuaLaTeX | 2346.76 | 9430.69 | 0.249× | 0/5 |
-| ACM | pdfLaTeX | 1161.07 | 6198.74 | 0.187× | 0/5 |
-| ACM | XeLaTeX | 5967.00 | 6198.74 | 0.963× | 1/5 |
-| ACM | LuaLaTeX | 7124.62 | 6198.74 | 1.149× | 5/5 |
-| REVTeX | pdfLaTeX | 881.08 | 3478.33 | 0.253× | 0/5 |
-| REVTeX | XeLaTeX | 1188.71 | 3478.33 | 0.342× | 0/5 |
-| REVTeX | LuaLaTeX | 2481.10 | 3478.33 | 0.713× | 0/5 |
+| PGFPlots | pdfLaTeX | 1169.34 | 3129.32 | 0.374× | 0/5 |
+| PGFPlots | XeLaTeX | 1348.65 | 3129.32 | 0.431× | 0/5 |
+| PGFPlots | LuaLaTeX | 1998.62 | 3129.32 | 0.639× | 0/5 |
+| Beamer | pdfLaTeX | 1438.90 | 4194.60 | 0.343× | 0/5 |
+| Beamer | XeLaTeX | 1603.17 | 4194.60 | 0.382× | 0/5 |
+| Beamer | LuaLaTeX | 2385.35 | 4194.60 | 0.569× | 0/5 |
+| ACM | pdfLaTeX | 1143.15 | 2186.24 | 0.523× | 0/5 |
+| ACM | XeLaTeX | 6057.62 | 2186.24 | 2.771× | 5/5 |
+| ACM | LuaLaTeX | 7209.63 | 2186.24 | 3.298× | 5/5 |
+| REVTeX | pdfLaTeX | 850.17 | 1692.16 | 0.502× | 0/5 |
+| REVTeX | XeLaTeX | 1176.65 | 1692.16 | 0.695× | 0/5 |
+| REVTeX | LuaLaTeX | 2413.52 | 1692.16 | 1.426× | 5/5 |
 
-**First use.** With an empty Latech format cache, the PGFPlots paper took 54.39 seconds in a separate build. All timed rounds above used warm formats.
+**First use.** With an empty Latech format cache, the PGFPlots paper took 31.11 seconds in a separate build. All timed rounds above used warm formats.
 
 ### Paper builds and resource use
 
-Latech `bc78d1a3` and pdfLaTeX · 2026-12-26 · [Raw samples](benchmarks/compiler-bc78d1a3.json) · [Commands and checks](benchmarks/compiler-bc78d1a3.md)
+Latech `2825ac8a` and pdfLaTeX · 2026-12-27 · [Raw samples](benchmarks/compiler-2825ac8a.json) · [Commands and checks](benchmarks/compiler-2825ac8a.md)
 
 Single passes read identical settled auxiliary files. Complete builds start without project outputs. Both use warm formats and run on one logical CPU.
 
 | Task | Competitor | Competitor ms | Latech ms | Ratio | Latech wins |
 | --- | --- | ---: | ---: | ---: | ---: |
-| research-paper · settled single pass | pdfLaTeX | 366.40 | 1575.28 | 0.233× | 0/6 |
-| research-paper · complete build | pdfLaTeX | 1095.83 | 4484.15 | 0.244× | 0/6 |
-| lost-sample · settled single pass | pdfLaTeX | 570.55 | 2854.85 | 0.200× | 0/6 |
-| lost-sample · complete build | pdfLaTeX | 1186.30 | 5588.10 | 0.212× | 0/6 |
+| research-paper · settled single pass | pdfLaTeX | 347.00 | 957.09 | 0.363× | 0/6 |
+| research-paper · complete build | pdfLaTeX | 1095.70 | 1475.15 | 0.743× | 0/6 |
+| lost-sample · settled single pass | pdfLaTeX | 581.52 | 1615.65 | 0.360× | 0/6 |
+| lost-sample · complete build | pdfLaTeX | 1116.87 | 2200.97 | 0.507× | 0/6 |
 
-**First use.** Starting with an empty format cache, the research paper took 45.98 seconds and 178.24 MiB peak RSS in Latech. The distribution supplied a prebuilt pdfLaTeX format.
+**First use.** Starting with an empty format cache, the research paper took 29.89 seconds and 206.18 MiB peak RSS in Latech. The distribution supplied a prebuilt pdfLaTeX format.
 
 Resource pairs show **Latech / pdfLaTeX** medians.
 
 | Task | CPU ms | Peak RSS MiB | Disk writes KiB |
 | --- | ---: | ---: | ---: |
-| research-paper · settled single pass | 1555.00 / 360.00 | 86.24 / 31.12 | 988.00 / 168.00 |
-| research-paper · complete build | 4455.00 / 1035.00 | 144.53 / 31.11 | 132.00 / 532.00 |
-| lost-sample · settled single pass | 2830.00 / 560.00 | 101.13 / 32.76 | 1728.00 / 208.00 |
-| lost-sample · complete build | 5560.00 / 1170.00 | 156.84 / 32.77 | 164.00 / 420.00 |
+| research-paper · settled single pass | 940.00 / 340.00 | 86.68 / 31.06 | 988.00 / 168.00 |
+| research-paper · complete build | 1460.00 / 1040.00 | 181.46 / 31.13 | 132.00 / 532.00 |
+| lost-sample · settled single pass | 1600.00 / 570.00 | 101.68 / 32.74 | 1728.00 / 208.00 |
+| lost-sample · complete build | 2180.00 / 1090.00 | 211.48 / 32.77 | 164.00 / 420.00 |
 
 ### Editor sessions
 
@@ -129,10 +130,10 @@ across identical builds. Editing the body runs TeX again. Use
 `LATECH_TIMINGS=1` to see where time goes.
 
 **Render gallery.** Compare [16 PDFs from four engines](docs/showcase/README.md).
-On 2026-12-26, [Latech `e260d363`](https://github.com/leanderriefel/latech/commit/e260d36358b19cbe5035303fdfff345d8eb233f2)
+On 2026-12-27, [Latech `2825ac8a`](https://github.com/leanderriefel/latech/commit/2825ac8ac01330d8aabeeb46bbe2be2be2f98ea4)
 matched pdfLaTeX pixel for pixel on all nine pages at 144 dpi. All 124
 links and 14 bookmarks matched. [REVTeX text extraction](docs/DOCUMENT-MATRIX.md#revtex-text-extraction)
-differed. pdfLaTeX finished fastest on all four projects on the Linux host.
+differed.
 [See the measured ranges and first-use cost](docs/showcase/README.md#build-times).
 
 **Editor.** Go to Definition now follows computed command names, arguments

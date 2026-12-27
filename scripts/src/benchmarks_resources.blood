@@ -181,13 +181,15 @@ priv fn editor_suite() -> Suite needs { std.sys.Fs } fails { Error, std.sys.IoEr
     suite
 }
 
+priv const COMPILER_REVISION: str = "2825ac8ac01330d8aabeeb46bbe2be2be2f98ea4"
+
 priv fn compiler_suite() -> (Suite, MedianUsage) needs { std.sys.Fs }
     fails { Error, NotFound, std.sys.IoError, std.Malformed, std.json.Bad } {
-    let source = "benchmarks/compiler-bc78d1a3.json"
+    let source = "benchmarks/compiler-${COMPILER_REVISION[..8]}.json"
     let raw = std.sys.Fs.read_text(source)?.replace("\r\n", "\n")
     let run = std.json.decode<CompilerReport>(raw)?
     if !run.competitor.starts_with("pdfTeX ") || run.competitor != run.versions.get("pdflatex")? ||
-        run.revision != "bc78d1a3de0f58fd8dd46bcb0fb8e071e1d7647b" || run.papers.len() != 2 ||
+        run.revision != COMPILER_REVISION || run.papers.len() != 2 ||
         run.first_in_pair.len() != 6 || run.rows.len() != 4 || run.load1_before_pair.len() != run.rows.len() * run.first_in_pair.len() {
         fail Error { reason: "unrecognized or incomplete compiler report" }
     }
@@ -214,7 +216,7 @@ priv fn compiler_suite() -> (Suite, MedianUsage) needs { std.sys.Fs }
 priv fn compiler_tables(data: Catalog, full: bool) -> str {
     let dir = if full { "../" } else { "" }
     let suite = data.compiler
-    let out = "\n\n### Paper builds and resource use\n\nLatech `${suite.revision[..8]}` and pdfLaTeX · ${suite.date} · [Raw samples]($dir${suite.source}) · [Commands and checks](${dir}benchmarks/compiler-bc78d1a3.md)\n\n"
+    let out = "\n\n### Paper builds and resource use\n\nLatech `${suite.revision[..8]}` and pdfLaTeX · ${suite.date} · [Raw samples]($dir${suite.source}) · [Commands and checks](${dir}benchmarks/compiler-${suite.revision[..8]}.md)\n\n"
     out.push("Single passes read identical settled auxiliary files. Complete builds start without project outputs. Both use warm formats and run on one logical CPU.\n\n")
     out.push(timing_rows(suite.rows, full))
     out.push("\n**First use.** Starting with an empty format cache, the research paper took ${seconds(data.compiler_first_use.wall_ms)} seconds and ${metric(data.compiler_first_use.max_rss_kib / 1024.0)} MiB peak RSS in Latech. The distribution supplied a prebuilt pdfLaTeX format.\n\n")

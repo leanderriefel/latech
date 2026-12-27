@@ -164,8 +164,9 @@ comparison passed again.
 
 Blood verified the source, PDF and preview hashes of both the
 [2026-12-12 gallery](https://github.com/leanderriefel/latech/tree/2b7a526f9bfb12d4ea802ffcea203a1fbaa6cf5a/docs/showcase)
-and the [2026-12-26 gallery](showcase/README.md). Each check inspected
-16 PDFs with `--artifacts-only --renderer /usr/bin/pdftoppm --pdftotext /usr/bin/pdftotext`.
+and the [2026-12-26 gallery](https://github.com/leanderriefel/latech/tree/2825ac8ac01330d8aabeeb46bbe2be2be2f98ea4/docs/showcase).
+Each check inspected 16 PDFs with
+`--artifacts-only --renderer /usr/bin/pdftoppm --pdftotext /usr/bin/pdftotext`.
 Use `--directory` to select an extracted copy of the older gallery.
 
 The [historical runner and publisher](https://github.com/leanderriefel/latech/tree/2b7a526f9bfb12d4ea802ffcea203a1fbaa6cf5a/scripts)
@@ -175,21 +176,26 @@ raster hashes. Blood checks the archived PDF bytes, dimensions, bookmarks
 and historical link counts. It makes fresh Poppler observations and only
 compares those digests with reports from the same inspection method.
 
-### Four-engine run on 2026-12-26
+### Four-engine run on 2026-12-27
 
 The [published gallery](showcase/README.md) contains 16 PDFs and previews
-from the release CLI at `e260d36358b19cbe5035303fdfff345d8eb233f2` and
-three TeX Live engines. Blood 0.0.23 (`304e45c1`) built the release CLI and
-gallery runner from tree `bdd2cf3ae0d83bd9763e75152a1872c4d5763c84`.
-The CLI SHA-256 was
-`a07479c1049b8ac9928e4655b8f7bf8feb52ea2b1acd92ce38fe8e23dfea2e7f`.
+from the release CLI at `2825ac8ac01330d8aabeeb46bbe2be2be2f98ea4` and
+three TeX Live engines. Blood 0.0.23 (build `304e45c1`, store `ce5d0f30`)
+built both release binaries from tree `33510922afe055d9d1436d0fda08a2076b3e3ea2`.
+
+| Program | SHA-256 |
+| --- | --- |
+| Latech | `a767940513f41102fbccb0cb81fec6788e41a14b9a392b8a0b06144be73dc16f` |
+| Gallery runner | `63cc3812e43a5700d7f21c3a0a7795c2e4ad8fca14d9331de390f1d182b2981e` |
+
 The [raw results](showcase/results.json) include executable hashes, six
 input hashes, page observations and every measured build time.
 
 All 97 builds succeeded. The runner verified 16 warmups, 80 measured
-builds and a separate first use with an empty Latech format cache. That
-PGFPlots build took 54.39 seconds and produced the same format bytes as
-the initial warmup. `--verify-run` inspected 81 distinct PDFs, including
+builds and a separate first use with an empty Latech format cache. The
+PGFPlots first use took 31.11 seconds and produced the same format bytes
+as the initial warmup. We cleared `LATECH_BUILD_CACHE` for the whole run.
+`--verify-run` inspected 81 distinct PDFs, including
 65 that differed in bytes from their warmup. Each repeated build matched
 its own engine's page structure, layout and full-page RGB. After
 `--from-run`, `--check` with both Poppler tools verified all 16 published
@@ -197,7 +203,8 @@ PDFs and their previews against the recorded hashes.
 
 Latech matched pdfLaTeX on all nine pages at 144 dpi and on all 124 links
 and 14 bookmarks. Independent `pdftoppm -cropbox` renders confirmed every
-RGB hash for those two engines. `pdftotext -layout` matched except for the
+RGB hash across all 36 pages from the four engines. `pdftotext -layout`
+matched between Latech and pdfLaTeX except for the
 [REVTeX delimiters, accents and diagram](DOCUMENT-MATRIX.md#revtex-text-extraction).
 The Beamer PDFs used the same six font names. Latech embedded two CMSS8
 objects and pdfLaTeX embedded one. For the ACM paper, all four engines
@@ -210,10 +217,18 @@ on each project. After the warmups the runner rotated the starting engine
 across five rounds. The Linux runner and its children shared vCPU 5 at nice 19 on
 an eight-vCPU AMD EPYC-Rome KVM guest with 15.2 GiB of RAM, Ubuntu
 26.04.1 LTS and Linux 7.0.0-38-generic. Other work ran on the host.
-One-minute load went from 2.88 to 3.16 over 12:35:45–12:43:49 UTC.
-The complete run used 99% of one CPU and incurred 162 major page faults.
+One-minute load went from 2.52 to 2.36 over 01:03:59–01:09:49 UTC.
+GNU Time reported 99% of one CPU, 269.81 MiB peak RSS and 108 major
+page faults for the whole run. The [paper benchmarks](BENCHMARKS.md#paper-builds-and-resource-use)
+measure Latech and pdfLaTeX separately.
 
-A separate warm Beamer profile with `LATECH_TIMINGS=1` traced 9.45 of
+A separate warm Beamer profile with `LATECH_TIMINGS=1` measured 4.08 seconds
+inside Latech. The two TeX passes took 2.53 and 1.43 seconds, accounting
+for 97.1% of the total. The second pass validated the preamble in 11 ms.
+Setup took 79 ms and rendering and publication took 13 ms. The profile
+reproduced the five page renders and text layout of the warmup.
+
+In the earlier `e260d363` run, the Beamer profile attributed 9.45 of
 9.62 seconds to the two execution passes (98.3%). Setup took 109 ms
 and rendering and publication took 14 ms. Latech and pdfLaTeX each used
 99% of one CPU and reproduced their warmup layout and all five rasters.
