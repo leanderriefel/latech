@@ -116,3 +116,32 @@ test "indexed controls survive map growth, builtin overrides and assignments bey
     assert meaning(job, .Control(first)) == .Character(57)
     assert meaning(job, .Control(later)) == .Character(67)
 }
+
+test "indexed globals, fallback primitives and undefined names regain their meanings after local overrides" {
+    let job = TexEngine.new_initialization("")
+    let at = job.source_map.main_origin()
+    let global = intern(mut job, "base")
+    let builtin = intern(mut job, "relax")
+    let missing = intern(mut job, "missing")
+    let extra = intern(mut job, "extra")
+    bind(mut job.state, .Control(global), .Character(17), true)
+    bind(mut job.state, .Control(extra), .Character(27), true)
+    index_job_controls(mut job)
+    for _ in 0..2 {
+        begin_group(mut job, at, .Brace)?
+        for id in [global, builtin, missing] {
+            bind(mut job.state, .Control(id), .Character(37), false)
+            assert meaning(job, .Control(id)) == .Character(37)
+        }
+        begin_group(mut job, at, .Brace)?
+        bind(mut job.state, .Control(global), .Undefined, false)
+        assert meaning(job, .Control(global)) == .Undefined
+        assert meaning(job, .Control(extra)) == .Character(27)
+        end_group(mut job, at, .Brace)?
+        assert meaning(job, .Control(global)) == .Character(37)
+        end_group(mut job, at, .Brace)?
+        assert meaning(job, .Control(global)) == .Character(17)
+        assert meaning(job, .Control(builtin)) == .Primitive(.Relax)
+        assert meaning(job, .Control(missing)) == .Undefined
+    }
+}

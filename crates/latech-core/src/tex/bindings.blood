@@ -23,10 +23,15 @@ priv fn key_of(kind: TexTokenKind) -> Option<Key> {
 }
 
 // The global map only inserts and replaces. Its dense positions therefore
-// stay in insertion order, including across growth. Local groups may remove
-// bindings and are always consulted separately.
+// stay in insertion order, including across growth. A local assignment marks
+// just its slot for group lookup. Keeping that mark after the group closes is
+// conservative and lets the index retain the original global position.
 @derive(Copy)
-priv enum ControlSlot { Global(u16), Builtin(u16), Undefined, Unindexed }
+priv enum ControlSlot {
+    Global(u16), Builtin(u16), Undefined
+    ScopedGlobal(u16), ScopedBuiltin(u16), ScopedUndefined
+    Unindexed
+}
 
 priv const CONTROL_INDEX_LIMIT: u64 = 65_536
 
@@ -91,19 +96,22 @@ priv fn meaning<P>(e: TexEngine<P>, kind: TexTokenKind) -> Meaning {
         let n = e.alignment.frames.len() - 1
         if e.alignment.frames[n].ending && kind == e.alignment.frames[n].terminator { return .Primitive(.Alignment(.EndTemplate)) }
     }
-    let bit = binding_bit(key)
-    for i in 0..e.state.groups.len() {
-        let n = e.state.groups.len() - 1 - i
-        if e.state.groups[n].binding_mask & bit == 0 { continue }
-        if e.state.groups[n].saved.bindings.lookup(key) is .Some(value) { return value }
-    }
-    if key is .Control(id) && id.to_u64() < e.state.controls.len() {
-        match e.state.controls[id] {
-            .Global(pos) => return e.state.base.bindings.values_view()[pos]
-            .Builtin(pos) => return .Primitive(e.state.builtins[pos])
-            .Undefined => return .Undefined
-            .Unindexed => ()
+    let slot = if key is .Control(id) && id.to_u64() < e.state.controls.len() {
+        e.state.controls[id]
+    } else { ControlSlot.Unindexed }
+    if slot is .ScopedGlobal(_) | .ScopedBuiltin(_) | .ScopedUndefined | .Unindexed {
+        let bit = binding_bit(key)
+        for i in 0..e.state.groups.len() {
+            let n = e.state.groups.len() - 1 - i
+            if e.state.groups[n].binding_mask & bit == 0 { continue }
+            if e.state.groups[n].saved.bindings.lookup(key) is .Some(value) { return value }
         }
+    }
+    match slot {
+        .Global(pos) | .ScopedGlobal(pos) => return e.state.base.bindings.values_view()[pos]
+        .Builtin(pos) | .ScopedBuiltin(pos) => return .Primitive(e.state.builtins[pos])
+        .Undefined | .ScopedUndefined => return .Undefined
+        .Unindexed => ()
     }
     if e.state.base.bindings.lookup(key) is .Some(value) { return value }
     if key is .Control(id) { return initial_meaning(e, e.name(id)) }
@@ -165,8 +173,18 @@ priv fn bind(mut state: State, key: Key, value: Meaning, global: bool) {
     } else {
         let n = state.groups.len() - 1
         if state.groups[n].saved.bindings.lookup(key) is .Some(old) { release_binding(mut state, old) }
-        else { record_save(mut state, n, .Binding(key)) }
-        state.groups[n].binding_mask |= binding_bit(key)
+        else {
+            record_save(mut state, n, .Binding(key))
+            if key is .Control(id) && id.to_u64() < state.controls.len() {
+                match state.controls[id] {
+                    .Global(pos) => state.controls[id] = .ScopedGlobal(pos)
+                    .Builtin(pos) => state.controls[id] = .ScopedBuiltin(pos)
+                    .Undefined => state.controls[id] = .ScopedUndefined
+                    _ => ()
+                }
+            }
+            state.groups[n].binding_mask |= binding_bit(key)
+        }
         state.groups[n].saved.bindings.insert(key, value)
     }
 }
