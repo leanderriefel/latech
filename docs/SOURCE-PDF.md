@@ -1691,15 +1691,17 @@ requires an invertible stroke-time matrix. `strokepath`, stroke adjustment,
 flatness setters and arbitrary PostScript font stroking remain unsupported.
 
 Page `ps:` programs position through the actual `a` procedure before and after
-execution. Quote specials execute the actual `special.pro` procedures
+execution. `ps::` programs continue from the current point without positioning;
+`ps::[begin]` and `ps::[nobreak]` position once before execution, and
+`ps::[end]` continues without positioning. Quote specials execute the actual
+`special.pro` procedures
 `@beginspecial`, `@setspecial` and `@endspecial`; supply that program explicitly
 with `--ps-header special.pro=D:/texlive/2026/texmf-dist/dvips/base/special.pro`.
 It is loaded after explicit headers, matching dvips's prescan ordering. Raw
 programs may preserve save state across adjacent specials, as used by pict2e.
 Draws carry their VM page-submission index; painting after a page's `showpage`
 is rejected instead of being appended to that already submitted native page.
-The `ps::` positioning variants, `plotfile`, and shell-command specials are
-unsupported.
+The `plotfile` and shell-command specials are unsupported.
 
 With `--backend dvips` and no configured dimensions, the last shipped
 `papersize=width,height` special sets the size of every page. This is the
