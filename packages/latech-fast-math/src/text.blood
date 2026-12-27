@@ -24,10 +24,33 @@ priv fn is_text(name: str) -> bool {
         name == "textmd" || name == "textup" || lookup(TEXT_FONTS, name) != ""
 }
 
+// Wait for the complete run so a literal quote can pair with a \char.
+priv fn text_quotes(text: str, mono: bool) -> str {
+    let result = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let quote = text.byte(i)
+        i += 1
+        if quote != 39 && quote != 96 { continue }
+        result.push(text[start..i-1])
+        if i < text.len() && text.byte(i) == quote {
+            i += 1
+            result.push(if mono { text[i-2..i].clone() } else if quote == 39 { "”" } else { "“" })
+        } else {
+            result.push(if quote == 39 { "’" } else { "‘" })
+        }
+        start = i
+    }
+    result.push(text[start..])
+    result
+}
+
 priv fn flush_text(mut parts: Vec<str>, mut run: str, face: str) {
     if run.is_empty() { return }
     let text = std.mem.replace(mut run, "")
     if face != "monospace" && text.contains("--") { text = text.replace("---", "—").replace("--", "–") }
+    if text.contains("'") || text.contains("\u{60}") { text = text_quotes(text, face == "monospace") }
     if face == "" {
         parts.push("<mtext>$text</mtext>")
         return
@@ -207,12 +230,6 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str, rest: bool = false, 
         } else if s == "⋮" {
             flush_text(mut parts, mut run, face)
             parts.push(text_vdots())
-        } else if s == "-" && braced && face != "monospace" && eat(mut p, "-") {
-            run.push(if eat(mut p, "-") { "—" } else { "–" })
-        } else if s == "'" {
-            run.push(if eat(mut p, "'") { if face == "monospace" { "''" } else { "”" } } else { "’" })
-        } else if s == "\u{60}" {
-            run.push(if eat(mut p, "\u{60}") { if face == "monospace" { "\u{60}\u{60}" } else { "“" } } else { "‘" })
         } else if s == "<" { run.push("&lt;") }
         else if s == ">" { run.push("&gt;") }
         else if s.len() > 1 || s.byte(0) == 127 { run.push(text_character(s, pos)?) }
@@ -260,8 +277,13 @@ priv fn text_character(s: str, pos: u64) -> str fails { ParseError } {
     if UNICODE_ALIASES.contains(s) {
         fail ParseError { message: "Unsupported text character ${std.json.encode(s)}", position: pos }
     }
+    text_glyph(s)
+}
+
+priv fn text_glyph(s: str) -> str {
     match s {
         "·" => "⋅"
+        "ℎ" => "h"
         "ℂ" => "C"
         "ℍ" => "H"
         "ℕ" => "N"

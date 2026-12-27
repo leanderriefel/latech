@@ -103,7 +103,9 @@ priv fn bold(body: str) -> str {
             if content.len() == start + 6 { return "<mi${content[3..content.len()-5]}</mi>" }
         } else { return content }
     }
-    let tag = if content.starts_with("<mrow><mo>") { "mo" } else { "mi" }
+    let prefix = "<mrow><mo>"
+    let tag = if content.starts_with(prefix) && (try content.find_from("</mo>", prefix.len())) is .Ok(end) &&
+            !(content[prefix.len()..end] is "⋅" | "," | ";" | "!" | "?") { "mo" } else { "mi" }
     "<$tag>$content</$tag>"
 }
 
@@ -169,7 +171,13 @@ priv fn codepoint(mut p: Parser, internal: bool, font: str, text_mode: bool = fa
         }
     }
     if point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) { fail error(p, "\\@char with invalid code point $point") }
-    if text_mode { return escape(std.text.from_scalar(point.to_u32())) }
+    if text_mode {
+        return match point {
+            32 => " "
+            39 => "'"
+            _ => escape(text_glyph(std.text.from_scalar(point.to_u32())))
+        }
+    }
     let value = match point {
         42 => "∗"
         45 => "−"

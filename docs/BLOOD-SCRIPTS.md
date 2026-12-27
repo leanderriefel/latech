@@ -154,11 +154,12 @@ accepted an input KaTeX rejected. These results cover more cases than the
 160 expression and mode pairs used for browser timing.
 
 Grouped operator labels fixed 26 expression and mode pairs at `902216a9`.
-Support for `\operatornamewithlimits`, literal limit controls and
-single-token labels fixed another 441. Neither change lost a previous
-match. The diagnostic run counted 52,036 matches and 4,626 failures.
+At `3837e84b`, support for `\operatornamewithlimits`, literal limit controls
+and single-token labels fixed another 441. Text character codes, combining
+accents and bold punctuation recovered 28 more. No previous matches were
+lost. The diagnostic run counted 52,064 matches and 4,598 failures.
 Rejection counts stayed unchanged. The optional command now stops at
-`\text{\char"20}`. All 29 native tests, 2,228 feature assertions and
+`\TextOrMath{T}{a+b}^2`. All 31 native tests, 2,228 feature assertions and
 38,972 frozen differential comparisons passed.
 
 ## Gallery reference verification

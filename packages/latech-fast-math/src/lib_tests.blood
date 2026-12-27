@@ -118,7 +118,30 @@ test "an unbraced operator control is one complete label" {
     assert_error(r"\operatorname@\frac12", "Expected a text group", 14)
 }
 
+test "text character codes join the same ligatures as adjacent literal tokens" {
+    assert_body(r#"\text{\char"20\char"27}"#, "<mtext> ’</mtext>")?
+    assert_body(r"\text{\@char{96}\@char{96}a\@char{39}'}", "<mtext>“a”</mtext>")?
+    assert_body(r"\text{\@char{45}--}", "<mtext>—</mtext>")?
+    assert_body(r"\texttt{\char39\char39\char39}", "<mtext mathvariant=\"monospace\">''’</mtext>")?
+    assert_body(r"\textbf{a\@char{32}b}", "<mtext mathvariant=\"bold\">a b</mtext>")?
+    assert_body(r"\text{\char60\char38\char62}", "<mtext>&lt;&amp;&gt;</mtext>")?
+}
+
+test "combining accents attach to one glyph within numbers and text" {
+    let two = r#"<mover accent="true"><mn>2</mn><mo>ˊ</mo></mover>"#
+    assert_body("12́", "<mn>1</mn>$two")?
+    assert_body("1.2́34", "<mn>1.</mn>$two<mn>34</mn>")?
+    assert_body(".2́", "<mi mathvariant=\"normal\">.</mi>$two")?
+    assert_body(r"\text{·́}", r#"<mover accent="true"><mtext>⋅</mtext><mo>ˊ</mo></mover>"#)?
+    assert_body(r"\text{ℂ́}", r#"<mover accent="true"><mtext>C</mtext><mo>ˊ</mo></mover>"#)?
+    assert_body(r"\text{∫́}", r#"<mover accent="true"><mtext>∫</mtext><mo>ˊ</mo></mover>"#)?
+    assert_body("⋮́", r#"<mover accent="true"><mtext>⋮</mtext><mo>ˊ</mo></mover>"#)?
+    assert_error("12̐", "Unknown accent '̐'", 2)
+}
+
 test "unicode accents, operators and text boxes" {
+    assert_body(r"\boldsymbol{·\alpha}", r#"<mi><mrow><mo>⋅</mo><mi mathvariant="bold-italic">α</mi></mrow></mi>"#)?
+    assert_body(r"\boldsymbol{+x}", r#"<mo><mrow><mo>+</mo><mi mathvariant="bold-italic">x</mi></mrow></mo>"#)?
     assert_body("î", "<mover accent=\"true\"><mi mathvariant=\"normal\">ı</mi><mo>^</mo></mover>")?
     assert_body("î", "<mover accent=\"true\"><mi mathvariant=\"normal\">ı</mi><mo>^</mo></mover>")?
     assert_error("x̐", "Unknown accent '̐'", 1)

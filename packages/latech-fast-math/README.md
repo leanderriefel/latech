@@ -360,7 +360,8 @@ both math and text mode. The marks use the same accents as `\'`, `\~`, `\^`,
 `\u`, `\v`, `\.`, `\"`, `\r`, `\H`, `\c`, and `\=`, including multiple marks
 stacked in source order (`x` plus U+0301 plus U+0308). Supported combining
 marks attach to any single-symbol base, as in `x` plus U+0301, `1` plus
-U+0301, `∞` plus U+0301, `😀` plus U+0301, or `𝒜` plus U+0301. A raw Unicode
+U+0301, `∞` plus U+0301, `😀` plus U+0301, or `𝒜` plus U+0301. In a number
+such as `1.2́34`, only the `2` carries the accent. A raw Unicode
 macro alias followed by a combining mark does not expand, matching KaTeX:
 `ℬ` plus U+0301 accents `mtext` `ℬ`. As in KaTeX, accented `i` and `j` use
 dotless bases. In math mode, the double-acute and cedilla marks fall back to
@@ -555,11 +556,13 @@ right and left curly quotes, and `\lq`, `\rq`, `\space`, and `\nobreakspace`
 are available. In math mode, `~` inserts a no-break space and `` ` `` inserts a
 left quote; primes still use `'`.
 
-Text mode forms KaTeX's dash and quote ligatures from adjacent characters:
+Text mode forms KaTeX's dash and quote ligatures from adjacent characters.
 `--` becomes an en dash, `---` an em dash, two backticks a left double quote,
 and two apostrophes a right double quote. Runs combine from left to right, so
-`----` gives `—-`. Groups, math switches, and commands break a run; monospace
-`\texttt` and `\tt` keep the ASCII dash and doubled-quote pairs. Text groups
+`----` gives `—-`. Characters from `\char` and `\@char` participate in the
+same run, so `\text{\@char{39}'}` gives `”`. Groups and math switches break a
+run. Monospace `\texttt` and `\tt` keep ASCII dashes and doubled-quote pairs.
+Single backticks and apostrophes become `‘` and `’` in both fonts. Text groups
 also accept KaTeX's inline `\verb` command, so `\text{a\verb|b c|d}` emits a
 monospace text run whose spaces are no-break spaces, and `\verb*` replaces
 spaces with `␣`. Inside a monospace text font such as `\texttt`, inline
@@ -1334,8 +1337,10 @@ token and works in math and text groups; `\@char{65}` renders `A`, while
 `\@char65` consumes `6` as code point 6 and leaves `5` in the list. In math
 mode, code points `42` (`*`), `45` (`-`), `96` (`` ` ``), and `124` (`|`)
 render as `∗`, `−`, `‘`, and `∣` like KaTeX across decimal, octal,
-hexadecimal, backtick, and `\@char{...}` forms; text groups keep the literal
-characters. Raw Unicode text tokens also work inside operator labels.
+hexadecimal, backtick, and `\@char{...}` forms. In text groups, code point
+`32` inserts a no-break space. The characters `*` and `|` stay literal, and
+dashes and quotes follow the text ligature rules. Raw Unicode text tokens
+also work inside operator labels.
 
 The renderer starts with built-in commands available but allows local
 definitions to shadow them, including `\frac`, `\left`, and `\begin`. It does
@@ -1488,7 +1493,8 @@ Unbraced `,` keeps its legacy `<mo>` markup without KaTeX's separator
 attribute, and direct raw `\,` and `\ ` spacing markup remains for differential
 compatibility; macro-expanded `\ ` matches KaTeX's no-break space. Math-mode
 `\char` and `\@char` outputs map `*`, `-`, `` ` ``, and `|` to `∗`, `−`, `‘`,
-and `∣` like KaTeX, while text groups keep the literal characters. Raw `/`,
+and `∣` like KaTeX. Text groups apply the same ligatures to literal and
+encoded characters. Raw `/`,
 `"`, and `@` now render as upright `mi` tokens like KaTeX. Direct standalone
 literal `.` tokens outside dot-command expressions keep the exploratory frozen
 `<mo>` markup for differential compatibility, while macro-expanded standalone

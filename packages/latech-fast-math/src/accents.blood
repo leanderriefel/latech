@@ -32,7 +32,18 @@ priv fn accented(mut p: Parser, s: str, pos: u64, font: str, text: bool) -> str 
     let key = if base == "i" { "ı" } else if base == "j" { "ȷ" } else { base }
     let output = if text {
         let attr = if font == "" { "" } else { " mathvariant=\"$font\"" }
-        "<mtext$attr>${escape(key)}</mtext>"
+        match key {
+            "ℎ" => "<mi$attr>h</mi>"
+            "…" => "<mo>…</mo>"
+            "'" => "<mtext$attr>’</mtext>"
+            "\u{60}" => "<mtext$attr>‘</mtext>"
+            _ => "<mtext$attr>${escape(text_glyph(key))}</mtext>"
+        }
+    } else if key == "⋮" {
+        "<mtext>⋮</mtext>"
+    } else if key == "." || key == "|" {
+        let value = if key == "." { "." } else { "∣" }
+        variant("<mi mathvariant=\"normal\">$value</mi>", font)
     } else if key == "ı" || key == "ȷ" {
         variant("<mi mathvariant=\"normal\">$key</mi>", font)
     } else {

@@ -270,6 +270,10 @@ priv fn argument(mut p: Parser, depth: u64, font: str, style: u64, simple: bool 
     if a.base != "" { a.base } else { a.xml }
 }
 
+priv fn plain_digit(p: Parser) -> bool {
+    digit(peek(p)) && (p.at + 1 == p.tokens.len() || !combining(p.tokens[p.at+1].text))
+}
+
 priv fn read_atom(mut p: Parser, depth: u64, font: str, style: u64, in_list: bool, simple: bool) -> Atom fails { ParseError } {
     let pos = position(p)
     let token = peek(p).to_owned()
@@ -297,15 +301,16 @@ priv fn read_atom(mut p: Parser, depth: u64, font: str, style: u64, in_list: boo
     let accent = accented(mut p, token, pos, font, false)?
     if accent != "" { return plain(move accent) }
     if in_list && (digit(token) || (token == "." && digit(peek(p)))) {
+        if token == "." && !plain_digit(p) { return plain(variant("<mi mathvariant=\"normal\">.</mi>", font)) }
         let n = token.clone()
-        while digit(peek(p)) {
+        while plain_digit(p) {
             n.push(peek(p))
             p.at += 1
         }
         if token != "." && peek(p) == "." && p.at + 1 < p.tokens.len() && digit(p.tokens[p.at + 1].text) {
             n.push(".")
             p.at += 1
-            while digit(peek(p)) {
+            while plain_digit(p) {
                 n.push(peek(p))
                 p.at += 1
             }
