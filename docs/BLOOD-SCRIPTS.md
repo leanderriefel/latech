@@ -132,22 +132,22 @@ The local preview stopped after each run.
 
 ## Fast Math comparison
 
-The text spacing changes passed all 41 native tests and 2,228 feature
+The math atom changes passed all 44 native tests and 2,228 feature
 assertions. Comparing the rebuilt WASM module to the frozen package at
-`e80b125f` preserved all 38,972 differential results. The 12,468 successful
+`ea77e018` preserved all 38,972 differential results. The 12,468 successful
 renders had identical MathML and the 26,504 rejections had identical errors.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md)
 checks a larger corpus. It still fails on the first mismatch,
-`\@binrel{\@ulcorner}{y}` in inline mode. A separate local diagnostic run
+`\text{\html@mathml{x}{}}` in inline mode. A separate local diagnostic run
 continued after each failed assertion and still exited unsuccessfully.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 53,233 | 3,429 | 56,662 |
+| Normalized MathML by expression and display mode | 53,275 | 3,387 | 56,662 |
 | Both engines reject the input | 5,393 | 974 | 6,367 |
 
-Of the 3,429 failures, 2,014 returned different trees and 1,415 failed
+Of the 3,387 failures, 1,978 returned different trees and 1,409 failed
 before a tree comparison. In the 974 rejection differences, Fast Math
 accepted an input KaTeX rejected. These results cover more cases than the
 160 expression and mode pairs used for browser timing.
@@ -161,9 +161,11 @@ scanning unbraced arguments and preserving spaces across macro boundaries
 recovered 571 cases involving `\nonumber` or `\notag` and 180 with fixed
 accents. The `\TextOrMath` script and `\edef` spacing fixes recovered four.
 At `e80b125f`, AMS ellipses and spacing in stacked labels recovered 240
-more, reaching 53,059 matches. Named spaces, explicit lengths in text and
-spaces after `\hspace*` recovered another 174. No previous matches were
-lost and the same 974 rejection differences remain.
+more, reaching 53,059 matches. At `09e7267a`, named spaces, explicit lengths
+in text and spaces after `\hspace*` recovered another 174. Distinguishing
+binary operators and relations from delimiters in `\@binrel` and preserving
+nested math classes recovered 42 more. No previous matches were lost and
+the same 974 rejection differences remain.
 
 ## Gallery reference verification
 

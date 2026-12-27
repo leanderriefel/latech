@@ -200,18 +200,17 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
             return Atom { xml: "<mo>$body</mo>", limits: .Side }
         }
         "mathord" | "mathinner" | "mathbin" | "mathrel" | "mathopen" | "mathclose" | "mathpunct" => {
-            let body = flat(mut p, next, font, style)?
+            let (head, body) = class_argument(mut p, next, font, style, false)?
             if p.expanded && body == "<mo>,</mo>" && name != "mathord" && name != "mathinner" {
-                return plain(math_class(name, "<mo separator=\"true\">,</mo>"))
+                return plain(math_class(name, "<mo separator=\"true\">,</mo>", head))
             }
-            return plain(math_class(name, body))
+            return plain(math_class(name, body, head))
         }
         "@binrel" => {
-            let base = flat(mut p, next, font, style)?
-            let body = flat(mut p, next, font, style)?
-            let class = if base == "<mo>+</mo>" || base == "<mo>−</mo>" { "mathbin" }
-                else if base.starts_with("<mo") { "mathrel" } else { "mathord" }
-            return plain(math_class(class, body))
+            let (first, base) = class_argument(mut p, next, font, style, true)?
+            let (head, body) = class_argument(mut p, next, font, style, true)?
+            let class = if base.starts_with("<mo>") || base.starts_with("<mo ") { atom_class(first) } else { "mathord" }
+            return plain(math_class(class, body, head))
         }
         "char" | "@char" => return plain(codepoint(mut p, name == "@char", font)?)
         n if dot_command(n) => return plain(dots(mut p, name, scale, .List)?)

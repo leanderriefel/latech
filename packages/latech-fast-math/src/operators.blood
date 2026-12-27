@@ -71,7 +71,33 @@ priv fn is_character(body: str) -> bool {
     body.starts_with("<mi") || body.starts_with("<mn") || body.starts_with("<mo ") || body.starts_with("<mo>")
 }
 
-priv fn math_class(name: str, xml: str) -> str {
+// A delimiter and a relation can both render as mo. Keep the leading token
+// alongside the fully parsed argument so its atom class survives rendering.
+priv fn class_argument(mut p: Parser, depth: u64, font: str, style: u64, binrel: bool) -> (str, str) fails { ParseError } {
+    skip(mut p)
+    if binrel && eat(mut p, "\\relax") { return ("", "") }
+    if eat(mut p, "{") {
+        next_math_token(mut p)?
+        while eat(mut p, "\\relax") { next_math_token(mut p)? }
+        let head = peek(p).to_owned()
+        return (head, list(mut p, "}", depth + 1, font, style, false)?)
+    }
+    let head = peek(p).to_owned()
+    (head, argument(mut p, depth, font, style)?)
+}
+
+priv fn atom_class(token: str) -> str {
+    if token.len() > 1 && !token.starts_with("\\") {
+        if UNICODE_BINARY_OPERATORS.contains(token) { return "mathbin" }
+        if UNICODE_RELATIONS.contains(token) { return "mathrel" }
+    } else {
+        if (try std.slice.binary_search_by(BINARY_OPERATORS, { op => op.cmp(token) })).is_ok() { return "mathbin" }
+        if (try std.slice.binary_search_by(RELATIONS, { op => op.cmp(token) })).is_ok() { return "mathrel" }
+    }
+    "mathord"
+}
+
+priv fn math_class(name: str, xml: str, head: str) -> str {
     if name == "mathinner" { return "<mpadded>$xml</mpadded>" }
     let attr = match name {
         "mathbin" => " lspace=\"0.22em\" rspace=\"0.22em\""
@@ -81,7 +107,9 @@ priv fn math_class(name: str, xml: str) -> str {
     }
     let tag = if name == "mathord" { "mi" } else { "mo" }
     let body = unwrap(xml)
-    if is_character(body) && !body.contains("bold-italic") && !body.contains("̸") {
+    let nested = head is "\\@binrel" | "\\html@mathml" | "\\mathord" | "\\mathbin" | "\\mathrel" |
+        "\\mathopen" | "\\mathclose" | "\\mathpunct"
+    if !nested && is_character(body) && !body.contains("bold-italic") && !body.contains("̸") {
         let end = body.find(">") ?? 3
         let attrs = body[3..end].clone()
         let text = body[end+1..body.len()-5].clone()
@@ -228,16 +256,14 @@ priv fn dots_kind(p: Parser, name: str, next: str) -> Dots {
     if next == "\\relax" { return p.tokens[p.at].dots_hint }
     if next is "\\int" | "\\oint" | "\\iint" | "\\iiint" | "\\iiiint" | "\\idotsint" { return .Integral }
     if next is "\\mathbin" | "\\mathrel" | "\\relbar" | "\\Relbar" | "\\xrightarrow" | "\\xleftarrow" |
-        "\\ordinarycolon" | "\\vcentcolon" | "\\minuso" | "\\liminf" | "\\limsup" | "\\argmin" |
+        "\\vcentcolon" | "\\minuso" | "\\liminf" | "\\limsup" | "\\argmin" |
         "\\argmax" | "\\injlim" | "\\projlim" | "\\plim" | "\\varlimsup" | "\\varliminf" |
         "\\varinjlim" | "\\varprojlim" { return .Centered }
     if next.starts_with("\\") {
         let control: view str = next[1..]
         if control != "smallint" && control != "intop" && lookup(LARGE_MOVABLE, control) != "" { return .Centered }
-    } else if next.len() > 1 {
-        return if UNICODE_BINARY_RELATIONS.contains(next) { .Centered } else { .Low }
     }
-    if (try std.slice.binary_search_by(BINARY_RELATIONS, { token => token.cmp(next) })).is_ok() { .Centered } else { .Low }
+    if atom_class(next) == "mathord" { .Low } else { .Centered }
 }
 
 priv fn dots(mut p: Parser, name: str, style: u64, context: DotsContext) -> str fails { ParseError } {

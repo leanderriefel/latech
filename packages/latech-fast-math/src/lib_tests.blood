@@ -184,6 +184,38 @@ test "eager definitions recognize spacing primitives used by math branches" {
     }
 }
 
+test "binrel keeps corner aliases and punctuation ordinary" {
+    for token in [r"\@ulcorner", r"\@urcorner", r"\@llcorner", r"\@lrcorner", r"\ulcorner", r"\rrbracket",
+            r"\lfloor", r"\rangle", r"\lVert", r"\cdotp", r"\neq", "⌝", "└", "(", "]", ",", ";"] {
+        assert_body("\\@binrel{$token}{y}", "<mi>y</mi>")?
+    }
+}
+
+test "binrel inherits the first unscripted atom class" {
+    for token in ["*", "+x", r"\times", r"\pm{}", r"\cup", "×", "⊕"] {
+        assert_body("\\@binrel{$token}{y}", "<mo lspace=\"0.22em\" rspace=\"0.22em\">y</mo>")?
+    }
+    for token in [":", "={}", r"\le x", r"\ordinarycolon", r"\@nleqq", "≤", "⟂", r"\TextOrMath{x}{=}"] {
+        assert_body("\\@binrel{$token}{y}", "<mo>y</mo>")?
+    }
+    for token in ["{=}", "a=", r"\le^2", "+_1", r"\mathrel{x}", r"\mathbin{x}"] {
+        assert_body("\\@binrel{$token}{y}", "<mi>y</mi>")?
+    }
+    assert_body("\\@binrel{  %skip\n\\relax\\times}{y}", "<mo lspace=\"0.22em\" rspace=\"0.22em\">y</mo>")?
+    assert_body(r"\def\op{\le}\@binrel{\op}{y}", "<mo>y</mo>")?
+    assert_body(r"\dots⟂", "<mo stretchy=\"false\">⋯</mo><mo stretchy=\"false\">⊥</mo>")?
+    assert_error(r"\@binrel{=\unknown}{y}", r"Unsupported command \unknown", 10)
+}
+
+test "binrel preserves nested class bodies and accepts empty arguments" {
+    assert_body(r"\mathrel{\@binrel{x}{y}}", "<mo><mi>y</mi></mo>")?
+    assert_body(r"\mathord\html@mathml{a}{b}", "<mi><mi>b</mi></mi>")?
+    assert_body(r"\@binrel{=}{\mathbin{x}}", "<mo><mo lspace=\"0.22em\" rspace=\"0.22em\">x</mo></mo>")?
+    assert_body(r"\@binrel{=}{\html@mathml{a}{y}}", "<mo><mi>y</mi></mo>")?
+    assert_body(r"\@binrel{=}\relax", "<mo></mo>")?
+    assert_body(r"\@binrel\relax{y}", "<mi>y</mi>")?
+}
+
 test "equation number controls form empty scanned arguments but fail in direct positions" {
     for command in [r"\underline", r"\acute", r"\cancel", r"\pmb", r"\mathllap", r"\vcenter", r"\@binrel{=}"] {
         let empty = render_to_string("$command{}x")?
