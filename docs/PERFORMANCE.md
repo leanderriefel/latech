@@ -17,6 +17,65 @@ and [ec91cc55](BLOOD-BENCHMARKS-ec91cc55.md) ([samples](../benchmarks/blood-ec91
 The [parser](../benchmarks/parser-877f57ea.tsv) and
 [layout](../benchmarks/layout-4f873bc2.tsv) samples cover individual components.
 
+## Linux build result reuse on 2026-12-27
+
+On the [research paper](../examples/research-paper/main.tex), an unchanged
+`latech build` validated 282 paths and republished the PDF in **10.940 ms**
+at the median, down 35.1%. Touching `refs.bib` still required three TeX
+passes and about 1.5 seconds. The improvement applies to
+[finished results](SOURCE-PDF.md#reuse-finished-builds). Body edits still
+run TeX.
+
+The baseline was `15b59782` and the candidate was `86223491`, integrated
+as `32e12eae`. Both release binaries used Blood 0.0.23. The candidate checks
+the result before parsing the TeX tree indexes and opens an explicit
+format once. The runs alternated on one logical CPU of a shared eight-CPU
+Linux x86-64 host with one Blood thread and an unprivileged user. Each
+binary started with its own copy of the same prepared format and indexes.
+Both used `LATECH_BUILD_CACHE=1` and `LATECH_TIMINGS=1`. Each scenario
+excluded one warmup pair.
+
+| Research paper scenario | Pairs | Baseline ms | Candidate ms | Median peak RSS in KiB, before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Unchanged, no TeX passes | 20 | 16.855 (16.27–18.96) | 10.940 (10.62–13.05) | 12,494 → 9,236 |
+| Touched `refs.bib`, three passes | 6 | 1496.010 (1437.49–1532.57) | 1498.415 (1467.43–1524.22) | 194,044 → 194,104 |
+| Explicit `--format`, three passes | 6 | 1516.975 (1460.27–1567.45) | 1474.570 (1402.56–1494.16) | 195,136 → 194,008 |
+
+Times are medians with ranges from the CLI's monotonic clock. They include
+saving the result after publication when applicable and exclude process
+startup and shutdown. With an explicit format, median setup fell from
+105.91 to 75.73 ms. Total time ranges overlap for both three-pass cases.
+All 70 invocations, including warmups, matched on stdout, diagnostics
+apart from timings, and the two-page PDF with SHA-256
+`43e1f062a22aede2d1a9080c2194ec0e4861b489ba89cce7dc22b4889b6f6f6d`.
+
+### Memory checks
+
+The [standard memory checks](#native-cli-memory-and-allocation-budgets)
+disable the result cache. Both binaries passed all 35 compile and 10
+format restore runs. Candidate peak RSS reached 14,405,632 bytes on
+compile and 144,556,032 bytes on restore, just 144 KiB below the 138 MiB
+restore limit. With caching enabled, five fresh `--format` runs each for
+`main` and `book` produced no cache hits. Peak RSS fell from 148,213,760
+to 144,334,848 bytes. The baseline exceeded the same limit on all ten
+runs, the candidate on none. The PDFs matched the standard checks.
+
+### Earlier changes to eligibility
+
+These separate tests compared unchanged builds where only the candidate
+could reuse the PDF. Each row gives the median of six runs per binary.
+
+| Project | Change | Measured revisions | Baseline ms | Candidate ms |
+| --- | --- | --- | ---: | ---: |
+| `main` | Track observed clock values and validate the stock format | `2c473d81` → `0c8d888f` | 252.42 | 14.95 |
+| `book` | Same as `main` | `2c473d81` → `0c8d888f` | 408.665 | 14.625 |
+| `research-paper` | Track automatic BibTeX inputs | `aef95d8b` → `1ad7299e` | 1532.335 | 17.045 |
+
+The clock and format changes landed as `f1876177` and `f6374f58`.
+The bibliography change landed as `15b59782`. To observe the distinction
+between a hit and a rebuild, run the
+[local cache check](BLOOD-SCRIPTS.md#check-finished-build-reuse-on-linux).
+
 ## Linux benchmarks for 2d59d6a on 2026-12-25
 
 The six standard builds had overlapping timing ranges on this host.

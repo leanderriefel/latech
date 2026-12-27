@@ -66,6 +66,44 @@ leaves no marker, then runs the same command successfully as a control.
 The cleanup tests use real Job Objects. The denial test simulates the OS error.
 Native macOS memory measurements still need a run with `--rss-mib`.
 
+## Check finished build reuse on Linux
+
+Run this from the repository root as an unprivileged user with a release
+`latech` on `PATH` and an [indexed TeX Live installation](SOURCE-PDF.md#build-a-paper).
+Use a private local filesystem with regular `ls-R` files. The check copies
+the paper into a temporary directory so the original inputs stay intact.
+
+```sh
+(
+  set -eu
+  probe=$(mktemp -d)
+  printf 'Scratch directory %s\n' "$probe"
+  cp -R examples/research-paper "$probe/paper"
+  export LATECH_CACHE_DIR="$probe/cache" LATECH_BUILD_CACHE=1 LATECH_TIMINGS=1
+  cd "$probe/paper"
+  latech build main.tex
+  latech build main.tex
+  cp main.pdf "$probe/saved.pdf"
+  latech build main.tex
+  cmp main.pdf "$probe/saved.pdf"
+  touch refs.bib
+  latech build main.tex
+  cmp main.pdf "$probe/saved.pdf"
+)
+```
+
+The first build prepares the stock format. The second should report
+`Build result saved`. The third should report `Build result reused`
+without any `Pass 1 execution` line. The pass count and BibTeX notice
+come from the earlier build. Touching the bibliography should trigger
+three passes again. Both `cmp` checks should succeed. On filesystems with
+whole-second timestamps, allow more than three seconds after capturing
+the format before the second build. Remove the printed scratch directory
+when done.
+
+See [eligibility and limits](SOURCE-PDF.md#reuse-finished-builds) and
+[paired timings and memory checks](PERFORMANCE.md#linux-build-result-reuse-on-2026-12-27).
+
 ## Web build and package checks
 
 Build all five WebAssembly modules and check both npm packages from the

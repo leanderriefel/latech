@@ -80,176 +80,75 @@ only. The Linux project output cache remains separate.
 
 ### Preamble reuse and timings
 
-On a multi-pass `latech build`, Latech can resume the TeX interpreter
-near `\begin{document}`. The literal text suggests where to take the
-snapshot. TeX still processes every token under the active category codes.
-All passes share a single UTC job clock. By default, project state
-stays in memory for the duration of one build.
+During a multi-pass `latech build`, Latech can resume the TeX interpreter
+near `\begin{document}`. The literal text suggests where to take a snapshot.
+TeX still processes every token under the active category codes. All
+passes share one UTC job clock. The snapshot and generated auxiliary files
+last for this build only. Editing the body starts a new TeX job.
 
-Before each resume, Latech checks earlier input requests in order against
-the new pass. These include unsuccessful lookups, file contents or sizes
-as requested, and output permissions. If a file appears or changes, Latech
-starts that pass from the format and can take a new snapshot. It also
-runs the full pass if the interpreter cannot stop safely or the input
-record exceeds 16,384 requests or 32 MiB. Imported PDF pages can share
-their decoded data across passes. Selecting a previously unseen page
-updates only the current pass. Deferred form references share one result
-per pass, including when a box is copied. The token budget includes work
-done before the snapshot. `source-pdf --rerun` runs each pass in full.
+Before resuming, Latech checks the preamble's input requests in order
+against the next pass. These include unsuccessful lookups, file contents
+or sizes as requested, and output permissions. If an answer changes,
+Latech restarts the pass from the format. It also runs a full pass if the
+interpreter cannot stop safely or the input record exceeds 16,384 requests
+or 32 MiB. The token budget includes work done before the snapshot.
+`source-pdf --rerun` runs each pass in full.
 
-If auxiliary files from an earlier run are already up to date, the second
-pass of a build would repeat the first. Latech detects this by checking all
-input requests of the first pass, in order, against the files it produced
-and the current disk state. When every answer is the same, it renders the
-first pass and counts the repeated one, so messages and `--max-passes` work
-as before. It runs the second pass if any answer differs, if the document
-reads the automatic random seed, if the persistent build cache is enabled, or
-if the record exceeds the limits above. `latech build` keeps its own auxiliary
-files in memory. A project directory without existing auxiliary files needs
-at least two executions.
+If the first pass would repeat exactly, Latech can render it and count
+the repeated pass toward `--max-passes`. To do so it must also validate
+the remaining requests against the files just generated and the current
+disk state. A changed input can make another execution necessary even
+when the preamble still matches.
 
 Set `LATECH_TIMINGS=1` to see setup, pass, rendering and publication
-times on stderr. A "validated preamble inputs" line means the pass reused
-a snapshot. A "repeats pass" line means it was not executed. The preamble
-and validation times are part of the pass time.
-The total includes intermediate work such as BibTeX and excludes process
-startup and shutdown.
-
-### Reuse preambles across native builds
-
-On Linux, `LATECH_BUILD_CACHE=1` also enables a private `preamble` directory
-beside the [auxiliary cache](#reuse-stable-auxiliary-files-across-builds).
-It holds up to 16 checkpoints of 96 MiB each, including the input journal.
-These files can contain source text, macro definitions, paths and diagnostics.
-Use a cache root you own. Delete the directory to clear the checkpoints.
-Default builds keep project state in memory.
-
-A checkpoint resumes the existing job. It preserves pending notices, deferred
-writes, document hooks, source origins, consumed tokens and other work limits.
-The resumed job skips `\everyjob`. The current main source occupies its original
-file slot. Latech compares the exact prefix through the physical line at the
-saved cursor, then adjusts all later source addresses for changes in body
-length. A body edit on the same line as the checkpoint can force a miss.
-
-Each hit checks the format identity, engine version, options, roots and tree
-order, then repeats the prefix's input requests against a fresh provider.
-Clock registers that the preamble neither reads nor assigns receive fresh
-values. A read or assignment requires that register's initial value to match.
-The stock LaTeX kernel reads `\time` during `\everyjob` to set
-`\c_sys_minute_int` and `\c_sys_hour_int`. It also stores the creation date
-in `\c_sys_timestamp_str`. When the UTC timestamp changes, Latech runs
-startup in isolation at both timestamps. It can refresh these three
-bindings if the rest of the state matches, including token counts and
-diagnostics. The timestamp retains its token origins. A change in the
-number of digits processed during startup can force a miss.
-
-PGF multiplies `\time` by `\year` while it loads, to seed its random number
-generator. Latech recognizes that exact file text, checks that its commands
-have their usual meanings, and recomputes `\pgfmath@rnd@z` for the current
-minute. TikZ, Beamer and PGFPlots preambles can therefore be reused later on.
-The two products must have the same number of digits, and neither minute can
-be 00:00. A modified copy of that file, or a preamble that already draws a
-random number, keeps its minute.
-
-Reading or redefining a time constant or the PGF seed after startup freezes
-the minute for that checkpoint. Copying a control sequence into a macro or
-skipping over it does not count. Using or redefining the timestamp macro,
-reading the creation date again or accessing host files during startup
-requires an exact timestamp match. An edited body can use the refreshed
-values. Automatic random reads prevent capture.
-Explicit random sequences resume at the saved draw.
-
-Open groups, active macro or file frames, open streams, earlier generated
-files, raster images, PDF forms and unfinished output operations can make
-the state ineligible. Supported PDF page registrations are rebuilt from the
-validated binary inputs. A corrupt, stale, unsupported or oversized entry
-silently falls back to execution from the format. A checkpoint can be used
-on the first pass of an edited build or the final pass of an auxiliary hit.
-`LATECH_TIMINGS=1` reports checkpoint capture, validation and decode times.
-The same command and backend restrictions as the auxiliary cache apply.
-
-### Reuse stable auxiliary files across builds
-
-On Linux, set `LATECH_BUILD_CACHE=1` to let `latech build` save project
-state in the `build` directory under the private cache root. Use a
-directory you own. Entries contain intermediate file contents, input paths,
-and dependency digests. Treat them as private project data. The directory
-uses mode 0700 and files use 0600. Up to 64 entries of 8 MiB each can
-coexist. A new job can replace an older entry in the same slot.
-
-Latech saves an entry after an ordinary multi-pass build converges and
-publishes its PDF. It records each pass's generated files, including
-earlier files that TeX did not rewrite. A later build checks the source,
-format, options, roots, input bytes, unsuccessful lookups, file probes,
-output permissions, and original disk state. It repeats automatic BibTeX
-work with the current inputs. A hit still executes TeX and renders a new
-PDF. The generated set must match the saved result. If validation or
-execution fails, Latech starts again with the original inputs. The cache
-never publishes intermediate files. The reported pass count and
-`--max-passes` use the ordinary build's convergence count.
-
-Latech checks the initial value of each clock register read or assigned
-on any pass. A verified preamble checkpoint can refresh the kernel's
-isolated startup values and an unused PGF seed across UTC minutes. Any
-other use of `\time` after startup requires the same minute. If any pass
-reads `\pdfcreationdate` or `\creationdate` after startup or consults the
-stored timestamp, the entire timestamp must match. Reading an automatic
-random seed disables reuse.
-
-Use `LATECH_TIMINGS=1` to see validation time and actual execution count.
-An empty `LATECH_CACHE_DIR` disables the cache. Latech also bypasses it
-for `--fresh`, explicit `--bibtex`, interaction overrides, the dvips
-backend, and jobs outside the recording limits. Other commands, browser
-compilation, and the language server do not use this cache.
+times on stderr. Look for `preamble validated` when Latech checks a
+snapshot and `repeats pass` when it skips an execution. The reported
+`build total` includes intermediate work such as BibTeX. It excludes
+process startup, shutdown and the separately reported time to save
+a finished result.
 
 ### Reuse finished builds
 
-On Linux, `LATECH_BUILD_CACHE=1` also stores each finished result in the
-private `result` directory. An entry holds the PDF, the build's messages
-and the identity of every path the build consulted. It includes format
-sources, TeX tree indexes, the engine binary and paths that did not exist.
-Up to 32 entries of 32 MiB each can coexist. Treat them as private project
-data.
+On Linux, set `LATECH_BUILD_CACHE=1` as an unprivileged user to let
+`latech build` save a successful PDF and its messages in the private
+`results` directory under the cache root. Treat these files as private
+project data. The directory uses mode 0700 and each entry uses mode
+0600. A new result for the same source path replaces the previous one.
+Each entry allows up to 128 MiB of PDF data, 8 MiB of metadata and
+messages combined, and 65,536 watched paths.
 
-When nothing has changed, the next identical command publishes the stored
-PDF and repeats its messages without loading the format or running TeX. A
-file counts as unchanged when its device, inode, mode, owner, size, mtime
-and ctime all match. Restoring an old modification time does not hide an
-edit, because Linux updates ctime on every change. A file changed less than
-50 ms before the build, or 3 seconds on filesystems with whole-second
-timestamps, is too recent to identify. That build stores nothing. A
-filesystem that reports stale or incorrect ctimes, such as some network
-mounts, is unsuitable for this cache.
+An identical command can republish the PDF and replay the messages
+without running TeX. Latech checks the source, flags, working directory,
+executable and format identity, search roots, TeX tree indexes and output
+permissions. It rechecks file identities and contents, including
+bibliography inputs, and verifies that missing paths still fail the
+same way. Touching a dependency or adding a local file that shadows an
+installed one triggers a rebuild.
+Automatic BibTeX, automatic Biber and supplied BBL files are eligible.
 
-Observed clock registers must keep their values. A document that prints
-`\time` is therefore reusable only within the same minute. Loading PGF does
-not count unless the document draws a random number. Latech stores no
-result when a pass reads the creation date or an automatic random seed after startup,
-or when the document inspects its own PDF. A saved format passed with
-`--format` must not read the creation date at all. `--verbose` and all
-[auxiliary cache](#reuse-stable-auxiliary-files-across-builds) exclusions
-also bypass stored results. An output path that is a link, or has more than
-one hard link, runs the ordinary build. `LATECH_TIMINGS=1` prints the number
-of checked paths when it reuses a result.
+For the stock format, the snapshot must already exist and its change time
+must be more than 50 ms old, or more than 3 seconds old for whole-second
+timestamps. A fresh installation can therefore need one build to capture
+the format and another to save the finished result. A hit checks the
+private snapshot's identity without decoding it. An explicit `--format`
+is decoded before the result check.
 
-### Run the passes of an edited build at the same time
+Latech compares the initial values of clock registers observed on any
+pass. A document that prints `\time` can reuse a result only when the UTC
+minute of the day matches. Reading an exact creation date prevents
+reuse. The stock kernel may store its startup timestamp if nothing
+consults it. A custom format has no such exemption.
 
-With `LATECH_BUILD_CACHE=1` on Linux, Latech also remembers the generated
-files of each intermediate pass in the private `forecast` directory. Up to
-64 entries of 8 MiB each can coexist. Treat them as private project data.
+`--fresh`, `--verbose`, forced `--bibtex` or `--biber`, explicit interaction
+settings and the dvips backend bypass finished results. An output that is
+a symbolic link or has multiple hard links also bypasses reuse. The usual
+publication checks still apply.
 
-Most edits leave the auxiliary files as they were. The next build therefore
-starts every pass at once, each on its own engine and thread, with the
-remembered files as input. It then checks the passes in order. A pass counts
-only when the pass before it really produced the files it was given. After
-the first difference, Latech drops the later passes and continues one pass
-at a time from the last real result. Messages, pass counts, publication
-checks and the PDF are those of an ordinary build.
-
-This applies to builds of two to four passes when the machine offers at
-least that many threads. Each engine needs its own memory, so peak memory
-grows with the pass count. `LATECH_TIMINGS=1` prints how many passes were
-accepted.
+With `LATECH_TIMINGS=1`, look for `Build result reused` and the number
+of checked paths. The original pass count and bibliography messages can
+appear even when no pass ran. See the
+[local check](BLOOD-SCRIPTS.md#check-finished-build-reuse-on-linux)
+and [measured costs](PERFORMANCE.md#linux-build-result-reuse-on-2026-12-27).
 
 ### References and bibliography
 
