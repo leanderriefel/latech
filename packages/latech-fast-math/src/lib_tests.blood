@@ -372,6 +372,49 @@ test "enclosures and math accents consume relax as one empty argument" {
     assert_error(r"x^\relax", "Expected group after '^'", 2)
 }
 
+test "text phantoms distinguish an empty argument from an empty group inside it" {
+    for (command, open, close) in [
+        (r"\phantom", "", ""),
+        (r"\hphantom", r#"<mpadded height="0px" depth="0px">"#, "</mpadded>"),
+        (r"\vphantom", r#"<mpadded width="0px">"#, "</mpadded>"),
+    ] {
+        let empty = "$open<mphantom></mphantom>$close"
+        for arg in [r"\relax", "{}", r"{\relax}", "{% comment\n}", "% comment\n\\relax", r"\notag", r"\nonumber"] {
+            assert_body("\\text{$command$arg}", empty)?
+        }
+        assert_body("\\text{a$command\\relax!}", "<mrow><mtext>a</mtext>$empty<mtext>!</mtext></mrow>")?
+        assert_body("\\text{$command{{}}}", "$open<mphantom><mrow></mrow></mphantom>$close")?
+        assert_body("\\text{$command{a\\textbf{b}}}",
+            "$open<mphantom><mtext>a</mtext><mtext mathvariant=\"bold\">b</mtext></mphantom>$close")?
+    }
+}
+
+test "math phantoms keep nested groups and flatten multiple items" {
+    for (command, open, close) in [
+        (r"\phantom", "", ""),
+        (r"\hphantom", r#"<mpadded height="0" depth="0">"#, "</mpadded>"),
+        (r"\vphantom", r#"<mpadded width="0">"#, "</mpadded>"),
+    ] {
+        let start = "$open<mphantom aria-hidden=\"true\">"
+        for arg in [r"\relax", "{}", r"{\relax}", "{% comment\n}", "% comment\n\\relax"] {
+            assert_body("$command$arg", "$start</mphantom>$close")?
+        }
+        assert_body("$command{{}}",
+            "$start<mrow style=\"display:inline-flex;math-shift:normal\"><mrow><mrow></mrow></mrow></mrow></mphantom>$close")?
+        assert_body("$command{x+y}", "$start<mi>x</mi><mo>+</mo><mi>y</mi></mphantom>$close")?
+    }
+}
+
+test "text wrappers add only their own rows to an inert argument" {
+    assert_body(r"\text{\hbox\relax}", EMPTY_ROW)?
+    assert_body(r"\text{\pmb\relax}", r#"<mstyle style="text-shadow: 0.02em 0.01em 0.04px"></mstyle>"#)?
+    assert_body(r"\text{\smash\relax}", r#"<mpadded height="0" depth="0"><mrow></mrow></mpadded>"#)?
+    assert_body(r"\text{\smash[t]{}}", r#"<mpadded height="0"><mrow></mrow></mpadded>"#)?
+    assert_body(r"\text{\phantom\rm}", "<mphantom><mrow></mrow></mphantom>")?
+    assert_body(r"\smash\relax",
+        r#"<mpadded height="0" depth="0"><mrow style="display:inline-flex;math-shift:normal"><mrow></mrow></mrow></mpadded>"#)?
+}
+
 test "equation number controls form empty scanned arguments but fail in direct positions" {
     for command in [r"\underline", r"\acute", r"\cancel", r"\pmb", r"\mathllap", r"\vcenter", r"\@binrel{=}"] {
         let empty = render_to_string("$command{}x")?

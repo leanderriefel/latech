@@ -130,7 +130,7 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str, rest: bool = false, 
             let glyph = lookup(TEXT_CONTROLS, name)
             if name == "relax" || name == "nonumber" || name == "notag" {
                 if name != "relax" { p.notag = true }
-                if !braced { return EMPTY_ROW.clone() }
+                if !braced { return if wrap { EMPTY_ROW.clone() } else { "" } }
                 continue
             }
             let declaration = lookup(DECLARATIONS, name)

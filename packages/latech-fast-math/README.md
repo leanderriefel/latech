@@ -5,13 +5,12 @@ natively and in WebAssembly. The ES module loads its sibling WASM file once
 during import. Both render functions are synchronous after import. The browser
 handles layout and drawing using its available math fonts.
 
-The 55 native Blood tests compare exact MathML for 144 benchmark expressions
-and cover errors, macro expansion, text, tables and trust decisions. After building, run
-`npm test` in this package to run those tests and the original 2,228 feature
-assertions through the WebAssembly module. The port also matched the archived
-renderer on 38,972 differential cases in inline and display mode, including
-12,468 exact MathML strings and 26,504 errors with matching messages and
-positions. These comparisons cover the tested subset.
+The 64 native Blood tests compare exact MathML for 144 benchmark expressions
+and cover errors, macro expansion, text, tables and trust decisions. After
+building, run `npm test` in this package to run the Blood tests and 2,228
+WebAssembly feature assertions. The rebuilt module matched the frozen build
+at `e68d50dc` on all 38,972 inline and display cases, including 12,468 exact
+MathML strings and 26,504 errors with matching messages and positions.
 
 ## Installation and packaging
 
@@ -282,7 +281,9 @@ box command and its argument to attach a script to the box itself, as in
 directly under `mphantom`, matching KaTeX for `\phantom{a b}` and related
 forms, while single and nested groups keep the inline-flex wrapper. Phantoms
 and `\smash` are also accepted inside text groups, where their bodies stay in
-text mode.
+text mode. Both `\text{\phantom\relax}` and `\text{\phantom{}}` produce an
+empty `mphantom`. An explicit inner group in `\text{\phantom{{}}}` keeps its
+empty `mrow`.
 
 `\mathrm` sets Latin letters upright. `\text` accepts plain text groups
 with escaped TeX punctuation, such as `\text{A \& B}`, and spacing controls
@@ -1598,13 +1599,13 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-The first mismatch occurs in inline mode with `\text{\phantom\relax}`.
-Fast Math puts an empty `mrow` inside `mphantom`. KaTeX leaves `mphantom`
-empty. A separate
+The first mismatch occurs in inline mode with `\text{\'  x}` (case 6468).
+With two spaces after the accent command, Fast Math keeps an extra
+nonbreaking space before `x`. A separate
 [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list. Normalized MathML matched for 53,425 of
-56,662 expression and mode pairs. Space delimiters and empty monospace
-runs recovered 12 pairs without losing any matches. Both renderers
+continued through the full list. Normalized MathML matched for 53,427 of
+56,662 expression and mode pairs. The empty phantom fix recovered both
+modes of `\text{\phantom\relax}` without losing any matches. Both renderers
 rejected 5,393 of 6,367 inputs expected to fail. The set of rejected
 inputs stayed unchanged.
 
