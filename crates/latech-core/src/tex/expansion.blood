@@ -238,7 +238,7 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
         let body: [TexToken] = m.body.view_of()
         for pair in m.replacements {
             let offset = pair.offset.to_u64()
-            for i in start..offset { output.push(body[i]) }
+            append_token_run(mut output, body, start, offset)
             if pair.argument == 0 { output.push(body[offset]) }
             else {
                 let index = pair.argument.to_u64() - 1
@@ -249,7 +249,7 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
             }
             start = offset + 2
         }
-        for i in start..body.len() { output.push(body[i]) }
+        append_token_run(mut output, body, start, body.len())
     }
     if !output.is_empty() {
         replay_tokens(mut e, move output, at, false, false)?

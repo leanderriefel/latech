@@ -85,3 +85,27 @@ test "returning from chained empty replacements clears the previous origin at fi
     assert job.source_map.source_slice(last.origin.span) == .Some("!")
     assert job.next()?.is_none()
 }
+
+test "stored replay runs retain each literal and argument span across scanner checkpoints" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \def\save#1{\toks0={"
+    let prefix = source.len()
+    source.push(std.text.repeat("A", 97))
+    source.push("#1")
+    let suffix = source.len()
+    source.push(std.text.repeat("C", 181))
+    source.push(r"}}\save{")
+    let argument = source.len()
+    source.push(std.text.repeat("B", 4096))
+    source.push(r"}\the\toks0\end")
+    let job = TexEngine.new_initialization(source)
+    let runs: [(u64, u64, u32); 3] = [(prefix, 97, 'A'), (argument, 4096, 'B'), (suffix, 181, 'C')]
+    for (start, length, letter) in runs {
+        for i in 0..length {
+            let item = job.next()? ?? fail NotFound {}
+            assert item.kind == .Character(letter, .Letter)
+            assert item.origin.span.start == start + i && item.origin.span.end == start + i + 1
+            assert item.origin.expansion.is_some()
+        }
+    }
+    assert job.next()?.is_none()
+}

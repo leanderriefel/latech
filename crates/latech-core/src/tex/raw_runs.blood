@@ -8,6 +8,16 @@ priv struct ReplayScan {
     expand: bool = false
 }
 
+// Append a subrange without constructing a temporary Vec for the literal
+// tokens. Like Vec.append_copy, reserve before extending the backing buffer.
+@inline
+priv fn append_token_run(mut output: Vec<TexToken>, tokens: [TexToken], start: u64, end: u64) {
+    if start == end { return }
+    let used = output.len()
+    output.reserve(end - start)
+    output.items.copy_from_slice(used, tokens, start, end - start)
+}
+
 // Walk an already tokenized group up to the next scanner action. Leave the
 // closing brace, recovery, cancellation and limit failures to the scalar reader.
 // A span may cross replay frames, but this operation never pops a frame.
@@ -46,14 +56,18 @@ priv fn scan_grouped_replay<P>(mut e: TexEngine<P>, mut output: Vec<TexToken>, d
             .Active(_) => if scan.expand || (check_outer && is_outer(e, kind)) { break }
             _ => ()
         }
-        let token = tokens[pos]
-        if trace.is_some() { token.origin.expansion = trace }
-        output.push(token)
         pos += 1
+    }
+    if pos == start { return depth }
+    let used = output.len()
+    append_token_run(mut output, tokens, start, pos)
+    if trace.is_some() {
+        let run = output.slice_mut(used, used + (pos - start))
+        for t in mut run { t.origin.expansion = trace }
     }
     // The next scalar read resets temporary flags. Each literal result from
     // expanded also resets the runaway expansion counter.
-    if scan.expand && pos != start { e.expansion.unproductive = 0 }
+    if scan.expand { e.expansion.unproductive = 0 }
     e.replay[last].pos = pos
     e.tokens += pos - start
     nesting
