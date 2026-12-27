@@ -1,0 +1,19 @@
+namespace latech.core.tex
+
+test "TeX82 reports the count primitive on register assignment and expansion" {
+    for source in [r"\count300=7 \dump", r"\the\count300 \end", r"\number\count300 \end"] {
+        let job = TexEngine.new_initialization(source)
+        job.set_code_limits(.Tex82)?
+        assert (try job.next()) is .Err(err) && err.message == r"\count register index must be 0..255"
+    }
+}
+
+test "eight-bit character code errors include the offending integer and native accepts it" {
+    for mode in [TexCodeLimits.Tex82, TexCodeLimits.Etex] {
+        let job = TexEngine.new_initialization(r"\catcode256=11 \end")
+        job.set_code_limits(mode)?
+        assert (try job.next()) is .Err(err) && err.message == "Bad character code (256): character code must be 0..255"
+    }
+    let job = TexEngine.new_initialization(r"\catcode256=11 \count300=7 \the\count300 \end")
+    assert drain(mut job)? == "7"
+}

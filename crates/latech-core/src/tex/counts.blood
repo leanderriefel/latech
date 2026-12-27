@@ -34,10 +34,14 @@ priv fn signed_start<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, 
     }
 }
 
-priv fn register_index<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
+priv fn register_index<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin,
+    primitive: str = "") -> u32 fails { latech.core.source.CompileError } {
     let value = integer(mut e, at)?
     let max: i64 = if e.limits == .Tex82 { 255 } else { 32767 }
-    if value < 0 || value > max { fail e.source_map.error(at, "register index must be 0..$max") }
+    if value < 0 || value > max {
+        let prefix = if primitive.is_empty() { "" } else { "$primitive " }
+        fail e.source_map.error(at, "${prefix}register index must be 0..$max")
+    }
     value.to_u32()
 }
 
@@ -45,6 +49,9 @@ priv fn character_code<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
     let value = integer(mut e, at)?
     let max: i64 = if e.limits == .Native { 0x10ffff } else { 255 }
     if value < 0 || value > max || (value >= 0xd800 && value <= 0xdfff) {
+        if e.limits != .Native {
+            fail e.source_map.error(at, "Bad character code ($value): character code must be 0..255")
+        }
         fail e.source_map.error(at, "character code out of range")
     }
     value.to_u32()
@@ -76,7 +83,7 @@ priv fn scan_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: 
         .Primitive(.Everyjob) => .EveryJob
         .Primitive(.Everyeof) => .EveryEof
         .Primitive(.Output) => .Output
-        .Primitive(.Count) => .Count(register_index(mut e, at)?)
+        .Primitive(.Count) => .Count(register_index(mut e, at, r"\count")?)
         .Primitive(.Runtime(.Year)) => .Count(YEAR)
         .Primitive(.Runtime(.Month)) => .Count(MONTH)
         .Primitive(.Runtime(.Day)) => .Count(DAY)
