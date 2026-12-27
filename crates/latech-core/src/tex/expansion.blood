@@ -19,9 +19,11 @@ priv struct Macro {
     prefix: Vec<TexTokenKind> = []
     delimiters: Vec<MacroDelimiter> = []
     replacements: Vec<Replacement> = []
-    delimited: bool = false
-    default_argument: Option<Vec<TexToken>> = .None
+    // Only frontend commands with an optional first argument need a
+    // default token list. Keep the common case to a single pointer.
+    default_argument: Option<Box<Vec<TexToken>>> = .None
     body: Vec<TexToken> = []
+    delimited: bool = false
     long: bool
     outer: bool = false
     protected: bool
@@ -216,8 +218,8 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
     } else {
         let delimiters = e.state.definitions[id].delimiters.clone()
         for delimiter in delimiters {
-            if args.is_empty() && e.state.definitions[id].default_argument.is_some() {
-                let default = e.state.definitions[id].default_argument.clone() ?? []
+            if args.is_empty() && e.state.definitions[id].default_argument is .Some(tokens) {
+                let default = tokens.get()
                 args.push(optional_tokens(mut e, at)? ?? default)
             } else {
                 let arg = scan_macro_argument(mut e, at, delimiter.tokens, long, .Some(token))? ?? return

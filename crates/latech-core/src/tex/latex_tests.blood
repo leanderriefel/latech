@@ -165,3 +165,10 @@ test "native LaTeX notices bound each expanded argument and the number of messag
     assert (try drain(mut limit)) is .Err(err) && err.message == "LaTeX warning/info count exceeds 256 per run"
     assert limit.source_map.warnings.len() == 256
 }
+
+test "optional macro defaults distinguish omitted and empty tokens through comparison and aliases" {
+    let source = r"\newcommand{\first}[1][]{[#1]}\newcommand{\second}[1]{[#1]}\newcommand{\third}[1][]{[#1]}\ifx\first\second X\else A\fi\ifx\first\third B\fi\let\old\first\renewcommand{\first}[1][N]{[#1]}\ifx\first\old X\else C\fi\first\old\first[]\old[P]\second{S}"
+    let e = TexEngine.new(source)
+    e.enable_latex()?
+    assert drain(mut e)? == "ABC[N][][][P][S]"
+}

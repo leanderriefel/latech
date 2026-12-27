@@ -215,3 +215,21 @@ test "cached snapshot calls reject invalid parents, spans, names and partial rec
         assert (try decode_traces(mut input)) is .Err(err) && err.message == "truncated Blood snapshot"
     }
 }
+
+test "a saved macro keeps both empty and nonempty optional arguments across independent jobs" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \def\demo#1{A#1B}\def\value{X}\def\blank#1{A#1B}\dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let fmt = init.capture_format()?
+    let fallback = fmt.state.definitions[1].body.clone()
+    fmt.state.definitions[0].default_argument = .Some(Box.new(move fallback))
+    fmt.state.definitions[2].default_argument = .Some(Box.new([]))
+    let bytes = fmt.to_bytes()?
+    let saved = TexFormat.from_bytes(bytes)?
+    assert saved.to_bytes()? == bytes
+    let first = saved.start_job(r"\demo\demo[]\demo[Y]\blank\blank[Q]\end", "first.tex")?
+    assert drain(mut first)? == "AXBABAYBABAQB"
+    let second = saved.start_job(r"\demo\end", "second.tex")?
+    assert drain(mut second)? == "AXB"
+}

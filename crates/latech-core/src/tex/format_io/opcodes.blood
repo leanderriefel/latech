@@ -245,7 +245,7 @@ priv fn encode_definitions(mut w: FormatWriter, macros: [Macro]) fails { FormatE
             for kind in delimiter.tokens { put_kind(mut w, kind)? }
         }
         put_flag(mut w, m.default_argument.is_some())?
-        if m.default_argument is .Some(tokens) { put_tokens(mut w, tokens)? }
+        if m.default_argument is .Some(tokens) { put_tokens(mut w, tokens.view().view_of())? }
         put_tokens(mut w, m.body)?
     }
 }
@@ -274,7 +274,7 @@ priv fn decode_definitions(mut r: FormatReader, mut state: State) fails { Format
         }
         if read_flag(mut r)? {
             if args == 0 { fail bad_format("default on a parameterless macro") }
-            m.default_argument = .Some(read_tokens(mut r)?)
+            m.default_argument = .Some(Box.new(read_tokens(mut r)?))
         }
         m.body = read_tokens(mut r)?
         if prepare_replacement(mut m) is .Some((_, message)) { fail bad_format(message) }
