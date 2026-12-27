@@ -78,10 +78,23 @@ priv fn messages(map: latech.core.source.SourceMap, fatal: Option<view latech.co
     print_messages(map, fatal, relative, files, mut log)
 }
 
+priv const STDERR_BATCH_BYTES: u64 = 16 * 1024
+
+priv fn flush_messages(mut pending: std.bytes.Bytes) -> bool needs { std.sys.Stdio } {
+    if pending.is_empty() { return true }
+    // A failed write may have emitted a prefix. Never replay it.
+    let ok = (try std.sys.Stdio.write_err_bytes(pending)).is_ok()
+    pending.clear()
+    ok
+}
+
 priv fn print_messages(map: latech.core.source.SourceMap, fatal: Option<view latech.core.source.CompileError>,
     relative: Option<str>, files: Option<view latech.host.LocalFiles>, mut log: Option<str>) needs { std.sys.Stdio } {
     let events = map.execution_diagnostics()
     if fatal is .Some(item) { events.push((.Error, item)) }
+    let batch = events.len() > 1 && relative.is_none() && log.is_none() && fatal.is_none() &&
+        map.recovered_errors.is_empty() && !std.sys.Stdio.is_tty(2)
+    let pending = std.bytes.Bytes.new()
     let indexes: Vec<(u64, latech.core.source.LineIndex)> = []
     let size: u64 = 0
     let missing = false
@@ -137,9 +150,18 @@ priv fn print_messages(map: latech.core.source.SourceMap, fatal: Option<view lat
                 }
             }
             let line = if relative.is_some() { "$location$label: ${compact_message(message)}" } else { "$location$label: $message" }
-            transcript_line(line, mut log)
+            if batch && pending.len() + line.len() >= STDERR_BATCH_BYTES {
+                batch = flush_messages(mut pending)
+            }
+            if batch && line.len() < STDERR_BATCH_BYTES {
+                pending.push_bytes(line)
+                pending.push_byte(10)
+            } else {
+                transcript_line(line, mut log)
+            }
         }
     }
+    let _ = flush_messages(mut pending)
 }
 
 priv fn transcript_line(line: str, mut log: Option<str>) needs { std.sys.Stdio } {

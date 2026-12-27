@@ -1,0 +1,106 @@
+namespace latech.cli
+
+priv struct MessageOutput {
+    terminal: bool = false
+    fail_after: Option<u64> = .None
+    bytes: str = ""
+    batches: Vec<u64> = []
+    lines: u64 = 0
+}
+
+priv shareable service MessageProbe {
+    fn reset(terminal: bool, fail_after: Option<u64>) -> MessageOutput
+}
+
+priv layer MessageCapture: std.sys.Stdio, MessageProbe {
+    let state: Shared<Mutex<MessageOutput>> = Shared.new_mutex(MessageOutput {})
+
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn is_tty(fd: i32) -> bool { fd == 2 && state.with_mutex { mut out => out.terminal } }
+    fn eprintln(text: str) {
+        state.with_mutex { mut out =>
+            out.lines += 1
+            out.bytes.push(text)
+            out.bytes.push("\n")
+        }
+    }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } {
+        let failed = state.with_mutex { mut out =>
+            out.batches.push(bytes.len())
+            let count = std.num.min(out.fail_after ?? bytes.len(), bytes.len())
+            out.bytes.push(std.text.from_utf8_lossy(bytes[..count]))
+            count < bytes.len()
+        }
+        if failed { fail std.sys.io(.Invalid, "<stderr>") }
+    }
+    fn reset(terminal: bool, fail_after: Option<u64>) -> MessageOutput {
+        state.with_mutex { mut out => std.mem.replace(mut out, MessageOutput { terminal, fail_after }) }
+    }
+}
+
+priv fn notice(message: str) -> latech.core.source.CompileError {
+    latech.core.source.CompileError { message: message.clone(), span: latech.core.source.Span { start: 0, end: 0 } }
+}
+
+test "stderr batches preserve exact boundaries oversized lines and Unicode notes" {
+    provide { MessageCapture } {
+        let map = latech.core.source.SourceMap.new()
+        let exact = std.text.repeat("x", STDERR_BATCH_BYTES - 10)
+        map.warnings.push(notice(exact))
+        map.push_log_message(notice("α"))
+        map.warnings.push(notice("$exact!"))
+        let item = notice("last")
+        item.notes.push(latech.core.source.TraceNote { span: item.span, message: "😀" })
+        map.warnings.push(item)
+        report(map, .None)
+        let result = MessageProbe.reset(false, .None)
+        assert result.bytes == "warning: $exact\nwarning: α\nwarning: $exact!\nwarning: last\nnote: 😀\n"
+        assert result.batches == [STDERR_BATCH_BYTES, "warning: α\n".len(), "warning: last\nnote: 😀\n".len()]
+        assert result.lines == 1
+    }
+}
+
+test "stderr batches leave terminals compact transcripts and error reports line oriented" {
+    provide { MessageCapture } {
+        let map = latech.core.source.SourceMap.new()
+        map.warnings.push(notice("one"))
+        map.warnings.push(notice("two"))
+        let _ = MessageProbe.reset(true, .None)
+        report(map, .None)
+        let tty = MessageProbe.reset(false, .None)
+        assert tty.batches.is_empty() && tty.lines == 2
+        let log: Option<str> = .Some("")
+        print_messages(map, .None, .Some(""), .None, mut log)
+        let compact = MessageProbe.reset(false, .None)
+        assert compact.batches.is_empty() && compact.lines == 2
+        assert compact.bytes == tty.bytes && log == .Some(tty.bytes.clone())
+        let fatal = notice("fatal")
+        report(map, .Some(fatal))
+        let failed = MessageProbe.reset(false, .None)
+        assert failed.batches.is_empty() && failed.lines == 3
+        assert failed.bytes == "warning: one\nwarning: two\nerror: fatal\n"
+        map.recovered_errors.push(latech.core.source.RecoveredTexError { diagnostic: fatal, after_notices: 1 })
+        report(map, .None)
+        let recovered = MessageProbe.reset(false, .None)
+        assert recovered.batches.is_empty() && recovered.lines == 3
+        assert recovered.bytes == "warning: one\nerror: fatal\nwarning: two\n"
+    }
+}
+
+test "stderr batches never duplicate partially written bytes and keep later lines" {
+    provide { MessageCapture } {
+        let map = latech.core.source.SourceMap.new()
+        map.warnings.push(notice(std.text.repeat("x", STDERR_BATCH_BYTES - 10)))
+        map.warnings.push(notice("two"))
+        map.warnings.push(notice("three"))
+        for count in [0u64, 3u64] {
+            let _ = MessageProbe.reset(false, .Some(count))
+            report(map, .None)
+            let output = MessageProbe.reset(false, .None)
+            assert output.batches == [STDERR_BATCH_BYTES] && output.lines == 2
+            let prefix = if count == 0 { "" } else { "war" }
+            assert output.bytes == "${prefix}warning: two\nwarning: three\n"
+        }
+    }
+}
