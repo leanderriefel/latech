@@ -122,6 +122,13 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
         "hspace" | "@hspace" | "@hspacer" => {
             skip(mut p)
             let starred = name == "@hspacer" || (name == "hspace" && eat(mut p, "*"))
+            if name == "hspace" && starred {
+                // Scan the argument before expanding its first token. A blank
+                // produced by that token belongs to the length itself.
+                let expansion = p.tokens[p.at-1].expansion
+                while space(peek(p)) && (!p.tokens[p.at].substituted ||
+                        p.tokens[p.at].expansion == expansion) { p.at += 1 }
+            }
             let prefix = if starred { ZERO_RULE.clone() } else { "" }
             if name != "hspace" && peek(p) == "" { fail error(p, "Incomplete macro or argument") }
             if peek(p) != "{" { fail error(p, "Expected a length with a unit") }

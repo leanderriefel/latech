@@ -5,8 +5,8 @@ natively and in WebAssembly. The ES module loads its sibling WASM file once
 during import. Both render functions are synchronous after import. The browser
 handles layout and drawing using its available math fonts.
 
-The Blood tests compare exact MathML for 144 benchmark expressions and cover
-errors, macro expansion, text, tables and trust decisions. After building, run
+The 41 native Blood tests compare exact MathML for 144 benchmark expressions
+and cover errors, macro expansion, text, tables and trust decisions. After building, run
 `npm test` in this package to run those tests and the original 2,228 feature
 assertions through the WebAssembly module. The port also matched the archived
 renderer on 38,972 differential cases in inline and display mode, including
@@ -1572,9 +1572,12 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
-rejection cases, and reports mismatches with both normalized trees. The feature suite covers the
-documented subset rather than full KaTeX coverage; matching all listed parity
-inputs does not claim compatibility with unlisted KaTeX commands or packages.
+rejection cases, and reports mismatches with both normalized trees.
+It still fails at `\@binrel{\@ulcorner}{y}` in inline mode. A separate
+[diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
+continued through the full list after the text spacing fixes. Normalized
+MathML matched for 53,233 of 56,662 expression and mode pairs. Both
+renderers rejected 5,393 of 6,367 inputs expected to fail.
 
 ## Build the local benchmark controller
 

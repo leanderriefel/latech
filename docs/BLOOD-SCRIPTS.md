@@ -132,38 +132,38 @@ The local preview stopped after each run.
 
 ## Fast Math comparison
 
-The Fast Math prefix fix at `4c3d02af` passed 26 native tests and 2,228
-feature assertions. Comparing the rebuilt module to the frozen package
-from before the fix preserved all 38,972 differential results. The 12,468
-successful renders had identical MathML and the 26,504 rejections had
-identical errors.
+The text spacing changes passed all 41 native tests and 2,228 feature
+assertions. Comparing the rebuilt WASM module to the frozen package at
+`e80b125f` preserved all 38,972 differential results. The 12,468 successful
+renders had identical MathML and the 26,504 rejections had identical errors.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md)
-checks a larger corpus. At `4c3d02af` the command stopped at the first mismatch,
-`\operatorname{\mathbf{x}}` in inline mode. A separate local diagnostic
-run continued after each failed assertion and still exited unsuccessfully.
+checks a larger corpus. It still fails on the first mismatch,
+`\@binrel{\@ulcorner}{y}` in inline mode. A separate local diagnostic run
+continued after each failed assertion and still exited unsuccessfully.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 51,569 | 5,093 | 56,662 |
+| Normalized MathML by expression and display mode | 53,233 | 3,429 | 56,662 |
 | Both engines reject the input | 5,393 | 974 | 6,367 |
 
-Of the 5,093 failures, 2,672 returned different trees and 2,421 failed
+Of the 3,429 failures, 2,014 returned different trees and 1,415 failed
 before a tree comparison. In the 974 rejection differences, Fast Math
 accepted an input KaTeX rejected. These results cover more cases than the
 160 expression and mode pairs used for browser timing.
 
-Grouped operator labels fixed 26 expression and mode pairs at `902216a9`.
+The prefix fix at `4c3d02af` matched 51,569 expression and mode pairs.
+Grouped operator labels fixed 26 pairs at `902216a9`.
 At `3837e84b`, support for `\operatornamewithlimits`, literal limit controls
 and single-token labels fixed another 441. Text character codes, combining
 accents and bold punctuation recovered 28 more at `b206f1f2`. At `c1ab47df`,
 scanning unbraced arguments and preserving spaces across macro boundaries
 recovered 571 cases involving `\nonumber` or `\notag` and 180 with fixed
 accents. The `\TextOrMath` script and `\edef` spacing fixes recovered four.
-No previous matches were lost. The diagnostic run counted 52,819 matches
-and 3,843 failures. Rejection counts stayed unchanged. The optional command
-now stops at `\dots;`. All 35 native tests, 2,228 feature assertions and
-38,972 frozen differential comparisons passed.
+At `e80b125f`, AMS ellipses and spacing in stacked labels recovered 240
+more, reaching 53,059 matches. Named spaces, explicit lengths in text and
+spaces after `\hspace*` recovered another 174. No previous matches were
+lost and the same 974 rejection differences remain.
 
 ## Gallery reference verification
 

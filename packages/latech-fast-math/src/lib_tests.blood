@@ -267,6 +267,29 @@ test "text declarations and scoped spacing" {
     assert_error(r"\text{a \color{bad!}b}", "Invalid color \"bad!\"", 15)
 }
 
+test "named text spacing consumes control word blanks and preserves symbol blanks" {
+    assert_body(r"\text{a\medspace b}", "<mrow><mtext>a</mtext><mtext> </mtext><mtext>b</mtext></mrow>")?
+    assert_body(r"\text{a\: b}", "<mrow><mtext>a</mtext><mtext> </mtext><mtext>&#160;b</mtext></mrow>")?
+    assert_body(r"\text\thickspace", "<mtext>  </mtext>")?
+    assert_body(r"\text{a\negthinspace b}", "<mrow><mtext>a</mtext><mtext> ⁣</mtext><mtext>b</mtext></mrow>")?
+}
+
+test "text spacing reads text lengths in groups and respects following blanks" {
+    assert_body(r"\textbf{a\mkern+3mu b}", "<mrow><mtext mathvariant=\"bold\">a</mtext><mtext> </mtext><mtext mathvariant=\"bold\">b</mtext></mrow>")?
+    assert_body(r"\text{a\mskip3mu b}", "<mrow><mtext>a</mtext><mtext> </mtext><mtext>b</mtext></mrow>")?
+    assert_body(r"\text{a\hskip{1em} b}", "<mrow><mtext>a</mtext><mspace width=\"1em\"></mspace><mtext>&#160;b</mtext></mrow>")?
+    assert_body(r"\text{\kern{\negthickspace}}", "<mspace width=\"-0.277em\"></mspace>")?
+    assert_body(r"\text{\mskip{}}", "<mspace width=\"0em\"></mspace>")?
+    assert_error(r"\text{a\mkern{ }b}", "Expected a length with a unit", 13)
+    assert_error(r"\text\mkern3mu", r"Unsupported text command \mkern", 5)
+}
+
+test "starred text spacing skips blanks before the size" {
+    assert_body(r"\text{a\hspace* {1em} b}", "<mrow><mtext>a</mtext><mpadded height=\"0em\" voffset=\"0em\"><mspace mathbackground=\"black\" width=\"0em\" height=\"0em\"></mspace></mpadded><mspace width=\"1em\"></mspace><mtext>&#160;b</mtext></mrow>")?
+    assert_error(r"\def\a{ {1em}}\hspace*\a x", "Expected a length with a unit", 7)
+    assert_error(r"\def\a{ {1em}}\text{\hspace* \a x}", "Expected a length with a unit", 7)
+}
+
 test "commutative diagrams and direction errors" {
     let opts = Options { display_mode: true }
     let xml = render_to_string(r"\begin{CD}A @>{f}>> B\\@VVV @VVV\\C @>>> D\end{CD}", opts)?
