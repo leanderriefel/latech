@@ -1,5 +1,48 @@
 namespace latech.core.tex
 
+test "shipout progress brackets surround deferred writes and retain intervening zero counts" {
+    let source = r"\catcode123=1 \catcode125=2 \count0=2 \count2=-7 \shipout\hbox{}\shipout\hbox{\write16{middle}}\count2=0 \shipout\hbox{}\end"
+    let job = TexEngine.new_initialization(source)
+    job.enable_source_typesetting()?
+    job.run_format_initialization()?
+    let events = job.source_map.execution_diagnostics()
+    assert events.len() == 3
+    assert events[0].1.message == "TeX message: [2.0.-7] [2.0.-7"
+    assert events[1].1.message == "TeX write: middle"
+    assert events[2].1.message == "TeX message: ] [2]"
+    assert job.diagnostic_count() == 0
+    assert job.shipped_pages().len() == 3
+}
+
+test "shipout progress stays in the log in batch mode and yields to detailed output tracing" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \batchmode\shipout\hbox{}\tracingoutput=1 \shipout\hbox{}\end")
+    job.enable_source_typesetting()?
+    job.run_format_initialization()?
+    assert job.source_map.warnings.is_empty()
+    let logs = job.source_map.log_messages
+    assert logs.len() == 2
+    assert logs[0].diagnostic.message == "TeX message (log): [0]"
+    assert logs[1].diagnostic.message.starts_with("TeX diagnostic (log): Completed box being shipped out [0]\n")
+}
+
+test "offline showbox keeps the transcript file hint on the terminal only" {
+    let job = TexEngine.new_initialization("\\showbox0\n\\end")
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 1
+    let events = job.source_map.execution_diagnostics()
+    assert events.len() == 2
+    assert events[0].1.message.starts_with("TeX diagnostic (log): > \\box0=void\n\n! OK.\nl.1 \\showbox0\n")
+    assert events[1].1.message.starts_with("TeX diagnostic (terminal): ! OK (see the transcript file).\nl.1 \\showbox0\n")
+}
+
+test "showstream assignments redirect shows to an open file and restore the default" {
+    let job = TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \immediate\openout2=show.txt \let\where=\showstream {\where=2 \showthe\where\showtokens{ABC}\showbox0}\message{\the\where}\end")
+    job.run_format_initialization()?
+    assert job.diagnostic_count() == 0
+    assert job.source_map.generated_files[0].text == "\n> 2\n\n> ABC\n\n> \\box0=void\n\n\n! OK\n"
+    assert job.source_map.warnings[0].message == "TeX message: -1"
+}
+
 test "showbox reports the register, glue set and natural components without consuming it" {
     let source = r"\catcode123=1 \catcode125=2 \tracingonline=1 \showboxdepth=2 \showboxbreadth=10 \setbox7=\hbox to10pt{\vrule width2pt height3pt depth1pt\hfil\kern1pt}\showbox7 \ifhbox7 Y\fi\end"
     let job = TexEngine.new_initialization(source)
