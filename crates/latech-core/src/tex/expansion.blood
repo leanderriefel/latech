@@ -29,6 +29,16 @@ priv struct Macro {
     protected: bool
 }
 
+// An \xdef often extends its previous replacement by a small number of
+// tokens. Reserve a bounded head start without looking up a TeX meaning
+// or borrowing the old body while the new one expands.
+priv fn definition_capacity(state: State, key: Key) -> u64 {
+    let .Some(.Macro(id)) = state.base.bindings.lookup(key) else { return 0 }
+    let previous = state.definitions[id].body.len()
+    if previous < 256 { return 0 }
+    std.num.min(previous + std.num.max(64, previous / 16), 32_768)
+}
+
 priv fn define<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, global: bool, long: bool, outer: bool, protected: bool, expand: bool) -> u64 fails { latech.core.source.CompileError } {
     let (key, definition) = target(mut e, at)?
     let m = Macro { definition, long, outer, protected }
@@ -63,8 +73,12 @@ priv fn define<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: la
         } else if count == 0 { m.prefix.push(t.kind) }
         else { m.delimiters[count - 1].tokens.push(t.kind) }
     }
-    m.body = collect_body(mut e, at, expand, .Some((key, m.delimiters.len())))?
+    let capacity = if expand && global { definition_capacity(e.state, key) } else { 0 }
+    let scan = DefinitionScan { key, arity: m.delimiters.len(), capacity }
+    m.body = collect_body(mut e, at, expand, .Some(scan))?
     if brace is .Some(open) { m.body.push(open) }
+    // A redefinition can also replace a long list with a short constant.
+    if capacity > 2 * m.body.len() { m.body = m.body.slice(0, m.body.len()) }
     bind_replacement(mut e, key, move m, global)?
 }
 

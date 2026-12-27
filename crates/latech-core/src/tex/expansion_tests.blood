@@ -228,3 +228,29 @@ test "multi-token parameter matches retain catcodes and overlap across raw input
     let e = TexEngine.new(r"\catcode126=13 \def~{A}\def\match#1~~b#2:{[#1:#2]}\def\begin{\match~}\begin~~b{Q:}:")
     assert drain(mut e)? == "[A:Q:]"
 }
+
+test "a global expanded redefinition grows through its prior body and keeps aliases independent" {
+    let repeated = std.text.repeat("A", 600)
+    let source = r"\def\body{"
+    source.push(repeated)
+    source.push(r"}\let\old\body\xdef\body{\body B}\xdef\body{\body\old C}\body:\old")
+    let job = TexEngine.new(source)
+    let expected = repeated.clone()
+    expected.push("B")
+    expected.push(repeated)
+    expected.push("C:")
+    expected.push(repeated)
+    assert drain(mut job)? == expected
+}
+
+test "a short global replacement of a long definition keeps local expansion and releases excess capacity" {
+    let source = r"\def\body{"
+    source.push(std.text.repeat("A", 4000))
+    source.push(r"}{\def\body{L}\xdef\body#1{\body#1}}\body{X}")
+    let job = TexEngine.new(source)
+    assert drain(mut job)? == "{}LX"
+    let name = intern(mut job, "body")
+    let .Macro(id) = meaning(job, .Control(name)) else { fail NotFound {} }
+    assert job.state.definitions[id].body.len() == 3
+    assert job.state.definitions[id].body.cap() <= 6
+}

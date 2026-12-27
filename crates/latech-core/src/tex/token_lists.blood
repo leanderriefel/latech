@@ -174,16 +174,23 @@ priv fn collect_list<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, 
     collect_body(mut e, at, expand, .None)?
 }
 
-priv fn collect_body<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, expand: bool, definition: Option<(Key, u64)>) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+@derive(Copy)
+priv struct DefinitionScan {
+    key: Key
+    arity: u64
+    capacity: u64
+}
+
+priv fn collect_body<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, expand: bool, definition: Option<DefinitionScan>) -> Vec<TexToken> fails { latech.core.source.CompileError } {
     collect_body_limited(mut e, at, expand, definition, MAX_WHATSIT_TOKENS)?
 }
 
-priv fn collect_body_limited<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, expand: bool, definition: Option<(Key, u64)>, limit: u64) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+priv fn collect_body_limited<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, expand: bool, definition: Option<DefinitionScan>, limit: u64) -> Vec<TexToken> fails { latech.core.source.CompileError } {
     collect_body_context(mut e, at, expand, definition, limit, "")?
 }
 
 priv fn collect_body_context<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, expand: bool,
-                              definition: Option<(Key, u64)>, limit: u64, context: str) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+                              definition: Option<DefinitionScan>, limit: u64, context: str) -> Vec<TexToken> fails { latech.core.source.CompileError } {
     // Only the scanner collecting this list suppresses protected macros. A
     // nested numeric scan or explicit expandafter still performs expansion.
     let previous = e.literal_depth
@@ -195,6 +202,7 @@ priv fn collect_body_context<P: latech.core.project.InputProvider>(mut e: TexEng
         e.defining_tokens = defining
     }
     let tokens: Vec<TexToken> = []
+    if definition is .Some(target) && target.capacity > 0 { tokens.reserve(target.capacity) }
     let depth: u64 = 0
     loop {
         if expand || context.is_empty() {
@@ -208,14 +216,14 @@ priv fn collect_body_context<P: latech.core.project.InputProvider>(mut e: TexEng
             append_token_text(mut name, e, t.kind, false)
             fail e.source_map.error(t.origin, "undefined control sequence in $context expansion: $name")
         }
-        if t.kind is .Character(_, .Parameter) && definition is .Some((key, arity)) && recovery_active(e) {
+        if t.kind is .Character(_, .Parameter) && definition is .Some(target) && recovery_active(e) {
             if tokens.len() + 2 > limit { fail e.source_map.error(at, "token list budget exceeded") }
             let following = if expand { expanded(mut e)? } else { read_raw(mut e, .Scan)? }
             let item = following ?? fail e.source_map.error(at, "unclosed token list")
             if item.kind is .Character(_, .Parameter) {
                 tokens.push(item)
                 tokens.push(item)
-            } else if digit(item.kind, 10) is .Some(n) && n > 0 && n.to_u64() <= arity {
+            } else if digit(item.kind, 10) is .Some(n) && n > 0 && n.to_u64() <= target.arity {
                 tokens.push(t)
                 tokens.push(item)
             } else {
@@ -223,8 +231,8 @@ priv fn collect_body_context<P: latech.core.project.InputProvider>(mut e: TexEng
                 // again, including a closing brace that terminates the body.
                 unread(mut e, item)
                 let name = ""
-                let target: TexTokenKind = match key { .Control(id) => .Control(id), .Active(ch) => .Active(ch) }
-                append_token_text(mut name, e, target, false)
+                let control: TexTokenKind = match target.key { .Control(id) => .Control(id), .Active(ch) => .Active(ch) }
+                append_token_text(mut name, e, control, false)
                 report_diagnostic(mut e, item.origin, "Illegal parameter number in definition of $name", .None, false,
                     "You meant to type ## instead of #, right?\nOr maybe a } was forgotten somewhere earlier, and things\nare all screwed up? I'm going to assume that you meant ##.")?
                 tokens.push(t)
