@@ -2,24 +2,24 @@
   "schemaVersion": 2,
   "gallery": {
     "source": "docs/showcase/results.json",
-    "sha256": "e60a64c48a6591453d9727bb5a25bed0c5fd57e72c04218b0cd93a4228dda378",
-    "revision": "d14ed7c3b0f77cf3d6e89851c8e366a24f24450b",
+    "sha256": "e8be5d1fabac7f06d84c225536209de3ef5a54209a226c53cdf61eca7349e257",
+    "revision": "098148b1f8da284113a209087c99134b9063e386",
     "date": "2026-12-27",
     "rows": [
       {
         "benchmark": "PGFPlots",
         "competitor": "pdfLaTeX",
         "reference_ms": {
-          "median": 1095.731465,
-          "minimum": 1083.580072,
-          "maximum": 1197.839315
+          "median": 1091.970605,
+          "minimum": 1084.288322,
+          "maximum": 1227.36913
         },
         "latech_ms": {
-          "median": 2627.847239,
-          "minimum": 2586.708443,
-          "maximum": 2660.814361
+          "median": 2554.787063,
+          "minimum": 2502.394312,
+          "maximum": 2646.332244
         },
-        "reference_over_latech": 0.4169692395882834,
+        "reference_over_latech": 0.4274213772312342,
         "latech_wins": 0,
         "ties": 0,
         "pairs": 5
@@ -28,16 +28,16 @@
         "benchmark": "PGFPlots",
         "competitor": "XeLaTeX",
         "reference_ms": {
-          "median": 1332.307937,
-          "minimum": 1312.038249,
-          "maximum": 1412.156007
+          "median": 1276.552064,
+          "minimum": 1245.863284,
+          "maximum": 1325.346959
         },
         "latech_ms": {
-          "median": 2627.847239,
-          "minimum": 2586.708443,
-          "maximum": 2660.814361
+          "median": 2554.787063,
+          "minimum": 2502.394312,
+          "maximum": 2646.332244
         },
-        "reference_over_latech": 0.5069959612671382,
+        "reference_over_latech": 0.49967063106268744,
         "latech_wins": 0,
         "ties": 0,
         "pairs": 5
@@ -46,16 +46,16 @@
         "benchmark": "PGFPlots",
         "competitor": "LuaLaTeX",
         "reference_ms": {
-          "median": 1961.959071,
-          "minimum": 1913.331732,
-          "maximum": 2103.177316
+          "median": 1949.34925,
+          "minimum": 1917.340331,
+          "maximum": 1969.260244
         },
         "latech_ms": {
-          "median": 2627.847239,
-          "minimum": 2586.708443,
-          "maximum": 2660.814361
+          "median": 2554.787063,
+          "minimum": 2502.394312,
+          "maximum": 2646.332244
         },
-        "reference_over_latech": 0.7466031669887337,
+        "reference_over_latech": 0.7630182876027817,
         "latech_wins": 0,
         "ties": 0,
         "pairs": 5
@@ -64,16 +64,16 @@
         "benchmark": "Beamer",
         "competitor": "pdfLaTeX",
         "reference_ms": {
-          "median": 1405.925881,
-          "minimum": 1381.200644,
-          "maximum": 1430.779048
+          "median": 1396.539064,
+          "minimum": 1357.633452,
+          "maximum": 1420.26455
         },
         "latech_ms": {
-          "median": 3429.161392,
-          "minimum": 3384.119289,
-          "maximum": 3487.61299
+          "median": 3465.083847,
+          "minimum": 3409.736761,
+          "maximum": 3501.05929
         },
-        "reference_over_latech": 0.409991167018248,
+        "reference_over_latech": 0.40303182423972095,
         "latech_wins": 0,
         "ties": 0,
         "pairs": 5
@@ -82,16 +82,16 @@
         "benchmark": "Beamer",
         "competitor": "XeLaTeX",
         "reference_ms": {
-          "median": 1567.1514,
-          "minimum": 1511.721982,
-          "maximum": 1620.290531
+          "median": 1585.775327,
+          "minimum": 1556.168063,
+          "maximum": 1629.238349
         },
         "latech_ms": {
-          "median": 3429.161392,
-          "minimum": 3384.119289,
-          "maximum": 3487.61299
+          "median": 3465.083847,
+          "minimum": 3409.736761,
+          "maximum": 3501.05929
         },
-        "reference_over_latech": 0.45700718655472367,
+        "reference_over_latech": 0.4576441428316179,
         "latech_wins": 0,
         "ties": 0,
         "pairs": 5
@@ -100,16 +100,16 @@
         "benchmark": "Beamer",
         "competitor": "LuaLaTeX",
         "reference_ms": {
-          "median": 2392.731754,
-          "minimum": 2290.294951,
-          "maximum": 2488.287198
+          "median": 2364.319357,
+          "minimum": 2317.904676,
+          "maximum": 2402.930686
         },
         "latech_ms": {
-          "median": 3429.161392,
-          "minimum": 3384.119289,
-          "maximum": 3487.61299
+          "median": 3465.083847,
+          "minimum": 3409.736761,
+          "maximum": 3501.05929
         },
-        "reference_over_latech": 0.6977600294876993,
+        "reference_over_latech": 0.6823267376479158,
         "latech_wins": 0,
         "ties": 0,
         "pairs": 5
@@ -118,16 +118,16 @@
         "benchmark": "ACM",
         "competitor": "pdfLaTeX",
         "reference_ms": {
-          "median": 1101.272291,
-          "minimum": 1094.911315,
-          "maximum": 1153.644142
+          "median": 1139.343768,
+          "minimum": 1127.686117,
+          "maximum": 1143.542956
         },
         "latech_ms": {
-          "median": 1917.700302,
-          "minimum": 1835.741723,
-          "maximum": 2132.067969
+          "median": 1864.950582,
+          "minimum": 1855.773686,
+          "maximum": 1876.421722
         },
-        "reference_over_latech": 0.5742671520943422,
+        "reference_over_latech": 0.6109243746170213,
         "latech_wins": 0,
         "ties": 0,
         "pairs": 5
@@ -136,16 +136,16 @@
         "benchmark": "ACM",
         "competitor": "XeLaTeX",
         "reference_ms": {
-          "median": 5864.477879,
-          "minimum": 5802.095613,
-          "maximum": 5968.420804
+          "median": 5873.735752,
+          "minimum": 5829.66874,
+          "maximum": 5914.075938
         },
         "latech_ms": {
-          "median": 1917.700302,
-          "minimum": 1835.741723,
-          "maximum": 2132.067969
+          "median": 1864.950582,
+          "minimum": 1855.773686,
+          "maximum": 1876.421722
         },
-        "reference_over_latech": 3.0580784040571114,
+        "reference_over_latech": 3.149539622492796,
         "latech_wins": 5,
         "ties": 0,
         "pairs": 5
@@ -154,16 +154,16 @@
         "benchmark": "ACM",
         "competitor": "LuaLaTeX",
         "reference_ms": {
-          "median": 7261.309997,
-          "minimum": 7185.215679,
-          "maximum": 7505.8671
+          "median": 7091.683088,
+          "minimum": 6965.816873,
+          "maximum": 7136.22305
         },
         "latech_ms": {
-          "median": 1917.700302,
-          "minimum": 1835.741723,
-          "maximum": 2132.067969
+          "median": 1864.950582,
+          "minimum": 1855.773686,
+          "maximum": 1876.421722
         },
-        "reference_over_latech": 3.786467567130831,
+        "reference_over_latech": 3.8026117991795667,
         "latech_wins": 5,
         "ties": 0,
         "pairs": 5
@@ -172,16 +172,16 @@
         "benchmark": "REVTeX",
         "competitor": "pdfLaTeX",
         "reference_ms": {
-          "median": 865.201328,
-          "minimum": 858.605571,
-          "maximum": 884.666903
+          "median": 872.209039,
+          "minimum": 847.273432,
+          "maximum": 915.886566
         },
         "latech_ms": {
-          "median": 1480.294851,
-          "minimum": 1465.593816,
-          "maximum": 1495.0876
+          "median": 1408.908917,
+          "minimum": 1372.891361,
+          "maximum": 1444.924878
         },
-        "reference_over_latech": 0.5844790498430235,
+        "reference_over_latech": 0.6190670159552976,
         "latech_wins": 0,
         "ties": 0,
         "pairs": 5
@@ -190,16 +190,16 @@
         "benchmark": "REVTeX",
         "competitor": "XeLaTeX",
         "reference_ms": {
-          "median": 1201.520624,
-          "minimum": 1161.555471,
-          "maximum": 1250.331475
+          "median": 1173.652945,
+          "minimum": 1133.336905,
+          "maximum": 1232.14919
         },
         "latech_ms": {
-          "median": 1480.294851,
-          "minimum": 1465.593816,
-          "maximum": 1495.0876
+          "median": 1408.908917,
+          "minimum": 1372.891361,
+          "maximum": 1444.924878
         },
-        "reference_over_latech": 0.8116765542947902,
+        "reference_over_latech": 0.8330225828217964,
         "latech_wins": 0,
         "ties": 0,
         "pairs": 5
@@ -208,43 +208,43 @@
         "benchmark": "REVTeX",
         "competitor": "LuaLaTeX",
         "reference_ms": {
-          "median": 2505.381195,
-          "minimum": 2475.95041,
-          "maximum": 2622.106377
+          "median": 2444.846634,
+          "minimum": 2441.70935,
+          "maximum": 2562.088996
         },
         "latech_ms": {
-          "median": 1480.294851,
-          "minimum": 1465.593816,
-          "maximum": 1495.0876
+          "median": 1408.908917,
+          "minimum": 1372.891361,
+          "maximum": 1444.924878
         },
-        "reference_over_latech": 1.6924879481324357,
+        "reference_over_latech": 1.7352765707564899,
         "latech_wins": 5,
         "ties": 0,
         "pairs": 5
       }
     ]
   },
-  "gallery_first_use_ms": 23386.017034,
+  "gallery_first_use_ms": 22615.137489,
   "compiler": {
-    "source": "benchmarks/compiler-d14ed7c3.json",
-    "sha256": "df0a3977f2a321888ebe68ccce292460c8730101b93f85162a1f53c4337269bd",
-    "revision": "d14ed7c3b0f77cf3d6e89851c8e366a24f24450b",
+    "source": "benchmarks/compiler-098148b1.json",
+    "sha256": "ec48eb70fe21daafbd71599f8b1224bfb3e027f9727c2e48d1f771678837088c",
+    "revision": "098148b1f8da284113a209087c99134b9063e386",
     "date": "2026-12-27",
     "rows": [
       {
         "benchmark": "research-paper · settled single pass",
         "competitor": "pdfLaTeX",
         "reference_ms": {
-          "median": 368.688989,
-          "minimum": 345.979161,
-          "maximum": 381.446703
+          "median": 360.733246,
+          "minimum": 341.528932,
+          "maximum": 368.376493
         },
         "latech_ms": {
-          "median": 766.405598,
-          "minimum": 749.456594,
-          "maximum": 779.136017
+          "median": 754.8238455000001,
+          "minimum": 728.427462,
+          "maximum": 820.72639
         },
-        "reference_over_latech": 0.48106249479665203,
+        "reference_over_latech": 0.47790388201242906,
         "latech_wins": 0,
         "ties": 0,
         "pairs": 6
@@ -253,16 +253,16 @@
         "benchmark": "research-paper · complete build",
         "competitor": "pdfLaTeX",
         "reference_ms": {
-          "median": 1090.025998,
-          "minimum": 1075.288974,
-          "maximum": 1141.574956
+          "median": 1141.374859,
+          "minimum": 1055.605661,
+          "maximum": 1174.144781
         },
         "latech_ms": {
-          "median": 1240.0234605,
-          "minimum": 1155.921936,
-          "maximum": 1307.567575
+          "median": 1210.5080895,
+          "minimum": 1195.199077,
+          "maximum": 1288.600262
         },
-        "reference_over_latech": 0.8790365930338784,
+        "reference_over_latech": 0.9428890801311741,
         "latech_wins": 0,
         "ties": 0,
         "pairs": 6
@@ -271,16 +271,16 @@
         "benchmark": "lost-sample · settled single pass",
         "competitor": "pdfLaTeX",
         "reference_ms": {
-          "median": 580.163812,
-          "minimum": 554.512931,
-          "maximum": 591.145337
+          "median": 551.4549910000001,
+          "minimum": 545.515587,
+          "maximum": 616.475161
         },
         "latech_ms": {
-          "median": 1392.7569055,
-          "minimum": 1375.515989,
-          "maximum": 1455.126692
+          "median": 1367.8054035,
+          "minimum": 1353.348193,
+          "maximum": 1414.94401
         },
-        "reference_over_latech": 0.41655784272828367,
+        "reference_over_latech": 0.4031677237046388,
         "latech_wins": 0,
         "ties": 0,
         "pairs": 6
@@ -289,16 +289,16 @@
         "benchmark": "lost-sample · complete build",
         "competitor": "pdfLaTeX",
         "reference_ms": {
-          "median": 1160.8107285,
-          "minimum": 1145.43361,
-          "maximum": 1191.796066
+          "median": 1134.7003565,
+          "minimum": 1108.865515,
+          "maximum": 1380.576172
         },
         "latech_ms": {
-          "median": 1907.8962485,
-          "minimum": 1885.778291,
-          "maximum": 1948.16768
+          "median": 1940.6629295,
+          "minimum": 1859.341282,
+          "maximum": 1983.666838
         },
-        "reference_over_latech": 0.6084244514934377,
+        "reference_over_latech": 0.5846972904214482,
         "latech_wins": 0,
         "ties": 0,
         "pairs": 6
@@ -308,24 +308,24 @@
       {
         "benchmark": "research-paper · settled single pass",
         "reference": {
-          "wall_ms": 368.688989,
-          "cpu_ms": 350.0,
-          "user_ms": 340.0,
+          "wall_ms": 360.733246,
+          "cpu_ms": 340.0,
+          "user_ms": 330.0,
           "sys_ms": 10.0,
-          "max_rss_kib": 31676.0,
+          "max_rss_kib": 31674.0,
           "major_faults": 0.0,
-          "minor_faults": 6618.0,
+          "minor_faults": 6618.5,
           "read_bytes": 0.0,
           "write_bytes": 172032.0
         },
         "latech": {
-          "wall_ms": 766.405598,
-          "cpu_ms": 750.0,
-          "user_ms": 705.0,
-          "sys_ms": 50.0,
-          "max_rss_kib": 89084.0,
+          "wall_ms": 754.8238455000001,
+          "cpu_ms": 735.0,
+          "user_ms": 695.0,
+          "sys_ms": 40.0,
+          "max_rss_kib": 89068.0,
           "major_faults": 0.0,
-          "minor_faults": 19985.5,
+          "minor_faults": 19962.5,
           "read_bytes": 0.0,
           "write_bytes": 983040.0
         }
@@ -333,24 +333,24 @@
       {
         "benchmark": "research-paper · complete build",
         "reference": {
-          "wall_ms": 1090.025998,
-          "cpu_ms": 1030.0,
-          "user_ms": 995.0,
-          "sys_ms": 40.0,
-          "max_rss_kib": 31756.0,
+          "wall_ms": 1141.374859,
+          "cpu_ms": 1070.0,
+          "user_ms": 1035.0,
+          "sys_ms": 35.0,
+          "max_rss_kib": 31668.0,
           "major_faults": 0.0,
-          "minor_faults": 22567.0,
+          "minor_faults": 22564.5,
           "read_bytes": 0.0,
           "write_bytes": 544768.0
         },
         "latech": {
-          "wall_ms": 1240.0234605,
-          "cpu_ms": 1225.0,
-          "user_ms": 1120.0,
-          "sys_ms": 110.0,
-          "max_rss_kib": 187130.0,
+          "wall_ms": 1210.5080895,
+          "cpu_ms": 1190.0,
+          "user_ms": 1100.0,
+          "sys_ms": 95.0,
+          "max_rss_kib": 186888.0,
           "major_faults": 0.0,
-          "minor_faults": 44878.0,
+          "minor_faults": 44746.0,
           "read_bytes": 0.0,
           "write_bytes": 135168.0
         }
@@ -358,24 +358,24 @@
       {
         "benchmark": "lost-sample · settled single pass",
         "reference": {
-          "wall_ms": 580.163812,
-          "cpu_ms": 565.0,
-          "user_ms": 545.0,
+          "wall_ms": 551.4549910000001,
+          "cpu_ms": 540.0,
+          "user_ms": 520.0,
           "sys_ms": 20.0,
-          "max_rss_kib": 33452.0,
+          "max_rss_kib": 33400.0,
           "major_faults": 0.0,
-          "minor_faults": 7030.5,
+          "minor_faults": 7031.0,
           "read_bytes": 0.0,
           "write_bytes": 212992.0
         },
         "latech": {
-          "wall_ms": 1392.7569055,
-          "cpu_ms": 1375.0,
-          "user_ms": 1315.0,
+          "wall_ms": 1367.8054035,
+          "cpu_ms": 1345.0,
+          "user_ms": 1290.0,
           "sys_ms": 60.0,
-          "max_rss_kib": 104104.0,
+          "max_rss_kib": 103284.0,
           "major_faults": 0.0,
-          "minor_faults": 23915.5,
+          "minor_faults": 23754.5,
           "read_bytes": 0.0,
           "write_bytes": 1708032.0
         }
@@ -383,24 +383,24 @@
       {
         "benchmark": "lost-sample · complete build",
         "reference": {
-          "wall_ms": 1160.8107285,
-          "cpu_ms": 1135.0,
-          "user_ms": 1100.0,
+          "wall_ms": 1134.7003565,
+          "cpu_ms": 1110.0,
+          "user_ms": 1075.0,
           "sys_ms": 35.0,
-          "max_rss_kib": 33454.0,
+          "max_rss_kib": 33384.0,
           "major_faults": 0.0,
-          "minor_faults": 14041.0,
+          "minor_faults": 14040.0,
           "read_bytes": 0.0,
           "write_bytes": 430080.0
         },
         "latech": {
-          "wall_ms": 1907.8962485,
-          "cpu_ms": 1890.0,
-          "user_ms": 1775.0,
+          "wall_ms": 1940.6629295,
+          "cpu_ms": 1925.0,
+          "user_ms": 1805.0,
           "sys_ms": 120.0,
-          "max_rss_kib": 216068.0,
+          "max_rss_kib": 215264.0,
           "major_faults": 0.0,
-          "minor_faults": 52473.5,
+          "minor_faults": 52116.5,
           "read_bytes": 0.0,
           "write_bytes": 167936.0
         }
@@ -408,13 +408,13 @@
     ]
   },
   "compiler_first_use": {
-    "wall_ms": 22050.725066,
-    "cpu_ms": 21950.0,
-    "user_ms": 21780.0,
+    "wall_ms": 21437.961437,
+    "cpu_ms": 21330.0,
+    "user_ms": 21160.0,
     "sys_ms": 170.0,
-    "max_rss_kib": 211648.0,
+    "max_rss_kib": 211620.0,
     "major_faults": 0.0,
-    "minor_faults": 51232.0,
+    "minor_faults": 51228.0,
     "read_bytes": 0.0,
     "write_bytes": 27627520.0
   },

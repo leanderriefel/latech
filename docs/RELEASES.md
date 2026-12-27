@@ -305,10 +305,38 @@ These peaks cover the checker's fixtures only.
 ### Linux x86-64
 
 On 2026-12-27, Blood 0.0.23 built the release CLI and companion language
-server at [`d14ed7c3`](https://github.com/leanderriefel/latech/commit/d14ed7c3b0f77cf3d6e89851c8e366a24f24450b)
+server at [`098148b1`](https://github.com/leanderriefel/latech/commit/098148b1f8da284113a209087c99134b9063e386)
 for `x86_64-unknown-linux-gnu`. The [gallery and paper benchmarks](BENCHMARKS.md)
 used this CLI. The archive contains only `latech`, `manifest.json` and
-`SHA256SUMS`. The language server is a separate executable.
+`SHA256SUMS`. The language server is a separate executable. The
+[web runtime checks](BLOOD-SCRIPTS.md#web-build-and-package-checks) cover
+the same source revision.
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `latech-0.1.0-x86_64-unknown-linux-gnu.tar.gz` | 5,045,693 | `1870610af492da16c472f442edfe264139dbb4ef5e6866a521bc18e9583d9e96` |
+| `latech` | 10,407,312 | `9471fbfb6368e173d69381b0fa7f2061c548a8df5a1c67d0093563a80ef0b334` |
+| Separate `latech-lsp` | 7,253,976 | `b9c9947a7889e1ceaf5ae2b504a03ea7bee0f53ef55487d74ac30d9782eb0514` |
+| Two-page project PDF | 133,261 | `867dbc32ff8f97312571da2fb23202e9ff3e4b849e6518f4c61cafa21128e77e` |
+
+Two packaging runs produced byte-identical archives. One used a relative
+path and the other used an absolute path with spaces. After extraction
+with `tar`, both checksums passed. The CLI retained its recorded size,
+digest and mode (0755). It printed help, reported `latech 0.1.0` and
+compiled the [sample project](../examples/project/main.tex) to the same
+two-page A4 PDF as the original CLI.
+
+All 1,650 runnable native tests passed. Linux skipped five Windows tests
+for format storage, framed standard I/O and Job Objects. All seven
+framed language server checks passed. They covered read-only background
+analysis, unsaved dependencies, output preservation on failure, UTF-16
+diagnostics, completion and hover, closing an overlay and clean shutdown.
+Closing the overlay restored the native CLI's PDF and journal byte for byte.
+
+#### Earlier Linux runs
+
+The previous Linux run on 2026-12-27 used Blood 0.0.23 at
+[`d14ed7c3`](https://github.com/leanderriefel/latech/commit/d14ed7c3b0f77cf3d6e89851c8e366a24f24450b).
 
 | Artifact | Bytes | SHA-256 |
 | --- | ---: | --- |
@@ -331,8 +359,6 @@ They covered background reads, unsaved dependencies, output preservation
 on failure, UTF-16 diagnostics, completion and hover, closing an overlay
 and clean shutdown. Closing the overlay restored the PDF and journal
 produced by the native CLI.
-
-#### Earlier Linux runs
 
 On 2026-12-27, Blood 0.0.23 built the release CLI and companion language
 server at [`2825ac8a`](https://github.com/leanderriefel/latech/commit/2825ac8ac01330d8aabeeb46bbe2be2be2f98ea4)

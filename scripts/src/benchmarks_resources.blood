@@ -181,7 +181,7 @@ priv fn editor_suite() -> Suite needs { std.sys.Fs } fails { Error, std.sys.IoEr
     suite
 }
 
-priv const COMPILER_REVISION: str = "d14ed7c3b0f77cf3d6e89851c8e366a24f24450b"
+priv const COMPILER_REVISION: str = "098148b1f8da284113a209087c99134b9063e386"
 
 priv fn compiler_suite() -> (Suite, MedianUsage) needs { std.sys.Fs }
     fails { Error, NotFound, std.sys.IoError, std.Malformed, std.json.Bad } {
