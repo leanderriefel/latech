@@ -21,10 +21,11 @@ priv fn append_token_run(mut output: Vec<TexToken>, tokens: [TexToken], start: u
 // The nonempty prefix which can be charged without crossing an input,
 // alignment, cancellation or token-budget boundary.
 @inline
-priv fn plain_replay_range<P>(e: TexEngine<P>) -> Option<(u64, u64, u64)> {
+priv fn bounded_replay_range<P>(e: TexEngine<P>, allow_frozen: bool) -> Option<(u64, u64, u64)> {
     if !e.alignment.frames.is_empty() || e.replay.len() <= replay_floor(e) { return .None }
     let last = e.replay.len() - 1
-    if e.replay[last].alignment.is_some() || e.replay[last].unread || e.replay[last].frozen || e.replay[last].noexpand { return .None }
+    if e.replay[last].alignment.is_some() || e.replay[last].unread || e.replay[last].noexpand ||
+        (!allow_frozen && e.replay[last].frozen) { return .None }
     let limit = std.num.min(e.next_cancel_check, e.budget)
     if e.tokens == 0 || e.tokens >= limit { return .None }
     let start = e.replay[last].pos
@@ -37,7 +38,7 @@ priv fn plain_replay_range<P>(e: TexEngine<P>) -> Option<(u64, u64, u64)> {
 // terminate it. Literal character codes already reflect their TeX catcodes.
 priv fn scan_name_replay<P>(mut e: TexEngine<P>, mut name: str) {
     if e.expansion_depth >= MAX_EXPANSION_DEPTH { return }
-    let (last, start, end) = plain_replay_range(e) ?? return
+    let (last, start, end) = bounded_replay_range(e, false) ?? return
     let tokens: [TexToken] = e.replay[last].tokens.view_of()
     let pos = start
     while pos < end {
@@ -65,7 +66,7 @@ priv fn replay_arguments<P>(mut e: TexEngine<P>, id: u64,
         let n = e.replay.len() - 1
         if e.replay[n].pos == e.replay[n].tokens.len() { trim_replay(mut e) }
     }
-    let (last, start, end) = plain_replay_range(e) ?? return .None
+    let (last, start, end) = bounded_replay_range(e, false) ?? return .None
     let tokens: [TexToken] = e.replay[last].tokens.view_of()
     let m: view Macro = e.state.definitions[id]
     let pos = start
@@ -116,16 +117,18 @@ priv fn replay_arguments<P>(mut e: TexEngine<P>, id: u64,
 // A span may cross replay frames, but this operation never pops a frame.
 priv fn scan_grouped_replay<P>(mut e: TexEngine<P>, mut output: Vec<TexToken>, depth: u64,
                                limit: u64, scan: ReplayScan) -> u64 {
-    // Leave every control sequence and active character in an expanded
-    // list to the expansion engine, including protected macros.
     if scan.expand && e.expansion_depth >= MAX_EXPANSION_DEPTH { return depth }
     if output.len() >= limit { return depth }
-    let (last, start, end) = plain_replay_range(e) ?? return depth
+    let (last, start, end) = bounded_replay_range(e, scan.expand) ?? return depth
     if e.replay[last].tokens.len() - start < 2 { return depth }
     let count = std.num.min(end - start, limit - output.len())
     let trace = e.replay[last].body_trace
     let floor: u64 = if scan.argument { 1 } else { 0 }
-    let check_outer = e.state.outer_definitions != 0 && e.scanner.is_some()
+    // \the and \unexpanded can supply a literal list inside an expansion.
+    // Its controls bypass expansion and outer checks, just as in read_raw.
+    let frozen = e.replay[last].frozen
+    let check_expansion = scan.expand && !frozen
+    let check_outer = !frozen && e.state.outer_definitions != 0 && e.scanner.is_some()
     let tokens: [TexToken] = e.replay[last].tokens.view_of()
     let pos = start
     let nesting = depth
@@ -139,10 +142,10 @@ priv fn scan_grouped_replay<P>(mut e: TexEngine<P>, mut output: Vec<TexToken>, d
             }
             .Character(_, .Parameter) => if scan.check_parameters { break }
             .Control(id) => {
-                if scan.expand || (!scan.long && e.name(id) == "par") { break }
+                if check_expansion || (!scan.long && e.name(id) == "par") { break }
                 if check_outer && is_outer(e, kind) { break }
             }
-            .Active(_) => if scan.expand || (check_outer && is_outer(e, kind)) { break }
+            .Active(_) => if check_expansion || (check_outer && is_outer(e, kind)) { break }
             _ => ()
         }
         pos += 1
@@ -179,7 +182,7 @@ priv fn skip_boundary(op: Primitive, mut depth: u64) -> bool {
 // Walk one plain replay, leaving outer macros, frame transitions and
 // charged checkpoints to read_raw. A skipped token never expands.
 priv fn scan_skipped_replay<P>(mut e: TexEngine<P>, mut depth: u64) -> Option<(Primitive, latech.core.source.Origin)> {
-    let (last, start, end) = plain_replay_range(e) ?? return .None
+    let (last, start, end) = bounded_replay_range(e, false) ?? return .None
     let tokens: [TexToken] = e.replay[last].tokens.view_of()
     let pos = start
     let result: Option<(Primitive, latech.core.source.Origin)> = .None

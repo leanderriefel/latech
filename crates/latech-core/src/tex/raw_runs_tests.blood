@@ -208,3 +208,38 @@ test "delimited replay restarts across frames, overlapping matches and opening b
     let brace = TexEngine.new(r"\def\pick#1#{[#1]}\def\run{\pick x{y}}\run")
     assert drain(mut brace)? == "[x]{y}"
 }
+
+test "expanded definitions keep frozen controls and active characters literal only inside their list" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode126=13 \def\a{A}\def~{B}\toks0={l{\a~}\later\outercall}\outer\def\outercall{O}\edef\saved{\the\toks0 \a\unexpanded{r\a~{z}}~}\def\a{X}\def~{Y}\def\later{L}\saved\end"
+    let job = TexEngine.new_initialization(source)
+    assert drain(mut job)? == "l{XY}LOArXY{z}B"
+}
+
+test "frozen definition parameters stay doubled across nested groups in recovery mode" {
+    let job = TexEngine.new(r"\toks1={ab{#1}cd}\edef\copy{\unexpanded{start#2mid}\the\toks1 :end}\copy")
+    job.enable_error_recovery(.Nonstop)?
+    assert drain(mut job)? == "start#2midab{#1}cd:end"
+    assert job.source_map.recovered_errors.is_empty()
+}
+
+test "a frozen token list stops at the original token on budget exhaustion and cancellation" {
+    let source = r"\toks0={"
+    let start = source.len()
+    source.push(std.text.repeat("A", 1250))
+    source.push(r"}X\edef\saved{\the\toks0 }Y")
+    let job = TexEngine.new(source)
+    assert job.next()? is .Some(x) && x.kind == .Character('X', .Letter)
+    let count = job.execution_token_count()
+    job.set_execution_token_budget(count + 271)?
+    let .Err(err) = try job.next() else { fail NotFound {} }
+    assert err.message == "TeX token budget exceeded"
+    assert job.execution_token_count() == count + 272
+    assert err.span.start == start + 264
+    let cancelled = TexEngine.new(source)
+    assert cancelled.next()?.is_some()
+    cancelled.set_cancellation_check(stop_now)
+    cancelled.next_cancel_check = count + 271
+    let .Err(stop) = try cancelled.next() else { fail NotFound {} }
+    assert stop.message == "TeX execution cancelled" && stop.span == err.span
+    assert cancelled.execution_token_count() == count + 272
+}
