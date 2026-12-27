@@ -151,7 +151,7 @@ by `5`.
 | Boxes and shifting | `\pmb{x+y}`, `\vcenter{\frac12}`, `\raisebox{2pt}{text}`, `\reflectbox{text}`, `\mathreflectbox{\frac12}` |
 | Size declarations | `\tiny`, `\sixptsize`, `\scriptsize`, `\footnotesize`, `\small`, `\normalsize`, `\large`, `\Large`, `\LARGE`, `\huge`, `\Huge` |
 | Text ligatures | `\text{--}`, `\text{---}`, `\text{----}`, `\text{a--b}`, `\texttt{--}` |
-| Verbatim text | `\verb|a+b|`, `\verb*|a b|`, `\text{a\verb|b c|d}` |
+| Verbatim text | `\verb!a+b!`, `\verb*!a b!`, `\text{a\verb!b c!d}`, `\text{a\verb a b}` |
 | Built-in aliases | `\varGamma`, `\Bbbk`, `\N`, `\Alpha`, `\empty`, `\darr`, `\lang`, `\rang`, `\clubs`, `\plusmn` |
 | Extended relations and operators | `\dblcolon`, `\coloneqq`, `\Coloneqq`, `\vcentcolon`, `\simcolon`, `\simcoloncolon`, `\approxcolon`, `\approxcoloncolon`, `\iff`, `\implies`, `\impliedby`, `\vdots`, `\llbracket`, `\lBrace`, `\minuso`, `\mapsfrom`, `\ulcorner`, `\argmax`, `\argmin`, `\injlim`, `\projlim`, `\plim`, `\varlimsup`, `\varliminf`, `\varinjlim`, `\varprojlim`, `\arcctg`, `\tg` |
 | Sized delimiters | `\bigl\langle x\bigr\rangle`, `\Big.`, `\bigm|`, `\Bigg(` |
@@ -354,10 +354,10 @@ while `^`, `_`, or a prime after an existing superscript or subscript raises a
 double-script `ParseError`. A leading script character is an ordinary token, so
 `²²` is a superscript 2 on `²`.
 
-Unicode script digits can span a line comment. With `x²%c` on one line and
-`³` at the start of the next, the exponent is `23`. A space before `³`
-starts a new script and leaves the exponent `3`. A backslash immediately
-before the line feed in a comment can still hide the next line.
+Unicode script digits can span a line comment. With `x²%c` or `x²%c\` on one
+line and `³` at the start of the next, the exponent is `23`. A backslash
+inside a comment cannot escape the line feed. A space before `³` starts a
+new script and leaves the exponent `3`.
 
 Precomposed Unicode letters with supported combining accents, such as `é`,
 `Ü`, `ά`, `ő`, and `ǘ`, decompose into their base symbol and accent marks in
@@ -572,7 +572,10 @@ run. Monospace `\texttt` and `\tt` keep ASCII dashes and doubled-quote pairs.
 Single backticks and apostrophes become `‘` and `’` in both fonts. Text groups
 also accept KaTeX's inline `\verb` command, so `\text{a\verb|b c|d}` emits a
 monospace text run whose spaces are no-break spaces, and `\verb*` replaces
-spaces with `␣`. Inside a monospace text font such as `\texttt`, inline
+spaces with `␣`. Both forms accept a space as the delimiter in math and text.
+In `\text{a\verb a b}`, only the middle `a` is monospace. Two adjacent spaces
+delimit an empty literal, so `\texttt{x\verb  y}` renders one monospace `xy` run.
+Inside a monospace text font such as `\texttt`, inline
 `\verb` output merges with adjacent text runs into one `mtext` node like
 KaTeX, so `\texttt{a\verb|b c|d}` renders one `ab cd` monospace run,
 `\texttt{a\verb|<>&|b}` keeps escaped punctuation, and `\texttt{\verb||}`
@@ -1595,13 +1598,15 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-The first mismatch occurs in inline mode with `\text{a\verb a b}`.
-Fast Math misses the space delimiter of `\verb` inside `\text`. A separate
+The first mismatch occurs in inline mode with `\text{\phantom\relax}`.
+Fast Math puts an empty `mrow` inside `mphantom`. KaTeX leaves `mphantom`
+empty. A separate
 [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list after the Unicode script fix.
-MathML matched after normalization for 53,413 of 56,662 expression
-and mode pairs. Both renderers rejected 5,393 of 6,367 inputs expected
-to fail.
+continued through the full list. Normalized MathML matched for 53,425 of
+56,662 expression and mode pairs. Space delimiters and empty monospace
+runs recovered 12 pairs without losing any matches. Both renderers
+rejected 5,393 of 6,367 inputs expected to fail. The set of rejected
+inputs stayed unchanged.
 
 ## Build the local benchmark controller
 

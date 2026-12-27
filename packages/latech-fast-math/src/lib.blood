@@ -39,6 +39,8 @@ priv struct Token {
     assigned: bool = false
     substituted: bool = false
     sentinel: bool = false
+    // Comments and verbatim text need the whitespace that control spaces normalize.
+    escaped_space: u8 = 0
     expansion: u64 = 0
     stretch: f64 = 1.0
     unpaired: u32 = 0
@@ -91,9 +93,11 @@ priv fn lex(s: str, origin: u64) -> (Vec<Token>, u64) fails { ParseError } {
                 i += std.text.scalar_len(s.byte(i))
             }
         }
-        let text = s[start..i].clone()
-        if text == "\\\n" || text == "\\\t" || text == "\\\r" { text = "\\ " }
-        tokens.push(Token { text, pos })
+        let escaped_space: u8 = if first == '\\' && i == start + 2 && space(s[start+1..i]) {
+            s.byte(start+1)
+        } else { 0 }
+        let text = if escaped_space != 0 { "\\ " } else { s[start..i].clone() }
+        tokens.push(Token { text, pos, escaped_space })
         pos += if first == '\\' && i > start + 1 && s.byte(start + 1) >= 128 {
             if i - start == 5 { 3 } else { 2 }
         } else if width == 4 { 2 } else if width > 1 { 1 } else { i - start }
@@ -126,12 +130,23 @@ priv fn eat(mut p: Parser, text: str) -> bool {
     true
 }
 
+priv fn ends_line(t: Token) -> bool {
+    t.text == "\n" || t.escaped_space == '\n'
+}
+
+priv fn skip_comment(mut p: Parser) {
+    while p.at < p.tokens.len() {
+        p.at += 1
+        if ends_line(p.tokens[p.at-1]) { break }
+    }
+}
+
 priv fn skip(mut p: Parser) {
     while p.at < p.tokens.len() {
         if space(peek(p)) {
             p.at += 1
         } else if eat(mut p, "%") {
-            while p.at < p.tokens.len() && peek(p) != "\n" { p.at += 1 }
+            skip_comment(mut p)
         } else { break }
     }
 }

@@ -33,10 +33,18 @@ priv fn trim_stack(mut stack: Vec<Token>) {
     while space(top(stack)) { stack.truncate(stack.len() - 1) }
 }
 
+priv fn discard_comment(mut stack: Vec<Token>) {
+    while !stack.is_empty() {
+        let end = ends_line(stack[stack.len()-1])
+        stack.truncate(stack.len()-1)
+        if end { break }
+    }
+}
+
 priv fn skip_argument_gap(mut stack: Vec<Token>) {
     trim_stack(mut stack)
     while top(stack) == "%" {
-        while !stack.is_empty() && top(stack) != "\n" { stack.truncate(stack.len()-1) }
+        discard_comment(mut stack)
         trim_stack(mut stack)
     }
 }
@@ -52,8 +60,7 @@ priv fn balanced_with_close(mut stack: Vec<Token>, end: u64, close: str) -> (Vec
     while !stack.is_empty() {
         let t = pop_token(mut stack, end)?
         if t.text == "%" {
-            while !stack.is_empty() && top(stack) != "\n" { stack.truncate(stack.len() - 1) }
-            if !stack.is_empty() { stack.truncate(stack.len() - 1) }
+            discard_comment(mut stack)
             if space(top(stack)) && !result.is_empty() && space(result[result.len()-1].text) {
                 let i = stack.len()-1
                 stack[i].assigned = true
@@ -459,8 +466,7 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
             continue
         }
         if s == "%" && !literal_percent {
-            while !stack.is_empty() && top(stack) != "\n" { stack.truncate(stack.len() - 1) }
-            if !stack.is_empty() { stack.truncate(stack.len() - 1) }
+            discard_comment(mut stack)
             continue
         }
         if replacement(env, t) is .Some(m) {
@@ -484,7 +490,7 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
             result.push(delim.clone())
             while !stack.is_empty() {
                 let part = pop_token(mut stack, env.end)?
-                let done = part.text == delim.text
+                let done = closes_verb(part, delim.text)
                 output += units(part.text)
                 result.push(move part)
                 if done { break }

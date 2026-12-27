@@ -90,8 +90,7 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str, rest: bool = false, 
         if p.tokens[p.at].unpaired != 0 && !s.starts_with("\\") { fail error(p, "Invalid text character") }
         p.at += 1
         if s == "%" {
-            while p.at < p.tokens.len() && peek(p) != "\n" { p.at += 1 }
-            if p.at < p.tokens.len() { p.at += 1 }
+            skip_comment(mut p)
             continue
         }
         if space(s) || s == "~" {
@@ -121,7 +120,7 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str, rest: bool = false, 
             parts.push("<mstyle scriptlevel=\"0\" displaystyle=\"false\">$body</mstyle>")
         } else if s.starts_with("\\") {
             let name = s[1..].clone()
-            if name != "" && letter(name.byte(0)) {
+            if name != "" && name != "verb" && letter(name.byte(0)) {
                 // A substituted control word ends at the edge of its own
                 // replacement. Spaces from the caller start a new text run.
                 let control = p.at-1
@@ -263,17 +262,28 @@ priv fn text_argument(mut p: Parser, depth: u64, face: str, rest: bool = false, 
     text_parts(parts, wrap && !fragment_only)
 }
 
+priv fn closes_verb(t: Token, delim: str) -> bool {
+    t.text == delim || (t.escaped_space != 0 && delim.len() == 1 && t.escaped_space == delim.byte(0))
+}
+
 priv fn verb(mut p: Parser, start: u64) -> str fails { ParseError } {
     let star = eat(mut p, "*")
     let delim = peek(p).to_owned()
     let error = ParseError { message: "\\verb ended by end of line instead of matching delimiter", position: start }
-    if delim.is_empty() { fail error }
+    if delim.is_empty() || delim == "\n" || delim == "\r" { fail error }
     p.at += 1
     let literal = ""
-    while !eat(mut p, delim) {
-        if peek(p) == "" || peek(p) == "\n" || peek(p) == "\r" { fail error }
-        literal.push(peek(p))
+    while true {
+        if p.at == p.tokens.len() { fail error }
+        let t = p.tokens[p.at]
+        if ends_line(t) || t.text == "\r" || t.escaped_space == '\r' { fail error }
         p.at += 1
+        if closes_verb(t, delim) {
+            if t.text != delim { literal.push("\\") }
+            break
+        }
+        if t.escaped_space == '\t' { literal.push("\\\t") }
+        else { literal.push(t.text) }
     }
     let text = escape(literal).replace(" ", if star { "␣" } else { " " })
     "<mtext mathvariant=\"monospace\">$text</mtext>"

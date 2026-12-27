@@ -179,6 +179,27 @@ test "Unicode script runs stop at whitespace, escaped percent and opposite scrip
     assert_body(r"x²\%³", r#"<msup><mi>x</mi><mn>2</mn></msup><msup><mo stretchy="false">%</mo><mn>3</mn></msup>"#)?
 }
 
+test "a backslash in a comment leaves the next line intact" {
+    assert_body("x%c\\\ny", "<mi>x</mi><mi>y</mi>")?
+    assert_body("\\text{a%c\\\nb}", "<mtext>ab</mtext>")?
+    assert_body("x²%c\\\n%d\\\n³", "<msup><mi>x</mi><mn>23</mn></msup>")?
+    assert render_to_string("x²%c\\\n ³")? == render_to_string("x² ³")?
+    assert render_to_string("x²%c\\\r\n³")? == render_to_string("x²³")?
+    assert render_to_string("x²%c\\\r³")? == render_to_string("x²")?
+    assert_body("\\mathchoice{a}%c\\\n{b}{c}{d}", "<mi>b</mi>")?
+    assert render_to_string("\\textcolor{re%c\\\nd}{z}")? == render_to_string(r"\textcolor{red}{z}")?
+    assert_error("x²%😀\\\n³\\bad", r"Unsupported command \bad", 8)
+}
+
+test "a backslash in a comment ends at LF during expansion" {
+    let xy = "<mi>x</mi><mi>y</mi>"
+    assert_body("\\def\\a{x}\\a%c\\\ny", xy)?
+    assert_body("\\def\\a{x%c\\\ny}\\a", xy)?
+    assert_body("\\def\\f#1{#1}\\f%c\\\n{xy}", xy)?
+    assert_body("\\text{a\\%b\\\nc}", "<mtext>a%b&#160;c</mtext>")?
+    assert render_to_string("a\\\nb")? == render_to_string(r"a\ b")?
+}
+
 test "operator names flatten single grouped tokens and preserve multi-token rows" {
     let open = r#"<mi mathvariant="normal" style="margin-inline-start:0.166667em">"#
     let close = r#"</mi><mo lspace="0" rspace="0.166667em">⁡</mo>"#
@@ -424,6 +445,49 @@ test "protected arguments, frozen aliases and conditional expansion" {
     assert_body(r"\def\f{x}\verb|abc% xyz|", "<mtext mathvariant=\"monospace\">abc% xyz</mtext>")?
     assert_error(r"\edef\a{\noexpand\b}\def\b{x}\a", r"Undefined control sequence: \b", 17)
     assert_error(r"\begin{matrix}\def\xx{a}\xx&\xx\end{matrix}", r"Unsupported command \xx", 28)
+}
+
+test "verb accepts a space delimiter in math and text" {
+    let literal = r#"<mtext mathvariant="monospace">a</mtext>"#
+    let empty = r#"<mtext mathvariant="monospace"></mtext>"#
+    for control in [r"\verb", r"\verb*"] {
+        assert_body("\\text{a$control a b}", "<mrow><mtext>a</mtext>$literal<mtext>b</mtext></mrow>")?
+        assert_body("\\text{$control  }", empty)?
+        assert_body("$control a ", literal)?
+        assert_body("$control  ", empty)?
+        assert_body("\\text{$control a  b}", "<mrow>$literal<mtext>&#160;b</mtext></mrow>")?
+        assert_body("\\text{\\textbf{a$control a b}}",
+            "<mrow><mtext mathvariant=\"bold\">a</mtext>$literal<mtext mathvariant=\"bold\">b</mtext></mrow>")?
+    }
+    assert_body(r"\text{\verb*|a b|}", r#"<mtext mathvariant="monospace">a␣b</mtext>"#)?
+}
+
+test "verb preserves literal characters up to the first space" {
+    assert_body(r"\text{\verb <>&%{} }", r#"<mtext mathvariant="monospace">&lt;&gt;&amp;%{}</mtext>"#)?
+    assert_body(r"\text{\verb a\ b}", r#"<mrow><mtext mathvariant="monospace">a\</mtext><mtext>b</mtext></mrow>"#)?
+    assert_body(r"\def\a{x}\text{\verb \a }\a", r#"<mtext mathvariant="monospace">\a</mtext><mi>x</mi>"#)?
+    assert_body(r"\def\a{x}\verb* a\ \a", r#"<mtext mathvariant="monospace">a\</mtext><mi>x</mi>"#)?
+    assert_body("\\text{\\verb a\\\tb }", "<mtext mathvariant=\"monospace\">a\\\tb</mtext>")?
+    assert_body("\\text{\\verb\ta\t}", r#"<mtext mathvariant="monospace">a</mtext>"#)?
+    assert_error(r"\text{\verb abc }\bad", r"Unsupported command \bad", 17)
+}
+
+test "empty verb runs merge with adjacent monospace text" {
+    assert_body(r"\texttt{x\verb  y}", r#"<mtext mathvariant="monospace">xy</mtext>"#)?
+    assert_body(r"\texttt{\verb*  x\verb||}", r#"<mtext mathvariant="monospace">x</mtext>"#)?
+    assert_body(r"\texttt{\verb||\verb*  }", r#"<mtext mathvariant="monospace"></mtext>"#)?
+    assert_body(r"\text{a\verb  b}", r#"<mrow><mtext>a</mtext><mtext mathvariant="monospace"></mtext><mtext>b</mtext></mrow>"#)?
+}
+
+test "verb reports an unterminated literal at its original UTF-16 offset" {
+    let message = r"\verb ended by end of line instead of matching delimiter"
+    assert_error(r"\text{a\verb |a|b}", message, 7)
+    assert_error(r"\text{😀\verb* bad}", message, 8)
+    assert_error(r"😀\verb bad", message, 2)
+    assert_error("\\text{a\\verb a\nb }", message, 7)
+    assert_error("\\text{a\\verb* a\rb }", message, 7)
+    assert_error("\\text{a\\verb a\\\nb }", message, 7)
+    assert_error("\\verb|a%\\\nb|", message, 0)
 }
 
 test "text declarations and scoped spacing" {

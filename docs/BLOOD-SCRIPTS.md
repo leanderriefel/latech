@@ -178,23 +178,23 @@ The other seven runtime files matched byte for byte.
 
 ## Fast Math comparison
 
-The Unicode script fix passed all 55 native tests and 2,228 feature
+The verbatim text and comment fixes passed all 61 native tests and 2,228 feature
 assertions. Comparing the rebuilt WASM module to the frozen package at
-`02d3985c` preserved all 38,972 differential results. The 12,468 successful
+`a7705f2f` preserved all 38,972 differential results. The 12,468 successful
 renders had identical MathML and the 26,504 rejections had identical errors.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md)
-checks a larger corpus. It stops in inline mode on `\text{a\verb a b}`.
-KaTeX accepts the spaces around `a` as delimiters. Fast Math reports an
-unterminated `\verb`. A separate local diagnostic run
+checks a larger corpus. It stops in inline mode on `\text{\phantom\relax}`
+(case 6314). Fast Math places an empty `mrow` inside `mphantom`, while
+KaTeX leaves `mphantom` empty. A separate local diagnostic run
 continued after each failed assertion and still exited unsuccessfully.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 53,413 | 3,249 | 56,662 |
+| Normalized MathML by expression and display mode | 53,425 | 3,237 | 56,662 |
 | Both engines reject the input | 5,393 | 974 | 6,367 |
 
-Of the 3,249 failures, 1,904 returned different trees and 1,345 failed
+Of the 3,237 failures, 1,894 returned different trees and 1,343 failed
 before a tree comparison. In the 974 rejection differences, Fast Math
 accepted an input KaTeX rejected. These results cover more cases than the
 160 expression and mode pairs used for browser timing.
@@ -223,17 +223,22 @@ style-dependent placement after `\nolimits` fixed another 14 pairs at
 `e824b2ce`. Recognizing built-in names such as `\colorbox` and `\mathbin`
 in declarations fixed 30 `\renewcommand` cases in both inline and display
 mode, adding 60 matches at `02d3985c`. Keeping consecutive Unicode
-superscript digits together across a comment recovered two more matches.
-No previous matches were lost and the same 974 rejection differences remain.
+superscript digits together across a comment recovered two more matches
+at `e404ed48`. Reading space delimiters in `\text{a\verb a b}` recovered
+both modes. Merging empty `\verb` runs with adjacent monospace text
+recovered ten more pairs. No previous matches were lost and the same
+974 rejection differences remain. Native tests also confirm that a
+backslash at the end of a comment leaves the next line intact.
 
 An independent XML check found no duplicate attributes in 10,340 generated
 cases covering nested classes, delimiters and numeric separators. The
 previous build at `979588a6` emitted duplicate spacing attributes in 2,220
-of those cases. An XML parser checked 68,759 rendered outputs across the
-comparison corpora. Only two outputs changed from `02d3985c`. For `x²%c`
-followed by `³` on the next line, the exponent changed from `3` to `23`
-in both modes. The same 66 outputs still contain characters XML disallows,
-including NUL.
+of those cases. An XML parser checked 68,761 rendered outputs across the
+comparison corpora. Of these, 68,749 matched `a7705f2f` byte for byte.
+Cases 6076 and 6077 now render the middle `a` in monospace. Cases 25804
+through 25813 now emit one monospace `mtext` in place of adjacent nodes
+with the same combined text. The same 66 outputs still contain characters
+XML disallows, including NUL.
 
 ## Gallery reference verification
 

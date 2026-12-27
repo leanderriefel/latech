@@ -42,7 +42,7 @@ priv fn fragment(xml: str, expanded: bool, trailing: bool) -> Run {
     }
     if s.starts_with("<mtext") && s.ends_with("</mtext>") {
         let start = (s.find(">") ?? 0) + 1
-        if start+8 >= s.len() { return Run {} }
+        if start+8 >= s.len() && s != r#"<mtext mathvariant="monospace"></mtext>"# { return Run {} }
         let t = s[start..s.len()-8].clone()
         if t.contains("<") || t == " " || t == " " || t == " " || t == " " || t == "  " || t.contains("⁣") { return Run {} }
         return Run { kind: .Text, open: s[..start].clone(), value: t }

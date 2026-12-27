@@ -36,8 +36,7 @@ priv fn expanded_raw(mut p: Parser, close: str, text: bool, url: bool) -> str fa
         if t == "{" { nested += 1 }
         else if t == "}" && nested > 0 { nested -= 1 }
         if t == "%" && !url {
-            while peek(p) != "" && peek(p) != "\n" { p.at += 1 }
-            let _ = eat(mut p, "\n")
+            skip_comment(mut p)
             continue
         }
         if t.starts_with("\\") {
