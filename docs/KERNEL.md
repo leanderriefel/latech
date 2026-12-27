@@ -361,10 +361,10 @@ Pending `\afterassignment` through native compound definition, allocation,
 class/package, metadata or rendering helpers is rejected with a located note.
 These helpers do not yet expose LaTeX's intermediate source assignments;
 executing source-defined replacements uses the genuine primitive boundaries.
-Native paragraph entry/end and math entry also reject a pending callback before
-scanning rendered content, because their real LaTeX mode hooks are not executed.
-Raw INITEX expansion and restricted-box glyphs keep their ordinary primitive
-assignment semantics.
+Native paragraph entry/end and math entry do not complete assignments, so a
+pending callback remains pending across them until the next supported primitive
+assignment. Their real LaTeX mode hooks are not executed. Raw INITEX expansion
+and restricted-box glyphs keep their ordinary primitive assignment semantics.
 Source profiles' `\ifhmode`, `\ifvmode`, `\ifmmode`, and `\ifinner` query supported
 outer vertical, output internal-vertical, restricted-box, source inline/display math and
 opted-in source paragraph modes. They share conditional reversal,

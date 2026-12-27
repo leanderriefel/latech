@@ -253,14 +253,25 @@ test "begin hooks update measured paper registers and globaldefs can preserve fr
     assert error.message == "paper dimensions must be positive"
 }
 
-test "pending callbacks fail before math lookahead or paragraph entry can consume them" {
+test "pending callbacks wait for primitive assignments across paragraph and math helpers" {
     let f = latech.core.font.Font.bundled()?
-    let cases: Vec<(str, str)> = [(r"\afterassignment QX", "paragraph entry"),
-        (r"\afterassignment Q$\count0=1 x$", "math entry"), (r"x\afterassignment Q\par", "paragraph end")]
-    for (body, helper) in cases {
-        let source = article_source(body)
-        let .Err(error) = try compile(source, f) else { assert false; return }
-        assert error.message == "\\afterassignment timing through native helper $helper is not implemented"
-        assert error.notes.len() == 1 && error.notes[0].span.slice(source) == .Some("Q")
-    }
+    let entered = compile(article_source(r"\afterassignment QX\count0=1 Y"), f)?
+    assert entered.pages[0].lines.len() == 1 && entered.pages[0].lines[0].text == "XQY"
+    let indented = compile(article_source(r"\afterassignment Q\noindent X\count0=1 Y"), f)?
+    assert indented.pages[0].lines.len() == 1 && indented.pages[0].lines[0].text == "XQY"
+    let math = compile(article_source(r"\afterassignment Q$\count0=1 x$"), f)?
+    assert math.pages[0].lines.len() == 1 && math.pages[0].lines[0].text == "Qx"
+    let inline = compile(article_source(r"\afterassignment Q\(\count0=1 x\)"), f)?
+    assert inline.pages[0].lines.len() == 1 && inline.pages[0].lines[0].text == "Qx"
+    let boxed = compile(article_source(r"\afterassignment Q\hbox{H}C\count0=1 D"), f)?
+    assert boxed.pages[0].lines.len() == 1 && boxed.pages[0].lines[0].text == "HCQD"
+    let ended = compile(article_source(r"x\afterassignment Q\par\count0=1 Y"), f)?
+    assert ended.pages[0].lines.len() == 2
+    assert ended.pages[0].lines[0].text == "x" && ended.pages[0].lines[1].text == "QY"
+    let replaced = compile(article_source(r"\afterassignment QX\afterassignment R\count0=1 Y"), f)?
+    assert replaced.pages[0].lines.len() == 1 && replaced.pages[0].lines[0].text == "XRY"
+    let pending = compile(article_source(r"\afterassignment QX"), f)?
+    assert pending.pages[0].lines.len() == 1 && pending.pages[0].lines[0].text == "X"
+    let trailing = compile(article_source(r"x\afterassignment Q\par"), f)?
+    assert trailing.pages[0].lines.len() == 1 && trailing.pages[0].lines[0].text == "x"
 }

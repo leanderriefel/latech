@@ -204,7 +204,6 @@ priv fn Parser.flush_space<P>(mut p: Parser<P>) fails { latech.core.source.Compi
 }
 
 priv fn Parser.emit<P>(mut p: Parser<P>, c: u32, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
-    if p.content.text.is_empty() { p.engine.check_native_callback_boundary(origin, "paragraph entry")? }
     let id = p.engine.selected_font_identity()
     if !p.engine.font_character_present(id, c, origin)? || !p.engine.validate_resident_paint(id, origin)? { return }
     p.flush_space()?
@@ -328,7 +327,6 @@ priv fn Parser.place_math<P>(mut p: Parser<P>, tokens: [latech.core.tex.TexToken
 }
 
 priv fn Parser.math<P: latech.core.project.InputProvider>(mut p: Parser<P>, origin: latech.core.source.Origin, closing: str, display: bool) fails { latech.core.source.CompileError } {
-    p.engine.check_native_callback_boundary(origin, "math entry")?
     if display { p.finish() }
     let tokens: Vec<latech.core.tex.TexToken> = []
     let capture = latech.core.tex.NativeMathCapture.bare()
@@ -667,10 +665,7 @@ priv fn Parser.body_command<P: latech.core.project.InputProvider>(mut p: Parser<
         }
         "end" => p.end_environment(origin)?
         "begin" => p.begin(origin)?
-        "par" => {
-            if !p.content.text.is_empty() { p.engine.check_native_callback_boundary(origin, "paragraph end")? }
-            p.finish()
-        }
+        "par" => p.finish()
         "smallskip" | "medskip" | "bigskip" => {
             p.finish()
             let em: f32 = match name { "smallskip" => 0.25, "medskip" => 0.5, _ => 1.0 }
@@ -689,10 +684,7 @@ priv fn Parser.body_command<P: latech.core.project.InputProvider>(mut p: Parser<
             p.config.align = .Center
             p.config.indent = 0.0
         }
-        "noindent" => {
-            if p.content.text.is_empty() { p.engine.check_native_callback_boundary(origin, "paragraph entry")? }
-            p.indent_override = .Some(0.0)
-        }
+        "noindent" => p.indent_override = .Some(0.0)
         "label" => {
             let label = p.argument()?
             if p.current_label.is_empty() {
@@ -726,7 +718,6 @@ priv fn Parser.body<P: latech.core.project.InputProvider>(mut p: Parser<P>) fail
             .Space => { if p.pending.is_none() { p.pending = .Some(t.origin) } }
             .Character(_, .BeginGroup | .EndGroup) => {}
             .Character('$', .MathShift) => {
-                p.engine.check_native_callback_boundary(t.origin, "math entry")?
                 let next = p.next(true)? ?? fail p.error(t.origin, "unclosed math")
                 let display = next.kind == .Character('$', .MathShift)
                 if !display { p.lookahead = .Some(next) }
@@ -776,7 +767,6 @@ priv fn Parser.font_output<P>(mut p: Parser<P>, origin: latech.core.source.Origi
 }
 
 priv fn Parser.native_box<P>(mut p: Parser<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
-    if p.content.text.is_empty() { p.engine.check_native_callback_boundary(origin, "paragraph entry")? }
     let id = p.engine.take_box_output() ?? fail p.error(origin, "box output marker has no executed list")
     p.flush_space()?
     let value = latech.core.tex_box_render.render(id, p.engine, p.font, p.size_pt, mut p.box_paint_nodes)?
