@@ -155,6 +155,20 @@ priv fn known(t: str) -> bool {
     }
 }
 
+// A renderer command can occupy a name even when expansion leaves it untouched.
+// Keep this check local to declarations so it cannot change \edef or \noexpand.
+priv fn is_defined_name(env: Expansion, token: str) -> bool {
+    if macro_id(env, token).is_some() || known(token) { return true }
+    if !token.starts_with("\\") { return false }
+    let name: view str = token[1..]
+    if definition_prefix(token) || protected_arity(token) > 0 || spacing(name) || dot_command(name) ||
+        lookup(SIZES, name) != "" || lookup(DELIMITER_SIZES, name) != "" { return true }
+    name is "mathord" | "mathinner" | "mathbin" | "mathrel" | "mathopen" | "mathclose" | "mathpunct" |
+        "mathnormal" | "smash" | "raisebox" | "not" | "bmod" | "hline" | "hdashline" |
+        "bra" | "ket" | "braket" | "Bra" | "Ket" | "bra@ket" | "bra@set" |
+        "message" | "errmessage" | "tag@literal" | "tag@paren"
+}
+
 priv fn validate_body(m: Macro) fails { ParseError } {
     if m.delimiters.is_empty() { return }
     let i: u64 = 0
@@ -243,7 +257,7 @@ priv fn define(mut env: Expansion, mut stack: Vec<Token>, kind: str, global: boo
             if kind == "\\let" { stack.truncate(stack.len() - 1) }
         }
     } else if latex {
-        let exists = macro_id(env, m.name).is_some() || known(m.name)
+        let exists = is_defined_name(env, m.name)
         if exists && (kind == "\\newcommand" || declare) {
             fail ParseError { message: "Already defined ${m.name}", position: name.pos }
         }

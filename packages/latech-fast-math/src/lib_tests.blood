@@ -24,6 +24,28 @@ test "macro arguments, defaults, and scoped redefinitions" {
     assert_body(r"\def\a{x}\let\b=\a\def\a{y}\b", "<mi>x</mi>")?
 }
 
+test "LaTeX declarations recognize built-in commands and restore them after a group" {
+    for command in [r"\colorbox", r"\overset", r"\cancel", r"\acute", r"\mathopen", r"\smash",
+            r"\bigl", r"\large", r"\mathnormal", r"\raisebox", r"\dots", r"\enskip", r"\bra"] {
+        assert_body("\\renewcommand{$command}{z}$command", "<mi>z</mi>")?
+        assert_error("\\newcommand{$command}{z}", "Already defined $command", 12)
+    }
+    assert_body(r"\renewcommand\colorbox[2]{#2}\colorbox{red}{z}", "<mi>z</mi>")?
+    assert render_to_string(r"\providecommand{\colorbox}[2]{q}\colorbox{red}{x}")? == render_to_string(r"\colorbox{red}{x}")?
+    assert render_to_string(r"{\renewcommand{\cancel}{z}\cancel}\cancel{x}")? == render_to_string(r"{z}\cancel{x}")?
+    assert_error(r"\DeclareMathOperator*{\cancel}{x}", r"Already defined \cancel", 22)
+    assert_error(r"\renewcommand{\cancelX}{z}", r"Undefined \cancelX", 14)
+    assert_body(r"\providecommand{\cancelX}{q}\cancelX", "<mi>q</mi>")?
+    assert_body(r"\renewcommand{a}{x}a", "<mi>x</mi>")?
+}
+
+test "LaTeX declarations preserve eager expansion and noexpand behavior" {
+    assert_body(r"\renewcommand{\colorbox}{z}\edef\f{\colorbox}\def\colorbox{w}\f", "<mi>z</mi>")?
+    assert_body(r"\renewcommand{\colorbox}{z}\edef\f{\noexpand\colorbox}\def\colorbox{w}\f", "<mi>w</mi>")?
+    assert render_to_string(r"\noexpand\mathbin{x}")? == render_to_string(r"\mathbin{x}")?
+    assert_error(r"\edef\f{\cancelX}", r"Undefined control sequence: \cancelX", 8)
+}
+
 test "errors use the source positions of definitions and argument tokens" {
     assert_error(r"\def\foo{\barz}\foo", r"Unsupported command \barz", 9)
     assert_error(r"\def\a#1{#1}\a{\bad}", r"Unsupported command \bad", 15)

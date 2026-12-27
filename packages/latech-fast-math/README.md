@@ -5,7 +5,7 @@ natively and in WebAssembly. The ES module loads its sibling WASM file once
 during import. Both render functions are synchronous after import. The browser
 handles layout and drawing using its available math fonts.
 
-The 51 native Blood tests compare exact MathML for 144 benchmark expressions
+The 53 native Blood tests compare exact MathML for 144 benchmark expressions
 and cover errors, macro expansion, text, tables and trust decisions. After building, run
 `npm test` in this package to run those tests and the original 2,228 feature
 assertions through the WebAssembly module. The port also matched the archived
@@ -1267,6 +1267,8 @@ commands such as `\frac`, `\left`, `\begin`, `\color`, and `\text`. `\def`,
 `\renewcommand`, `\let`, `\futurelet`, `\edef`, and `\xdef` accept those
 targets. `\newcommand` still rejects an existing built-in name, while
 `\providecommand` leaves it unchanged, matching KaTeX's defined-name check.
+For example, `\renewcommand{\colorbox}{z}\colorbox` renders the letter `z`.
+Using `\newcommand` with the same name raises `Already defined \colorbox`.
 Definitions inside braces, `\begingroup...\endgroup`, and table cells remain
 scoped, and exiting the scope restores the original built-in behavior.
 Definitions written inside `\left...\right` are not isolated from the
@@ -1588,10 +1590,11 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-It still fails at `\renewcommand{\colorbox}{z}\colorbox` in inline mode. A separate
+The first mismatch occurs in inline mode with `x²%c` on one line and `³`
+on the next. Fast Math gives the exponent `3` and KaTeX gives `23`. A separate
 [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list after the AMS limit fixes.
-MathML matched after normalization for 53,351 of 56,662 expression
+continued through the full list after the command declaration fix.
+MathML matched after normalization for 53,411 of 56,662 expression
 and mode pairs. Both renderers rejected 5,393 of 6,367 inputs expected
 to fail.
 
