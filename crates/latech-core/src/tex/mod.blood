@@ -171,6 +171,7 @@ priv fn intern<P>(mut e: TexEngine<P>, name: str) -> u32 {
     let id = e.source_map.names.len().to_u32()
     e.source_map.names.push(name)
     e.names.insert(name.clone(), id)
+    if e.initialization { index_initial_control(mut e, id, name) }
     id
 }
 

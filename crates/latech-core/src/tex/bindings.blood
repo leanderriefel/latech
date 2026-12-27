@@ -34,6 +34,22 @@ priv fn global_slot(pos: u64) -> ControlSlot {
     if pos < CONTROL_INDEX_LIMIT { .Global(pos.to_u16()) } else { .Unindexed }
 }
 
+// During initialization each newly interned name starts unbound. bind
+// updates its slot on first global assignment. Before the first token,
+// selecting pdfTeX can still change primitive availability. Enabling LaTeX
+// clears both tables, so a gap in the IDs must leave later names unindexed.
+priv fn index_initial_control<P>(mut e: TexEngine<P>, id: u32, name: str) {
+    if id.to_u64() >= CONTROL_INDEX_LIMIT || id.to_u64() != e.state.controls.len() { return }
+    if !e.pdftex && e.tokens == 0 {
+        e.state.controls.push(.Unindexed)
+    } else if initial_meaning(e, name) is .Primitive(op) {
+        e.state.controls.push(.Builtin(e.state.builtins.len().to_u16()))
+        e.state.builtins.push(op)
+    } else {
+        e.state.controls.push(.Undefined)
+    }
+}
+
 // Bound the job index by the number of names and global bindings. Sparse IDs,
 // active characters and controls interned later keep using the map.
 priv fn index_job_controls<P>(mut e: TexEngine<P>) {

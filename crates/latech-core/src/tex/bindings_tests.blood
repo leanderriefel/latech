@@ -42,6 +42,35 @@ test "restored controls retain aliases, global overrides and active meanings acr
     assert drain(mut second)? == "ATA"
 }
 
+test "initialization respects primitive selection after a name was interned" {
+    let init = TexEngine.new_initialization(r"\ifpdfabsnum-7>5 A\fi\end")
+    init.set_input_mode(.ClassicBytes)?
+    let id = intern(mut init, "ifpdfabsnum")
+    assert meaning(init, .Control(id)) == .Undefined
+    init.enable_pdftex_compatibility()?
+    assert drain(mut init)? == "A"
+}
+
+test "enabling LaTeX during initialization refreshes both missing and newly interned controls" {
+    let files = latech.core.project.MemoryFiles.new()
+    files.insert("latech-kernel.ltx", "")?
+    let init = TexEngine.initialization_with_provider("", "init.tex", move files)
+    init.set_input_mode(.ClassicBytes)?
+    init.enable_pdftex_compatibility()?
+    let id = intern(mut init, "latech@documentclass")
+    assert meaning(init, .Control(id)) == .Undefined
+    init.enable_latex()?
+    assert meaning(init, .Control(id)) is .Primitive(.Latex(_))
+    let later = intern(mut init, "relax")
+    assert meaning(init, .Control(later)) == .Primitive(.Relax)
+}
+
+test "initialization tracks aliases, local shadows and global overrides of builtins" {
+    let source = r"\catcode123=1 \catcode125=2 \let\old\relax\begingroup\def\relax{A}\relax\global\let\copy\relax\endgroup\ifx\relax\old B\fi\global\def\relax{C}\relax\copy\end"
+    let init = TexEngine.new_initialization(source)
+    assert drain(mut init)? == "ABCA"
+}
+
 test "local binding probes tolerate colliding keys and sparsely assigned late names" {
     let job = TexEngine.new_initialization("")
     let at = job.source_map.main_origin()
