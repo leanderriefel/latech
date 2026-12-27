@@ -1,11 +1,25 @@
 namespace latech.core.tex
 
+@derive(Eq)
+priv struct MacroDelimiter {
+    marker: u32
+    tokens: Vec<TexTokenKind> = []
+}
+
+@derive(Copy)
+priv struct Replacement {
+    offset: u32
+    // Zero retains the first token of a doubled parameter marker.
+    argument: u8
+}
+
 priv struct Macro {
     references: u64 = 0
     definition: latech.core.source.Origin
     prefix: Vec<TexTokenKind> = []
-    parameter_chars: [u32; 9] = ['#'; 9]
-    delimiters: Vec<Vec<TexTokenKind>> = []
+    delimiters: Vec<MacroDelimiter> = []
+    replacements: Vec<Replacement> = []
+    delimited: bool = false
     default_argument: Option<Vec<TexToken>> = .None
     body: Vec<TexToken> = []
     long: bool
@@ -28,7 +42,7 @@ priv fn define<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: la
         if t.kind is .Character(marker, .Parameter) {
             let n = raw_required(mut e, at)?
             if n.kind is .Character(_, .BeginGroup) {
-                if count == 0 { m.prefix.push(n.kind) } else { m.delimiters[count - 1].push(n.kind) }
+                if count == 0 { m.prefix.push(n.kind) } else { m.delimiters[count - 1].tokens.push(n.kind) }
                 brace = .Some(n)
                 break
             }
@@ -43,20 +57,26 @@ priv fn define<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: la
                 report_diagnostic(mut e, n.origin, "Parameters must be numbered consecutively", .None, false,
                     "I've inserted the digit you should have used after the #.\nType `1' to delete what you did use.")?
             }
-            m.parameter_chars[count] = marker
-            m.delimiters.push([])
+            m.delimiters.push(MacroDelimiter { marker })
         } else if count == 0 { m.prefix.push(t.kind) }
-        else { m.delimiters[count - 1].push(t.kind) }
+        else { m.delimiters[count - 1].tokens.push(t.kind) }
     }
     m.body = collect_body(mut e, at, expand, .Some((key, m.delimiters.len())))?
     if brace is .Some(open) { m.body.push(open) }
-    if invalid_macro_parameter(m) is .Some((origin, message)) {
+    bind_replacement(mut e, key, move m, global)?
+}
+
+priv fn bind_replacement<P>(mut e: TexEngine<P>, key: Key, move m: Macro, global: bool) -> u64 fails { latech.core.source.CompileError } {
+    if prepare_replacement(mut m) is .Some((origin, message)) {
         fail e.source_map.error(origin, message)
     }
     bind_macro(mut e.state, key, move m, global)
 }
 
-priv fn invalid_macro_parameter(m: Macro) -> Option<(latech.core.source.Origin, str)> {
+// Keep the original pairs for meaning, tracing and the format stream. Each
+// offset ends a literal run and points to the first token of the next pair.
+priv fn prepare_replacement(mut m: Macro) -> Option<(latech.core.source.Origin, str)> {
+    m.delimited = m.delimiters.any { d => !d.tokens.is_empty() }
     let i: u64 = 0
     while i < m.body.len() {
         let t = m.body[i]
@@ -64,12 +84,14 @@ priv fn invalid_macro_parameter(m: Macro) -> Option<(latech.core.source.Origin, 
         if !(t.kind is .Character(_, .Parameter)) { continue }
         if i >= m.body.len() { return .Some((t.origin, "missing macro parameter number")) }
         let kind = m.body[i].kind
+        let n: i64 = 0
         if !(kind is .Character(_, .Parameter)) {
-            let n = digit(kind, 10) ?? 0
+            n = digit(kind, 10) ?? 0
             if n < 1 || n.to_u64() > m.delimiters.len() {
                 return .Some((t.origin, "illegal parameter number in macro definition"))
             }
         }
+        m.replacements.push(Replacement { offset: (i - 1).to_u32(), argument: n.to_u8() })
         i += 1
     }
     .None
@@ -184,38 +206,48 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
         if !e.alignment.frames.is_empty() && t.kind is .Character(_, .BeginGroup) { alignment_back(mut e, t.kind) }
     }
     let args = std.mem.replace(mut e.expansion.arguments, [])
-    let delimiters = e.state.definitions[id].delimiters.clone()
     let long = e.state.definitions[id].long
-    for delimiter in delimiters {
-        if args.is_empty() && e.state.definitions[id].default_argument.is_some() {
-            let default = e.state.definitions[id].default_argument.clone() ?? []
-            args.push(optional_tokens(mut e, at)? ?? default)
-        } else {
-            let arg = scan_macro_argument(mut e, at, delimiter, long, .Some(token))? ?? return
+    if !e.state.definitions[id].delimited && e.state.definitions[id].default_argument.is_none() {
+        let count = e.state.definitions[id].delimiters.len()
+        for _ in 0..count {
+            let arg = scan_macro_argument(mut e, at, [], long, .Some(token))? ?? return
             args.push(move arg)
+        }
+    } else {
+        let delimiters = e.state.definitions[id].delimiters.clone()
+        for delimiter in delimiters {
+            if args.is_empty() && e.state.definitions[id].default_argument.is_some() {
+                let default = e.state.definitions[id].default_argument.clone() ?? []
+                args.push(optional_tokens(mut e, at)? ?? default)
+            } else {
+                let arg = scan_macro_argument(mut e, at, delimiter.tokens, long, .Some(token))? ?? return
+                args.push(move arg)
+            }
         }
     }
     let definition = e.state.definitions[id].definition
     let trace = trace_call(mut e, token, definition)?
     let output = take_macro_list(mut e.expansion)
-    let body: [TexToken] = e.state.definitions[id].body.view_of()
-    let i: u64 = 0
-    while i < body.len() {
-        let t = body[i]
-        i += 1
-        if t.kind is .Character(_, .Parameter) {
-            let param = body[i]
-            i += 1
-            if digit(param.kind, 10) is .Some(n) {
-                let index = n.to_u64() - 1
+    let m: view Macro = e.state.definitions[id]
+    if m.replacements.is_empty() {
+        output.append_copy(m.body)
+    } else {
+        let start: u64 = 0
+        let body: [TexToken] = m.body.view_of()
+        for pair in m.replacements {
+            let offset = pair.offset.to_u64()
+            for i in start..offset { output.push(body[i]) }
+            if pair.argument == 0 { output.push(body[offset]) }
+            else {
+                let index = pair.argument.to_u64() - 1
                 if output.len() + args[index].len() > MAX_WHATSIT_TOKENS {
                     fail e.source_map.error(at, "macro replacement token budget exceeded")
                 }
                 output.append_copy(args[index])
-                continue
             }
+            start = offset + 2
         }
-        output.push(t)
+        for i in start..body.len() { output.push(body[i]) }
     }
     if !output.is_empty() {
         replay_tokens(mut e, move output, at, false, false)?
@@ -469,9 +501,9 @@ priv fn macro_meaning<P>(e: TexEngine<P>, m: Macro, escape: str) -> str fails { 
         if text.len() > 1024 * 1024 { fail e.source_map.error(m.definition, "macro meaning exceeds 1 MiB") }
     }
     for i in 0..m.delimiters.len() {
-        text.push_scalar(m.parameter_chars[i])
+        text.push_scalar(m.delimiters[i].marker)
         text.push_scalar('1' + i.to_u32())
-        for kind in m.delimiters[i] {
+        for kind in m.delimiters[i].tokens {
             append_token_text(mut text, e, kind, true)
             if text.len() > 1024 * 1024 { fail e.source_map.error(m.definition, "macro meaning exceeds 1 MiB") }
         }

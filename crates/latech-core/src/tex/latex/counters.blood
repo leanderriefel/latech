@@ -93,7 +93,7 @@ priv fn new_counter<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, n
             _ => fail e.source_map.error(at, "counter reset list for '$parent' is not a macro")
         }
         let m = Macro { definition: at, long: false, protected: false, body }
-        let _ = bind_macro(mut e.state, .Control(reset), move m, true)
+        let _ = bind_replacement(mut e, .Control(reset), move m, true)?
     }
 }
 

@@ -192,3 +192,23 @@ test "large replacements do not retain unbounded scratch or contaminate a captur
     assert job.expansion.lists.is_empty()
     assert drain(mut job)? == "ok"
 }
+
+test "replacement runs keep mixed literal markers and repeated arguments across rebinding and format restore" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \catcode33=6 \def\mix!1#2{A#2B!#C!1D#1E}\let\alias\mix\def\mix!1#2{Q}\def\delim!1-#2;{#2!1!1!!}\dump"
+    let init = TexEngine.new_initialization(source)
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let saved = TexFormat.from_bytes(init.capture_format()?.to_bytes()?)?
+    let job = saved.start_job(r"\alias{X}{Z}\alias{}{}\mix12\delim P-R;\meaning\alias\end", "job.tex")?
+    assert drain(mut job)? == "AZB!CXDXEAB!CDEQRPP!macro:!1#2->A#2B!#C!1D#1E"
+}
+
+test "literal runs count towards the replacement limit before an argument is copied" {
+    let source = r"\def\repeatmore#1{A"
+    source.push(std.text.repeat("#1", 512))
+    source.push(r"}\repeatmore{")
+    source.push(std.text.repeat("X", 512))
+    source.push("}")
+    let job = TexEngine.new(source)
+    assert (try job.next()) is .Err(err) && err.message == "macro replacement token budget exceeded"
+}

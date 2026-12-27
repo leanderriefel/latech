@@ -230,7 +230,7 @@ priv fn encode_definitions(mut w: FormatWriter, macros: [Macro]) fails { FormatE
     put_word(mut w, macros.len())?
     for m in macros {
         put_origin(mut w, m.definition)?
-        let custom = m.parameter_chars != ['#'; 9]
+        let custom = m.delimiters.any { d => d.marker != '#' }
         let flags: u8 = if m.long { 1 } else { 0 }
         if custom { flags += 2 }
         if m.outer { flags += 4 }
@@ -239,10 +239,10 @@ priv fn encode_definitions(mut w: FormatWriter, macros: [Macro]) fails { FormatE
         put_word(mut w, m.prefix.len())?
         for kind in m.prefix { put_kind(mut w, kind)? }
         put_word(mut w, m.delimiters.len())?
-        if custom { for i in 0..m.delimiters.len() { put_word(mut w, m.parameter_chars[i].to_u64())? } }
+        if custom { for i in 0..m.delimiters.len() { put_word(mut w, m.delimiters[i].marker.to_u64())? } }
         for delimiter in m.delimiters {
-            put_word(mut w, delimiter.len())?
-            for kind in delimiter { put_kind(mut w, kind)? }
+            put_word(mut w, delimiter.tokens.len())?
+            for kind in delimiter.tokens { put_kind(mut w, kind)? }
         }
         put_flag(mut w, m.default_argument.is_some())?
         if m.default_argument is .Some(tokens) { put_tokens(mut w, tokens)? }
@@ -264,19 +264,20 @@ priv fn decode_definitions(mut r: FormatReader, mut state: State) fails { Format
         let prefix = read_count(mut r, MAX_WHATSIT_TOKENS, 32)?
         for _ in 0..prefix { m.prefix.push(read_kind(mut r)?) }
         let args = read_count(mut r, 9, 64)?
-        if (flags & 2) != 0 { for i in 0..args { m.parameter_chars[i] = checked_scalar(read_word(mut r)?)? } }
-        for _ in 0..args {
+        let markers: [u32; 9] = ['#'; 9]
+        if (flags & 2) != 0 { for i in 0..args { markers[i] = checked_scalar(read_word(mut r)?)? } }
+        for i in 0..args {
             let delimiter: Vec<TexTokenKind> = []
             let length = read_count(mut r, MAX_WHATSIT_TOKENS, 32)?
             for _ in 0..length { delimiter.push(read_kind(mut r)?) }
-            m.delimiters.push(delimiter)
+            m.delimiters.push(MacroDelimiter { marker: markers[i], tokens: move delimiter })
         }
         if read_flag(mut r)? {
             if args == 0 { fail bad_format("default on a parameterless macro") }
             m.default_argument = .Some(read_tokens(mut r)?)
         }
         m.body = read_tokens(mut r)?
-        if invalid_macro_parameter(m) is .Some((_, message)) { fail bad_format(message) }
+        if prepare_replacement(mut m) is .Some((_, message)) { fail bad_format(message) }
         state.definitions.push(m)
     }
 }
