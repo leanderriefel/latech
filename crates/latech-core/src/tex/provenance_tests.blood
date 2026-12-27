@@ -1,7 +1,14 @@
 namespace latech.core.tex
 
 test "initialization reuses only identical call and definition origins" {
-    let source = r"\catcode123=1 \catcode125=2 \def\leaf{X}\def\call{\leaf}\toks0={\call}\the\toks0 \the\toks0 \begingroup\def\leaf{Y}\the\toks0 \endgroup\the\toks0 \call\end"
+    check_initialization_origins(0)?
+    check_initialization_origins(RECENT_TRACES)?
+}
+
+priv fn check_initialization_origins(count: u64) fails { latech.core.source.CompileError, NotFound } {
+    let source = r"\catcode123=1 \catcode125=2 \def\noop{}"
+    for _ in 0..count { source.push(r"\noop ") }
+    source.push(r"\def\leaf{X}\def\call{\leaf}\toks0={\call}\the\toks0 \the\toks0 \begingroup\def\leaf{Y}\the\toks0 \endgroup\the\toks0 \call\end")
     let engine = TexEngine.new_initialization(source)
     let origins: Vec<latech.core.source.Origin> = []
     while engine.next()? is .Some(t) {

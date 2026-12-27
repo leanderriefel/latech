@@ -7,6 +7,30 @@ priv struct TraceIdentity {
     name: u32
 }
 
+priv const RECENT_TRACES: u64 = 4096
+
+priv struct TraceIndex {
+    entries: Map<TraceIdentity, u32> = []
+    recent: Vec<u32> = []
+}
+
+// During initialization the map and trace rows grow in the same order.
+// Use a repeated trace ID as a hint into the dense entries. Only the full
+// key can authorize reuse, including both expansion parents and spans.
+priv fn TraceIndex.lookup(mut index: TraceIndex, key: TraceIdentity) -> Option<u32> {
+    if index.entries.len() < RECENT_TRACES { return index.entries.lookup(key) }
+    if index.recent.is_empty() { index.recent = Vec.filled(RECENT_TRACES, std.u32.MAX) }
+    let site = key.call.span.start ^ key.name.to_u64() ^ (key.call.expansion ?? 0).to_u64()
+    let slot = site & (RECENT_TRACES - 1)
+    let row = index.recent[slot].to_u64()
+    if row < index.entries.len() && index.entries.keys_view()[row] == key {
+        return .Some(index.entries.values_view()[row])
+    }
+    let id = index.entries.lookup(key)?
+    index.recent[slot] = id
+    .Some(id)
+}
+
 // Only material that can be replayed holds an execution reference. A
 // completed rule box must not keep unrelated recursive callers alive.
 priv fn retain_deferred_traces(mut captured: Set<u32>, node: Node) {
@@ -68,6 +92,6 @@ priv fn trace_call<P>(mut e: TexEngine<P>, t: TexToken, definition: latech.core.
     let id = e.source_map.expansions.push(trace, mut e.definition_index, latech.core.source.MAX_TRACE_BYTES) catch {
         latech.core.source.SourceError { message } => fail e.source_map.error(t.origin, message)
     }
-    if e.initialization { e.trace_ids.insert(key, id) }
+    if e.initialization { e.trace_ids.entries.insert(key, id) }
     id
 }
