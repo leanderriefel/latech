@@ -621,10 +621,17 @@ Go to Definition on the opening `\csname` can find `\service`. All recorded
 uses of that token must agree on the name and definition. If the same body
 also creates `\server`, that token has no single destination.
 
-The execution index expires at the next edit. Failed runs and roots with
-more than 32,768 call sites fall back to source analysis. Navigation
-requests do not start a build. Cross-file expansion targets, untraced
-commands and dynamic rename remain open.
+A call in the root can also jump to a definition in an open input file.
+For example, if the definitions above are in an unsaved `part.tex`, then
+`\input part \service` jumps from `\service` to the defining `\csname` in that
+buffer. The executed file must match exactly one open buffer and its current
+revision. Editing the root or an input, or closing an input, invalidates the
+execution index.
+
+Navigation requests do not start a build. Failed runs and roots with more
+than 32,768 call sites fall back to source analysis. Execution-based jumps
+from outside the root, targets in closed inputs, untraced commands and
+dynamic rename remain open.
 
 Scoped/conditional inputs, macro-generated filenames, uncertain category changes,
 `\let` and constructed names are not treated as proven cross-file bindings.

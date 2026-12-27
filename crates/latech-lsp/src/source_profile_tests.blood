@@ -255,13 +255,69 @@ test "definition traces keep literal alias and constructed-name ranges" {
     assert !prefer_literal_binding(constructed, literal, .None)
 }
 
+priv fn publish_navigation_job(compiler: Compiler, docs: Documents, uri: str)
+    needs { std.sys.Fs, std.tasks.Tasks }
+    fails { PathError, UriError, latech.core.source.CompileError, latech.lsp.wire.TransportFailure, NotFound } {
+    let init = latech.core.tex.TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \dump")
+    init.enable_format_capture()?
+    init.run_format_initialization()?
+    let ctx = SourceContext { format: init.capture_format()?, path: "/ws/base.fmt", bytes: 0, revision: 1 }
+    let c = latech.lsp.wire.Connection.new(transport_options())?
+    defer latech.lsp.wire.Connection.release(move c)
+    let request = test_compile_job(uri, "")?
+    let profile = request.snapshot.profile.take()
+    let raw = move request.raw
+    let admitted = compiler.state.with { mut queue => schedule_compile(mut queue, docs, move raw, move profile, 0) }
+    if !(admitted is .QueuedJob) { fail NotFound {} }
+    let next = compiler.state.with { mut queue => next_job(mut queue, 0) }
+    let .Ready(job) = move next else { fail NotFound {} }
+    let report = diagnose_source(job, ctx, compiler)
+    if !report.succeeded { fail NotFound {} }
+    publish_report(c.outgoing, compiler, move job.raw, job.generation, .Some(1), move report)
+}
+
+test "a direct root call finds a computed definition in an unsaved input" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/ws")?
+        std.sys.write_text("/ws/part.tex", r"\notdefined")?
+        let compiler = new_compiler()
+        defer release_compiler(move compiler)
+        let uri = "file:///ws/main.tex"
+        let part = "file:///ws/part.tex"
+        let docs = Documents {}
+        let _ = docs.open(open_item(uri, r"\input part \service\end")?)?
+        let _ = docs.open(open_item(part, "\\def\\suffix{ice}\n\\expandafter\\def\\csname serv\\suffix\\endcsname{}")?)?
+        publish_navigation_job(compiler, docs, uri)?
+        assert source_definition(compiler, docs, uri, 13) ==
+            .Some(location_json(part, Range { start: pos(1, 16), end: pos(1, 23) }))
+    }
+}
+
+test "editing an input moves the root jump only after the new execution" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/ws")?
+        let compiler = new_compiler()
+        defer release_compiler(move compiler)
+        let uri = "file:///ws/main.tex"
+        let part = "file://localhost/ws/part.tex"
+        let docs = Documents {}
+        let _ = docs.open(open_item(uri, r"\input part \service\end")?)?
+        let _ = docs.open(open_item(part, "\\def\\suffix{ice}\n\\expandafter\\def\\csname serv\\suffix\\endcsname{}")?)?
+        publish_navigation_job(compiler, docs, uri)?
+        let start = Range { start: pos(0, 0), end: pos(0, 0) }
+        let edit = DidChangeTextDocumentParams { uri: Uri.parse(part)?, version: 2,
+            content_changes: [TextDocumentContentChangeEvent { range: .Some(start), text: "\r\n" }] }
+        assert docs.change(edit)?.is_some()
+        assert source_definition(compiler, docs, uri, 13).is_none()
+        publish_navigation_job(compiler, docs, uri)?
+        assert source_definition(compiler, docs, uri, 13) ==
+            .Some(location_json(part, Range { start: pos(2, 16), end: pos(2, 23) }))
+    }
+}
+
 test "root macro calls follow a single executed definition in an open input only" {
     provide { std.sys.MemFs, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/ws")?
-        let init = latech.core.tex.TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \dump")
-        init.enable_format_capture()?
-        init.run_format_initialization()?
-        let ctx = SourceContext { format: init.capture_format()?, path: "/ws/base.fmt", bytes: 0, revision: 1 }
         let compiler = new_compiler()
         defer release_compiler(move compiler)
         let uri = "file:///ws/main.tex"
@@ -281,15 +337,7 @@ test "root macro calls follow a single executed definition in an open input only
             if i == 3 { let _ = docs.open(open_item(alias, text)?)? }
             if i == 4 { docs.close(part); docs.close(alias) }
             let _ = docs.open(open_item(uri, cases[i])?)?
-            let c = latech.lsp.wire.Connection.new(transport_options())?
-            defer latech.lsp.wire.Connection.release(move c)
-            let job = test_compile_job(uri, cases[i])?
-            job.snapshot = source_snapshot(docs, uri, job.snapshot.profile.take()) ?? fail NotFound {}
-            job.generation = i + 1
-            compiler.state.with { mut queue => queue.latest.insert(uri.clone(), job.generation) }
-            let report = diagnose_source(job, ctx, compiler)
-            assert report.succeeded
-            publish_report(c.outgoing, compiler, move job.raw, job.generation, .Some(1), move report)
+            publish_navigation_job(compiler, docs, uri)?
             let result = source_definition(compiler, docs, uri, 10)
             if i == 0 {
                 assert result is .Some(location) && string(location, "uri") == .Some(part) &&
