@@ -1,21 +1,17 @@
 # Blood migration
 
-> Status: **in progress, 2026-12-26.** Blood is the implementation language.
-> The Rust sources were removed from `main` in place; only Blood packages live
-> under the root workspace. The last Rust revision is preserved in Git history
-> (`3f0caf69`) and in the machine-local archive `/root/latech-rust-reference`
-> solely as a behavioral reference for porting and parity tests.
+The compiler, renderer, language server, browser modules and verification
+tools run in Blood. The [project tracker](../README.md#project-progress)
+lists the verified milestones and current totals. The last Rust revision
+(`3f0caf69`) remains in Git history as a behavioral reference.
 
 ## Current verified progress
 
-**Milestone 4 remains open.** The [project tracker](../README.md#project-progress)
-counts 3 of 7 migration milestones and 71 of 101 overall. The saved-format
-[document matrix](DOCUMENT-MATRIX.md#full-replay-after-scaled-font-fixes) and
-[gallery](BLOOD-SCRIPTS.md#gallery-reference-verification) pass on the
-documented inputs, but full LaTeX and PDF compatibility still requires
-remaining TeX, math/layout, font and PDF features beyond that bounded matrix.
-The [verification tools](BLOOD-SCRIPTS.md#native-process-verification) have
-moved to Blood. Full Windows and macOS verification remains open.
+The [port milestones](#port-milestones) cover representative inputs.
+Broader compatibility and performance remain open, including differences
+in TeX execution, layout, fonts, PDF rendering and Fast Math. Linux and
+Windows have [native release evidence](RELEASES.md#platform-verification-status).
+Native macOS verification remains open.
 
 - **Linux [conformance](CONFORMANCE.md#fetch-the-upstream-corpus).** With
   fresh formats, the strict run at `4f0faa3f` passed all 140 pinned l3kernel
@@ -69,17 +65,19 @@ example `crates/latech-core/src/tex/boxes.rs` becomes
 | `crates/latech-lsp` | Rust `latech-lsp` | Framed language server |
 | `crates/latech-wasm` | Rust `latech-wasm` | WebAssembly bridge and browser engine |
 | `crates/latech-alloc-observer` | Rust `latech-alloc-observer` | Allocation diagnostics or Blood equivalent |
-| `packages/latech-fast-math` | TypeScript Fast Math | Blood package; keep only the thin unavoidable npm/WASM bootstrap in JS |
+| `packages/latech-fast-math` | TypeScript Fast Math | Blood parser and renderer with an npm/WASM adapter |
+| `packages/latech-fast-math/bench` | Benchmark and differential controls | Separate Blood module for corpus generation, trial order, calibration and statistics. Excluded from npm packages. |
 | `packages/latech-math` | Browser document library | Blood request handling, analysis, rendering and WASM exports with an npm adapter |
 | `packages/latech-workbench` | Workbench TS/JS/CSS/HTML | Blood handles project transitions, request scheduling, bundle assembly, editor data and worker results. Browser UI and storage remain in JavaScript. |
 | `scripts` | Python/PowerShell verification and benchmark tools | [Blood commands and remaining checks](BLOOD-SCRIPTS.md) |
 
 ### Browser code still in the tree
 
-After removal of the Node web launcher, 29 product and conformance files have
-JavaScript, TypeScript, HTML or CSS extensions. This count excludes the
-repository's development skills under `.agents/`. All three TypeScript files
-are declarations. No product Rust, Python or PowerShell sources remain.
+The 2026-12-27 audit at `4c3d02af` counted 29 tracked browser and
+conformance files outside `.agents/`. The inventory includes 14 `.js`,
+seven `.mjs`, three `.d.ts`, three HTML and two CSS files. All TypeScript
+files are declarations. No product Rust, Python or PowerShell sources
+or Cargo manifests remain.
 
 | Files | Count | Responsibility |
 | --- | ---: | --- |
@@ -109,9 +107,10 @@ bindings with real WASM modules, including format capture and reuse. The
 [Fast Math benchmark](../packages/latech-fast-math/bench/src/lib.blood)
 uses a separate Blood module for corpus generation, calibration, trial
 order and statistics. The Node and browser adapters time actual npm calls
-and browser layout. The controller runs outside the timed interval. The npm
-parity gaps are listed in [the package checks](BLOOD-SCRIPTS.md#web-build-and-remaining-package-failures).
-Milestones 5–7 remain open. The [web commands](WEB.md) and their
+and browser layout. The controller runs outside the timed interval. Both packed
+consumers and the full set of 23 [Node checks](BLOOD-SCRIPTS.md#web-build-and-package-checks)
+passed, including PDF and DVI output from retained formats.
+The [web commands](WEB.md) and their
 [cross-platform checks](CONFORMANCE.md#cross-platform-regression-checks)
 now run directly in Blood.
 
@@ -138,19 +137,33 @@ reports its `blood check`, focused tests, `blood lint` and build evidence.
 
 ## Port milestones
 
-1. Root Blood workspace and complete Rust removal — verified.
-2. JSON, LSP wire and protocol packages ported with parity tests — verified:
+1. **Verified** — Root Blood workspace and complete Rust removal.
+2. **Verified** — JSON, LSP wire and protocol packages.
    `latech-json` and `latech-lsp-wire` pass 46 native tests and the framed
    LSP protocol/transport slices pass framed initialize/shutdown/exit sessions
    with cancellation, backpressure and UTF-16 ranges.
-3. Core source model, parser, linter and editor analysis in Blood — verified:
-   the core native suite covers source maps, lexer/syntax recovery, packages,
+3. **Verified** — Core source model, parser, linter and editor analysis.
+   The core native suite covers source maps, lexer/syntax recovery, packages,
    symbols, citations, lints, incremental snapshots, stream memoization and
    direct executed-content decoding, and browser analysis matches the v1
    analyzer on all 400 comparisons across 200 tracked `.tex` files (132,825
    bytes) with matching diagnostics, tokens, nodes and symbols.
-4. TeX execution, layout, fonts, PDF and math in Blood.
-5. CLI, host, LSP, WASM and browser APIs in Blood.
-6. Verification, conformance, benchmark tooling and docs in Blood.
-7. Blood builds match the verified Rust compatibility/performance baseline and
-   all legacy Rust/JS/Python implementation code is removed.
+4. **Verified** — TeX execution, layout, fonts, PDF and math. The
+   [document matrix](DOCUMENT-MATRIX.md#full-replay-after-scaled-font-fixes)
+   covers 135 successful cases and two expected rejections. The
+   [gallery checks](BLOOD-SCRIPTS.md#gallery-reference-verification)
+   compare full documents against their references.
+5. **Verified** — CLI, host, LSP, WASM and browser APIs. The
+   [native release checks](RELEASES.md#platform-verification-status)
+   include real CLI and framed editor sessions. The
+   [package checks](BLOOD-SCRIPTS.md#web-build-and-package-checks) cover
+   virtual projects, retained formats and PDF and DVI output in browsers.
+6. **Verified** — [Blood verification and benchmark commands](BLOOD-SCRIPTS.md)
+   and the documented [cross-platform checks](CONFORMANCE.md#cross-platform-regression-checks)
+   replace the Python, PowerShell and Node launchers. Browser bindings and
+   JavaScript assertions still exercise the public npm APIs.
+7. **Open** — Match the full compatibility and performance baseline. Track
+   remaining [Fast Math differences](BLOOD-SCRIPTS.md#fast-math-comparison)
+   separately from the port. Continue reviewing the
+   [browser bindings and ABI storage shim](#browser-code-still-in-the-tree)
+   for code that can move to Blood as its WebAssembly support develops.

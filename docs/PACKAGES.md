@@ -56,9 +56,9 @@ blood run latech.scripts.packages.main
 
 The check requires `blood`, `node` and `npm` on `PATH` (or `--node`/`--npm`
 paths) and fails with build instructions when required output is missing. It
-never installs packages or accesses the network. `--only fast-math` verifies
-the Fast Math consumer independently while the full `@latech/math` engine
-artifacts are still landing.
+never installs packages or accesses the network. The default check verifies
+both consumers, including PDF and DVI compilation in `@latech/math`. Pass
+`--only fast-math` to check just the standalone renderer.
 
 For each package, the check:
 

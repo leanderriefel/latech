@@ -66,14 +66,10 @@ leaves no marker, then runs the same command successfully as a control.
 The cleanup tests use real Job Objects. The denial test simulates the OS error.
 Native macOS memory measurements still need a run with `--rss-mib`.
 
-## Web build and remaining package failures
+## Web build and package checks
 
-On Linux with Node 26.15.1, the [Blood web builder](WEB.md) built all five
-WebAssembly modules from the compiler and package sources at `a1d27f66`.
-The Node wrapper served ten files byte for byte, including all five modules,
-and stopped the server when the wrapper received SIGTERM. Fast Math passed
-the offline import check. The packed math consumer reached
-`compileSourceDvi` and failed with `sourceDviUnavailable`.
+Build all five WebAssembly modules and check both npm packages from the
+repository root. Choose a fresh artifact directory for each offline pack.
 
 ```sh
 blood run latech.scripts.web.main -- build all
@@ -81,13 +77,43 @@ blood run latech.scripts.packages.main -- --artifacts target/package-check
 node packages/latech-math/test/parity.mjs
 ```
 
-The last command prints the individual results as JSON. It passed 13 of
-23 checks. Five jobs stopped at the unavailable DVI operation, and one
-path-validation case reported `sourceDviUnavailable` where it expected
-`files`. The module rejected `fontMap` and lacked dvips map support.
-Two diagnostics differed from the expected wording. The generated-output
-message omitted quotes around `main.aux`, and the register limit omitted
-`\count`. These checks remain enabled.
+On 2026-12-27 with Linux and Node 26.15.1, the [offline package checks](PACKAGES.md)
+passed for both `@latech/math` and `@latech/fast-math`. The verified
+WASM and adapter changes landed on main at `c02b93fb` and the Fast Math
+prefix fix at `4c3d02af`. Both packages remain private and need a code
+license and a license file before publication. The last command
+prints each result as JSON. All 23 checks passed, including inline and
+retained DVI output, BibLaTeX passes, interaction modes, path validation,
+font bindings, dvips maps, output protection and code-limit diagnostics.
+
+The [Workbench preview](WEB.md) served ten files byte for byte, including
+the five modules. Chromium 159 and Firefox 159 verified format capture,
+reuse, PDF output,
+identical DVI bytes for inline and retained jobs, and explicit map loading.
+The local preview stopped after each run.
+
+## Fast Math comparison
+
+The Fast Math prefix fix at `4c3d02af` passed 26 native tests and 2,228
+feature assertions. Comparing the rebuilt module to the frozen package
+from before the fix preserved all 38,972 differential results. The 12,468
+successful renders had identical MathML and the 26,504 rejections had
+identical errors.
+
+The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md)
+checks a larger corpus. The unchanged command stops at the first mismatch,
+`\operatorname{\mathbf{x}}` in inline mode. A separate local diagnostic
+run continued after each failed assertion and still exited unsuccessfully.
+
+| Comparison | Passed | Failed | Total |
+| --- | ---: | ---: | ---: |
+| Normalized MathML by expression and display mode | 51,569 | 5,093 | 56,662 |
+| Both engines reject the input | 5,393 | 974 | 6,367 |
+
+Of the 5,093 failures, 2,672 returned different trees and 2,421 failed
+before a tree comparison. In the 974 rejection differences, Fast Math
+accepted an input KaTeX rejected. These results cover more cases than the
+160 expression and mode pairs used for browser timing.
 
 ## Gallery reference verification
 
