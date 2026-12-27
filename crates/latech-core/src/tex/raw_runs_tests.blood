@@ -146,3 +146,31 @@ test "name replay stops at exact budget and cancellation positions in both scann
         assert !cancelled.scanning_csname
     }
 }
+
+test "one replay supplies nine undelimited arguments with exact charging and nested origins" {
+    let source = r"\catcode123=1 \catcode125=2 \catcode35=6 \def\nine#1#2#3#4#5#6#7#8#9{#9#4#3#2#1#9#8#7#6#5}\def\run{\nine{A} B{}{{D}}E{F}G H{I}}X\run\end"
+    let job = TexEngine.new_initialization(source)
+    assert job.next()? is .Some(x) && x.kind == .Character('X', .Letter)
+    let count = job.execution_token_count()
+    let first = job.next()? ?? fail NotFound {}
+    // Two control sequences, 22 argument tokens including spaces, one result.
+    assert job.execution_token_count() == count + 25
+    assert first.kind == .Character('I', .Letter)
+    assert job.source_map.source_slice(first.origin.span) == .Some("I")
+    let trace = first.origin.expansion ?? fail NotFound {}
+    let call = job.source_map.expansions.get(trace.to_u64()) ?? fail NotFound {}
+    assert job.source_map.source_slice(call.call.span) == .Some(r"\nine")
+    assert call.call.expansion.is_some()
+    assert drain(mut job)? == "{D}BAIHGFE"
+}
+
+test "partial replay argument matches restart before the first argument" {
+    let job = TexEngine.new(r"\def\pair#1#2{#2:#1}\def\run{\pair{ABC}}\run{D}")
+    assert drain(mut job)? == "D:ABC"
+    let source = r"\def\pair#1#2{#2:#1}\def\run{\pair{ABC}{D\par E}}\run"
+    let bad = TexEngine.new(source)
+    let .Err(err) = try bad.next() else { fail NotFound {} }
+    assert err.message == "paragraph ended before macro argument was complete"
+    assert err.span.start == source.rfind(r"\run")?
+    assert err.notes[0].span.start == source.find(r"\par ")?
+}

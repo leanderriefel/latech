@@ -209,11 +209,17 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
     }
     let args = std.mem.replace(mut e.expansion.arguments, [])
     let long = e.state.definitions[id].long
+    let count = e.state.definitions[id].delimiters.len()
+    let starts: [u64; 9] = [0; 9]
+    let lengths: [u32; 9] = [0; 9]
+    let source_frame: Option<u64> = .None
     if !e.state.definitions[id].delimited && e.state.definitions[id].default_argument.is_none() {
-        let count = e.state.definitions[id].delimiters.len()
-        for _ in 0..count {
-            let arg = scan_macro_argument(mut e, at, [], long, .Some(token))? ?? return
-            args.push(move arg)
+        if count > 0 { source_frame = replay_arguments(mut e, count, long, mut starts, mut lengths) }
+        if source_frame.is_none() {
+            for _ in 0..count {
+                let arg = scan_macro_argument(mut e, at, [], long, .Some(token))? ?? return
+                args.push(move arg)
+            }
         }
     } else {
         let delimiters = e.state.definitions[id].delimiters.clone()
@@ -227,6 +233,7 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
             }
         }
     }
+    for k in 0..args.len() { lengths[k] = args[k].len().to_u32() }
     let definition = e.state.definitions[id].definition
     let trace = trace_call(mut e, token, definition)?
     let output = take_macro_list(mut e.expansion)
@@ -242,10 +249,15 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
             if pair.argument == 0 { output.push(body[offset]) }
             else {
                 let index = pair.argument.to_u64() - 1
-                if output.len() + args[index].len() > MAX_WHATSIT_TOKENS {
+                let length = lengths[index].to_u64()
+                if output.len() + length > MAX_WHATSIT_TOKENS {
                     fail e.source_map.error(at, "macro replacement token budget exceeded")
                 }
-                output.append_copy(args[index])
+                if source_frame is .Some(source) {
+                    // The new body trace replaces the caller trace at replay.
+                    let tokens: [TexToken] = e.replay[source].tokens.view_of()
+                    append_token_run(mut output, tokens, starts[index], starts[index] + length)
+                } else { output.append_copy(args[index]) }
             }
             start = offset + 2
         }
@@ -255,8 +267,8 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: TexToken, id: u64) fails { l
         replay_tokens(mut e, move output, at, false, false)?
         let frame = e.replay.len() - 1
         e.replay[frame].body_trace = .Some(trace)
-        if args.is_empty() && prefix.is_empty() { e.replay[frame].simple_call = .Some(token.kind) }
-        for k in 0..args.len() { e.replay[frame].argument_lengths[k] = args[k].len().to_u32() }
+        if count == 0 && prefix.is_empty() { e.replay[frame].simple_call = .Some(token.kind) }
+        e.replay[frame].argument_lengths = lengths
     } else { recycle_macro_list(mut e.expansion, move output) }
     while args.try_pop() is .Some(tokens) { recycle_macro_list(mut e.expansion, move tokens) }
     e.expansion.arguments = move args

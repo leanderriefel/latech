@@ -55,6 +55,47 @@ priv fn scan_name_replay<P>(mut e: TexEngine<P>, mut name: str) {
     }
 }
 
+// An ordinary call can refer directly to the arguments of a single plain
+// replay until its replacement is built. Probe without consuming anything
+// so a frame boundary, diagnostic or scheduled check can use the full scanner.
+priv fn replay_arguments<P>(mut e: TexEngine<P>, count: u64, long: bool,
+                            mut starts: [u64; 9], mut lengths: [u32; 9]) -> Option<u64> {
+    if e.state.outer_definitions != 0 { return .None }
+    let (last, start, end) = plain_replay_range(e) ?? return .None
+    let tokens: [TexToken] = e.replay[last].tokens.view_of()
+    let pos = start
+    for i in 0..count {
+        while pos < end && tokens[pos].kind == .Space { pos += 1 }
+        let first = pos
+        let depth: u64 = 0
+        loop {
+            if pos == end || pos - first == MAX_WHATSIT_TOKENS { return .None }
+            let kind = tokens[pos].kind
+            match kind {
+                .Character(_, .BeginGroup) => depth += 1
+                .Character(_, .EndGroup) => {
+                    if depth == 0 { return .None }
+                    depth -= 1
+                }
+                .Control(id) => if !long && e.name(id) == "par" { return .None }
+                _ => ()
+            }
+            pos += 1
+            if depth == 0 { break }
+        }
+        // Strip exactly one enclosing pair on grouped arguments.
+        let grouped = pos - first > 1
+        starts[i] = if grouped { first + 1 } else { first }
+        lengths[i] = if grouped { (pos - first - 2).to_u32() } else { 1 }
+    }
+    e.replay[last].pos = pos
+    e.tokens += pos - start
+    e.raw_noexpand = false
+    e.frozen = false
+    e.converted_alias = .None
+    .Some(last)
+}
+
 // Walk an already tokenized group up to the next scanner action. Leave the
 // closing brace, recovery, cancellation and limit failures to the scalar reader.
 // A span may cross replay frames, but this operation never pops a frame.
