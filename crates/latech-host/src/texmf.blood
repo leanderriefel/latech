@@ -269,7 +269,7 @@ priv fn matches_section(section: Section, name: str, relative: str, kind: TreeIn
     relative.ends_with("/$name")
 }
 
-priv fn resolve_tree(tree: TexLiveTree, requested: str, kind: TreeInputKind, mut watch: Option<Watched>)
+pub fn resolve_tree(tree: TexLiveTree, requested: str, kind: TreeInputKind, mut watch: Option<Watched>)
     -> Option<str> needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let names = tree_names(requested, kind)
     let target: TreeInputKind = if kind is .Image { .Text } else { kind }
@@ -293,6 +293,7 @@ priv fn resolve_tree(tree: TexLiveTree, requested: str, kind: TreeInputKind, mut
                         fail input_error("cannot resolve indexed TeX input $candidate: $error")
                     }
                 }
+                if (kind is .Bib | .Bst) && path != candidate { watch = .None }
                 let .Some(meta) = inspect(mut watch, path, true)? else { continue }
                 if path != candidate { note(mut watch, candidate, .Present) }
                 check_tree_path(tree.root, path)?

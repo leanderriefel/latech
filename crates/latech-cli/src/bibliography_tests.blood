@@ -1,5 +1,90 @@
 namespace latech.cli
 
+priv fn bibliography_result(root: str) -> BuildResult needs { std.sys.Clock } {
+    BuildResult {
+        path: std.path.join(root, "private/job.cache"), output: std.path.join(root, "job.pdf"),
+        key: std.crypto.sha256("bibliography"), registers: [2026, 12, 26, 13],
+        before: std.time.Timestamp { ns: std.sys.Clock.wall().ns + 1000000000 }
+    }
+}
+
+@target(os: "linux")
+test "a missing bibliography candidate cannot become an alias to a staged path" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-bibliography-alias")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.resolve(tmp.path())?
+        let path = std.path.join(root, "alias/staged.bib")
+        let budget = MAX_STOCK_INPUT_BYTES
+        assert observation(path, mut budget, .None) is .Some((.Missing, _))
+        std.sys.Fs.symlink(root, std.path.join(root, "alias"))?
+        assert observation(path, mut budget, .None).is_none()
+    }
+}
+
+@target(os: "linux")
+test "automatic bibliography replays its transcript and invalidates on edits, overrides and supplied BBL changes" {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-bibliography-result")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.resolve(tmp.path())?
+        let path = tmp.join("job.tex")?
+        let output = tmp.join("job.pdf")?
+        let bbl = tmp.join("job.bbl")?
+        let local = tmp.join("refs.bib")?
+        let include = tmp.join("include")?
+        let db = tmp.join("include/refs.bib")?
+        std.sys.Fs.make_dir_all(include)?
+        std.sys.Fs.create_dir_mode(tmp.join("private")?, 448)?
+        std.sys.write_text(db, "@article{A,title={from disk}}")?
+        std.sys.write_text(tmp.join("show.bst")?, "ENTRY { title } {} {} FUNCTION {article} {} READ FUNCTION {show} { \"\\message{LaTeX Warning: staged}\" write$ newline$ } ITERATE {show}")?
+        std.sys.write_text(path, """
+\\catcode123=1 \\catcode125=2
+\\immediate\\openout1=job.aux
+\\immediate\\write1{\\string\\citation{A}}
+\\immediate\\write1{\\string\\bibstyle{show}}
+\\immediate\\write1{\\string\\bibdata{refs}}
+\\immediate\\closeout1
+\\openin1=job.bbl
+\\ifeof1\\else\\input job.bbl \\fi\\closein1
+\\shipout\\hbox{\\vrule width1pt height4pt}\\end
+""")?
+        let source = source_snapshot(path, .Unicode)?
+        let options = SourceOptions { input: path, build: true, rerun: true, relative: .Some(root.clone()) }
+        options.execution.roots.push(include.clone())
+        let files = latech.host.LocalFiles.new(root)
+        files.add_root(include)
+        files.keep_intermediates_in_memory()
+        files.manage_output(tmp.join("job.aux")?)?
+        let entry = bibliography_result(root)
+        assert run_passes(options, source, output, .None, mut files, .Some(bibliography_result(root)))? == 0
+        let original = Recording.take()
+        assert original.stderr.starts_with("Running BibTeX in memory for job.aux.\n") && original.stderr.contains("staged")
+        let pdf = std.sys.Fs.read(output)?
+        std.sys.Fs.remove(output)?
+        assert reuse_result(entry, output, .None)?
+        let replay = Recording.take()
+        assert replay.stdout == original.stdout && replay.stderr == original.stderr && std.sys.Fs.read(output)? == pdf
+        std.sys.write_text(local, "@article{A,title={override}}")?
+        assert !reuse_result(entry, output, .None)?
+        std.sys.Fs.remove(local)?
+        std.sys.write_text(db, "@article{A,title={same size}}")?
+        assert !reuse_result(entry, output, .None)?
+        assert run_passes(options, source, output, .None, mut files, .Some(bibliography_result(root)))? == 0
+        let _ = Recording.take()
+        std.sys.write_text(bbl, r"\message{LaTeX Warning: supplied}")?
+        assert !reuse_result(entry, output, .None)?
+        assert run_passes(options, source, output, .None, mut files, .Some(bibliography_result(root)))? == 0
+        let supplied = Recording.take()
+        assert supplied.stderr.starts_with("Using existing bibliography job.bbl. Use --bibtex to regenerate it.\n")
+        assert supplied.stderr.contains("supplied")
+        assert reuse_result(entry, output, .None)?
+        assert Recording.take().stderr == supplied.stderr
+        std.sys.Fs.remove(bbl)?
+        assert !reuse_result(entry, output, .None)?
+    }
+}
+
 test "BibTeX defaults to AUX and writes the log beside it even with a custom output" {
     provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-bib")?

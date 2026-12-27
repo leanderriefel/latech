@@ -38,7 +38,11 @@ priv fn open_result(options: SourceOptions, args: [str], source: latech.core.pro
     key_field(mut key, installation_key(options.trees))
     key_field(mut key, std.sys.Env.var("max_print_line") ?? "")
     let clock = files.job_clock()?
-    key_field(mut key, "observed-clock-v2")
+    key_field(mut key, "observed-bibliography-v3")
+    // Include directories are resolved during option parsing. The same -I
+    // spelling can point at a different directory on the next invocation.
+    key_field(mut key, "${options.execution.roots.len()}")
+    for root in options.execution.roots { key_field(mut key, root) }
     for arg in args { key_field(mut key, arg) }
     let budget = MAX_STOCK_INPUT_BYTES
     let stock: Option<StockIdentity> = if options.format is .Some(format) {

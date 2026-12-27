@@ -45,6 +45,30 @@ test "BibLaTeX selects exact names, protects disk inputs and retains a successfu
     }
 }
 
+test "automatic Biber watches the explicit datasource and missing local override without appending an extension" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-biber")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.resolve(tmp.path())?
+        let control = std.path.join(root, "main.bcf")
+        let local = std.path.join(root, "references.data")
+        let includes = std.path.join(root, "include")
+        let database = std.path.join(includes, "references.data")
+        std.sys.Fs.make_dir_all(includes)?
+        std.sys.write_text(database, DATABASE)?
+        let lookup = latech.host.bibtex.BibliographyLookup.new([includes], [])?
+        let files = latech.host.LocalFiles.new(root)
+        files.overlay(control, BCF)?
+        let watch: Option<latech.host.Watched> = .Some(latech.host.Watched {})
+        assert prepare_biblatex_watched(control, lookup, files, mut watch)?.status == .Success
+        let record = watch ?? fail latech.core.project.InputError { message: "lost Biber observations" }
+        assert record.paths.get_cloned(control) == .Some(.Missing)
+        assert record.paths.get_cloned(local) == .Some(.Missing)
+        assert record.paths.get_cloned(database) == .Some(.Present)
+        assert !record.paths.contains(std.path.join(root, "references.data.bib"))
+    }
+}
+
 test "Biber detects staged controls within 4096 bytes and reads private previous outputs" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("latech-biber")?

@@ -53,6 +53,43 @@ test "lookup prefers unsaved local databases, includes and then the explicit ind
     }
 }
 
+test "automatic BibTeX watches staged AUX files, missing shadows and the selected index entries" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-bib")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.resolve(tmp.path())?
+        let main = std.path.join(root, "main.aux")
+        let child = std.path.join(root, "part.aux")
+        let tree = std.path.join(root, "tree")
+        let includes = std.path.join(root, "include")
+        let index = std.path.join(tree, "ls-R")
+        let style = std.path.join(tree, "bibtex/bst/check.bst")
+        let database = std.path.join(includes, "refs.bib")
+        std.sys.Fs.make_dir_all(includes)?
+        std.sys.Fs.make_dir_all(std.path.join(tree, "bibtex/bst"))?
+        std.sys.write_text(index, "% ls-R -- filename database for kpathsea; do not change this line.\n./bibtex/bst:\ncheck.bst\n")?
+        std.sys.write_text(style, STYLE)?
+        std.sys.write_text(database, DB)?
+        let files = latech.host.LocalFiles.new(root)
+        files.overlay(main, "\\citation{A}\n\\bibstyle{check}\n\\@input{part.aux}")?
+        files.overlay(child, "\\bibdata{refs}")?
+        let watch: Option<latech.host.Watched> = .Some(latech.host.Watched {})
+        assert bibliography_requested_watched(main, files, [includes.clone()], mut watch)?
+        let lookup = BibliographyLookup.new([includes.clone()], [tree])?
+        assert prepare_bibliography_watched(main, lookup, files, 2, mut watch)?.status == .Success
+        assert watch.is_some()
+        if watch is .Some(record) {
+            for path in [main.clone(), child, std.path.join(root, "refs.bib"), std.path.join(root, "check.bst"), std.path.join(includes, "check.bst")] {
+                assert record.paths.get_cloned(path) == .Some(.Missing)
+            }
+            for path in [index, style, database] { assert record.paths.get_cloned(path) == .Some(.Present) }
+        }
+        std.sys.write_text(std.path.join(root, "refs.bib"), DB)?
+        assert prepare_bibliography_watched(main, lookup, files, 2, mut watch)?.status == .Success
+        assert watch.is_none()
+    }
+}
+
 test "staged AUX follows only referenced children and guards conflicting database overlays" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("latech-bib")?

@@ -20,6 +20,7 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
     let extra: Vec<latech.core.project.InputSnapshot> = []
     let notices: Vec<str> = []
     let messages: Vec<Vec<u8>> = []
+    let transcript: Option<str> = if cache.is_some() { .Some("") } else { .None }
     if options.format is .Some(snapshot) { inputs.protect(snapshot)? }
     let format: Option<latech.core.tex.TexFormat> = .None
     let fallback: Option<Vec<u8>> = .None
@@ -79,20 +80,22 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
             let stable = passes.stable(number, job.map.generated_files, same_path) catch { e => fail error(e.message) }
             if !stable || (bibliography && job.map.generated_files.is_empty()) {
                 let next = base.for_pass(job.map.generated_files)?
+                // Backend selection and staging occur between TeX passes.
+                // Carry their lookup decisions into the same dependency set.
+                let watch = files.finish_watching()
                 let backend: Option<bool> = if bibliography { .Some(options.biber) } else if options.build && !supplied {
-                    auto_backend(source.path, job.map.generated_files, next, options.execution.roots)?
+                    auto_backend(source.path, job.map.generated_files, next, options.execution.roots, mut watch)?
                 } else { .None }
                 if backend is .Some(biber) {
-                    cache = .None
                     if lookup.is_none() {
-                        supplied = supplied_bibliography(source.path, biber, mut inputs)?
+                        supplied = supplied_bibliography(source.path, biber, mut inputs, mut watch, mut transcript)?
                         if !supplied {
                             lookup = .Some(latech.host.bibtex.BibliographyLookup.new(options.execution.roots, options.trees.paths)?)
                         }
                     }
                     if lookup is .Some(search) {
                         extra = stage_bibliography(biber, source.path, job.map.generated_files, search, mut next, mut inputs,
-                            options, mut notices, mut messages)?
+                            options, mut notices, mut messages, mut watch)?
                     }
                 }
                 let phase: Option<latech.host.Initialization> = if captured is .Some(init) {
@@ -102,9 +105,10 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
                 let _ = inputs.validate_pass(job.map, output, phase, extra)?
                 inputs.start_pass(next)
                 if phase is .Some(init) { job.map.generated_files.truncate(init.first_output) }
+                if watch.is_none() { cache = .None }
                 if cache.is_some() {
                     next.start_watching()
-                    next.join_watched(files.finish_watching())
+                    next.join_watched(watch)
                 }
                 files = next
                 let check = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
@@ -127,12 +131,10 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
             }
         }
         let render = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
-        for notice in notices { std.sys.Stdio.eprintln(notice) }
+        for notice in notices { transcript_line(notice, mut transcript) }
         bibliography_messages([], messages)?
         let .Some((data, font_summary)) = render_job(options, mut job, mut files)? else { return 1 }
-        let transcript: Option<str> = .None
         if cache.is_some() {
-            transcript = .Some("")
             print_messages(job.map, .None, options.relative, .Some(files), mut transcript)
         } else { source_messages(options, job.map, .None, .Some(files)) }
         let phase: Option<latech.host.Initialization> = if captured is .Some(init) {
@@ -172,7 +174,7 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
 
 priv fn stage_bibliography(biber: bool, path: str, generated: [latech.core.source.GeneratedFile],
     lookup: latech.host.bibtex.BibliographyLookup, mut files: latech.host.LocalFiles, mut inputs: latech.host.BuildInputs,
-    options: SourceOptions, mut notices: Vec<str>, mut messages: Vec<Vec<u8>>)
+    options: SourceOptions, mut notices: Vec<str>, mut messages: Vec<Vec<u8>>, mut watch: Option<latech.host.Watched>)
     -> Vec<latech.core.project.InputSnapshot> needs { std.sys.Fs, std.sys.Stdio }
     fails { Error, std.sys.IoError, latech.core.project.InputError } {
     let control = with_extension(path, if biber { "bcf" } else { "aux" })
@@ -181,9 +183,9 @@ priv fn stage_bibliography(biber: bool, path: str, generated: [latech.core.sourc
         fail error("--bibtex needs the generated AUX file $control")
     }
     let prepared = if biber {
-        latech.host.biblatex.prepare_biblatex(control, lookup, files)?
+        latech.host.biblatex.prepare_biblatex_watched(control, lookup, files, mut watch)?
     } else {
-        latech.host.bibtex.prepare_bibliography(control, lookup, files, 2)?
+        latech.host.bibtex.prepare_bibliography_watched(control, lookup, files, 2, mut watch)?
     }
     let automatic = !options.bibtex && !options.biber
     notices.clear()
@@ -215,42 +217,53 @@ priv fn stage_bibliography(biber: bool, path: str, generated: [latech.core.sourc
         let bytes: [u8] = if extension == "bbl" { bbl.view_of() } else { prepared.log.view_of() }
         let text = latech.core.source.SourceText.from_bytes(bytes) catch { e => fail error(e.message) }
         files.overlay_source_text(dest, text.clone())?
-        if automatic { inputs.protect(dest)? }
+        if automatic {
+            inputs.protect(dest)?
+            latech.host.watch_path(mut watch, dest)
+        }
         else { outputs.push(latech.core.project.InputSnapshot { path: dest, text }) }
     }
     outputs
 }
 
-priv fn auto_backend(path: str, generated: [latech.core.source.GeneratedFile], files: latech.host.LocalFiles, roots: [str])
+priv fn auto_backend(path: str, generated: [latech.core.source.GeneratedFile], files: latech.host.LocalFiles, roots: [str],
+    mut watch: Option<latech.host.Watched>)
     -> Option<bool> needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let bcf = with_extension(path, "bcf")
-    if generated.any({ file => same_path(file.path, bcf) }) && latech.host.biblatex.biber_requested(bcf, files) {
-        return .Some(true)
+    if generated.any({ file => same_path(file.path, bcf) }) {
+        latech.host.watch_path(mut watch, bcf)
+        if latech.host.biblatex.biber_requested(bcf, files) { return .Some(true) }
     }
     let aux = with_extension(path, "aux")
-    if generated.any({ file => same_path(file.path, aux) }) && latech.host.bibtex.bibliography_requested(aux, files, roots)? {
+    if generated.any({ file => same_path(file.path, aux) }) &&
+        latech.host.bibtex.bibliography_requested_watched(aux, files, roots, mut watch)? {
         return .Some(false)
     }
     .None
 }
 
-priv fn supplied_bibliography(path: str, biber: bool, mut inputs: latech.host.BuildInputs) -> bool
+priv fn supplied_bibliography(path: str, biber: bool, mut inputs: latech.host.BuildInputs,
+    mut watch: Option<latech.host.Watched>, mut transcript: Option<str>) -> bool
     needs { std.sys.Fs, std.sys.Stdio } fails { Error, latech.core.project.InputError } {
     let bbl = with_extension(path, "bbl")
     let info = try std.sys.Fs.stat(bbl)
     if info is .Ok(meta) {
         if meta.kind != .File { fail error("expected a bibliography file at $bbl") }
+        latech.host.watch_candidate(mut watch, bbl, .Present)
         inputs.protect(bbl)?
         let flag = if biber { "--biber" } else { "--bibtex" }
         let filename = std.path.file_name_in(std.path.host_flavor(), bbl) ?? ""
-        std.sys.Stdio.eprintln("Using existing bibliography $filename. Use $flag to regenerate it.")
+        transcript_line("Using existing bibliography $filename. Use $flag to regenerate it.", mut transcript)
         return true
     }
-    if info is .Err(e) && e.kind != .NotFound { fail error("cannot inspect $bbl: ${io_message(e.kind)}") }
+    if info is .Err(e) {
+        if e.kind != .NotFound { fail error("cannot inspect $bbl: ${io_message(e.kind)}") }
+    }
+    latech.host.watch_candidate(mut watch, bbl, .Missing)
     let label = if biber { "Biber" } else { "BibTeX" }
     let input = with_extension(path, if biber { "bcf" } else { "aux" })
     let filename = std.path.file_name_in(std.path.host_flavor(), input) ?? ""
-    std.sys.Stdio.eprintln("Running $label in memory for $filename.")
+    transcript_line("Running $label in memory for $filename.", mut transcript)
     false
 }
 

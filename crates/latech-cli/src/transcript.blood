@@ -137,13 +137,17 @@ priv fn print_messages(map: latech.core.source.SourceMap, fatal: Option<view lat
                 }
             }
             let line = if relative.is_some() { "$location$label: ${compact_message(message)}" } else { "$location$label: $message" }
-            std.sys.Stdio.eprintln(line)
-            if std.mem.take(mut log) is .Some(text) && text.len() + line.len() < MAX_RECORD_BYTES {
-                text.push(line)
-                text.push("\n")
-                log = .Some(text)
-            }
+            transcript_line(line, mut log)
         }
+    }
+}
+
+priv fn transcript_line(line: str, mut log: Option<str>) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(line)
+    if std.mem.take(mut log) is .Some(text) && text.len() + line.len() < MAX_RECORD_BYTES {
+        text.push(line)
+        text.push("\n")
+        log = .Some(text)
     }
 }
 

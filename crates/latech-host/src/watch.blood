@@ -35,6 +35,22 @@ priv fn note(mut watch: Option<Watched>, path: str, now: Presence) {
     watch = .Some(record)
 }
 
+/// Bibliography lookup can select an in-memory file even when the candidate
+/// is absent from disk. Record the disk decision before applying overlays.
+pub fn watch_candidate(mut watch: Option<Watched>, path: str, presence: Presence) {
+    if watch.is_some() { note(mut watch, path, presence) }
+}
+
+/// Record a path whose disk identity matters even when no bytes were read.
+pub fn watch_path(mut watch: Option<Watched>, path: str) needs { std.sys.Fs } {
+    if watch.is_none() { return }
+    match (try std.sys.Fs.lstat(path)) {
+        .Ok(file) if file.kind == .File => note(mut watch, path, .Present)
+        .Err(error) => record_error(mut watch, path, error.kind)
+        _ => watch = .None
+    }
+}
+
 priv fn record_error(mut watch: Option<Watched>, path: str, kind: std.sys.IoKind) {
     match kind {
         .NotFound => note(mut watch, path, .Missing)

@@ -32,32 +32,43 @@ pub fn BibliographyLookup.new(include_directories: [str], texmf_trees: [str]) ->
 
 pub fn BibliographyLookup.index_paths(lookup: BibliographyLookup) -> Set<str> { lookup.indexes.clone() }
 
-priv fn local_candidate(candidate: str, overlays: Option<view latech.host.LocalFiles>, skip_dirs: bool)
+priv fn local_candidate(candidate: str, overlays: Option<view latech.host.LocalFiles>, skip_dirs: bool,
+    mut watch: Option<latech.host.Watched>)
     -> Option<str> needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let path = resolve_path(candidate)?
+    if candidate != path { watch = .None }
     let meta = std.sys.Fs.lstat(path) catch {
         std.sys.IoError { kind: .NotFound, .. } => {
+            latech.host.watch_candidate(mut watch, path, .Missing)
             let .Some(files) = overlays else { return .None }
             let parent = std.path.parent_in(std.path.host_flavor(), path) ?? return .None
-            let dir = std.sys.Fs.lstat(parent) ?? return .None
-            if !(dir.kind is .Dir) { return .None }
+            let dir = std.sys.Fs.lstat(parent) catch { std.sys.IoError { .. } => { watch = .None; return .None } }
+            if !(dir.kind is .Dir) { watch = .None; return .None }
             return files.overlay_path(path)
         }
         std.sys.IoError { kind, .. } => fail latech.core.project.InputError { message: "cannot inspect $path: $kind" }
     }
-    if skip_dirs && meta.kind is .Dir { return .None }
+    if skip_dirs && meta.kind is .Dir { watch = .None; return .None }
     if !(meta.kind is .File) { fail latech.core.project.InputError { message: "bibliography input is not a regular file: $path" } }
+    latech.host.watch_candidate(mut watch, path, .Present)
     if overlays is .Some(files) && files.overlay_path(path) is .Some(key) { return .Some(key) }
     .Some(path)
 }
 
 pub fn BibliographyLookup.select(lookup: BibliographyLookup, root: str, requested: str, kind: latech.core.bibtex.Kind,
     overlays: Option<view latech.host.LocalFiles>) -> Option<str> needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let watch: Option<latech.host.Watched> = .None
+    select_watched(lookup, root, requested, kind, overlays, mut watch)?
+}
+
+priv fn select_watched(lookup: BibliographyLookup, root: str, requested: str, kind: latech.core.bibtex.Kind,
+    overlays: Option<view latech.host.LocalFiles>, mut watch: Option<latech.host.Watched>)
+    -> Option<str> needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let flavor = std.path.host_flavor()
-    if std.path.is_abs_in(flavor, requested) { return local_candidate(requested, overlays, false)? }
-    if local_candidate(std.path.join_in(flavor, root, requested), overlays, true)? is .Some(path) { return .Some(path) }
+    if std.path.is_abs_in(flavor, requested) { return local_candidate(requested, overlays, false, mut watch)? }
+    if local_candidate(std.path.join_in(flavor, root, requested), overlays, true, mut watch)? is .Some(path) { return .Some(path) }
     for base in lookup.includes {
-        if local_candidate(std.path.join_in(flavor, base, requested), overlays, true)? is .Some(path) { return .Some(path) }
+        if local_candidate(std.path.join_in(flavor, base, requested), overlays, true, mut watch)? is .Some(path) { return .Some(path) }
     }
     let target: latech.host.TreeInputKind = match kind {
         .Aux => return .None
@@ -65,14 +76,21 @@ pub fn BibliographyLookup.select(lookup: BibliographyLookup, root: str, requeste
         .Style => .Bst
     }
     for tree in lookup.trees {
-        if tree.resolve(requested, target)? is .Some(path) { return .Some(path) }
+        if latech.host.resolve_tree(tree, requested, target, mut watch)? is .Some(path) { return .Some(path) }
     }
     .None
 }
 
 pub fn BibliographyLookup.resolve_database(lookup: BibliographyLookup, root: str, name: latech.core.bibtex.DatabaseName,
     overlays: Option<view latech.host.LocalFiles>) -> Option<str> needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let watch: Option<latech.host.Watched> = .None
+    lookup.resolve_database_watched(root, name, overlays, mut watch)?
+}
+
+pub fn BibliographyLookup.resolve_database_watched(lookup: BibliographyLookup, root: str, name: latech.core.bibtex.DatabaseName,
+    overlays: Option<view latech.host.LocalFiles>, mut watch: Option<latech.host.Watched>)
+    -> Option<str> needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let bytes = name.requested_name() catch { latech.core.bibtex.ResolveError { message, .. } => fail latech.core.project.InputError { message } }
     let requested = bytes.view_of().to_str() ?? fail latech.core.project.InputError { message: "invalid bibliography filename" }
-    lookup.select(root, requested, .Database, overlays)?
+    select_watched(lookup, root, requested, .Database, overlays, mut watch)?
 }

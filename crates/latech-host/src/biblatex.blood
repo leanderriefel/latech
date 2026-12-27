@@ -19,10 +19,11 @@ pub fn biber_requested(control: str, overlays: latech.host.LocalFiles) -> bool n
 }
 
 priv fn open_datasource(root: str, lookup: latech.host.bibtex.BibliographyLookup, overlays: Option<view latech.host.LocalFiles>,
-    reference: latech.core.bibtex.Reference, limit: u64, mut inputs: Set<str>) -> Result<latech.core.bibtex.InputFile, latech.core.bibtex.ResolveError>
+    reference: latech.core.bibtex.Reference, limit: u64, mut inputs: Set<str>, mut watch: Option<latech.host.Watched>)
+    -> Result<latech.core.bibtex.InputFile, latech.core.bibtex.ResolveError>
     needs { std.sys.Fs } {
     let source = latech.core.bibtex.DatabaseName.Explicit(reference.name.clone())
-    let selected = lookup.resolve_database(root, source, overlays) catch {
+    let selected = lookup.resolve_database_watched(root, source, overlays, mut watch) catch {
         latech.core.project.InputError { message } => return .Err(latech.core.bibtex.ResolveError { message, host: true })
     }
     let .Some(path) = selected else {
@@ -38,27 +39,35 @@ priv fn open_datasource(root: str, lookup: latech.host.bibtex.BibliographyLookup
     .Ok(file)
 }
 
-priv fn prepare(control: str, name: str, lookup: latech.host.bibtex.BibliographyLookup, overlays: Option<view latech.host.LocalFiles>,
-    observe: (str, str, [u8]) -> Result<(), latech.core.project.InputError>) -> latech.host.bibtex.PreparedBibliography
+priv fn prepare(control: str, lookup: latech.host.bibtex.BibliographyLookup, overlays: Option<view latech.host.LocalFiles>,
+    mut watch: Option<latech.host.Watched>, observe: (str, str, [u8]) -> Result<(), latech.core.project.InputError>)
+    -> latech.host.bibtex.PreparedBibliography
     needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let name = if overlays.is_some() {
+        std.path.file_name_in(std.path.host_flavor(), control) ?? fail latech.core.project.InputError { message: "BCF path has no filename" }
+    } else { control.clone() }
     let path = std.path.resolve(control) catch {
         std.sys.IoError { kind, .. } => fail latech.core.project.InputError { message: "cannot resolve $control: $kind" }
     }
     let root = std.path.parent_in(std.path.host_flavor(), path) ?? fail latech.core.project.InputError { message: "BCF path has no parent directory" }
     let inputs = lookup.index_paths()
+    if watch.is_some() {
+        latech.host.watch_path(mut watch, control)
+        for index in inputs.items_view() { latech.host.watch_candidate(mut watch, index, .Present) }
+    }
     let main = latech.host.bibtex.read_input(path, name, .Aux, latech.core.biblatex.MAX_BCF_BYTES, overlays, mut inputs)?
     if main.bytes.len() > latech.core.biblatex.MAX_BCF_BYTES {
         fail latech.core.project.InputError { message: "$path exceeds its input limit" }
     }
     if observe(name, main.path, main.bytes) is .Err(error) { fail error }
     let job = latech.core.biblatex.prepare_job(main) { reference, limit =>
-        let result = open_datasource(root, lookup, overlays, reference, limit, mut inputs)
+        let result = open_datasource(root, lookup, overlays, reference, limit, mut inputs, mut watch)
         if result is .Ok(file) {
             let requested = std.text.from_utf8_lossy(file.name())
             if observe(requested, file.path, file.bytes) is .Err(error) {
                 return .Err(latech.core.bibtex.ResolveError { message: error.message, host: true })
             }
-        }
+        } else { watch = .None }
         result
     }
     latech.host.bibtex.PreparedBibliography { bbl: job.bbl, log: job.log, diagnostics: job.diagnostics,
@@ -68,8 +77,14 @@ priv fn prepare(control: str, name: str, lookup: latech.host.bibtex.Bibliography
 pub fn prepare_biblatex_observed(control: str, lookup: latech.host.bibtex.BibliographyLookup, overlays: latech.host.LocalFiles,
     observe: (str, str, [u8]) -> Result<(), latech.core.project.InputError>) -> latech.host.bibtex.PreparedBibliography
     needs { std.sys.Fs } fails { latech.core.project.InputError } {
-    let name = std.path.file_name_in(std.path.host_flavor(), control) ?? fail latech.core.project.InputError { message: "BCF path has no filename" }
-    prepare(control, name, lookup, .Some(overlays), observe)?
+    let watch: Option<latech.host.Watched> = .None
+    prepare(control, lookup, .Some(overlays), mut watch, observe)?
+}
+
+pub fn prepare_biblatex_watched(control: str, lookup: latech.host.bibtex.BibliographyLookup, overlays: latech.host.LocalFiles,
+    mut watch: Option<latech.host.Watched>) -> latech.host.bibtex.PreparedBibliography
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    prepare(control, lookup, .Some(overlays), mut watch) { _, _, _ => .Ok(()) }?
 }
 
 pub fn prepare_biblatex(control: str, lookup: latech.host.bibtex.BibliographyLookup, overlays: latech.host.LocalFiles)
@@ -80,6 +95,7 @@ pub fn prepare_biblatex(control: str, lookup: latech.host.bibtex.BibliographyLoo
 pub fn write_bibliography(job: FileJob) -> latech.host.bibtex.Publication
     needs { std.sys.Fs } fails { latech.core.project.InputError, latech.host.PublicationError } {
     let lookup = latech.host.bibtex.BibliographyLookup.new(job.include_directories, job.texmf_trees)?
-    let result = prepare(job.control, job.control, lookup, .None) { _, _, _ => .Ok(()) }?
+    let watch: Option<latech.host.Watched> = .None
+    let result = prepare(job.control, lookup, .None, mut watch) { _, _, _ => .Ok(()) }?
     latech.host.bibtex.publish_bibliography(move result, job.output, job.control)?
 }

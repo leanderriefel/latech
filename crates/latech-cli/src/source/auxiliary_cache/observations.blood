@@ -8,7 +8,12 @@ priv fn observation(path: str, mut budget: u64, before: Option<std.time.Timestam
     -> Option<(latech.host.Presence, [u8; 32])> needs { std.sys.Fs } {
     if !std.path.is_abs(path) { return .None }
     let file = std.sys.Fs.lstat(path) catch {
-        std.sys.IoError { kind: .NotFound, .. } => return .Some((.Missing, [0; 32]))
+        std.sys.IoError { kind: .NotFound, .. } => {
+            // A redirected parent can match a staged input even when both
+            // names are still missing on disk.
+            if (std.path.resolve(path) ?? return .None) != path { return .None }
+            return .Some((.Missing, [0; 32]))
+        }
         std.sys.IoError { kind: .NotDir, .. } => return .Some((.NotADirectory, [1; 32]))
         std.sys.IoError { .. } => return .None
     }
