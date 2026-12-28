@@ -6,7 +6,7 @@ enum {
     L_RUNNING = INT_MIN, L_IGNORE = -65536000, L_SHIP = SLOTS + 1, L_LEADER,
     L_SPACE = PARAM + 80, L_GRAF = PARAM + 81, L_PREV = DPARAM + 24, L_GOAL = DPARAM + 26
 };
-enum { L_CLOSE = 0, L_WRITE = 1, L_OPEN = 2, L_SPECIAL, L_SPECIAL_SHIPOUT };
+enum { L_CLOSE = 0, L_WRITE = 1, L_OPEN = 2, L_SPECIAL, L_SPECIAL_SHIPOUT, L_CONTROL };
 typedef struct CvmNode CvmNode;
 typedef struct {
     CvmNode *first, *last;
@@ -20,18 +20,19 @@ struct CvmNode {
             CvmList contents;
             double ratio;
             int order;
-            bool missing_contents;
+            bool missing_contents, reference;
         } box;
         struct {
             T font, code;
             Byte chars[4], len;
+            int16_t expansion;
         } glyph;
         struct {
             union {
                 int32_t stream;
                 CvmSpecialKind kind;
             };
-            T data, size;
+            T data, size, object;
             int action;
         } io;
         struct {
@@ -43,18 +44,23 @@ struct CvmNode {
             int placement;
         };
         int32_t penalty;
+        struct MathAtom *atom;
     };
 };
 
-enum { L_OUTER, L_OUTPUT, L_VERTICAL, L_HORIZONTAL, L_PAR, L_CELL, L_ALIGNMENT, L_VADJUST };
+enum {
+    L_OUTER, L_OUTPUT, L_VERTICAL, L_HORIZONTAL, L_PAR, L_CELL, L_VCELL,
+    L_ALIGNMENT, L_NOALIGN, L_FORMULA, L_FIELD, L_INSERTION, L_VADJUST
+};
 typedef struct CvmNest {
     struct CvmNest *parent;
     CvmList nodes;
     T level, slot, math_level;
     int mode;
     int32_t amount, shift, maxdepth, prevdepth, spacefactor, prevgraf;
-    bool global, exact, vtop, math;
+    bool global, exact, vtop, math, center;
     struct CvmAlignment *alignment;
+    struct MathList *formula;
 } CvmNest;
 typedef struct CvmBlock {
     struct CvmBlock *prev;
@@ -66,18 +72,35 @@ typedef struct {
     int32_t goal, maxdepth;
     int cost;
     CvmNode *best;
-    bool started;
+    bool started, top_added;
+    bool inserted[256];
 } CvmPage;
 typedef struct {
     T top, first, bottom, split_first, split_bottom;
 } CvmMarks;
+typedef struct {
+    int32_t code[3][256];
+    int stretch, shrink, step;
+} FontAdjustment;
+typedef struct {
+    CvmNode *top, *initial;
+    bool page;
+    int kind;
+} ColorStack;
 typedef struct Layout {
+    FontAdjustment *adjust[FONTS];
     CvmNest outer, *nest;
     CvmBlock *block;
     size_t allocated, special_bytes;
     CvmNode **stored;
     T nstored, cap;
-    CvmList page;
+    CvmList page, controls;
+    CvmNode *link, *objects[8192], *forms[8192];
+    ColorStack colors[256];
+    T stacks;
+    CvmNode *last_line;
+    int32_t page_height, link_x, link_y, link_level;
+    T object_count;
     CvmPage state;
     CvmMarks marks[32768];
     const char *names[FONTS];
@@ -100,6 +123,19 @@ static void *layout_alloc(VM *v, size_t size) {
     }
     block->left -= units;
     return &block->data[block->left];
+}
+static FontAdjustment *adjustment(VM *v, T id) {
+    FontAdjustment **slot = &v->layout->adjust[id];
+    if (!*slot) {
+        *slot = layout_alloc(v, sizeof **slot);
+        for (int i = 0; i < 256; i++) (*slot)->code[2][i] = 1000;
+    }
+    return *slot;
+}
+static int32_t *font_code(VM *v, int kind) {
+    if (!v->layout || (unsigned)kind >= 3) fail(v, BAD);
+    T id = font_id(v);
+    return &adjustment(v, id)->code[kind][bounded(v, 256)];
 }
 static void layout_free(Layout *l) {
     if (!l) return;
@@ -124,7 +160,7 @@ static CvmNode *duplicate(VM *v, const CvmNode *p) {
 }
 static bool horizontal(VM *v) {
     int mode = v->layout->nest->mode;
-    return mode == L_HORIZONTAL || mode == L_CELL || mode == L_PAR;
+    return mode == L_FORMULA || mode == L_FIELD || mode == L_HORIZONTAL || mode == L_CELL || mode == L_PAR;
 }
 static void append(CvmList *list, CvmNode *p) {
     p->prev = list->last;
@@ -234,6 +270,14 @@ static CvmNode *stored_box(VM *v, T slot) {
     if ((T)-id > v->layout->nstored) fail(v, FORMAT);
     return v->layout->stored[-id - 1];
 }
+static int32_t margin_kern(VM *v, int right) {
+    CvmNode *box = stored_box(v, BOXES + bounded(v, 32768));
+    if (!box || box->kind != L_HBOX) return 0;
+    CvmNode *p = right ? box->box.contents.last : box->box.contents.first;
+    while (p && (p->kind == L_WHATSIT || p->kind == L_GLUE || p->kind == L_PENALTY))
+        p = right ? p->prev : p->next;
+    return p && p->kind == L_KERN && p->shift == 2 ? p->w : 0;
+}
 static BoxSize layout_size(VM *v, T slot) {
     CvmNode *p = stored_box(v, slot);
     return (BoxSize){.dim = {p->w, p->h, p->d}, .kind = p->kind};
@@ -310,15 +354,20 @@ static CvmNode *pack(VM *v, CvmList list, bool vertical, bool exact, int32_t amo
 }
 static void ship_page(VM *, CvmNode *);
 static void build_page(VM *);
-static void append_current(VM *v, CvmNode *p) {
+typedef struct { Glue baseline, line; int32_t limit; } LineSpacing;
+static LineSpacing line_spacing(VM *v) {
+    return (LineSpacing){glue_at(v, GPARAM), glue_at(v, GPARAM + 1), v->im->eq[DPARAM + 8].val};
+}
+static void append_spaced(VM *v, CvmNode *p, const LineSpacing *saved) {
     CvmNest *n = v->layout->nest;
     if (!horizontal(v)) {
         if (is_box(p)) {
             int32_t prev = v->im->eq[L_PREV].val;
             if (prev > L_IGNORE) {
-                Glue g = glue_at(v, GPARAM);
+                LineSpacing spacing = saved ? *saved : line_spacing(v);
+                Glue g = spacing.baseline;
                 int64_t gap = (int64_t)g.width - prev - p->h;
-                if (gap < v->im->eq[DPARAM + 8].val) g = glue_at(v, GPARAM + 1);
+                if (gap < spacing.limit) g = spacing.line;
                 else g.width = checked(v, gap);
                 append(&n->nodes, glue_node(v, g));
             }
@@ -327,6 +376,9 @@ static void append_current(VM *v, CvmNode *p) {
     } else if (is_box(p) || p->kind == L_RULE) v->im->eq[L_SPACE].val = 1000;
     append(&n->nodes, p);
     update_last(v);
+}
+static void append_current(VM *v, CvmNode *p) {
+    append_spaced(v, p, NULL);
 }
 static void finish_leader(VM *, CvmNode *, int);
 static void deliver_box(VM *v, CvmNode *p, T slot, bool global, int32_t shift) {
@@ -429,6 +481,8 @@ static void ship_special(VM *v, const CvmNode *p, int32_t x, int32_t y) {
     cvm_page_special(v->pages, p->io.kind, x, y, v->buf + mark, v->nb - mark);
     v->nb = mark;
 }
+static void walk_box(VM *, CvmNode *, int64_t, int64_t, int, bool);
+#include "cvm_controls.h"
 static const char *layout_font_name(VM *v, T font) {
     const char **name = &v->layout->names[font];
     if (!*name) {
@@ -439,7 +493,7 @@ static const char *layout_font_name(VM *v, T font) {
     }
     return *name;
 }
-static void walk_box(VM *, CvmNode *, int64_t, int64_t, int, bool);
+
 static void walk_leader(VM *v, CvmNode *b, CvmNode *p, int64_t x, int64_t y, int64_t anchor, int64_t width, int level) {
     CvmNode *body = p->leader;
     bool vertical = b->kind == L_VBOX;
@@ -484,6 +538,8 @@ static void walk_box(VM *v, CvmNode *b, int64_t x, int64_t y, int level, bool le
         int64_t d = p->d == L_RUNNING ? b->d : p->d;
         if (p->kind == L_CHAR || p->kind == L_LIG) {
             T id = p->glyph.font;
+            if (p->glyph.expansion)
+                cvm_page_special(v->pages, CVM_EXPANSION, p->glyph.expansion, 0, NULL, 0);
             cvm_page_glyph(v->pages, layout_font_name(v, id), v->font[id].size,
                            p->glyph.code, checked(v, x), checked(v, y));
             x += w;
@@ -513,6 +569,8 @@ static void walk_box(VM *v, CvmNode *b, int64_t x, int64_t y, int level, bool le
         } else if (p->kind == L_WHATSIT) {
             if (p->io.action == L_SPECIAL || p->io.action == L_SPECIAL_SHIPOUT)
                 ship_special(v, p, checked(v, x), checked(v, y));
+            else if (p->io.action == L_CONTROL)
+                ship_control(v, p, b, checked(v, x), checked(v, y), level);
             else if (!leaders) do_write(v, p);
         }
         if (v->pages->failed) fail(v, CAPACITY);
@@ -520,20 +578,23 @@ static void walk_box(VM *v, CvmNode *b, int64_t x, int64_t y, int level, bool le
 }
 static void ship_page(VM *v, CvmNode *p) {
     if (v->im->eq[PARAM + 1].val != 1000) fail(v, UNSUPPORTED);
-    static const char *const attributes[] = {"pdfpageattr", "pdfpagesattr", "pdfpageresources"};
-    for (T i = 0; i < sizeof attributes / sizeof *attributes; i++) {
-        T id = v->im->eq[TPARAM + 10 + i].val;
-        if (id && v->im->pool[id]) {
-            v->last = intern(v, (const Byte *)attributes[i], strlen(attributes[i]), false);
-            fail(v, UNSUPPORTED);
-        }
-    }
     Eq *d = v->im->eq + DPARAM;
     int64_t x = (int64_t)d[22].val + d[18].val, y = (int64_t)d[23].val + d[19].val;
     int32_t w = d[21].val ? d[21].val : checked(v, 2 * x + p->w);
     int32_t h = d[20].val ? d[20].val : checked(v, 2 * y + p->h + p->d);
     if (w <= 0 || h <= 0) fail(v, BAD);
     cvm_page_begin(v->pages, w, h);
+    v->layout->page_height = h;
+    for (T i = 0; i <= v->layout->stacks; i++) {
+        ColorStack *stack = &v->layout->colors[i];
+        if (stack->page && stack->top) control_record(v, stack->top, stack->kind, 0, 0);
+    }
+    for (T i = 0; i < 3; i++) {
+        T id = v->im->eq[TPARAM + 10 + i].val;
+        if (!id || !v->im->pool[id]) continue;
+        CvmNode attr = {.io = {.action = L_SPECIAL, .kind = CVM_PAGE_ATTR + i, .data = id}};
+        ship_special(v, &attr, 0, 0);
+    }
     walk_box(v, p, x, y, 0, false);
     cvm_page_end(v->pages);
     if (v->pages->failed) fail(v, CAPACITY);
@@ -631,6 +692,26 @@ static void fire_page(VM *v) {
     prepend(&l->outer.nodes, (CvmList){best, l->page.last});
     int penalty = best->kind == L_PENALTY ? best->penalty : 10000;
     if (best->kind == L_PENALTY) best->penalty = 10000;
+    if (!v->im->eq[PARAM + 37].val) {
+        CvmList main = {};
+        while (body.first) {
+            CvmNode *item = take_first(&body);
+            if (item->kind != L_INSERT) {
+                append(&main, item);
+                continue;
+            }
+            T slot = BOXES + item->shift;
+            CvmNode *old = stored_box(v, slot);
+            CvmList contents = {};
+            if (old) {
+                if (old->kind != L_VBOX || old->box.missing_contents) fail(v, BAD);
+                for (CvmNode *q = old->box.contents.first; q; q = q->next) append(&contents, duplicate(v, q));
+            }
+            for (CvmNode *q = item->box.contents.first; q; q = q->next) append(&contents, duplicate(v, q));
+            store_box(v, slot, pack(v, contents, true, false, 0, INT_MAX), true);
+        }
+        body = main;
+    }
     update_marks(v, body, false);
     CvmNode *box = pack(v, body, true, true, s->goal, s->maxdepth);
     s->depth = 0;
@@ -671,16 +752,37 @@ static void build_page(VM *v) {
     while (queue->first) {
         if (queue->first->kind == L_KERN && !queue->first->next) break;
         CvmNode *p = take_first(queue);
-        if (!s->started) {
+        if (!s->top_added) {
             if (p->kind >= L_GLUE) continue;
-            if (is_box(p) || p->kind == L_RULE) {
-                s->started = true;
-                s->goal = v->im->eq[DPARAM + 4].val;
-                s->maxdepth = v->im->eq[DPARAM + 5].val;
+            if ((is_box(p) && !p->box.reference) || p->kind == L_RULE) {
+                if (!s->started) {
+                    s->started = true;
+                    s->goal = v->im->eq[DPARAM + 4].val;
+                    s->maxdepth = v->im->eq[DPARAM + 5].val;
+                }
+                s->top_added = true;
                 CvmNode *top = top_skip(v, p, 9);
                 append(&l->page, top);
                 page_add(s, top);
             }
+        }
+        if (p->kind == L_INSERT) {
+            T slot = p->shift;
+            if (!s->started) {
+                s->started = true;
+                s->goal = v->im->eq[DPARAM + 4].val;
+                s->maxdepth = v->im->eq[DPARAM + 5].val;
+            }
+            if (!s->inserted[slot]) {
+                Glue skip = glue_at(v, SKIPS + slot);
+                s->goal = checked(v, (int64_t)s->goal - skip.width);
+                s->stretch[skip.grow] += skip.stretch;
+                s->shrink += skip.shrink;
+                s->inserted[slot] = true;
+            }
+            int64_t height = (int64_t)p->h + p->d;
+            if (height > v->im->eq[DIMENS + slot].val) fail(v, UNSUPPORTED);
+            s->goal = checked(v, s->goal - height * v->im->eq[COUNTS + slot].val / 1000);
         }
         int penalty = break_penalty(p, l->page.last, queue->first);
         append(&l->page, p);
@@ -839,6 +941,7 @@ static void discretionary_breaks(VM *v, CvmList *list) {
         }
     }
 }
+#include "cvm_microtype.h"
 static void end_paragraph(VM *v) {
     CvmNest *nest = v->layout->nest;
     if (nest->mode != L_PAR) {
@@ -858,15 +961,27 @@ static void end_paragraph(VM *v) {
     int *ends = layout_alloc(v, (n + 1) * sizeof *ends);
     int i = 0;
     for (CvmNode *p = nodes.first; p; p = p->next) {
-        CvmItem item = {.kind = CVM_BOX, .width = p->w};
+        CvmItem item = {.kind = CVM_BOX, .width = p->kind == L_WHATSIT ? 0 : p->w};
         if (p->kind == L_GLUE) {
             Glue g = p->glue;
-            item = (CvmItem){CVM_GLUE, g.width, g.stretch, g.shrink, g.grow, g.reduce, 0};
+            item = (CvmItem){.kind = CVM_GLUE, .width = g.width, .stretch = g.stretch, .shrink = g.shrink,
+                             .grow = g.grow, .reduce = g.reduce};
         } else if (p->kind == L_KERN) item.kind = CVM_KERN;
         else if (p->kind == L_PENALTY) {
             item.kind = CVM_PENALTY;
             item.penalty = p->penalty;
         } else if (p->kind == L_DISC) item.kind = CVM_HYPHEN;
+        if (v->im->eq[PARAM + 67].val > 1) {
+            FontAdjustment *a = expansion_capacity(v, p, &item.expand, &item.contract);
+            if (a) {
+                item.steps_up = a->stretch / a->step;
+                item.steps_down = a->shrink / a->step;
+            }
+        }
+        if (v->im->eq[PARAM + 68].val > 1) {
+            item.left = margin_width(v, p, false);
+            item.right = p->kind == L_DISC ? protrusion(v, p, true) : margin_width(v, p, true);
+        }
         items[i++] = item;
     }
     int lines = cvm_break_lines(v, items, n, ends);
@@ -879,13 +994,13 @@ static void end_paragraph(VM *v) {
         int end = ends[line - 1];
         CvmList row = {}, marks = {};
         if (left.width || left.stretch || left.shrink) append(&row, glue_node(v, left));
+        CvmNode *first = nodes.first;
         while (i < end) {
             CvmNode *p = take_first(&nodes);
-            if (p->kind == L_MARK) append(&marks, p);
+            if (p->kind == L_MARK || p->kind == L_INSERT) append(&marks, p);
             else if (p->kind == L_ADJUST) {
                 for (CvmNode *q = p->box.contents.first; q; q = q->next) append(&marks, duplicate(v, q));
-            }
-            else if (p->kind != L_DISC) append(&row, p);
+            } else if (p->kind != L_DISC) append(&row, p);
             i++;
         }
         bool broken = i < n && items[i].kind == CVM_HYPHEN;
@@ -901,11 +1016,16 @@ static void end_paragraph(VM *v) {
                 i++;
             }
         }
+        CvmNode *last = row.last;
+        if (last && last->kind == L_GLUE && line == lines) last = last->prev;
         append(&row, glue_node(v, right));
         int32_t width = checked(v, cvm_break_width(v, shape, line));
+        if (v->im->eq[PARAM + 67].val || v->im->eq[PARAM + 68].val)
+            adjust_line(v, &row, width, first, last);
         CvmNode *box = pack(v, row, false, true, width, 0);
         if (shape) box->shift = shape[2 * ((T)line < *shape ? (T)line : *shape) - 1];
         else if (width != eq[DPARAM + 3].val && eq[DPARAM + 17].val > 0) box->shift = eq[DPARAM + 17].val;
+        if (line == lines) v->layout->last_line = box;
         append_current(v, box);
         while (marks.first) append(&v->layout->nest->nodes, take_first(&marks));
         update_last(v);
@@ -1026,6 +1146,7 @@ static void layout_box(VM *v, Eq e, T slot, bool global, int32_t shift) {
     if (e.val) normal_paragraph(v);
     list(v, v->im->eq[TPARAM + (e.val ? 3 : 2)].val, false);
 }
+#include "cvm_math.h"
 #include "cvm_alignment.h"
 static void layout_close(VM *v) {
     CvmNest *n = v->layout->nest;
@@ -1039,13 +1160,33 @@ static void layout_closed(VM *v) {
     CvmNest *n = v->layout->nest;
     if (n->level <= v->depth) return;
     pop_nest(v);
+    if (n->formula) {
+        math_close(v, n);
+        return;
+    }
+    if (n->mode == L_INSERTION) {
+        CvmNode *p = pack(v, n->nodes, true, false, 0, INT_MAX);
+        p->kind = L_INSERT;
+        p->shift = n->slot;
+        p->w = 0;
+        append_current(v, p);
+        build_page(v);
+        return;
+    }
     if (n->mode == L_VADJUST) {
         CvmNode *p = node(v, L_ADJUST);
         p->box.contents = n->nodes;
         append_current(v, p);
         return;
     }
-    if (n->mode == L_CELL) {
+    if (n->mode == L_NOALIGN) {
+        CvmNode *material = node(v, L_ADJUST);
+        material->box.contents = n->nodes;
+        append(&n->parent->alignment->rows, material);
+        start_cell(v, true);
+        return;
+    }
+    if (n->mode == L_CELL || n->mode == L_VCELL) {
         close_cell(v, n);
         return;
     }
@@ -1061,6 +1202,11 @@ static void layout_closed(VM *v) {
     }
     if (n->mode != L_HORIZONTAL && n->mode != L_VERTICAL) fail(v, UNSUPPORTED);
     CvmNode *p = pack(v, n->nodes, n->mode == L_VERTICAL, n->exact, n->amount, n->maxdepth);
+    if (n->center) {
+        int64_t total = (int64_t)p->h + p->d;
+        p->h = checked(v, math_param(v, n->parent->formula->style, 22) + (total + 1) / 2);
+        p->d = checked(v, total - p->h);
+    }
     if (n->vtop) {
         CvmNode *first = n->nodes.first;
         int32_t height = is_box(first) || (first && first->kind == L_RULE) ? first->h : 0;
@@ -1070,6 +1216,7 @@ static void layout_closed(VM *v) {
     deliver_box(v, p, n->slot, n->global, n->shift);
 }
 static void layout_extra(VM *v, int code) {
+    if (v->math_mode && math_command(v, code)) return;
     CvmNode *p;
     switch (code) {
     case 1:
@@ -1102,13 +1249,29 @@ static void layout_extra(VM *v, int code) {
         else layout_box(v, e, L_LEADER + code - 60, false, 0);
         break;
     }
+    case 38:
+        if (!v->math_mode) fail(v, BAD);
+        layout_box(v, (Eq){.op = Box, .val = 1}, 0, false, 0);
+        v->layout->nest->center = true;
+        break;
     case 39: layout_box(v, (Eq){.op = Unsupported, .val = code}, 0, false, 0); break;
     case 45:
-    case 46: end_cell(v, true); break;
-    case 52: start_alignment(v); break;
+    case 46: end_cell(v, true, false); break;
+    case 52: case 53: start_alignment(v, code == 53); break;
+    case 56: end_cell(v, false, true); break;
+    case 47: {
+        T slot = bounded(v, 255);
+        group_start(v);
+        CvmNest *insert = push_nest(v, L_INSERTION);
+        insert->slot = slot;
+        layout_group(v, insert);
+        normal_paragraph(v);
+        break;
+    }
     case 48: layout_box(v, scan_box(v), L_SHIP, false, 0); break;
     case 49: layout_special(v, false); break;
     case PDF_LITERAL_CODE: layout_special(v, true); break;
+    case P_OBJ ... P_REFXFORM: control(v, code); break;
     case 51: layout_character(v, bounded(v, 256)); break;
     case 71:
     case 72:
@@ -1124,6 +1287,14 @@ static void layout_extra(VM *v, int code) {
         layout_group(v, push_nest(v, L_VADJUST));
         normal_paragraph(v);
         break;
+    case 100: {
+        FontAdjustment *a = adjustment(v, font_id(v));
+        a->stretch = bounded(v, 1001);
+        a->shrink = bounded(v, 1001);
+        a->step = bounded(v, 1001);
+        if (!a->step || !keyword(v, "autoexpand")) fail(v, UNSUPPORTED);
+        break;
+    }
     case 76: layout_kern(v, 14); break;
     case 77: layout_space(v, true); break;
     case 78: {
@@ -1181,6 +1352,7 @@ static void layout_init(VM *v, bool load) {
     Layout *l = v->layout = calloc(1, sizeof *l);
     if (!l) fail(v, CAPACITY);
     l->nest = &l->outer;
+    l->colors[0] = (ColorStack){.page = true, .kind = CVM_LITERAL_DIRECT};
     page_dimensions(v, &l->state);
     Eq *eq = v->im->eq;
     eq[L_PREV].val = L_IGNORE;
@@ -1191,6 +1363,33 @@ static void layout_init(VM *v, bool load) {
     }
     static const struct { const char *name; int op, val; } extensions[] = {
         {"pdfliteral", Unsupported, PDF_LITERAL_CODE},
+        {"pdfescapehex", PdfString, 2}, {"pdfunescapehex", PdfString, 3},
+        {"leftmarginkern", Internal, 19}, {"rightmarginkern", Internal, 20},
+        {"lpcode", FontParam, 3}, {"rpcode", FontParam, 4}, {"efcode", FontParam, 5},
+        {"pdffontexpand", Unsupported, 100},
+        {"fontcharwd", Internal, 15}, {"fontcharht", Internal, 16},
+        {"fontchardp", Internal, 17}, {"fontcharic", Internal, 18},
+        {"pdflinkmargin", Alias, DPARAM + 36}, {"pdffontattr", Unsupported, P_FONTATTR},
+        {"pdfximage", Unsupported, P_XIMAGE}, {"pdfrefximage", Unsupported, P_REFXIMAGE},
+        {"pdflastximage", Internal, 22}, {"pdflastobj", Internal, 12}, {"pdflastlink", Internal, 21},
+        {"pdflastxpos", Internal, 13}, {"pdflastypos", Internal, 14},
+        {"pdfobj", Unsupported, P_OBJ},
+        {"pdfrefobj", Unsupported, P_REFOBJ},
+        {"pdfcatalog", Unsupported, P_CATALOG},
+        {"pdfinfo", Unsupported, P_INFO},
+        {"pdfnames", Unsupported, P_NAMES},
+        {"pdfdest", Unsupported, P_DEST},
+        {"pdfstartlink", Unsupported, P_STARTLINK},
+        {"pdfendlink", Unsupported, P_ENDLINK},
+        {"pdfoutline", Unsupported, P_OUTLINE},
+        {"pdfsavepos", Unsupported, P_SAVEPOS},
+        {"pdfcolorstack", Unsupported, P_COLORSTACK},
+        {"pdfcolorstackinit", PdfString, 4},
+        {"pdfxform", Unsupported, P_XFORM}, {"pdfrefxform", Unsupported, P_REFXFORM},
+        {"pdflastxform", Internal, 23},
+        {"pdfsave", Unsupported, P_SAVE},
+        {"pdfrestore", Unsupported, P_RESTORE},
+        {"pdfsetmatrix", Unsupported, P_SETMATRIX},
         {"currentgrouptype", Internal, 11},
         {"gluestretchorder", Internal, 7}, {"glueshrinkorder", Internal, 8},
         {"gluestretch", Internal, 9}, {"glueshrink", Internal, 10},
@@ -1236,10 +1435,12 @@ static int layout_group_type(VM *v) {
     if (n->level != v->depth) return v->group[v->depth - 1] & 1 ? 14 : 1;
     switch (n->mode) {
     case L_OUTPUT: return 8;
+    case L_INSERTION:
     case L_VADJUST: return 11;
     case L_VERTICAL: return n->vtop ? 5 : 4;
     case L_HORIZONTAL: return 2;
     case L_ALIGNMENT:
+    case L_VCELL:
     case L_CELL: return 6;
     default: return 0;
     }

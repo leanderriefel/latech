@@ -65,9 +65,27 @@ static void pdf_string(VM *v, int kind) {
     T start = v->nb;
     full_group(v, true);
     T end = v->nb;
+    if (kind == 3) {
+        v->nb = start;
+        int high = -1;
+        for (T i = start; i < end; i++) {
+            int c = v->buf[i];
+            int digit = c >= '0' && c <= '9' ? c - '0' :
+                        (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1;
+            if (digit < 0) continue;
+            if (high < 0) high = digit;
+            else {
+                put(v, high * 16 + digit);
+                high = -1;
+            }
+        }
+        if (high >= 0) put(v, high * 16);
+        return;
+    }
     for (T i = start; i < end; i++) {
         Byte c = v->buf[i];
-        if (kind) {
+        if (kind == 2) hex_byte(v, c);
+        else if (kind) {
             if (!c) continue;
             if (c <= 32 || c >= 127 || strchr("#%()<>[]{}/", c)) {
                 put(v, '#');

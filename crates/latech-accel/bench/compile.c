@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "../native/cvm_host.h"
 #include "../native/cvm_pdf_emit.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -24,10 +25,12 @@ typedef struct {
 typedef struct {
     const char *path[PATHS];
     unsigned paths, count;
+    uint64_t names_present[PATHS][128];
+    bool indexed[PATHS];
     int root;
     CvmFile files[FILES_MAX];
     char names[FILES_MAX][4096];
-    Output aux, toc;
+    Output aux, toc, bookmarks, nav, snm;
     Output *stream[16];
 } Job;
 
@@ -55,6 +58,9 @@ static CvmFile open_file(Job *j, const char *path) {
 
 static Output *generated(Job *j, const uint8_t *name, size_t n) {
     if (strlen(j->aux.path) == n && !memcmp(name, j->aux.path, n)) return &j->aux;
+    if (strlen(j->nav.path) == n && !memcmp(name, j->nav.path, n)) return &j->nav;
+    if (strlen(j->snm.path) == n && !memcmp(name, j->snm.path, n)) return &j->snm;
+    if (strlen(j->bookmarks.path) == n && !memcmp(name, j->bookmarks.path, n)) return &j->bookmarks;
     if (strlen(j->toc.path) == n && !memcmp(name, j->toc.path, n)) return &j->toc;
     return NULL;
 }
@@ -84,6 +90,31 @@ static CvmFile project_file(Job *j, const char *path) {
     return map_file(j, path, fd);
 }
 
+// Build a small negative filter on first use of each TeX directory. A
+// collision still goes through open and fstat. Project inputs and generated
+// files are always checked directly, including files created during the job.
+static unsigned name_bit(const char *s) {
+    unsigned h = 2166136261u;
+    while (*s) h = (h ^ (unsigned char)*s++) * 16777619u;
+    return h & 8191;
+}
+static void index_dir(Job *j, unsigned i) {
+    DIR *dir = opendir(j->path[i]);
+    j->indexed[i] = true;
+    if (dir) {
+        errno = 0;
+        struct dirent *entry;
+        while ((entry = readdir(dir))) {
+            unsigned bit = name_bit(entry->d_name);
+            j->names_present[i][bit / 64] |= UINT64_C(1) << (bit % 64);
+        }
+        int error = errno;
+        closedir(dir);
+        if (!error) return;
+    }
+    memset(j->names_present[i], 255, sizeof j->names_present[i]);
+}
+
 static CvmFile lookup(void *ctx, const uint8_t *name, size_t n, const char *suffix) {
     Job *j = ctx;
     if (n >= 2 && name[0] == '.' && name[1] == '/') {
@@ -106,8 +137,14 @@ static CvmFile lookup(void *ctx, const uint8_t *name, size_t n, const char *suff
         if (f.data) return f;
     }
     if (memchr(name, '/', n)) return (CvmFile){};
+    unsigned bits[2];
+    bits[1] = name_bit(path);
+    path[n] = 0;
+    bits[0] = name_bit(path);
     for (unsigned i = 1; i < j->paths; i++) {
+        if (!j->indexed[i]) index_dir(j, i);
         for (unsigned k = 0; k < 2; k++) {
+            if (!(j->names_present[i][bits[k] / 64] & (UINT64_C(1) << (bits[k] % 64)))) continue;
             if (snprintf(path, sizeof path, "%s/%.*s%s", j->path[i], (int)n, name, k ? suffix : "") >=
                 (int)sizeof path)
                 continue;
@@ -173,8 +210,7 @@ static int output(void *ctx, unsigned i, int action, const uint8_t *p, size_t n)
     if (action == 0) return 1;
     out = generated(j, p, n);
     if (action != 2 || !out || out->temp[0]) {
-        fprintf(stderr, "compile: only one output stream each for %s and %s is supported\n",
-                j->aux.path, j->toc.path);
+        fprintf(stderr, "compile: unsupported or duplicate auxiliary output %.*s\n", (int)n, p);
         return 0;
     }
     if (!stage(out)) return 0;
@@ -245,11 +281,11 @@ int main(int argc, char **argv) {
     }
     const char *format = argv[i], *input = argv[i + 1];
     Output pdf = {.path = argv[i + 2]};
-    Output *outputs[] = {&pdf, &job.aux, &job.toc};
+    Output *outputs[] = {&pdf, &job.aux, &job.toc, &job.bookmarks, &job.nav, &job.snm};
     const size_t output_count = sizeof outputs / sizeof outputs[0];
     const char *base = strrchr(input, '/');
     base = base ? base + 1 : input;
-    char jobname[4096], aux[4096], toc[4096], root[4096] = ".";
+    char jobname[4096], aux[4096], toc[4096], bookmarks[4096], nav[4096], snm[4096], root[4096] = ".";
     if (!*base || strlen(input) >= sizeof root) return 11;
     if (base != input) {
         size_t len = base - input;
@@ -261,9 +297,15 @@ int main(int argc, char **argv) {
     char *ext = strrchr(jobname, '.');
     if (ext) *ext = 0;
     if (!*jobname || snprintf(aux, sizeof aux, "%s.aux", jobname) >= (int)sizeof aux ||
+        snprintf(nav, sizeof nav, "%s.nav", jobname) >= (int)sizeof nav ||
+        snprintf(snm, sizeof snm, "%s.snm", jobname) >= (int)sizeof snm ||
+        snprintf(bookmarks, sizeof bookmarks, "%s.out", jobname) >= (int)sizeof bookmarks ||
         snprintf(toc, sizeof toc, "%s.toc", jobname) >= (int)sizeof toc) return 11;
     job.aux.path = aux;
     job.toc.path = toc;
+    job.bookmarks.path = bookmarks;
+    job.nav.path = nav;
+    job.snm.path = snm;
 
     // Format capture does not usually read the backend or Type 1 programs.
     // Prefer the same TeX Live installation as the supplied -I paths.
@@ -335,13 +377,17 @@ int main(int argc, char **argv) {
         goto done;
     }
     rc = 21;
-    if (!finish(&job.aux) || !finish(&job.toc) || !stage(&pdf) ||
+    if (!finish(&job.aux) || !finish(&job.toc) || !finish(&job.bookmarks) ||
+        !finish(&job.nav) || !finish(&job.snm) || !stage(&pdf) ||
         fwrite(doc.data, 1, doc.len, pdf.file) != doc.len || !finish(&pdf)) {
         fprintf(stderr, "compile: cannot stage outputs for %s\n", pdf.path);
         goto done;
     }
     if (!replaceable(&pdf, CVM_PDF_HEADER, &src_stat, &fmt_stat, 0) ||
         !replaceable(&job.aux, "\\relax \n", &src_stat, &fmt_stat, 0) ||
+        !replaceable(&job.nav, "\\headcommand ", &src_stat, &fmt_stat, pdf.previous_fd >= 0) ||
+        !replaceable(&job.snm, "\\beamer@slide ", &src_stat, &fmt_stat, pdf.previous_fd >= 0) ||
+        !replaceable(&job.bookmarks, "\\BOOKMARK ", &src_stat, &fmt_stat, pdf.previous_fd >= 0) ||
         !replaceable(&job.toc, "\\contentsline ", &src_stat, &fmt_stat, pdf.previous_fd >= 0)) {
         fprintf(stderr, "compile: refusing to replace an input, link, or unrelated output (%s, %s, %s)\n",
                 pdf.path, aux, toc);

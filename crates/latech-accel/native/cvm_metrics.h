@@ -21,7 +21,9 @@ static T font_id(VM *v) {
     if (e.op == Family) return v->im->eq[FAMILY + e.val + bounded(v, 16)].val;
     fail(v, BAD);
 }
+static int32_t *font_code(VM *, int);
 static int32_t *font_param(VM *v, Eq e) {
+    if (e.val >= 3) return font_code(v, e.val - 3);
     T i = e.val ? 0 : bounded(v, 262144);
     Typeface *f = &v->font[font_id(v)];
     if (e.val) return e.val == 1 ? &f->hyphen : &f->skew;

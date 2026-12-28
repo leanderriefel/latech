@@ -54,7 +54,11 @@ enum {
     MAGIC = 0x324d5643,
 };
 enum { BAD = 1, LIMIT, DEPTH_ERROR, CAPACITY, UNDEFINED, ARITH, FORMAT, FILE_ERROR, UNSUPPORTED };
-enum { PDF_LITERAL_CODE = 79 };
+enum {
+    PDF_LITERAL_CODE = 79, P_OBJ, P_REFOBJ, P_CATALOG, P_INFO, P_NAMES, P_DEST, P_STARTLINK,
+    P_ENDLINK, P_OUTLINE, P_SAVEPOS, P_COLORSTACK, P_SAVE, P_RESTORE, P_SETMATRIX, P_XIMAGE,
+    P_REFXIMAGE, P_FONTATTR, P_XFORM, P_REFXFORM
+};
 enum { GLOBAL = 1, LONG = 2, OUTER = 4, PROTECTED = 8 };
 enum {
     Undefined,
@@ -931,6 +935,9 @@ static T lex(VM *v, Frame *f) {
                         put(v, b);
                     }
                 }
+            } else if (f->pos == f->end && (unsigned)f->eol < 256) {
+                put(v, f->eol);
+                f->eol = -1;
             }
             T t = intern(v, v->buf + mark, v->nb - mark, true);
             v->nb = mark;
@@ -988,7 +995,9 @@ static inline __attribute__((always_inline)) T raw(VM *v) {
         Frame *f = &v->stack[v->top - 1];
         if (f->n && !f->literal) {
             T t = *f->p;
-            if (t - ARG - 1 >= 9 && (!v->restricted || t < CS)) {
+            if (t - ARG - 1 >= 9) {
+                if (v->restricted && t >= CS && !(t & LITERAL) && (meaning(v, t).flags & OUTER))
+                    fail(v, BAD);
                 charge(v, 1);
                 f->n--;
                 f->p++;
@@ -1098,7 +1107,31 @@ static void copy_plain_run(VM *v, T delim) {
 static T balanced(VM *v, bool long_ok) {
     T depth = 1;
     for (;;) {
-        copy_plain_run(v, 0);
+        // Contiguous replacement text often contains many short commands.
+        // Transfer one span up to a parameter, frame boundary or closing brace.
+        if (v->top) {
+            Frame *f = &v->stack[v->top - 1];
+            if (f->n && !f->literal) {
+                T i = 0;
+                for (; i < f->n; i++) {
+                    T t = f->p[i];
+                    if (t - ARG - 1 < 9 || (t & LITERAL)) break;
+                    if (t >= CS && ((!long_ok && t == v->im->par) ||
+                                    (v->restricted && (meaning(v, t).flags & OUTER)))) fail(v, BAD);
+                    if (cat(t) == 1) depth++;
+                    if (cat(t) == 2 && !--depth) break;
+                }
+                if (i > TEMP - v->nt) fail(v, CAPACITY);
+                if (i) {
+                    charge(v, i);
+                    memcpy(v->tmp + v->nt, f->p, i * sizeof(T));
+                    v->nt += i;
+                    f->p += i;
+                    f->n -= i;
+                }
+                if (!depth) return need(v);
+            }
+        }
         T t = need(v);
         if (!long_ok && t == v->im->par) fail(v, BAD);
         if (cat(t) == 1) depth++;
@@ -1282,7 +1315,7 @@ static inline T counter(VM *v, Cursor *c) {
     if (t < CS || t >= CS + SYMBOLS) return 0;
     Eq e = meaning(v, t);
     step(c);
-    if (e.op == Alias && e.val >= COUNTS && e.val < DIMENS) return e.val;
+    if (e.op == Alias && e.val >= COUNTS && e.val < DPARAM) return e.val;
     if (e.op != Register || e.val != COUNTS) return 0;
     int32_t k;
     spaces(c);
@@ -1400,6 +1433,8 @@ static int64_t digits(VM *v, T t, int base, bool dim) {
 #include "cvm_shaping.h"
 #include "cvm_break.h"
 static int32_t layout_lastkern(VM *);
+static int32_t margin_kern(VM *, int);
+static void color_stack_init(VM *);
 static int layout_group_type(VM *);
 static bool layout_mode(VM *, int);
 static void expand_mark(VM *, int);
@@ -1412,6 +1447,18 @@ static int32_t internal(VM *v, int which) {
     if (which == 5) return v->last_type - 1;
     if (which == 6) return layout_lastkern(v);
     if (which == 11) return layout_group_type(v);
+    if (which >= 15 && which <= 18) {
+        T id = font_id(v);
+        const T *metrics = glyph(v, id, bounded(v, 256));
+        return metrics ? (int32_t)metrics[which - 15] : 0;
+    }
+    if (which == 19 || which == 20) return margin_kern(v, which - 19);
+    if (which == 23) return v->im->eq[PARAM + 88].val;
+    if (which == 22) return v->im->eq[PARAM + 87].val;
+    if (which == 21) return v->im->eq[PARAM + 86].val;
+    if (which == 12) return v->im->eq[PARAM + 83].val;
+    if (which == 13) return v->im->eq[PARAM + 84].val;
+    if (which == 14) return v->im->eq[PARAM + 85].val;
     if (which >= 7) {
         Glue g = glue(v, false);
         return which == 7 ? g.grow : which == 8 ? g.reduce : which == 9 ? g.stretch : g.shrink;
@@ -1548,7 +1595,7 @@ static int32_t measure(VM *v, bool mu, int32_t *order) {
     int sign = signs(v, &t);
     Eq e = meaning(v, t);
     int64_t n;
-    if (e.op == Internal && (e.val == 4 || e.val == 6 || e.val == 9 || e.val == 10)) return sign * internal(v, e.val);
+    if (e.op == Internal && (e.val == 4 || e.val == 6 || e.val == 9 || e.val == 10 || (e.val >= 15 && e.val <= 20))) return sign * internal(v, e.val);
     if (e.op == BoxDim) return sign * box_at(v, BOXES + bounded(v, 32768)).dim[e.val];
     if (e.op == FontParam && !e.val) return checked(v, (int64_t)sign * *font_param(v, e));
     if (e.op == Register || e.op == Alias) {
@@ -1562,6 +1609,9 @@ static int32_t measure(VM *v, bool mu, int32_t *order) {
     else if (e.op == Numexpr) {
         if (e.val) return sign * typed_expr(v, e.val).width;
         n = expr(v, 0);
+    } else if (t == other(96) || t == other(39) || t == other(34)) {
+        back(v, t);
+        n = number(v);
     } else
         n = digits(v, t, 10, true);
     int64_t frac = 0, scale = 1;
@@ -1615,7 +1665,9 @@ static int32_t measure(VM *v, bool mu, int32_t *order) {
             else {
                 T u = skip(v);
                 Eq a = meaning(v, u);
-                if (a.op == FontParam && !a.val)
+                if (a.op == Numexpr && a.val)
+                    unit = typed_expr(v, a.val).width;
+                else if (a.op == FontParam && !a.val)
                     unit = *font_param(v, a);
                 else if (a.op == BoxDim)
                     unit = box_at(v, BOXES + bounded(v, 32768)).dim[a.val];
@@ -2238,7 +2290,8 @@ static void convert(VM *v, Eq e, int mode) {
         pdf_match(v);
         break;
     case PdfString:
-        pdf_string(v, e.val);
+        if (e.val == 4) color_stack_init(v);
+        else pdf_string(v, e.val);
         break;
     case Fontname:
         font_name(v, font_id(v));
@@ -2290,7 +2343,7 @@ static void convert(VM *v, Eq e, int mode) {
         if (a.op == Internal) {
             if (a.val == 4)
                 print_glue(v, v->last_skip, false);
-            else if (a.val == 6 || a.val == 9 || a.val == 10)
+            else if (a.val == 6 || a.val == 9 || a.val == 10 || (a.val >= 15 && a.val <= 20))
                 points(v, internal(v, a.val));
             else
                 decimal(v, internal(v, a.val));
@@ -2311,6 +2364,10 @@ static void convert(VM *v, Eq e, int mode) {
         if (a.op == BoxDim) {
             points(v, box_at(v, BOXES + bounded(v, 32768)).dim[a.val]);
             break;
+        }
+        if (a.op == SelectFont) {
+            back(v, v->font[a.val].cs | (mode == FULL ? LITERAL : 0));
+            return;
         }
         if (a.op == Font || a.op == Family) {
             T id =
@@ -3077,6 +3134,10 @@ assignment:
     flags = 0;
     goto read;
 constant:
+    if (v->layout && v->math_mode && e.flags) {
+        math_add(v, e.val, (CvmList){});
+        goto read;
+    }
     if (e.flags) fail(v, UNSUPPORTED);
     e.val = other(e.val);
     goto character;
@@ -3088,10 +3149,18 @@ paragraph_end:
     }
     goto read;
 character:
+    if (v->layout && v->math_mode && cat(e.val) == 1) {
+        math_begin(v, true, false);
+        goto read;
+    }
     if (cat(e.val) == 1) goto begin;
     if (cat(e.val) == 2) goto endgroup;
     if (v->layout && cat(e.val) == 4) {
-        end_cell(v, false);
+        end_cell(v, false, false);
+        goto read;
+    }
+    if (v->layout && (cat(e.val) == 7 || cat(e.val) == 8)) {
+        math_script(v, cat(e.val));
         goto read;
     }
     if (v->layout && cat(e.val) >= 6 && cat(e.val) <= 8) fail(v, UNSUPPORTED);
@@ -3102,33 +3171,38 @@ character:
         }
         goto read;
     }
+    if (cat(e.val) == 3 && v->layout) {
+        if (!v->math_mode) {
+            T u = next(v, NORMAL) & ~LITERAL;
+            bool display = cat(u) == 3 && v->layout->nest->mode == L_PAR;
+            if (!display) back(v, u);
+            math_begin(v, false, display);
+        } else {
+            CvmNest *n = v->layout->nest;
+            if (n->mode != L_FORMULA || v->depth != n->level) fail(v, BAD);
+            if (n->formula->display && cat(expanded(v)) != 3) fail(v, BAD);
+            close_group(v, false);
+        }
+        goto read;
+    }
     if (cat(e.val) == 3) {
         if (!v->math_mode) {
             T u = next(v, NORMAL) & ~LITERAL;
             v->display = cat(u) == 3;
-            if (v->layout && v->display) fail(v, UNSUPPORTED);
             if (!v->display) back(v, u);
-            if (v->layout) {
-                if (v->depth == DEPTH) fail(v, DEPTH_ERROR);
-                v->group[v->depth++] = v->ns << 1;
-                v->layout->nest->math_level = v->depth;
-            }
             v->math_mode = true;
             list(v, v->im->eq[TPARAM + (v->display ? 6 : 5)].val, false);
         } else {
             if (v->display && cat(expanded(v)) != 3) fail(v, BAD);
             v->math_mode = v->display = false;
-            if (v->layout) {
-                if (v->depth != v->layout->nest->math_level) fail(v, BAD);
-                close_group(v, false);
-            }
         }
         goto read;
     }
     if (v->layout) {
         if (e.val == SP) {
             if (!v->math_mode) layout_space(v, false);
-        } else layout_character(v, e.val);
+        } else if (v->math_mode) math_char(v, e.val);
+        else layout_character(v, e.val);
         goto read;
     }
     if (!v->math_mode && !v->paragraph && !v->box_depth && e.val != SP) {
@@ -3164,7 +3238,7 @@ begin:
     v->group[v->depth++] = (v->ns << 1) | (e.op == Begin);
     goto read;
 endgroup:
-    if (v->layout && v->math_mode && v->layout->nest->math_level == v->depth) fail(v, BAD);
+    if (v->layout && v->math_mode && v->layout->nest->mode == L_FORMULA && v->layout->nest->math_level == v->depth) fail(v, BAD);
     close_group(v, e.op == EndGroup);
     goto read;
 aftergroup:
@@ -3183,6 +3257,7 @@ dump:
     v->dump = true;
 end:
     if (v->layout && !layout_end(v, t)) goto read;
+    if (v->layout) finish_controls(v);
     if (v->depth || v->ncond || v->math_mode) fail(v, BAD);
 }
 

@@ -137,12 +137,31 @@ integers are little-endian. Lengths count bytes.
 | 2 | Glyph | `u16 name_length`, TFM name bytes, `i32 font_size`, `u8 slot`, `i32 x`, `i32 y` |
 | 3 | Rule | `i32 x`, `i32 y`, `i32 width`, `i32 height` |
 | 4 | End page | None |
-| 5 | Special or PDF literal | `u8 kind`, `i32 x`, `i32 y`, `u32 length`, raw bytes |
+| 5 | Special or PDF control | `u8 kind`, `i32 x`, `i32 y`, `u32 length`, raw bytes |
 
 Dimensions and coordinates use TeX scaled points. Coordinates include the
 page offsets and start at the page's top left. Glyphs use the baseline.
 Rules use the top left corner. Tag 5 uses kind 0 for `\special`, 1 for
 `\pdfliteral`, 2 for `\pdfliteral direct` and 3 for `\pdfliteral page`.
+
+The remaining kinds carry PDF controls. The Blood reader exposes their
+names through `SpecialKind`. The two signed fields normally hold the pen
+position. For document records and expansion they carry the values below.
+The writer reads explicit object reservations before it assigns page and
+font numbers. Document controls appear at the start of the first page.
+
+| Kind | Meaning | Fields and payload |
+| --- | --- | --- |
+| 4 | Link | Top left, then three 32-bit words for right, bottom and object number, then annotation fields |
+| 5, 21 | Destination | Pen and name for XYZ or Fit |
+| 6–11 | Catalog, info, names, page attributes, pages attributes, resources | PDF dictionary entries |
+| 12 | Object | Object number and attribute byte count, then attributes and stream data. Counts −1, −2 and −4 mean raw object, link reservation and form reservation |
+| 13 | Outline | Signed child count and bookmark fields |
+| 14 | Open page | One-based page number and view operands |
+| 15, 20 | Image or form reference | Bottom left and three 32-bit words for object number, width and total height |
+| 16 | Font attributes | Name length and concatenated font name and dictionary entries |
+| 17 | Expansion | Signed adjustment in thousandths for the immediately following glyph |
+| 18, 19 | Form begin and end | Width and total height, then a 32-bit attribute length, attributes and resources. Drawing records follow until the end record supplies the object number |
 
 In C, pass a zero-initialized `CvmPageStream` to
 [`latech_accel_cvm_pages_host`](native/cvm_host.h). Read the stream only
@@ -185,17 +204,40 @@ clang -std=c23 -O3 bench/compile.c native/tex_cvm.c native/tex_scan_avx2.c \
 The second pass reads `sample.aux`. The text extracted from `$work/sample.pdf`
 includes "See Section 1." The launcher looks for project inputs relative to
 the main source. Use repeated `-I` options for extra directories. The launcher
-accepts one AUX and one TOC output per job in the working directory.
+stages one file each for AUX, TOC, OUT, NAV and SNM in the working
+directory. Start with a clean output directory. External bibliography
+processing must supply the BBL before the resolving passes.
 For macro replay alone, use `./initex job.tex load pdflatex.cvm` in
 the scratch directory. Supply the same `-I` options before `job.tex`
 when the source needs other files.
 
-The launcher supports text articles with paragraph breaking, hyphenation,
-basic alignments, boxes, rules and page breaks. The PDF writer needs matching
-TFM and PFB files and embeds full Type 1 fonts. Use the default magnification.
-General math, graphics, custom PDF page attributes and arbitrary package
-outputs remain unsupported. Formats store only box dimensions. Define
-boxes with visible contents in the document source.
+The launcher supports the research paper, ACM sample, charging curve and
+charging slides in the examples directory. Include directories containing
+the classes, packages, TFM files and PFB files used by each project. For a
+local comparison, add the directories from the reference document's recorder
+file to the format search path above. Run from each project's directory with
+`main.tex` and `main.pdf`. Repeat the pass to resolve references. For the
+research paper, run BibTeX on `main` after the first two passes and run a
+third CVM pass. The launcher never runs an external engine.
+
+The PDF writer embeds full Type 1 fonts. Font subsetting and the sizes of
+the resulting PDFs differ from pdfLaTeX. Use the default magnification.
+Formats store only box dimensions. Define boxes with visible contents in
+the document source.
+
+The layout engine handles inline and display math, scripts, fractions,
+math accents, radicals, TFM next-larger delimiters, and horizontal and
+vertical alignment templates. It handles the font expansion and margin
+protrusion used by the ACM sample. Extensible delimiters assembled from
+pieces, general operator limits and some combinations of decorated fields
+remain unsupported. Check unusual equations and spanning cells visually.
+
+PDF controls include named destinations, single-line links, outlines,
+literal drawing commands, color stacks, PDF objects and reusable forms.
+Images support 8-bit grayscale and RGB JPEG and non-interlaced opaque PNG.
+The VM can register an unused PDF image with explicit dimensions. Drawing
+an imported PDF page returns status 9. Multiline links, additional image
+formats and package-specific output streams still need work.
 
 The launcher has no automatic fallback. Check the rendered pages and
 generated files before relying on a successful run.

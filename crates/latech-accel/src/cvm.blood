@@ -9,7 +9,9 @@ pub struct CvmResult {
 }
 
 @derive(Copy, Eq, Show)
-pub enum SpecialKind { Special, NormalLiteral, DirectLiteral, PageLiteral }
+pub enum SpecialKind { Special, NormalLiteral, DirectLiteral, PageLiteral,
+    Link, Destination, Catalog, Info, Names, PageAttr, PagesAttr, Resources, Object, Outline, OpenPage, Image, FontAttr, Expansion,
+    FormBegin, FormEnd, FormRef, FitDestination }
 
 /// Coordinates include the page offsets. Glyph y is the baseline and rule y is the top.
 @derive(Eq, Show)
@@ -83,6 +85,24 @@ priv fn parse_page(mut r: std.bytes.Reader) -> ShippedPage fails { PageError } {
                     1 => .NormalLiteral
                     2 => .DirectLiteral
                     3 => .PageLiteral
+                    4 => .Link
+                    5 => .Destination
+                    6 => .Catalog
+                    7 => .Info
+                    8 => .Names
+                    9 => .PageAttr
+                    10 => .PagesAttr
+                    11 => .Resources
+                    12 => .Object
+                    13 => .Outline
+                    14 => .OpenPage
+                    15 => .Image
+                    16 => .FontAttr
+                    17 => .Expansion
+                    18 => .FormBegin
+                    19 => .FormEnd
+                    20 => .FormRef
+                    21 => .FitDestination
                     _ => fail PageError { offset: r.pos() - 1, message: "unknown LCVP special kind $code" }
                 }
                 let x_sp = read_sp(mut r)?

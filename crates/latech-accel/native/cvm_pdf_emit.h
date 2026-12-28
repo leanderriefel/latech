@@ -102,7 +102,14 @@ typedef struct {
     CvmPdfOptions options;
     PdfBuffer out;
     size_t *offsets;
-    size_t capacity, pages, fonts;
+    size_t capacity, pages, fonts, base;
+    struct PdfControls *controls;
+    bool annotations[8192], images[8192], forms[8192];
+    struct {
+        const uint8_t *name;
+        size_t length, size;
+    } attributes[1024];
+    size_t attribute_count;
     PdfFont *font;
     char *error;
     size_t error_cap;
@@ -266,6 +273,7 @@ typedef struct {
     size_t font;
     int64_t size;
     bool array_open;
+    int expansion;
 } PdfText;
 
 static void pdf_flush_text(PdfBuffer *b, PdfText *text) {
@@ -279,8 +287,18 @@ static void pdf_end_text(PdfBuffer *b, PdfText *text) {
     *text = (PdfText){};
 }
 
+static int64_t pdf_distance(int64_t distance, int64_t font, int scale, int expansion, int64_t *pos) {
+    if (!expansion) return pdf_ratio(distance, font, scale, pos);
+    int factor = 1000 + expansion;
+    int64_t natural = pdf_ratio(distance, factor, 1000, NULL);
+    int64_t units = pdf_ratio(natural, font, scale, NULL);
+    int64_t represented = pdf_ratio(units, scale, font, NULL);
+    *pos += pdf_ratio(represented, 1000, factor, NULL);
+    return units;
+}
+
 static int pdf_glyph(PdfWriter *pdf, PdfBuffer *b, PdfText *t, size_t id, int32_t size,
-                     uint8_t ch, int64_t x, int64_t y) {
+                     uint8_t ch, int64_t x, int64_t y, int expansion) {
     PdfFont *font = &pdf->font[id - 1];
     if (!font->present[ch]) return pdf_error(pdf, "no width for character %u in %s.tfm", ch, font->name);
     font->used[ch] = 1;
@@ -288,21 +306,31 @@ static int pdf_glyph(PdfWriter *pdf, PdfBuffer *b, PdfText *t, size_t id, int32_
     int64_t printed = pdf_ratio(size, PDF_HUNDRED_BP, 1000000, &font_sp);
     if (!printed || !font_sp) return pdf_error(pdf, "font size rounds to zero");
     int64_t dy = y - t->line_y;
-    int64_t adjust = -pdf_ratio(x - t->next_x, font_sp, 1000, &t->next_x);
-    if (!t->font || llabs(dy) >= PDF_MIN_STEP || llabs(adjust) >= 32768) {
+    int64_t adjust = -pdf_distance(x - t->next_x, font_sp, 1000, expansion, &t->next_x);
+    if (!t->font || t->expansion != expansion || llabs(dy) >= PDF_MIN_STEP || llabs(adjust) >= 32768) {
         pdf_flush_text(b, t);
         if (!t->font) pdf_put(b, "BT\n");
+        bool absolute = expansion || t->expansion;
+        if (absolute) {
+            t->line_x = t->line_y = 0;
+            dy = y;
+            pdf_decimal(b, 1000 + expansion, 1000);
+            pdf_put(b, " 0 0 1 ");
+        }
+        t->expansion = expansion;
         int64_t dx = pdf_ratio(x - t->line_x, PDF_HUNDRED_BP, 100000, &t->line_x);
-        int64_t vertical = llabs(dy) >= PDF_MIN_STEP ? pdf_ratio(dy, PDF_HUNDRED_BP, 100000, &t->line_y) : 0;
+        int64_t vertical = absolute || llabs(dy) >= PDF_MIN_STEP ? pdf_ratio(dy, PDF_HUNDRED_BP, 100000, &t->line_y) : 0;
         pdf_decimal(b, dx, 1000);
         pdf_put(b, " ");
         pdf_decimal(b, vertical, 1000);
-        pdf_put(b, " Td\n");
+        pdf_put(b, absolute ? " Tm\n" : " Td\n");
         t->next_x = t->line_x;
         t->font = 0;
         adjust = 0;
     }
-    pdf_ratio(pdf_advance(font->widths[ch], size), font_sp, 10000, &t->next_x);
+    int64_t advance = pdf_advance(font->widths[ch], size);
+    if (expansion) advance = pdf_ratio(advance, 1000, 1000 + expansion, NULL);
+    pdf_distance(advance, font_sp, 10000, expansion, &t->next_x);
     if (t->font != id || t->size != printed) {
         pdf_flush_text(b, t);
         pdf_printf(b, "/F%zu ", id);
@@ -323,6 +351,9 @@ static int pdf_glyph(PdfWriter *pdf, PdfBuffer *b, PdfText *t, size_t id, int32_
     return 1;
 }
 
+static void pdf_image_scale(PdfBuffer *b, int32_t sp) {
+    pdf_decimal(b, pdf_ratio(sp, PDF_HUNDRED_BP, 1000000, NULL), 10000);
+}
 static void pdf_bp(PdfBuffer *b, int64_t sp) {
     pdf_decimal(b, pdf_ratio(sp, PDF_HUNDRED_BP, 100000, NULL), 1000);
 }
@@ -592,7 +623,7 @@ static const char *pdf_unicode(const char *name, char hex[32]) {
         {"slurabove", "2322"}, {"slurbelow", "2323"}, {"star", "22C6"}, {"subsetsqequal", "2291"},
         {"summationdisplay", "2211"}, {"summationtext", "2211"}, {"supersetsqequal", "2292"}, {"tie", "2040"},
         {"tildewide", "0303"}, {"tildewider", "0303"}, {"tildewidest", "0303"}, {"triangle", "25B3"},
-        {"triangleinv", "25BD"}, {"triangleleft", "25C1"}, {"triangleright", "25B7"},
+        {"trianglerightsld", "25B6"}, {"triangleinv", "25BD"}, {"triangleleft", "25C1"}, {"triangleright", "25B7"},
         {"turnstileleft", "22A2"}, {"turnstileright", "22A3"}, {"uniondisplay", "22C3"},
         {"unionmulti", "228E"}, {"unionmultidisplay", "2A04"}, {"unionmultitext", "2A04"},
         {"unionsq", "2294"}, {"unionsqdisplay", "2A06"}, {"unionsqtext", "2A06"}, {"uniontext", "22C3"},
@@ -690,7 +721,19 @@ static int pdf_embed(PdfWriter *pdf, const PdfFont *font, size_t id) {
         pdf_put(out, " ");
     }
     // Character codes already refer to the embedded program's built-in encoding.
-    pdf_printf(out, "] /FontDescriptor %zu 0 R /ToUnicode %zu 0 R >>\nendobj\n", id + 1, id + 3);
+    pdf_printf(out, "] /FontDescriptor %zu 0 R", id + 1);
+    bool custom = false;
+    for (size_t j = pdf->attribute_count; j; j--) {
+        const uint8_t *name = pdf->attributes[j - 1].name;
+        size_t len = pdf->attributes[j - 1].length, size = pdf->attributes[j - 1].size;
+        if (len != strlen(font->name) || memcmp(name, font->name, len)) continue;
+        pdf_put(out, " ");
+        pdf_append(out, name + len, size);
+        custom = memmem(name + len, size, "/ToUnicode", 10) != NULL;
+        break;
+    }
+    if (!custom) pdf_printf(out, " /ToUnicode %zu 0 R", id + 3);
+    pdf_put(out, " >>\nendobj\n");
     pdf_object(pdf, id + 1);
     pdf_put(out, "<< /Type /FontDescriptor /FontName ");
     pdf_name(out, f.name);
@@ -706,6 +749,20 @@ static int pdf_embed(PdfWriter *pdf, const PdfFont *font, size_t id) {
     return ok && pdf_cmap(pdf, &f, font, id + 3);
 }
 
+#include "cvm_pdf_controls.h"
+
+static void pdf_xobjects(PdfWriter *pdf) {
+    bool has_images = false;
+    for (size_t j = 3; j < pdf->base - 1; j++) {
+        if (!pdf->images[j]) continue;
+        if (!has_images) pdf_put(&pdf->out, " /XObject <<");
+        has_images = true;
+        pdf_printf(&pdf->out, " /Im%zu %zu 0 R", j, j);
+        pdf->images[j] = false;
+    }
+    if (has_images) pdf_put(&pdf->out, " >>");
+}
+
 static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *content) {
     if (!stream || stream->failed || !stream->data || stream->len <= 8)
         return pdf_error(pdf, "CVM did not produce a complete page stream");
@@ -718,6 +775,10 @@ static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *con
         if (w <= 0 || h <= 0) return pdf_error(pdf, "nonpositive page dimensions");
         p += 8;
         PdfText text = {};
+        int expansion = 0;
+        const uint8_t *form = NULL;
+        uint32_t form_len = 0;
+        int32_t page_height = h, form_width = 0;
         PdfOrigin origin = {};
         content->len = 0;
         while (p < end && *p != 4) {
@@ -734,7 +795,8 @@ static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *con
                 p += len + 4;
                 int32_t x = (int32_t)pdf_le32(p + 1), y = (int32_t)pdf_le32(p + 5);
                 if (!text.font && (origin.x || origin.y)) pdf_move_origin(content, &origin, 0, 0);
-                if (!pdf_glyph(pdf, content, &text, font, size, *p, x, (int64_t)h - y)) return 0;
+                if (!pdf_glyph(pdf, content, &text, font, size, *p, x, (int64_t)h - y, expansion)) return 0;
+                expansion = 0;
                 p += 9;
             } else if (tag == 3) {
                 if (end - p < 16) return pdf_error(pdf, "truncated rule record");
@@ -754,7 +816,75 @@ static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *con
                 if (kind == CVM_SPECIAL)
                     return pdf_error(pdf, "unsupported \\special on page %zu at (%d, %d) sp (%u bytes)",
                                      pdf->pages + 1, x, y, len);
-                if (kind > CVM_LITERAL_PAGE) return pdf_error(pdf, "unknown special kind %u", kind);
+                if (kind == CVM_EXPANSION) {
+                    if (len || x <= -1000 || x > 1000 || p == end || *p != 2)
+                        return pdf_error(pdf, "invalid glyph expansion");
+                    expansion = x;
+                    continue;
+                }
+                if (kind == CVM_FORM_BEGIN) {
+                    if (form || pdf->pages || content->len || len < 4 || pdf_le32(p) > len - 4)
+                        return pdf_error(pdf, "invalid form start");
+                    form = p + 4;
+                    form_len = len - 4;
+                    form_width = x;
+                    h = y;
+                    p += len;
+                    continue;
+                }
+                if (kind == CVM_FORM_END) {
+                    if (!form || len || x < 3 || x >= 8192 || !pdf->forms[x])
+                        return pdf_error(pdf, "invalid form end");
+                    pdf->forms[x] = false;
+                    pdf_end_text(content, &text);
+                    if (content->failed) return pdf_error(pdf, "cannot build form");
+                    PdfBuffer *out = &pdf->out;
+                    pdf_object(pdf, x);
+                    pdf_put(out, "<< /Type /XObject /Subtype /Form /BBox [0 0 ");
+                    pdf_bp(out, form_width);
+                    pdf_put(out, " ");
+                    pdf_bp(out, h);
+                    pdf_put(out, "] ");
+                    uint32_t attr = pdf_le32(form - 4);
+                    pdf_append(out, form, attr);
+                    pdf_printf(out, " /Resources << /Font %zu 0 R ", pdf->base - 1);
+                    pdf_append(out, form + attr, form_len - attr);
+                    pdf_xobjects(pdf);
+                    pdf_printf(out, " >> /Length %zu >>\nstream\n", content->len);
+                    pdf_append(out, content->data, content->len);
+                    pdf_put(out, "\nendstream\nendobj\n");
+                    content->len = 0;
+                    origin = (PdfOrigin){};
+                    h = page_height;
+                    form = NULL;
+                    continue;
+                }
+                if (kind == CVM_IMAGE || kind == CVM_FORM_REF) {
+                    if (len != 12) return pdf_error(pdf, "invalid image reference");
+                    uint32_t id = pdf_le32(p);
+                    if (id < 3 || id >= pdf->base - 1) return pdf_error(pdf, "missing image");
+                    pdf->images[id] = true;
+                    pdf_end_text(content, &text);
+                    pdf_put(content, "q ");
+                    if (kind == CVM_IMAGE) {
+                        pdf_image_scale(content, (int32_t)pdf_le32(p + 4));
+                        pdf_put(content, " 0 0 ");
+                        pdf_image_scale(content, (int32_t)pdf_le32(p + 8));
+                    } else pdf_put(content, "1 0 0 1");
+                    pdf_put(content, " ");
+                    pdf_bp(content, (int64_t)x - origin.x);
+                    pdf_put(content, " ");
+                    pdf_bp(content, (int64_t)h - y - origin.y);
+                    pdf_printf(content, " cm /Im%u Do Q\n", id);
+                    p += len;
+                    continue;
+                }
+                if (kind > CVM_LITERAL_PAGE) {
+                    if (form) return pdf_error(pdf, "unsupported form control");
+                    if (!pdf_control(pdf, kind, x, y, h, p, len)) return 0;
+                    p += len;
+                    continue;
+                }
                 if (kind == CVM_LITERAL_DIRECT) pdf_flush_text(content, &text);
                 else pdf_end_text(content, &text);
                 if (kind == CVM_LITERAL) pdf_move_origin(content, &origin, x, (int64_t)h - y);
@@ -763,17 +893,29 @@ static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *con
                 p += len;
             } else return pdf_error(pdf, "unexpected page record %u", tag);
         }
-        if (p == end) return pdf_error(pdf, "unterminated page");
+        if (p == end || form) return pdf_error(pdf, "unterminated page or form");
         p++;
         pdf_end_text(content, &text);
         if (content->failed) return pdf_error(pdf, "out of memory building page content");
-        size_t id = 3 + 2 * pdf->pages++;
+        size_t id = pdf->base + 2 * pdf->pages++;
         pdf_object(pdf, id);
         pdf_put(&pdf->out, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ");
         pdf_bp(&pdf->out, w);
         pdf_put(&pdf->out, " ");
         pdf_bp(&pdf->out, h);
-        pdf_printf(&pdf->out, "] /Contents %zu 0 R >>\nendobj\n", id + 1);
+        PdfControls *c = pdf->controls;
+        pdf_printf(&pdf->out, "] /Contents %zu 0 R /Resources << /Font %zu 0 R", id + 1, pdf->base - 1);
+        pdf_append(&pdf->out, c->resources.data, c->resources.len);
+        pdf_xobjects(pdf);
+        pdf_put(&pdf->out, " >>");
+        pdf_append(&pdf->out, c->page_attr.data, c->page_attr.len);
+        if (c->links.len) {
+            pdf_put(&pdf->out, " /Annots [");
+            pdf_append(&pdf->out, c->links.data, c->links.len);
+            pdf_put(&pdf->out, "]");
+        }
+        c->resources.len = c->page_attr.len = c->links.len = 0;
+        pdf_put(&pdf->out, " >>\nendobj\n");
         if (!pdf_stream(pdf, id + 1, content->data, content->len, "")) return 0;
     }
     return 1;
@@ -781,14 +923,22 @@ static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *con
 
 static int pdf_finish(PdfWriter *pdf) {
     PdfBuffer *out = &pdf->out;
-    size_t font_base = 3 + 2 * pdf->pages;
+    for (size_t i = 3; i < pdf->base - 1; i++)
+        if (pdf->annotations[i] || pdf->forms[i]) return pdf_error(pdf, "missing object %zu", i);
+    size_t font_base = pdf->base + 2 * pdf->pages;
     size_t count = font_base + 4 * pdf->fonts;
     pdf_object(pdf, 2);
     pdf_printf(out, "<< /Type /Pages /Count %zu /Kids [", pdf->pages);
-    for (size_t i = 0; i < pdf->pages; i++) pdf_printf(out, "%zu 0 R ", 3 + 2 * i);
-    pdf_put(out, "] /Resources << /Font <<");
+    for (size_t i = 0; i < pdf->pages; i++) pdf_printf(out, "%zu 0 R ", pdf->base + 2 * i);
+    pdf_put(out, "]");
+    pdf_append(out, pdf->controls->pages_attr.data, pdf->controls->pages_attr.len);
+    pdf_put(out, " >>\nendobj\n");
+    pdf_object(pdf, pdf->base - 1);
+    pdf_put(out, "<<");
     for (size_t i = 0; i < pdf->fonts; i++) pdf_printf(out, " /F%zu %zu 0 R", i + 1, font_base + 4 * i);
-    pdf_put(out, " >> >> >>\nendobj\n");
+    pdf_put(out, " >>\nendobj\n");
+    size_t info = 0;
+    if (!pdf_catalog(pdf, &count, &info)) return 0;
     for (size_t i = 0; i < pdf->fonts; i++) {
         if (!pdf_embed(pdf, &pdf->font[i], font_base + 4 * i)) return 0;
     }
@@ -797,13 +947,16 @@ static int pdf_finish(PdfWriter *pdf) {
     if (xref > 9999999999ULL) return pdf_error(pdf, "PDF exceeds classic cross-reference limit");
     pdf_printf(out, "xref\n0 %zu\n0000000000 65535 f \n", count);
     for (size_t i = 1; i < count; i++) pdf_printf(out, "%010zu 00000 n \n", pdf->offsets[i]);
-    pdf_printf(out, "trailer\n<< /Size %zu /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", count, xref);
+    pdf_printf(out, "trailer\n<< /Size %zu /Root 1 0 R", count);
+    if (info) pdf_printf(out, " /Info %zu 0 R", info);
+    pdf_printf(out, " >>\nstartxref\n%zu\n%%%%EOF\n", xref);
     return !out->failed || pdf_error(pdf, "out of memory writing cross-reference table");
 }
 
 static int cvm_pdf_emit(const CvmPageStream *stream, const CvmPdfOptions *options, CvmPdfDocument *doc,
                         char *error, size_t error_cap) {
-    PdfWriter pdf = {.error = error, .error_cap = error_cap};
+    PdfControls controls = {};
+    PdfWriter pdf = {.error = error, .error_cap = error_cap, .base = 4, .controls = &controls};
     if (!doc) return pdf_error(&pdf, "missing PDF destination");
     *doc = (CvmPdfDocument){};
     if (options) pdf.options = *options;
@@ -813,11 +966,10 @@ static int cvm_pdf_emit(const CvmPageStream *stream, const CvmPdfOptions *option
 #endif
     PdfBuffer content = {};
     pdf_put(&pdf.out, CVM_PDF_HEADER);
-    pdf_object(&pdf, 1);
-    pdf_put(&pdf.out, "<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
     int ok = pdf_pages(&pdf, stream, &content) && pdf_finish(&pdf);
     if (ok) *doc = (CvmPdfDocument){pdf.out.data, pdf.out.len, pdf.pages, pdf.fonts};
     else cvm_pages_free(&pdf.out);
+    pdf_controls_free(&controls);
     free(pdf.offsets);
     free(pdf.font);
     cvm_pages_free(&content);

@@ -6,10 +6,13 @@ enum { CVM_BOX, CVM_GLUE, CVM_KERN, CVM_PENALTY, CVM_HYPHEN };
 typedef struct {
     int kind;
     int32_t width, stretch, shrink, grow, reduce, penalty;
+    int32_t left, right;
+    int64_t expand, contract;
+    int steps_up, steps_down;
 } CvmItem;
 
 typedef struct {
-    int64_t width, stretch[4], shrink;
+    int64_t width, stretch[4], shrink, expand, contract;
 } CvmWidths;
 
 enum { CVM_VERY_LOOSE, CVM_LOOSE, CVM_DECENT, CVM_TIGHT };
@@ -82,7 +85,12 @@ static int cvm_break_pass(VM *v, const CvmItem *items, int n, int *ends, const C
     if (!a) return -1;
     a[0].link = 1;
     a[1] = (CvmBreak){.end = -1, .fitness = CVM_DECENT};
-    int next = 0, count = 0;
+    int next = 0, count = 0, up = 0, down = 0;
+    if (p[67].val > 1)
+        for (int i = 0; i < n; i++) {
+            if (items[i].steps_up) up = items[i].steps_up;
+            if (items[i].steps_down) down = items[i].steps_down;
+        }
     for (int i = 0;; i++) {
         bool last = i == n;
         bool hyphen = !last && items[i].kind == CVM_HYPHEN;
@@ -133,6 +141,20 @@ static int cvm_break_pass(VM *v, const CvmItem *items, int n, int *ends, const C
                     continue;
                 }
                 int64_t width = cvm_break_width(v, shape, from.lines + 1);
+                if (p[68].val > 1 && i > from.start) {
+                    width += items[from.start].left;
+                    width += hyphen ? items[i].right : items[i - 1].right;
+                }
+                if (up || down) {
+                    CvmWidths begin = prefix[from.start];
+                    int64_t delta = width - end.width + begin.width;
+                    int64_t available = delta > 0 ? end.expand - begin.expand : end.contract - begin.contract;
+                    int steps = delta > 0 ? up : down;
+                    if (steps && available > 0 && delta) {
+                        int64_t residual = available > llabs(delta) ? available / steps / 2 : llabs(delta) - available;
+                        width += (delta < 0 ? -residual : residual) - delta;
+                    }
+                }
                 int fitness;
                 int b = cvm_break_fit(end, prefix[from.start], width, &fitness);
                 bool retire = b > 10000 || penalty <= -10000;
@@ -210,6 +232,8 @@ static int cvm_break_lines(VM *v, const CvmItem *items, int n, int *ends) {
         CvmItem item = items[i];
         CvmWidths w = prefix[i];
         if (item.kind != CVM_HYPHEN && item.kind != CVM_PENALTY) w.width += item.width;
+        w.expand += item.expand;
+        w.contract += item.contract;
         if (item.kind == CVM_GLUE) {
             w.stretch[item.grow & 3] += item.stretch;
             w.shrink += item.shrink;
