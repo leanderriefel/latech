@@ -51,7 +51,27 @@ executing it: configurations, dependencies, helper roots, exclusions, multiple
 runs and normalization must be implemented by the corresponding execution
 adapter. Discovery alone does not establish that a test ran or passed.
 
-The catalog has 905 reviewed adapters and 1,056 entries awaiting adapters.
+## Reviewed adapters
+
+The catalog has 928 reviewed adapters and 1,033 entries awaiting adapters.
+[Batch 30 and its replay commands](../docs/CONFORMANCE.md#replay-the-23-cases-in-batch-30)
+cover 23 LaTeX2e cases at `04688cfa`. All 48 normalized log pairs matched
+between engines. The 23 final logs matched the complete pinned baselines.
+The replay also checked 21 final and 22 intermediate pairs of `.aux` files.
+
+The new jobs use the existing pinned trees for xparse, graphics, AMSMath
+and tools. Six cases also use installed packages. Their plans pin the
+following files by path and SHA-256 under `--texmf-root`. The repository
+does not redistribute these files.
+
+| Cases | Installed file under `tex/latex/` | Version | License |
+| --- | --- | --- | --- |
+| `github-0360` | `etoolbox/etoolbox.sty` | 2.5m | LPPL 1.3c or later |
+| Both firstaid cases | `cleveref/cleveref.sty` | 0.21.4 | LPPL 1.2 or later |
+| All three footnote cases | `footmisc/footmisc.sty` | 7.0b | LPPL 1.3c or later |
+| Footnote `footmisc-005` | `bigfoot/perpage.sty` | 2.0 | GPL v2 (bigfoot) |
+| `footmisc-007-rollback` | `footmisc/footmisc-2011-06-06.sty` | 5.5b | LPPL 1.3c or later |
+
 [Batch 29 and its replay commands](../docs/CONFORMANCE.md#replay-the-25-cases-in-batch-29)
 cover 17 one-pass LaTeX3 and eight two-pass LaTeX2e cases. All 33 log
 pairs matched the original baselines, and all 17 generated `.aux` pairs
@@ -173,10 +193,10 @@ See the exact cases and local opt-in commands in
 [CONFORMANCE.md](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
 The `l3build-latex2e-1run`, `l3build-latex2e-lthooks`,
-`l3build-latex2e-ltcmd`, and `l3build-latex2e-lttemplates` adapters replay 85
+`l3build-latex2e-ltcmd`, and `l3build-latex2e-lttemplates` adapters replay 86
 reviewed one-pass cases from the pinned `config-1run.lua`,
 `config-lthooks.lua`, `config-ltcmd.lua`, and `config-lttemplates.lua` base
-configurations. The `l3build-latex2e-lthooks2` adapter adds nine reviewed
+configurations. The `l3build-latex2e-lthooks2` adapter adds 13 reviewed
 two-pass cases from `config-lthooks2.lua` and its helper tree. Each catalog
 entry records its exact `base/build.lua + build-config.lua + config`
 combination, run count, and nested or support-directory file set. The base,
@@ -184,10 +204,10 @@ lthooks, and lthooks2 profiles stage the declared `checksuppfiles` support,
 including `test2e.tex` without `regression-test.cfg`, so cases using
 `regression-test.tex` retain the upstream l3build header. Both engines must
 complete every declared pass and match the complete original normalized
-`.tlg`; reviewed diagnostic cases require nonzero exits, and 33 cases use
-native `--typeset` (13 in lthooks, eight in ltcmd, seven in lttemplates and
-five in lthooks2). The newest 19 add evaluated-typesetting diagnostic-exit
-transcripts with complete recovered-error baselines under the reviewed
+`.tlg`. Reviewed diagnostic cases require nonzero exits. The 38 cases using
+native `--typeset` include 13 in lthooks, nine in ltcmd, seven in lttemplates
+and nine in lthooks2. An earlier group of 19 added diagnostic transcripts
+with complete recovered-error baselines under the reviewed
 `max_print_line=9999` environment: six in lthooks, seven in ltcmd and six in
 lttemplates; all grant only their own `.aux` files except `github-2139`,
 `ltcmd008`, `ltcmdhooks-003`, `ltcmdhooks-011` and `lthooks-023`, which grant
@@ -203,7 +223,7 @@ grants, `shipout2-016` recovers an intentional diagnostic exit, and
 `shipout2-006`, `shipout2-010`, and `shipout2-014` compare the final pass
 after creating their auxiliary files.
 Three more base configurations add four `config-doc.lua` cases with the pinned
-tools package, 13 `config-legacy.lua` cases with the pinned cyrillic package,
+tools package, 16 `config-legacy.lua` cases with the pinned cyrillic package,
 and three `config-search.lua` cases with the declared base support set. The
 newest `github-0621` search case reviews final-pass comparison for its
 generated `.aux` file. The newest seven legacy cases add `github-0484`,
@@ -211,8 +231,9 @@ generated `.aux` file. The newest seven legacy cases add `github-0484`,
 `tlb-textcomp-002`, and `utf8-test-002`; six use evaluated typesetting, two
 recover intentional diagnostics, four use PDF output mode, and six grant only
 their own `.aux` file. The
-`l3build-latex2e-firstaid` adapter replays one two-pass firstaid case with the
-declared pinned amsmath and tools dependency packages. The
+`l3build-latex2e-firstaid` adapter replays three two-pass firstaid cases with
+the declared pinned amsmath and tools dependencies. The two cleveref cases
+use PDF mode and compare the final pass after writing labels. The
 `l3build-latex2e-cyrillic` adapter adds one reviewed two-pass case from the
 pinned cyrillic configuration with its generated DocStrip files. Other
 configurations remain inventory-only.
@@ -226,10 +247,10 @@ Twelve `l3build-latex2e-latex-lab` profiles cover the default
 graphics DocStrip packages, stage the base `checksuppfiles` set with
 `supp-pdf.mkii` and the pinned tagpdf, pdfmanagement, and mwe trees, and
 include the math, bib, and toc test support directories. These twelve profiles
-cover 103 cases. Of those, 100 grant case-local outputs, 100 use evaluated
-typesetting, 68 compare only the final pass, 96 select PDF output mode and
-nine require diagnostic exits. The two additional xparse profiles bring the
-latex-lab total to 105 cases.
+cover 106 cases. Of those, 103 grant case-local outputs, 103 use evaluated
+typesetting, 70 compare only the final pass, 99 select PDF output mode and
+ten require diagnostic exits. The two additional xparse profiles bring the
+latex-lab total to 108 cases.
 
 PDF-mode jobs stage the pinned `pdftexconfig.tex` and add the supplied
 `public/pdftex` metric directory. Both engines load the PDF configuration
@@ -265,8 +286,10 @@ final-pass comparison after its first pass adds a label rerun warning.
 
 The `l3build-latex2e-tools` adapter extracts the pinned tools DocStrip drivers
 and installs their declared generated package and support files, then replays
-51 reviewed cases in three passes each with the repository support set and
-`required/tools/testfiles/support`. The `l3build-latex2e-graphics` adapter
+55 reviewed cases in three passes each with the repository support set and
+`required/tools/testfiles/support`. The `github-1682` job also extracts
+`amstext` from the pinned AMSMath sources for use with `calc`.
+The `l3build-latex2e-graphics` adapter
 extracts both pinned graphics DocStrip drivers, including `mathcolor.ltx` and
 the driver definitions, stages `required/graphics/testfiles/support`, and
 replays 19 reviewed two-pass cases, including `github-0178` with evaluated

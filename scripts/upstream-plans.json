@@ -961,6 +961,28 @@
           "pdf_output": true
         },
         {
+          "source": "base/testfiles/github-0081.lvt",
+          "managed_outputs": [
+            "github-0081.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true,
+          "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/github-0081b.lvt",
+          "managed_outputs": [
+            "github-0081b.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true,
+          "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
           "source": "base/testfiles/github-0408.lvt",
           "managed_outputs": [
             "package-test-first.sty",
@@ -1156,6 +1178,28 @@
           "pdf_output": true
         },
         {
+          "source": "base/testfiles/tlb-nfss-alphabets-01.lvt",
+          "managed_outputs": [
+            "tlb-nfss-alphabets-01.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true,
+          "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlb-nfss-alphabets-02.lvt",
+          "managed_outputs": [
+            "tlb-nfss-alphabets-02.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true,
+          "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
           "source": "base/testfiles/tlb-utf8-dec-cp1252-2017.lvt",
           "managed_outputs": [
             "tlb-utf8-dec-cp1252-2017.aux"
@@ -1235,6 +1279,23 @@
           ],
           "typeset": true,
           "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlb2105.lvt",
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlb4024.lvt",
+          "managed_outputs": [
+            "tlb4024.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true,
           "pdf_output": true
         }
       ]
@@ -1438,6 +1499,15 @@
             "tlb-intertext-001.aux"
           ],
           "diagnostics": true
+        },
+        {
+          "source": "required/amsmath/testfiles/tlb-mathstrut-01.lvt",
+          "managed_outputs": [
+            "tlb-mathstrut-01.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true
         },
         {
           "source": "required/amsmath/testfiles/tlb-mathstrut-02.lvt",
@@ -2695,6 +2765,15 @@
             "footmisc-floats-bottomfloats.aux"
           ],
           "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-github-015.lvt",
+          "managed_outputs": [
+            "footmisc-github-015.aux"
+          ],
+          "typeset": true,
+          "compare_final_pass": true,
           "pdf_output": true
         },
         {
@@ -5249,6 +5328,15 @@
           "typeset": true
         },
         {
+          "source": "required/tools/testfiles/github-0554.lvt",
+          "managed_outputs": [
+            "github-0554.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true
+        },
+        {
           "source": "required/tools/testfiles/github-0614.lvt",
           "managed_outputs": [
             "github-0614.aux"
@@ -5345,6 +5433,12 @@
           ],
           "typeset": true,
           "diagnostics": true
+        },
+        {
+          "source": "required/tools/testfiles/tlb-bm-001.lvt",
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true
         },
         {
           "source": "required/tools/testfiles/tlb-multicol-002.lvt",
@@ -5706,12 +5800,42 @@
           "pdf_output": true
         },
         {
+          "source": "base/testfiles-legacy/github-0730.lvt",
+          "managed_outputs": [
+            "github-0730.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true,
+          "pdf_output": true
+        },
+        {
           "source": "base/testfiles-legacy/github-0762.lvt",
           "managed_outputs": [
             "github-0762.aux"
           ],
           "typeset": true,
           "diagnostics": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles-legacy/github-0881c.lvt",
+          "managed_outputs": [
+            "github-0881c.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles-legacy/tlb4500.lvt",
+          "managed_outputs": [
+            "tlb4500.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "tracing_online": true,
           "pdf_output": true
         },
         {
@@ -5782,6 +5906,14 @@
           "source": "base/testfiles-ltcmd/ltcmd003.lvt",
           "managed_outputs": [
             "ltcmd003.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true
+        },
+        {
+          "source": "base/testfiles-ltcmd/ltcmd004.lvt",
+          "managed_outputs": [
+            "ltcmd004.aux"
           ],
           "typeset": true,
           "diagnostics": true
@@ -8138,6 +8270,272 @@
           "source": "l3experimental/l3draw/testfiles/m3draw002.lvt",
           "diagnostics": true,
           "pdf_output": true
+        }
+      ]
+    },
+    {
+      "upstream": "latex2e",
+      "profile": "l3build-latex2e-lthooks2",
+      "resolution": "reviewed two-pass PDF-mode replay of base/config-lthooks2.lua with the pinned TeX Live etoolbox package",
+      "configuration": "base/build.lua + build-config.lua + base/config-lthooks2.lua",
+      "checkruns": 2,
+      "trees": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        24,
+        49,
+        7,
+        8,
+        26
+      ],
+      "texmf_packages": [
+        {
+          "texmf_path": "tex/latex/etoolbox/etoolbox.sty",
+          "sha256": "e48026fcea59b4906d1fd47bde658cb5caf0a7928c45a45ea563b18d5b40ebd4"
+        }
+      ],
+      "cases": [
+        {
+          "source": "base/testfiles-lthooks2/github-0360.lvt",
+          "managed_outputs": [
+            "github-0360.aux"
+          ],
+          "typeset": true,
+          "compare_final_pass": true,
+          "pdf_output": true
+        }
+      ]
+    },
+    {
+      "upstream": "latex2e",
+      "profile": "l3build-latex2e-lthooks2",
+      "resolution": "reviewed two-pass PDF-mode replay of base/config-lthooks2.lua with the pinned xparse and graphics packages",
+      "configuration": "base/build.lua + build-config.lua + base/config-lthooks2.lua",
+      "checkruns": 2,
+      "trees": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        24,
+        49,
+        7,
+        8,
+        26,
+        42,
+        43,
+        37,
+        40,
+        11
+      ],
+      "cases": [
+        {
+          "source": "base/testfiles-lthooks2/ltpara-002.lvt",
+          "managed_outputs": [
+            "ltpara-002.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles-lthooks2/ltpara-007.lvt",
+          "managed_outputs": [
+            "ltpara-007.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles-lthooks2/ltpara-008.lvt",
+          "managed_outputs": [
+            "ltpara-008.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "pdf_output": true
+        }
+      ]
+    },
+    {
+      "upstream": "latex2e",
+      "profile": "l3build-latex2e-firstaid",
+      "resolution": "reviewed two-pass PDF-mode replay of required/firstaid with the pinned TeX Live cleveref package",
+      "configuration": "required/firstaid/build.lua + build-config.lua",
+      "checkruns": 2,
+      "trees": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        24,
+        7,
+        8,
+        26,
+        28,
+        36,
+        29,
+        11
+      ],
+      "texmf_packages": [
+        {
+          "texmf_path": "tex/latex/cleveref/cleveref.sty",
+          "sha256": "58d7e2b67b8b165ec1c7e12dd2ea6edc807d5a61f68cb316267cea44fe128ef9"
+        }
+      ],
+      "cases": [
+        {
+          "source": "required/firstaid/testfiles/firstaid-cleveref-1393.lvt",
+          "managed_outputs": [
+            "firstaid-cleveref-1393.aux"
+          ],
+          "typeset": true,
+          "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/firstaid/testfiles/firstaid-cleveref-2100.lvt",
+          "managed_outputs": [
+            "firstaid-cleveref-2100.aux"
+          ],
+          "typeset": true,
+          "compare_final_pass": true,
+          "pdf_output": true
+        }
+      ]
+    },
+    {
+      "upstream": "latex2e",
+      "profile": "l3build-latex2e-latex-lab-footnote",
+      "resolution": "reviewed two-pass PDF-mode replay of required/latex-lab/config-footnote.lua with the pinned TeX Live footmisc and perpage packages",
+      "configuration": "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-footnote.lua",
+      "checkruns": 2,
+      "trees": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        24,
+        30,
+        31,
+        32,
+        33,
+        7,
+        8,
+        26,
+        35,
+        28,
+        36,
+        37,
+        38,
+        11
+      ],
+      "texmf_packages": [
+        {
+          "texmf_path": "tex/latex/footmisc/footmisc.sty",
+          "sha256": "27ff1a961099c4e24e8b5793ea2f4c2bbc6140b6bcb99ae78024cbdfdf7e5ffd"
+        },
+        {
+          "texmf_path": "tex/latex/bigfoot/perpage.sty",
+          "sha256": "364b76bbdd763e0217d1f887947539fb6be9e591c7d4471674140f56057992bd"
+        }
+      ],
+      "cases": [
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-005.lvt",
+          "managed_outputs": [
+            "footmisc-005.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        }
+      ]
+    },
+    {
+      "upstream": "latex2e",
+      "profile": "l3build-latex2e-latex-lab-footnote",
+      "resolution": "reviewed two-pass PDF-mode replay of required/latex-lab/config-footnote.lua with the pinned TeX Live footmisc package and its 2011 rollback",
+      "configuration": "required/latex-lab/build.lua + build-config.lua + required/latex-lab/config-footnote.lua",
+      "checkruns": 2,
+      "trees": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        24,
+        30,
+        31,
+        32,
+        33,
+        7,
+        8,
+        26,
+        35,
+        28,
+        36,
+        37,
+        38,
+        11
+      ],
+      "texmf_packages": [
+        {
+          "texmf_path": "tex/latex/footmisc/footmisc.sty",
+          "sha256": "27ff1a961099c4e24e8b5793ea2f4c2bbc6140b6bcb99ae78024cbdfdf7e5ffd"
+        },
+        {
+          "texmf_path": "tex/latex/footmisc/footmisc-2011-06-06.sty",
+          "sha256": "ffdb48ff612c82596564f4ae3cbfbdecfd64ae9e9dd96f0cafdbb8046d6f64a1"
+        }
+      ],
+      "cases": [
+        {
+          "source": "required/latex-lab/testfiles-footnote/footmisc-007-rollback.lvt",
+          "managed_outputs": [
+            "footmisc-007-rollback.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "compare_final_pass": true,
+          "pdf_output": true
+        }
+      ]
+    },
+    {
+      "upstream": "latex2e",
+      "profile": "l3build-latex2e-tools",
+      "resolution": "reviewed three-pass replay of required/tools with the pinned AMSMath package",
+      "configuration": "required/tools/build.lua + build-config.lua",
+      "checkruns": 3,
+      "trees": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        24,
+        45,
+        7,
+        8,
+        36,
+        28,
+        44,
+        11
+      ],
+      "cases": [
+        {
+          "source": "required/tools/testfiles/github-1682.lvt",
+          "managed_outputs": [
+            "github-1682.aux"
+          ],
+          "typeset": true
         }
       ]
     }

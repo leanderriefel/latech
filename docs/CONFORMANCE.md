@@ -207,15 +207,15 @@ recovery from an explicit error and the five group-restoration records that
 follow it. One-pass adapters cover 169 LaTeX3 macro cases, six backend
 cases and 24 package cases across xparse (10), xtemplate (7), l3draw (3),
 xfp (2), l3keys2e (1) and xcoffins (1).
-Reviewed LaTeX2e adapters cover 359 base cases, one xparse-configured base
-case, 31 AMSMath cases, one AMSMath-TU case, 116 cases across nine additional
-base profiles, one base-TU case, 52 default tools cases, eight tools-search
-cases, one tools-legacy case, 19 graphics cases, one cyrillic case, one
-firstaid case and 105 latex-lab cases across fourteen profiles. Six
+Reviewed LaTeX2e adapters cover 365 base cases, one xparse-configured base
+case, 32 AMSMath cases, one AMSMath-TU case, 124 cases across nine additional
+base profiles, one base-TU case, 55 default tools cases, eight tools-search
+cases, one tools-legacy case, 19 graphics cases, one cyrillic case, three
+firstaid cases and 108 latex-lab cases across fourteen profiles. Six
 l3build example cases and one l3build root test also replay
 from the pinned l3build repository. Together with the three source/protocol
-adapters above, 905 of the 1,961 upstream entries have reviewed execution
-adapters. The other 1,056 upstream entries still await adapters.
+adapters above, 928 of the 1,961 upstream entries have reviewed execution
+adapters. The other 1,033 upstream entries still await adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -922,6 +922,94 @@ blood run latech.scripts.conformance.main -- --suite upstream --reference --stri
   --case upstream.latex3.m3pdf001.44ca0d2b5bc7 \
   --case upstream.latex3.m3text003.c16505508891 \
   --case upstream.latex3.xfp001.288841cad087
+for job in "target/conformance/runs/$run"/upstream.*; do
+  for log in "$job"/native-*.tlg; do
+    cmp "$log" "$job/reference-${log##*/native-}"
+  done
+  for file in "$job"/native/*.aux "$job"/reference/*.aux; do
+    [ -f "$file" ] || continue
+    cmp "$job/native/${file##*/}" "$job/reference/${file##*/}"
+  done
+done
+```
+
+### Replay the 23 cases in batch 30
+
+The Linux release CLI built from `bbb00b73` and live pdfTeX 1.40.28
+(TeX Live 2025) replayed 23 LaTeX2e cases from `04688cfa`. All 48 pairs
+of normalized transcripts matched byte for byte. All 23 final transcripts
+matched their complete pinned `.tlg` files after line-ending normalization.
+
+| Comparison | Bytes per engine | Lines | Numbered test blocks |
+| --- | ---: | ---: | ---: |
+| All 23 final transcripts | 126,869 | 3,320 | 32 |
+| All 48 passes | 227,747 | 6,045 | 32 |
+
+`ltcmd004` runs once, the three tools cases run three times each, and
+the other 19 cases run twice. Both engines exited 1 on the 35 intentional
+diagnostic passes and 0 on the other 13. All cases use native `--typeset`.
+Twelve use the same `\tracingonline=1` driver on both engines to capture
+box diagnostics. Eighteen cases use PDF mode and five use DVI mode.
+The checks cover transcripts and auxiliary files. They do not compare
+rendered PDFs.
+
+Nine cases need a second pass to match the pinned baseline because
+the first creates an auxiliary file. They include `github-0081`,
+`github-0081b`, both `tlb-nfss-alphabets` cases, `github-0360`, both
+`firstaid-cleveref` cases, `footmisc-007-rollback` and `footmisc-github-015`.
+Their first-pass logs matched between engines. The other 14 cases matched
+their baselines on every pass.
+
+The 21 final `.aux` pairs matched byte for byte (8,254 bytes per engine).
+A separate replay in clean copies of the job directories checked the
+22 intermediate pairs before subsequent passes could overwrite them
+(8,262 bytes per engine). Only `tlb2105` and `tlb-bm-001` wrote no
+`.aux` file.
+
+The [installed package list](../conformance/UPSTREAMS.md#reviewed-adapters)
+covers etoolbox, cleveref, footmisc, perpage and the footmisc rollback.
+The footnote case `footmisc-005` uses perpage and has a different case ID
+from the output-routine test of the same name. The nearby footnote tests
+`footmisc-001` and `footmisc-002` remain unadapted. The native log inserts
+a space between consecutive `<<latex-list-css.html>><<latex-align-css.html>>`
+file markers.
+
+After [fetching the pinned inputs](#fetch-the-upstream-corpus), run from
+the repository root on Linux.
+
+```sh
+set -e
+blood build --release latech.cli.main -o target/release/latech
+blood run latech.scripts.conformance_corpus.main -- verify
+blood run latech.scripts.conformance_corpus.main -- catalog --output target/rebuilt-upstream.json
+cmp conformance/upstream.json target/rebuilt-upstream.json
+run="batch30-$(date +%s)-$$"
+blood run latech.scripts.conformance.main -- --suite upstream --reference --strict \
+  --binary target/release/latech --timeout 150 --run-id "$run" \
+  --reference-bin /usr/bin --texmf-root /usr/share/texlive/texmf-dist \
+  --case upstream.latex2e.firstaid-cleveref-1393.e5462dd701bd \
+  --case upstream.latex2e.firstaid-cleveref-2100.9036f2195c13 \
+  --case upstream.latex2e.footmisc-005.45bb9dafc1a4 \
+  --case upstream.latex2e.footmisc-007-rollback.d869e493c53d \
+  --case upstream.latex2e.footmisc-github-015.49e08a82c84c \
+  --case upstream.latex2e.github-0081.121efc143a82 \
+  --case upstream.latex2e.github-0081b.0c6a89917956 \
+  --case upstream.latex2e.github-0360.1fcae4ade7e7 \
+  --case upstream.latex2e.github-0554.eb7168a10570 \
+  --case upstream.latex2e.github-0730.fbe98be3c01e \
+  --case upstream.latex2e.github-0881c.b23e4ecab413 \
+  --case upstream.latex2e.github-1682.696f546b581a \
+  --case upstream.latex2e.ltcmd004.9cfb4d267189 \
+  --case upstream.latex2e.ltpara-002.05555f1df340 \
+  --case upstream.latex2e.ltpara-007.add1fa1a57cb \
+  --case upstream.latex2e.ltpara-008.4f1582119afa \
+  --case upstream.latex2e.tlb-bm-001.a3e5471742c3 \
+  --case upstream.latex2e.tlb-mathstrut-01.5bce36f9a052 \
+  --case upstream.latex2e.tlb-nfss-alphabets-01.a88f607c3f0b \
+  --case upstream.latex2e.tlb-nfss-alphabets-02.16053d419d5c \
+  --case upstream.latex2e.tlb2105.dbccd9778c38 \
+  --case upstream.latex2e.tlb4024.9355bc5b13c2 \
+  --case upstream.latex2e.tlb4500.b915f4748dea
 for job in "target/conformance/runs/$run"/upstream.*; do
   for log in "$job"/native-*.tlg; do
     cmp "$log" "$job/reference-${log##*/native-}"
