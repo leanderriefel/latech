@@ -20,6 +20,7 @@ pub fn Value.as_bytes(value: Value) -> [u8] { value.bytes.view_of() }
 
 pub struct Entry {
     pub key: Vec<u8>
+    pub source_key: Option<Vec<u8>> = .None
     pub location: Location
     pub entry_type: Vec<u8>
     pub type_is_defined: bool
@@ -205,7 +206,10 @@ priv fn Database.record(mut db: Database, mut s: Scanner, file: InputFile, mut l
         if !type_is_defined {
             database_warning(mut report, s.location(key), "entry type for \"${show(name)}\" is not defined by the style", "entry type for \"", name, "\" isn't style-file defined", file, mut lines)
         }
-        db.rows.push(Entry { key: db.slots[i].reference.name.clone(), location: s.location(key), entry_type, type_is_defined, scan_order })
+        let source_key: Option<Vec<u8>> = if db.backend is .Biblatex && !db.slots[i].reference.name.view_of().eq(name) {
+            .Some(name.to_vec())
+        } else { .None }
+        db.rows.push(Entry { key: db.slots[i].reference.name.clone(), source_key, location: s.location(key), entry_type, type_is_defined, scan_order })
     }
     while s.next_field(close)? is .Some(field) {
         let field_name = folded(s.bytes[field.start..field.end])

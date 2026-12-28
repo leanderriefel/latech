@@ -109,6 +109,7 @@ priv struct Section {
     sources: Vec<SectionSource> = []
     citations: Vec<latech.core.bibtex.Reference> = []
     keys: Map<str, Citekey> = Map.new()
+    dynamic: Map<str,Citekey> = Map.new()
     count: u64 = 0
     wildcard: Option<u64> = .None
     star_nocite: bool = false
@@ -134,12 +135,15 @@ priv fn section_for(ctrl: BcfControl, number: u64, path: str) -> Section {
         section.count += 1
         let folded = cite.key.ascii_lower_str()
         if section.keys.contains(folded) { continue }
-        if cite.key == "*" {
+        if cite.members.is_some() {
+            section.dynamic.insert(folded, cite.clone())
+        } else if cite.key == "*" {
             section.wildcard = .Some(cite.order)
             section.star_nocite = section.star_nocite || cite.nocite
         } else {
             section.max_order = std.num.max(section.max_order, cite.order)
-            section.keys.insert(folded, cite.clone())
+            section.keys.insert(folded.clone(), cite.clone())
+            if section.dynamic.contains(folded) { continue }
             section.citations.push(latech.core.bibtex.Reference {
                 name: std.bytes.of_str(cite.key)
                 location: latech.core.bibtex.Location { path: path.clone(), span: cite.span }
@@ -254,6 +258,7 @@ pub fn prepare_job_with_glob(main: latech.core.bibtex.InputFile,
         for i in 0..data.entries.len() {
             add_entry(ctrl, section, data.entries[i], i, .Cited, mut rows, mut known, mut generated, mut uniq, mut r)
         }
+        instantiate_sets(ctrl, section, main.path, mut rows, mut known)
         let missing: Vec<str> = []
         for cite in section.citations {
             let key = std.text.from_utf8_lossy(cite.name)
@@ -268,7 +273,7 @@ pub fn prepare_job_with_glob(main: latech.core.bibtex.InputFile,
         let entries: Vec<EntryData> = []
         let alpha_bytes: u64 = 0
         for row in rows {
-            if !(row.selection is .Dependency) && !ctrl.hidden.contains(row.kind) {
+            if !(row.selection is .Dependency) {
                 let entry = parse_entry(ctrl, row, section, generated, data.entries.len(), mut alpha_bytes) catch {
                     AlphaError { message } => {
                         report(mut r, row.location.clone(), "BibLaTeX labelalpha for '${row.key}': $message", .Error)
@@ -279,7 +284,8 @@ pub fn prepare_job_with_glob(main: latech.core.bibtex.InputFile,
             }
         }
         let body = render_section(ctrl, number, entries, mut r)
-        if !entries.is_empty() {
+        let visible = for e in entries { if !ctrl.hidden.contains(e.kind) { break true } } else { false }
+        if visible {
             if !first { bbl.push("\n") }
             first = false
             bbl.push("\\refsection{$number}\n")
@@ -304,9 +310,10 @@ priv fn consume_read(move raw: latech.core.bibtex.Outcome<latech.core.bibtex.Rea
 }
 
 @derive(Copy)
-priv enum Selection { Cited, Dependency, Crossref, Xref }
+priv enum Selection { Cited, Dependency, Crossref, Xref, Implicit }
 
 priv struct Pending {
+    sets: SetLinks = SetLinks {}
     name_origins: Map<str,NameOrigin> = Map.new()
     key: str
     entrykey: str
@@ -356,8 +363,10 @@ priv fn add_entry(ctrl: BcfControl, section: Section, entry: latech.core.bibtex.
     let key = std.text.from_utf8_lossy(entry.key)
     let folded = key.ascii_lower_str()
     let _ = known.insert(folded.clone())
+    if section.dynamic.contains(folded) { return }
+    let entrykey = if entry.source_key is .Some(original) { std.text.from_utf8_lossy(original) } else { key.clone() }
     let original = Pending {
-        key: key.clone(), entrykey: key.clone(), kind: std.text.from_utf8_lossy(entry.entry_type)
+        key: key.clone(), entrykey, kind: std.text.from_utf8_lossy(entry.entry_type)
         location: entry.location.clone(), index, scan: entry.scan_order, selection
     }
     for name in entry.field_order {
@@ -577,6 +586,7 @@ priv fn parse_dates(mut row: Pending, mut r: Reporter) {
 }
 
 priv struct EntryData {
+    sets: SetLinks = SetLinks {}
     name_origins: Map<str,NameOrigin>
     selection: Selection = .Cited
     key: str
@@ -600,7 +610,7 @@ priv struct EntryData {
 priv fn parse_entry(ctrl: BcfControl, row: Pending, section: Section, generated: u64, count: u64, mut alpha_bytes: u64) -> EntryData fails { AlphaError } {
     let cite = section.keys.lookup(row.key.ascii_lower_str())
     let entry = EntryData {
-        key: row.key.clone(), kind: row.kind.clone(), fields: row.fields.clone(), index: row.index, selection: row.selection
+        sets: row.sets.clone(), key: row.key.clone(), kind: row.kind.clone(), fields: row.fields.clone(), index: row.index, selection: row.selection
         location: row.location.clone()
         dates: row.dates.clone(), name_origins: row.name_origins.clone()
         nocite: row.nocite || (cite is .Some(key) && key.nocite) || (section.wildcard.is_some() && cite.is_none())
@@ -622,6 +632,18 @@ priv fn parse_entry(ctrl: BcfControl, row: Pending, section: Section, generated:
             entry.order = 2000000000
             entry.intorder = 2000000000
         } else { entry.intorder = row.index }
+    }
+    if section.dynamic.contains(row.key.ascii_lower_str()) && section.wildcard.is_none() {
+        let earliest: Option<u64> = .None
+        for member in row.sets.members {
+            if section.keys.get_view(member.ascii_lower_str()) is .Some(key) {
+                earliest = .Some(std.num.min(earliest ?? key.order, key.order))
+            }
+        }
+        if earliest is .Some(order) {
+            entry.order = order
+            if cite.is_none() { entry.intorder = 0xffffffff }
+        } else if cite.is_none() { entry.selection = .Implicit }
     }
     for field in row.fields.keys_view() {
         let .Some(spec) = ctrl.fields.get_view(field) else { continue }
@@ -646,16 +668,16 @@ priv fn parse_entry(ctrl: BcfControl, row: Pending, section: Section, generated:
         if entry.names.contains(name) && (!labels_active(rules) || !rules.excluded.contains(name)) { break name.clone() }
     } else { "" }
     entry.labeltitle = for name in label_titles() { if entry.fields.get_view(name) is .Some(t) && !t.is_empty() { break name.clone() } } else { "" }
-    if rules.alpha { entry.alpha = alpha_label(ctrl, rules, entry, mut alpha_bytes)? }
+    if rules.alpha && entry.sets.parent.is_empty() { entry.alpha = alpha_label(ctrl, rules, entry, mut alpha_bytes)? }
     entry
 }
 
 priv fn sort_initial(e: EntryData, source: InitialSource) -> str {
     if source is .CiteOrder {
-        if e.selection is .Crossref | .Xref { return "" }
+        if e.selection is .Crossref | .Xref | .Implicit { return "" }
         return "${e.order}"[..1].clone()
     }
-    if source is .Alpha {
+    if source is .Alpha && e.sets.parent.is_empty() {
         if !e.alpha.sort.is_empty() { return std.text.from_scalar(e.alpha.sort.decode_char(0).c) }
         for field in ["sorttitle", "title"] {
             if e.fields.get_view(field) is .Some(title) && first_letter(title) is .Some(c) {
@@ -677,6 +699,7 @@ priv fn sort_initial(e: EntryData, source: InitialSource) -> str {
         if first_letter(first.given) is .Some(c) { return std.text.from_scalar(c).upper() }
     }
     if e.fields.get_view(e.labeltitle) is .Some(t) && first_letter(t) is .Some(c) { return std.text.from_scalar(c).upper() }
+    if e.kind == "set" { return "" }
     for c in e.key.chars() {
         if alphabetic(c) || category(c).starts_with("N") { return std.text.from_scalar(c).upper() }
     }
@@ -724,7 +747,7 @@ priv fn sort_value(e: EntryData, item: SortItem, ctrl: BcfControl) -> SortValue 
     let key = item.field.clone()
     if !item.literal {
         if key == "labelalpha" && !e.alpha.sort.is_empty() { return .Text(alpha_sort_key(e.alpha.sort)) }
-        if (key is "citeorder" | "intciteorder") && e.selection is .Crossref | .Xref { return .Uncited }
+        if (key is "citeorder" | "intciteorder") && e.selection is .Crossref | .Xref | .Implicit { return .Uncited }
         if key == "citeorder" { return .Integer(e.order.to_i64()) }
         if key == "intciteorder" { return .Integer(e.intorder.to_i64()) }
         if key == "labelyear" && e.labeldate is .Some(date) && date.year is .Some(year) {
@@ -790,9 +813,12 @@ priv fn render_section(ctrl: BcfControl, section: u64, entries: [EntryData], mut
         let .Some(passes) = ctrl.templates.get_view(list.id.sorting) else { continue }
         let keys: Vec<Vec<SortValue>> = []
         let order: Vec<u64> = []
+        let keep_sets = !list.filters.is_empty() && (for e in entries {
+            if e.kind == "set" && included(e, list) { break true }
+        } else { false })
         for j in 0..entries.len() {
             let values: Vec<SortValue> = []
-            if included(entries[j], list) {
+            if included(entries[j], list) || (keep_sets && (entries[j].kind == "set" || !entries[j].sets.parent.is_empty())) {
                 for pass in passes.view_of() {
                     let value = for item in pass {
                         let part = sort_value(entries[j], item, ctrl)
@@ -815,7 +841,8 @@ priv fn render_section(ctrl: BcfControl, section: u64, entries: [EntryData], mut
             if cmp is .Equal { entries[a].index.cmp(entries[b].index) } else { cmp }
         }
         r.info("Biber.pm:4307", "Sorting list '${list.id.name}' of type '${list.id.kind}' with template '${list.id.sorting}'")
-        if order.is_empty() { continue }
+        let visible = for j in order { if !ctrl.hidden.contains(entries[j].kind) { break true } } else { false }
+        if !visible { continue }
         out.push("  \\datalist[${list.id.kind}]{${list.id.name}}\n")
         let initial: InitialSource = for pass in passes.view_of() {
             if pass.is_empty() || pass[0].field == "presort" { continue }
@@ -826,7 +853,11 @@ priv fn render_section(ctrl: BcfControl, section: u64, entries: [EntryData], mut
             break .Names
         } else { .Names }
         let counters = ListLabels { initial }
-        for j in order { render_entry(mut out, ctrl, entries[j], labels[j], cited, mut counters) }
+        let ranks: Map<str,u64> = Map.new()
+        if ctrl.sort_sets {
+            for pos in 0..order.len() { ranks.insert(entries[order[pos]].key.clone(), pos) }
+        }
+        for j in order { render_entry(mut out, ctrl, entries[j], labels[j], cited, ranks, mut counters) }
         out.push("  \\enddatalist\n")
     }
     out
@@ -883,8 +914,22 @@ priv fn render_pages(mut out: str, pages: str) {
     out.push("      \\field{pages}{$formatted}\n")
 }
 
-priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData, labels: Disambiguation, cited: Set<str>, mut counters: ListLabels) {
-    out.push("    \\entry{${e.key}}{${e.kind}}{}{}\n")
+priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData, labels: Disambiguation, cited: Set<str>, ranks: Map<str,u64>, mut counters: ListLabels) {
+    // Selected skip_output entries participate in label numbering before BBL output.
+    if ctrl.hidden.contains(e.kind) {
+        let _ = next_label(mut counters.names, labels.name_group)
+        let _ = next_label(mut counters.dates, labels.date_group)
+        let _ = next_label(mut counters.alphas, labels.alpha_group)
+        return
+    }
+    let options = if e.sets.parent.is_empty() { "" } else { "skipbib=true,skipbiblist=true,skiplab=true" }
+    out.push("    \\entry{${e.key}}{${e.kind}}{$options}{}\n")
+    if e.kind == "set" {
+        render_set(mut out, e, labels, ranks, mut counters)
+        return
+    }
+    if !e.sets.parent.is_empty() { out.push("      \\inset{${e.sets.parent}}\n") }
+    else if e.fields.get_view("entryset") is .Some(raw) { out.push("      \\inset{${std.text.join(split_fixed_list(raw), ",")}}\n") }
     let names = e.names.keys_view().to_vec()
     names.sort()
     for key in names {
@@ -927,14 +972,14 @@ priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData, labels: Disam
     if extra_name > 0 { out.push("      \\field{extraname}{$extra_name}\n") }
     if !e.alpha.text.is_empty() { out.push("      \\field{labelalpha}{${e.alpha.text}}\n") }
     let initial = sort_initial(e, counters.initial)
-    if !initial.is_empty() || counters.initial is .CiteOrder {
+    if !initial.is_empty() || counters.initial is .CiteOrder || !e.sets.parent.is_empty() {
         out.push("      \\field{sortinit}{$initial}\n      \\field{sortinithash}{${sort_initial_hash(initial)}}\n")
     }
     if e.labeldate is .Some(date) {
         let extra_date = next_label(mut counters.dates, labels.date_group)
         if extra_date > 0 { out.push("      \\field{extradate}{$extra_date}\n") }
-        if date.year.is_some() { out.push("      \\field{extradatescope}{labelyear}\n") }
-        else if e.fields.contains("year") { out.push("      \\field{extradatescope}{year}\n") }
+        if e.sets.parent.is_empty() && date.year.is_some() { out.push("      \\field{extradatescope}{labelyear}\n") }
+        else if e.sets.parent.is_empty() && e.fields.contains("year") { out.push("      \\field{extradatescope}{year}\n") }
         if date.source is .Some(source) { out.push("      \\field{labeldatesource}{$source}\n") }
     }
     let extra_alpha = next_label(mut counters.alphas, labels.alpha_group)
@@ -943,6 +988,7 @@ priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData, labels: Disam
     if e.selection is .Xref { out.push("      \\true{xrefsource}\n") }
     if !e.labelname.is_empty() { out.push("      \\field{labelnamesource}{${e.labelname}}\n") }
     if !e.labeltitle.is_empty() { out.push("      \\field{labeltitlesource}{${e.labeltitle}}\n") }
+    let verbatim = ""
     let pages: Option<str> = .None
     let fields = e.fields.keys_view().to_vec()
     fields.sort()
@@ -954,8 +1000,8 @@ priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData, labels: Disam
         if key is "crossref" | "xref" {
             if cited.contains(value) { out.push("      \\strng{$key}{$value}\n") }
         } else if spec.datatype == "verbatim" || spec.datatype == "uri" {
-            if key == "url" { render_verb(mut out, "urlraw", value) }
-            render_verb(mut out, key, value)
+            if key == "url" { render_verb(mut verbatim, "urlraw", value) }
+            render_verb(mut verbatim, key, value)
         } else if spec.datatype == "range" && key == "pages" {
             pages = .Some(value.trim())
         } else { out.push("      \\field{$key}{$value}\n") }
@@ -963,6 +1009,7 @@ priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData, labels: Disam
     render_dates(mut out, e.dates)
     if pages is .Some(value) && !value.is_empty() { render_pages(mut out, value) }
     if e.nocite { out.push("      \\true{nocite}\n") }
+    out.push(verbatim)
     if e.fields.get_view("keywords") is .Some(raw) { out.push("      \\keyw{${std.text.join(split_fixed_list(raw), ",")}}\n") }
     for warning in e.warnings { out.push("      \\warn{\\item $warning}\n") }
     out.push("    \\endentry\n")
@@ -1039,6 +1086,10 @@ priv fn inherit(ctrl: BcfControl, section: u64, mut row: Pending, source: Pendin
     if x.target.is_empty() {
         for name in source.fields.keys_view() {
             if name == "ids" { continue }
+            if row.kind == "set" && name == "entryset" {
+                report(mut r, row.location.clone(), "BibLaTeX set '${row.key}' cannot take its entryset field from XDATA", .Error)
+                return
+            }
             let .Some(value) = source.fields.lookup(name) else { continue }
             if value.is_empty() && !(ctrl.fields.get_view(name) is .Some(spec) && spec.nullok) { continue }
             inherit_value(mut row, mut budget, name.clone(), value, mut r)
@@ -1092,6 +1143,10 @@ priv fn resolve_dependencies(main: latech.core.bibtex.InputFile, ctrl: BcfContro
         for i in refs.len()..rows.len() {
             let folded = rows[i].key.ascii_lower_str()
             if !index.contains(folded) { index.insert(folded, i) }
+            if rows[i].kind == "set" {
+                collect_set(mut rows[i], mut known, mut needed, mut edges, mut r)
+                if r.errors > 0 { return }
+            }
             let links = references(ctrl, section.number, mut rows[i], mut r)
             for name in ["crossref", "xref"] {
                 let .Some(key) = rows[i].fields.lookup(name) else { continue }
@@ -1191,5 +1246,8 @@ priv fn resolve_dependencies(main: latech.core.bibtex.InputFile, ctrl: BcfContro
             cursor[i] += 1
         }
     }
+    resolve_sets(section, index, mut rows, mut budget, mut r)
+    if r.errors > 0 { return }
     resolve_crossrefs(ctrl, section.number, index, mut rows, mut budget, mut r)
+    if r.errors == 0 { link_members(index, mut rows, mut budget, mut r) }
 }

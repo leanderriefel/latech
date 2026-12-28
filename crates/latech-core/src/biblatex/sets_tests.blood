@@ -1,0 +1,179 @@
+namespace latech.core.biblatex
+
+priv fn set_model(source: str) -> str {
+    source.replace("</bcf:entrytypes>", "<bcf:entrytype>set</bcf:entrytype></bcf:entrytypes>")
+        .replace("</bcf:fields>", """
+<bcf:field fieldtype="field" format="xsv" datatype="entrykey" skip_output="true">entryset</bcf:field>
+</bcf:fields>
+""")
+}
+
+priv fn set_books() -> str {
+    """
+@book{b,author={Bob Able},title={Aye},date={2019-05}}
+@book{a,author={Ann Zebra},title={Zed},year={2020}}
+@book{c,author={Cat Bird},title={See},year={2022}}
+"""
+}
+
+test "static sets promote members in declared order and render one data-only entry per key" {
+    let source = set_model(bcf("none", "${cite(1,1,"s")}${cite(1,2,"c")}"))
+    let job = run_bcf(source, "${set_books()}@set{s,entryset={a, b,a}}")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    assert keys_in(text, false) == "s,c,a,b"
+    assert record(text,"s").contains("\\set{a,b,a}")
+    assert !record(text,"s").contains("\\name{")
+    for key in ["a","b"] {
+        let member = record(text,key)
+        assert member.starts_with("{book}{skipbib=true,skipbiblist=true,skiplab=true}{}\n      \\inset{s}")
+        assert member.contains("\\field{sortinit}{}")
+    }
+    assert !text.contains("entrysetcount")
+}
+
+test "dynamic definitions coexist with ordinary citations and warn only about missing members" {
+    let source = set_model(bcf("nty", """
+<bcf:citekey type="set" members="absent, a,b">s</bcf:citekey>
+<bcf:citekey order="1" intorder="1">s</bcf:citekey>
+<bcf:citekey order="2" intorder="1">b</bcf:citekey>
+"""))
+    let job = run_bcf(source, set_books())
+    assert job.status == .Success && job.diagnostics.len() == 1
+    assert job.diagnostics[0].message == "I didn't find a database entry for dynamic set member 'absent' - ignoring (section 0)"
+    let text = output(job)
+    assert keys_in(text,false) == "b,s,a"
+    assert record(text,"s").contains("\\set{a,b}\n      \\field{sortinit}{Z}")
+    assert !text.contains("\\missing{")
+}
+
+test "set cycles are diagnosed without publishing a recursive BBL" {
+    let source = set_model(bcf("nty", cite(1,1,"s")))
+    for db in ["@set{s,entryset={s}}","@set{s,entryset={t}}\n@set{t,entryset={s}}"] {
+        let job = run_bcf(source,db)
+        assert job.status == .BibliographyError && job.bbl.is_none()
+        assert std.text.from_utf8_lossy(job.log).contains("Circular entry set")
+    }
+}
+
+test "entry set size includes duplicate positions and bounds both sources" {
+    let list = ""
+    for _ in 0..4096 { list.push("a,") }
+    let source = set_model(bcf("nty", cite(1,1,"s")))
+    let accepted = run_bcf(source, "${set_books()}@set{s,entryset={$list}}")
+    assert accepted.status == .Success && accepted.diagnostics.is_empty()
+    let dynamic = set_model(bcf("nty", "<bcf:citekey type=\"set\" members=\"${list}a\">s</bcf:citekey>"))
+    for job in [run_bcf(source, "${set_books()}@set{s,entryset={${list}a}}"), run_bcf(dynamic, set_books())] {
+        assert job.status == .BibliographyError && job.bbl.is_none()
+        assert job.diagnostics[0].message == "BibLaTeX set 's' exceeds 4096 members"
+    }
+}
+
+test "set parent alone contributes to alphabetic and author-year disambiguation" {
+    let cites = "${cite(1,1,"s")}${cite(1,2,"d")}"
+    let db = """
+${set_books()}
+@set{s,entryset={a,b}}
+@book{d,author={Ann Zebra},title={Zzz},year={2020}}
+"""
+    let alpha = run_bcf(set_model(alpha_control().replace(cite(1,1,"*"),cites)), db)
+    assert alpha.status == .Success && alpha.diagnostics.is_empty()
+    let text = output(alpha)
+    assert keys_in(text,false) == "b,a,s,d"
+    assert record(text,"s").contains("\\field{labelalpha}{Zeb20}\n      \\field{extraalpha}{1}")
+    assert record(text,"d").contains("\\field{extraalpha}{2}")
+    assert !record(text,"a").contains("labelalpha")
+    let dates = run_bcf(set_model(author_year_control().replace(cite(1,1,"*"),cites)), db)
+    let year = output(dates)
+    assert record(year,"d").contains("\\field{extradate}{2}")
+    assert !record(year,"a").contains("givenun") && !record(year,"a").contains("extradate")
+    assert record(year,"a").contains("\\field{labeldatesource}{}")
+}
+
+test "set membership follows source maps then XDATA and precedes crossref counting" {
+    let source = mapped(set_model(inheritance_control(cite(1,1,"s"), 2, 2)), """
+<bcf:maps datatype="bibtex" level="user">
+  <bcf:map map_overwrite="1"><bcf:per_type>set</bcf:per_type>
+    <bcf:map_step map_field_set="entryset" map_field_value="i,j"/>
+  </bcf:map>
+</bcf:maps>
+""")
+    let job = run_bcf(source, """
+@set{s,entryset={unused}}
+@inbook{i,title={Income},crossref={p},xdata={x}}
+@inbook{j,title={Jumbo},crossref={p}}
+@book{p,author={Paul Jones},title={Plate},year={2013}}
+@xdata{x,author={Xenia Xing},year={2001}}
+""")
+    assert job.status == .Success && job.diagnostics.len() == 1
+    assert job.diagnostics[0].message == "Field 'crossref' is no longer needed in set entries in Biber - ignoring in entry 's'"
+    let text = output(job)
+    assert record(text,"s").contains("\\set{i,j}\n      \\field{sortinit}{X}")
+    assert record(text,"i").contains("\\field{booktitle}{Plate}")
+    assert record(text,"p").contains("\\true{crossrefsource}")
+}
+
+test "shared members use the last parent and sorted sets retain duplicate positions" {
+    let source = with_nodes(set_model(bcf("nty", "${cite(1,1,"s")}${cite(1,2,"t")}")), """
+<bcf:options component="biblatex" type="global">
+  <bcf:option><bcf:key>sortsets</bcf:key><bcf:value>1</bcf:value></bcf:option>
+</bcf:options>
+""")
+    let job = run_bcf(source, "${set_books()}@set{s,entryset={a,b,a}}\n@set{t,entryset={b,c}}")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    assert record(text,"s").contains("\\set{b,a,a}")
+    assert record(text,"b").contains("\\inset{t}")
+    assert record(text,"a").contains("\\inset{s}")
+}
+
+test "nested sets retain Biber's data-only parent link without recursively promoting grandchildren" {
+    let source = set_model(bcf("nty", cite(1,1,"s")))
+    let job = run_bcf(source, "${set_books()}@set{s,entryset={t,a}}\n@set{t,entryset={b,c}}")
+    assert job.status == .Success && job.diagnostics.len() == 1
+    assert job.diagnostics[0].message == "Field 'entryset' is no longer needed in set member entries in Biber - ignoring in entry 't'"
+    let text = output(job)
+    assert keys_in(text,false) == "s,t,a"
+    assert record(text,"t").contains("\\set{s}")
+}
+
+test "missing static members warn once per key and a new refsection starts from fresh definitions" {
+    let source = with_nodes(set_model(bcf("nty", cite(1,1,"s"))), """
+<bcf:bibdata section="1"><bcf:datasource type="file" datatype="bibtex">refs.bib</bcf:datasource></bcf:bibdata>
+<bcf:section number="1">
+  <bcf:citekey type="set" members="b,c">s</bcf:citekey>
+  <bcf:citekey order="1" intorder="1">s</bcf:citekey>
+  <bcf:citekey order="2" intorder="1">a</bcf:citekey>
+</bcf:section>
+""")
+    let job = run_bcf(source, "${set_books()}@set{s,entryset={gone,a,gone,b}}")
+    assert job.status == .Success && job.diagnostics.len() == 1
+    assert job.diagnostics[0].message == "I didn't find a database entry for static set member 'gone' in entry 's' - ignoring (section 0)"
+    let sections = output(job).split("\\refsection{")
+    assert record(sections[1],"s").contains("\\set{a,b}")
+    assert record(sections[2],"s").contains("\\set{b,c}")
+    assert record(sections[1],"a").contains("\\inset{s}")
+    assert !record(sections[2],"a").contains("\\inset")
+}
+
+test "case mismatched set links use the datasource spelling in diagnostics" {
+    let source = set_model(bcf("nty", cite(1,1,"s")))
+    let job = run_bcf(source, "${set_books()}@set{s,entryset={A,b}}")
+    assert job.status == .Success && job.diagnostics.len() == 2
+    assert job.diagnostics[0].message == "Possible typo (case mismatch) between citation and datasource keys: 'A' and 'a' in file 'refs.bib'"
+    assert record(output(job),"s").contains("\\set{b}")
+}
+
+test "wildcard counts selected XDATA in label numbering while suppressing member labels and XDATA output" {
+    let source = set_model(xdata_control(cite(1,1,"*")).replace("nty/global","none/global").replace("sortingtemplatename=\"nty\"","sortingtemplatename=\"none\""))
+    let job = run_bcf(source, """
+@xdata{x,author={Ann Zebra}}
+@book{a,author={Bob Able},title={Aye},doi={10.1/abc},year={2019}}
+@book{b,xdata={x},title={Two}}
+@set{s,entryset={a}}
+""")
+    let text = output(job)
+    assert job.status == .Success && !text.contains("\\entry{x}")
+    assert record(text,"b").contains("\\field{extraname}{2}")
+    assert record(text,"a").contains("\\field{year}{2019}\n      \\true{nocite}\n      \\verb{doi}")
+}

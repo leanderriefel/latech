@@ -46,6 +46,7 @@ pub struct Citekey {
     pub order: u64
     pub intorder: u64
     pub nocite: bool
+    pub members: Option<str> = .None
     pub span: latech.core.source.Span
 }
 
@@ -96,6 +97,7 @@ pub struct BcfControl {
     pub lists: Vec<DataList> = []
     pub sections: Vec<u64> = []
     pub sorting: str = ""
+    sort_sets: bool = false
     inheritance: Inheritance = Inheritance {}
     alpha_templates: Map<str,Vec<AlphaElement>> = Map.new()
     labels: LabelRules = LabelRules {}
@@ -413,8 +415,9 @@ pub fn parse_control(root: Node) -> BcfControl {
             "options" if node.attr("component") == "biblatex" && node.attr("type") == "global" => {
                 label_options(mut ctrl, node)
                 for option in node.children {
-                    if option.local == "option" && option.child("key") is .Some(key) && key.text.trim() == "sortingtemplatename" && option.child("value") is .Some(value) && !value.text.trim().is_empty() {
-                        ctrl.sorting = value.text.trim()
+                    if option.local == "option" && option.child("key") is .Some(key) && option.child("value") is .Some(value) && !value.text.trim().is_empty() {
+                        if key.text.trim() == "sortingtemplatename" { ctrl.sorting = value.text.trim() }
+                        if key.text.trim() == "sortsets" { ctrl.sort_sets = parse_bool(value.text.trim()) }
                     }
                 }
             }
@@ -447,7 +450,8 @@ pub fn parse_control(root: Node) -> BcfControl {
                     }
                     let order = ctrl.order(cite, "order")
                     let intorder = ctrl.order(cite, "intorder")
-                    ctrl.citekeys.push(Citekey { section, key, order, intorder, nocite: parse_bool(cite.attr("nocite")), span: cite.span })
+                    let members: Option<str> = if cite.attr("type") == "set" { .Some(cite.attr("members")) } else { .None }
+                    ctrl.citekeys.push(Citekey { section, key, order, intorder, members, nocite: parse_bool(cite.attr("nocite")), span: cite.span })
                 }
             }
             "sortingtemplate" => ctrl.template(node)

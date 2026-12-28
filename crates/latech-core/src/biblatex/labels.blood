@@ -207,6 +207,7 @@ priv fn disambiguate(ctrl: BcfControl, entries: [EntryData], mut r: Reporter) ->
     let initials = Variants {}
     let total: u64 = 0
     for e in entries {
+        if !e.sets.parent.is_empty() { continue }
         let rules = label_rules(ctrl, e.kind)
         if labels_active(rules) && e.fields.get_view("options") is .Some(options) {
             for option in split_fixed_list(options) {
@@ -245,6 +246,7 @@ priv fn disambiguate(ctrl: BcfControl, entries: [EntryData], mut r: Reporter) ->
     for pos in 0..entries.len() {
         let e: view EntryData = entries[pos]
         result.push(Disambiguation {})
+        if !e.sets.parent.is_empty() { continue }
         let rules = label_rules(ctrl, e.kind)
         if !e.alpha.text.is_empty() {
             if alphas.lookup(e.alpha.text) is .Some(first) {
@@ -298,6 +300,7 @@ priv fn disambiguate(ctrl: BcfControl, entries: [EntryData], mut r: Reporter) ->
     if !levels.is_empty() {
         for pos in 0..entries.len() {
             let e: view EntryData = entries[pos]
+            if !e.sets.parent.is_empty() { continue }
             for field in e.names.keys_view() {
                 let origin = e.name_origins.lookup(field) ?? NameOrigin { entry: e.key.clone(), field: field.clone() }
                 if levels.lookup(origin) is .Some(given) { result[pos].given.insert(field.clone(), given) }

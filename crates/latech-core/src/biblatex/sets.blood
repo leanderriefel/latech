@@ -1,0 +1,226 @@
+namespace latech.core.biblatex
+
+priv const MAX_SET_MEMBERS: u64 = 4096
+
+priv struct SetLinks {
+    members: Vec<str> = []
+    parent: str = ""
+}
+
+// Definitions occupy a position in the citation list, but only a separate
+// citation supplies citeorder, intciteorder and source-map cite conditions.
+priv fn instantiate_sets(ctrl: BcfControl, section: Section, path: str, mut rows: Vec<Pending>, mut known: Set<str>) {
+    if section.dynamic.is_empty() { return }
+    let positions: Map<str,u64> = Map.new()
+    for cite in ctrl.citekeys {
+        if cite.section != section.number { continue }
+        let folded = cite.key.ascii_lower_str()
+        if !positions.contains(folded) {
+            let rank = positions.len()
+            positions.insert(folded, rank)
+        }
+    }
+    for folded in section.dynamic.keys_view() {
+        let .Some(cite) = section.dynamic.get_view(folded) else { continue }
+        let _ = known.insert(folded.clone())
+        let row = Pending {
+            key: cite.key.clone(), entrykey: cite.key.clone(), kind: "set", index: rows.len(), scan: rows.len()
+            location: latech.core.bibtex.Location { path: path.clone(), span: cite.span }
+        }
+        row.fields.insert("entryset", cite.members.clone() ?? "")
+        rows.push(row)
+    }
+    if section.wildcard.is_some() { return }
+    for i in 0..rows.len() {
+        rows[i].index = positions.lookup(rows[i].key.ascii_lower_str()) ?? positions.len()+i
+    }
+    rows.sort_by { a, b => a.index.cmp(b.index) }
+    for i in 0..rows.len() { rows[i].index = i }
+}
+
+priv fn collect_set(mut row: Pending, mut known: Set<str>, mut needed: Vec<latech.core.bibtex.Reference>, mut edges: u64, mut r: Reporter) {
+    let .Some(raw) = row.fields.get_view("entryset") else { return }
+    let start: u64 = 0
+    while start < raw.len() {
+        if row.sets.members.len() == MAX_SET_MEMBERS {
+            report(mut r, row.location.clone(), "BibLaTeX set '${row.key}' exceeds $MAX_SET_MEMBERS members", .Error)
+            return
+        }
+        let end = raw.find_from(",", start) ?? raw.len()
+        let key = raw[start..end].trim()
+        if key.is_empty() {
+            report(mut r, row.location.clone(), "BibLaTeX set '${row.key}' contains an empty member key", .Error)
+            return
+        }
+        start = end+1
+        edges += 1
+        if edges > MAX_INHERITED_FIELDS {
+            report(mut r, row.location.clone(), "bibliography dependency limit exceeded", .Error)
+            return
+        }
+        if known.insert(key.ascii_lower_str()) {
+            needed.push(latech.core.bibtex.Reference { name: std.bytes.of_str(key), location: row.location.clone() })
+        }
+        row.sets.members.push(key)
+    }
+}
+
+priv fn obsolete_membership(mut row: Pending, mut r: Reporter) {
+    if row.fields.shift_remove("entryset").is_some() {
+        let msg = "Field 'entryset' is no longer needed in set member entries in Biber - ignoring in entry '${row.key}'"
+        warn_entry(mut row, mut r, msg)
+    }
+}
+
+priv fn check_sets(index: Map<str,u64>, mut rows: Vec<Pending>, mut r: Reporter) {
+    let visits = Vec.filled(rows.len(), Visit.New)
+    let stack: Vec<(u64,u64)> = []
+    for root in 0..rows.len() {
+        if rows[root].kind != "set" || visits[root] is .Done { continue }
+        stack.push((root,0))
+        while !stack.is_empty() {
+            let at = stack.len()-1
+            let (i, next) = stack[at]
+            visits[i] = .Visiting
+            if next == rows[i].sets.members.len() {
+                visits[i] = .Done(0)
+                let _ = stack.pop() ?? return
+                continue
+            }
+            stack[at] = (i,next+1)
+            let .Some(j) = index.lookup(rows[i].sets.members[next].ascii_lower_str()) else { continue }
+            if rows[j].kind != "set" || visits[j] is .Done { continue }
+            if visits[j] is .Visiting {
+                for pos in 1..stack.len() { obsolete_membership(mut rows[stack[pos].0], mut r) }
+                obsolete_membership(mut rows[j], mut r)
+                report(mut r, rows[i].location.clone(), "Circular entry set reference from '${rows[i].key}' to '${rows[j].key}'", .Error)
+                return
+            }
+            if stack.len() >= MAX_INHERITANCE_DEPTH {
+                report(mut r, rows[i].location.clone(), "bibliography entry set depth limit exceeded", .Error)
+                return
+            }
+            stack.push((j,0))
+        }
+    }
+}
+
+// Biber snapshots the cited keys before promotion. The first member supplies
+// defaults after XDATA resolution but before crossref inheritance.
+priv fn resolve_sets(section: Section, index: Map<str,u64>, mut rows: Vec<Pending>, mut budget: InheritanceBudget, mut r: Reporter) {
+    let found = false
+    for i in 0..rows.len() {
+        if rows[i].kind != "set" { continue }
+        found = true
+        let key = rows[i].key.clone()
+        let dynamic = section.dynamic.contains(key.ascii_lower_str())
+        let kept: Vec<str> = []
+        let warned: Set<str> = Set.new()
+        for member in rows[i].sets.members {
+            let folded = member.ascii_lower_str()
+            if index.lookup(folded) is .Some(j) {
+                let actual = if rows[j].generated.is_some() { rows[j].key.clone() } else { rows[j].entrykey.clone() }
+                if actual == member {
+                    kept.push(rows[j].key.clone())
+                    continue
+                }
+                if !warned.contains(member) {
+                    let path = rows[j].location.path.split("/")
+                    let file = path[path.len()-1]
+                    report(mut r, rows[i].location.clone(), "Possible typo (case mismatch) between citation and datasource keys: '$member' and '$actual' in file '$file'", .Warning)
+                }
+            }
+            if warned.insert(member.clone()) {
+                budget.bytes += key.len()+member.len()
+                if budget.bytes > 64*1024*1024 {
+                    report(mut r, rows[i].location.clone(), "bibliography set membership text limit exceeded", .Error)
+                    return
+                }
+                let subject = if dynamic { "dynamic set member '$member'" } else { "static set member '$member' in entry '$key'" }
+                report(mut r, rows[i].location.clone(), "I didn't find a database entry for $subject - ignoring (section ${section.number})", .Warning)
+            }
+        }
+        rows[i].sets.members = kept
+    }
+    if !found { return }
+    check_sets(index, mut rows, mut r)
+    if r.errors > 0 { return }
+    let rank = rows.len()
+    for i in 0..rows.len() {
+        if rows[i].kind != "set" || !(rows[i].selection is .Cited) { continue }
+        if !rows[i].fields.contains("entryset") {
+            report(mut r, rows[i].location.clone(), "Set entry '${rows[i].key}' has no entryset field, ignoring", .Warning)
+        }
+        if rows[i].sets.members.is_empty() { continue }
+        let target = rows[i].clone()
+        for member in target.sets.members {
+            let .Some(j) = index.lookup(member.ascii_lower_str()) else { continue }
+            if rows[j].selection is .Dependency {
+                rows[j].selection = .Implicit
+                rows[j].index = rank
+                rank += 1
+            }
+        }
+        let .Some(first) = index.lookup(target.sets.members[0].ascii_lower_str()) else { continue }
+        for field in rows[first].fields.keys_view() {
+            if field is "annotation" | "shorthand" || target.fields.contains(field) { continue }
+            let .Some(value) = rows[first].fields.lookup(field) else { continue }
+            inherit_value(mut target, mut budget, field.clone(), value, mut r)
+            if r.errors > 0 { return }
+        }
+        if target.fields.shift_remove("crossref") is .Some(crossref) {
+            let msg = if index.contains(crossref.ascii_lower_str()) {
+                "Field 'crossref' is no longer needed in set entries in Biber - ignoring in entry '${target.key}'"
+            } else {
+                "I didn't find a database entry for crossref '$crossref' in entry '${target.key}' - ignoring (section ${section.number})"
+            }
+            report(mut r, target.location.clone(), msg, .Warning)
+        }
+        rows[i] = target
+    }
+    // Later crossref/xref promotions follow members on a sorting tie.
+    for i in 0..rows.len() {
+        if rows[i].selection is .Dependency {
+            rows[i].index = rank
+            rank += 1
+        }
+    }
+}
+
+priv fn link_members(index: Map<str,u64>, mut rows: Vec<Pending>, mut budget: InheritanceBudget, mut r: Reporter) {
+    for i in 0..rows.len() {
+        if rows[i].kind != "set" || rows[i].selection is .Dependency { continue }
+        let key = rows[i].key.clone()
+        let members = rows[i].sets.members.clone()
+        for member in members {
+            let .Some(j) = index.lookup(member.ascii_lower_str()) else { continue }
+            budget.bytes += key.len()
+            if budget.bytes > 64*1024*1024 {
+                report(mut r, rows[i].location.clone(), "bibliography set membership text limit exceeded", .Error)
+                return
+            }
+            obsolete_membership(mut rows[j], mut r)
+            rows[j].sets.parent = key.clone()
+        }
+    }
+}
+
+priv fn render_set(mut out: str, e: EntryData, labels: Disambiguation, ranks: Map<str,u64>, mut counters: ListLabels) {
+    let members: Vec<str> = if e.sets.parent.is_empty() { e.sets.members.clone() } else { [e.sets.parent.clone()] }
+    if !ranks.is_empty() {
+        members.sort_by { a, b => (ranks.lookup(a) ?? std.u64.MAX).cmp(ranks.lookup(b) ?? std.u64.MAX) }
+    }
+    out.push("      \\set{${std.text.join(members, ",")}}\n")
+    let _ = next_label(mut counters.names, labels.name_group)
+    let _ = next_label(mut counters.dates, labels.date_group)
+    if !e.alpha.text.is_empty() { out.push("      \\field{labelalpha}{${e.alpha.text}}\n") }
+    let extra = next_label(mut counters.alphas, labels.alpha_group)
+    if extra > 0 { out.push("      \\field{extraalpha}{$extra}\n") }
+    let initial = sort_initial(e, counters.initial)
+    out.push("      \\field{sortinit}{$initial}\n      \\field{sortinithash}{${sort_initial_hash(initial)}}\n")
+    for field in ["label","annotation","shorthand"] {
+        if e.fields.get_view(field) is .Some(value) && truth(value) { out.push("      \\field{$field}{$value}\n") }
+    }
+    if e.fields.get_view("keywords") is .Some(raw) { out.push("      \\keyw{${std.text.join(split_fixed_list(raw), ",")}}\n") }
+    out.push("    \\endentry\n")
+}
