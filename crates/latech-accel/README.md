@@ -54,8 +54,8 @@ their ISA requirements with Clang's target attribute.
 
 ## Experimental TeX VM
 
-The Linux VM has two Blood entry points. Both use the execution tokenizer
-and read only the files supplied by the caller.
+The Linux VM has two in-memory Blood entry points. Both use the execution
+tokenizer and read only the files supplied by the caller.
 
 - `run_cvm` runs macros, measures boxes and saves formats. It executes writes
   immediately and sends messages and nonspace text to the output buffer.
@@ -220,10 +220,64 @@ file to the format search path above. Run from each project's directory with
 research paper, run BibTeX on `main` after the first two passes and run a
 third CVM pass. The launcher never runs an external engine.
 
-The PDF writer embeds full Type 1 fonts. Font subsetting and the sizes of
-the resulting PDFs differ from pdfLaTeX. Use the default magnification.
-Formats store only box dimensions. Define boxes with visible contents in
-the document source.
+The PDF writer subsets Type 1 fonts with supported binary CharStrings.
+It keeps all subroutines and falls back to the full font for unfamiliar
+programs or possible composite glyphs. PDF sizes and font reports can
+differ from pdfLaTeX. Use the default magnification. Base formats store
+only box dimensions. Define boxes with visible contents in the document.
+
+### Reuse a preamble
+
+Continue in the same Bash session. The first compilation keeps a private
+checkpoint in memory for the second pass. The next two commands save
+and reuse a checkpoint across processes.
+
+```bash
+cd "$work"
+includes=()
+while IFS= read -r dir; do includes+=(-I "$dir"); done < paths.txt
+./compile --passes 2 "${includes[@]}" pdflatex.cvm sample.tex sample.pdf
+cache=$(mktemp -d)
+./compile --cache-dir "$cache" "${includes[@]}" pdflatex.cvm sample.tex sample.pdf
+sed -i 's/See Section/Read Section/' sample.tex
+./compile --cache-dir "$cache" "${includes[@]}" pdflatex.cvm sample.tex sample.pdf
+```
+
+Look for `preamble=hit` on stderr. The launcher maps the saved token pool
+and registers privately. It resumes at the literal `\begin{document}` and
+rereads the body and auxiliary files. Each pass publishes its own results.
+The checkpoint preserves the TeX job clock, including `\time` and the PDF
+creation date. Omit `--cache-dir` to start a new job with the current clock.
+
+Use a separate, trusted directory per project, owned by the current user
+with mode 0700. Keep it outside the source tree. The native `.cvmpre` file
+contains source data and executable-specific state. Its checksum detects
+accidental damage. Never load a third-party checkpoint.
+
+The launcher compares the source prefix byte for byte, checks the executable
+and base format, and repeats all preamble file lookups, including misses.
+File identity uses the device, inode, size and nanosecond modification and
+change times. Use a local filesystem with reliable timestamps. Open streams,
+active groups, unsupported layout state or unavailable cache storage can
+prevent capture. The launcher then runs the full preamble.
+
+### Compile from Blood
+
+Provide `latech.accel.CvmDriver` on Linux and call the filesystem driver
+in [cvm.blood](src/cvm.blood).
+
+```blood
+pub fn cvm_compile_document(format: str, input: str, pdf: str, dirs: [str], passes: u32, cache_dir: str)
+    -> u32 needs { CvmDriver } fails { std.Malformed }
+```
+
+Use one to three passes. Pass an empty cache directory string to disable
+disk reuse. The driver searches the input directory first, then `dirs` in
+order. It writes auxiliary files in the current directory and reports errors
+on stderr. Use a separate working directory for concurrent jobs. Paths with
+embedded NUL bytes are invalid. The driver returns VM status codes or
+10 for invalid options, 11 for input errors, 12 for buffer or file errors,
+13 for format access, 20 for PDF serialization and 21 for output publication.
 
 The layout engine handles inline and display math, scripts, fractions,
 math accents, radicals, TFM next-larger delimiters, and horizontal and
@@ -244,6 +298,20 @@ generated files before relying on a successful run.
 
 ### Compare two-pass builds
 
+On Linux x86-64-v3, build a standalone launcher with Clang 21. Add a format
+and training sources to enable ThinLTO and profile-guided optimization.
+Include the TeX Live directories needed by every training project in
+`paths.txt`, one absolute path per line. Training runs two passes in a
+temporary output directory per source.
+
+```bash
+python3 bench/compile.py build "$work/compile-o3"
+python3 bench/compile.py build "$work/compile-pgo" --format "$work/pdflatex.cvm" \
+	--paths-file "$work/paths.txt" --train ../../examples/research-paper/main.tex \
+	--train ../../examples/lost-sample/main.tex --train ../../examples/charging-curve/main.tex \
+	--train ../../examples/charging-slides/main.tex
+```
+
 Set `LATECH` to a release CLI, `LTF` to a matching
 [Latech pdflatex format](../../docs/NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format)
 and `TEXLIVE_ROOT` to its TeX Live installation. Run from the same shell
@@ -256,7 +324,8 @@ python3 bench/compile.py "$LATECH" "$work/pdflatex.cvm" \
 ```
 
 This runs one warm-up and one measured trial per document and engine.
-Omit `--rounds 1` for five trials. If CPU 2 is unavailable, select an
+Add `--reuse-preamble` to time both CVM passes in one process and require a
+checkpoint hit. Omit `--rounds 1` for five trials. If CPU 2 is unavailable, select an
 allowed CPU with `--cpu`. The script rotates CVM, Latech and pdfLaTeX,
 times each process and retains the AUX between passes. It compares page
 counts, font reports, extracted text, AUX bytes and rendered pixels at

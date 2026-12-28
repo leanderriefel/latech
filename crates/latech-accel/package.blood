@@ -6,7 +6,7 @@ Package {
     ffi: Ffi {
         symbols: ["latech_accel_*"]
         linux: Link {
-            c_sources: ["native/tex_scan_avx2.c", "native/token_vm_avx2.c", "native/flate_avx2.c", "native/tex_cvm.c"]
+            c_sources: ["native/tex_scan_avx2.c", "native/token_vm_avx2.c", "native/flate_avx2.c", "native/tex_cvm.c", "native/cvm_driver.c"]
             c_flags: ["-std=c23", "-O3"]
         }
     }

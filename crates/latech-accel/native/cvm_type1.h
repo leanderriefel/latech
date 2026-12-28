@@ -1,0 +1,109 @@
+// Adobe Type 1 section 7. The private dictionary and its binary strings
+// use the same recurrence. Preserve all subroutine indices and hint bytes.
+static void type1_codec(uint8_t *dst, const uint8_t *src, size_t n, bool encode) {
+    uint16_t state = 55665;
+    for (size_t i = 0; i < n; i++) {
+        uint8_t b = src[i];
+        dst[i] = b ^ (state >> 8);
+        state = (state + (encode ? dst[i] : b)) * 52845u + 22719u;
+    }
+}
+
+static bool type1_word(PdfPostScript *ps, const char *word) {
+    return pdf_token(ps) && !strcmp(ps->token, word);
+}
+
+static int type1_count(PdfPostScript *ps) {
+    if (!pdf_token(ps)) return -1;
+    char *end;
+    long n = strtol(ps->token, &end, 10);
+    return *end || n < 0 || n > 65535 ? -1 : (int)n;
+}
+
+// A seac in any retained program can refer to an unencoded component.
+// Conservatively keep the complete font in that case.
+static bool type1_binary(PdfPostScript *ps, const char *op, bool retained) {
+    int len = type1_count(ps);
+    if (len < 4 || !type1_word(ps, "RD") || ps->end - ps->p <= len || *ps->p++ != ' ') return false;
+    if (retained) {
+        uint16_t state = 4330;
+        uint8_t prev = 0;
+        for (int i = 0; i < len; i++) {
+            uint8_t b = ps->p[i], plain = b ^ (state >> 8);
+            state = (state + b) * 52845u + 22719u;
+            if (i > 4 && prev == 12 && plain == 6) return false;
+            prev = plain;
+        }
+    }
+    ps->p += len;
+    return type1_word(ps, op);
+}
+
+static void type1_remove_id(uint8_t *data, size_t n) {
+    PdfPostScript ps = {.p = data, .end = data + n};
+    while (pdf_token(&ps)) {
+        if (strcmp(ps.token, "/UniqueID")) continue;
+        uint8_t *start = (uint8_t *)ps.p - 9;
+        if (pdf_token(&ps) && type1_word(&ps, "def")) memset(start, ' ', ps.p - start);
+    }
+}
+
+static bool type1_subset(PdfType1 *f, const PdfFont *font, uint8_t *bytes, uint8_t *plain) {
+    size_t *len = f->lengths;
+    if (len[1] < 4 || strlen(f->name) + 7 >= sizeof f->name) return false;
+    type1_codec(plain, bytes + len[0], len[1], false);
+    PdfPostScript ps = {.p = plain + 4, .end = plain + len[1]};
+    while (pdf_token(&ps)) {
+        if (!strcmp(ps.token, "/lenIV") || !strcmp(ps.token, "/CharStrings")) return false;
+        if (!strcmp(ps.token, "/Subrs")) break;
+    }
+    size_t private_prefix = ps.p - plain;
+    int subrs = type1_count(&ps);
+    if (subrs < 0 || !type1_word(&ps, "array")) return false;
+    for (int i = 0; i < subrs; i++)
+        if (!type1_word(&ps, "dup") || type1_count(&ps) != i || !type1_binary(&ps, "NP", true)) return false;
+    if (!type1_word(&ps, "ND") || !type1_word(&ps, "2") || !type1_word(&ps, "index") ||
+        !type1_word(&ps, "/CharStrings")) return false;
+    int glyphs = type1_count(&ps);
+    if (glyphs < 1 || glyphs > 1024 || !type1_word(&ps, "dict") ||
+        !type1_word(&ps, "dup") || !type1_word(&ps, "begin")) return false;
+    uint8_t *dst = (uint8_t *)ps.p;
+    bool found[256] = {}, notdef = false;
+    uint32_t hash = 2166136261u;
+    for (int i = 0; i < glyphs; i++) {
+        const uint8_t *start = ps.p;
+        if (!pdf_token(&ps) || ps.token[0] != '/') return false;
+        bool keep = !strcmp(ps.token, "/.notdef");
+        notdef |= keep;
+        for (unsigned c = 0; c < 256; c++)
+            if (font->used[c] && !strcmp(f->glyph[c], ps.token + 1)) found[c] = keep = true;
+        if (keep)
+            for (const char *p = ps.token; *p; p++) hash = (hash ^ (uint8_t)*p) * 16777619u;
+        if (!type1_binary(&ps, "ND", keep)) return false;
+        if (keep) {
+            memmove(dst, start, ps.p - start);
+            dst += ps.p - start;
+        }
+    }
+    for (unsigned c = 0; c < 256; c++)
+        if (font->used[c] && !found[c]) return false;
+    const uint8_t *tail = ps.p;
+    if (!notdef || !type1_word(&ps, "end") || !type1_word(&ps, "end") || tail - dst <= 7) return false;
+    memmove(dst, tail, ps.end - tail);
+    PdfPostScript clear = {.p = bytes, .end = bytes + len[0]};
+    while (pdf_token(&clear) && strcmp(clear.token, "/FontName")) {}
+    if (!pdf_token(&clear) || clear.token[0] != '/' || strcmp(clear.token + 1, f->name)) return false;
+    uint8_t *name = (uint8_t *)clear.p - strlen(f->name);
+    type1_remove_id(bytes, len[0]);
+    type1_remove_id(plain + 4, private_prefix - 4);
+    memmove(name + 7, name, bytes + len[0] - name);
+    memmove(f->name + 7, f->name, strlen(f->name) + 1);
+    for (int i = 0; i < 6; i++, hash /= 26) name[i] = f->name[i] = 'A' + hash % 26;
+    name[6] = f->name[6] = '+';
+    size_t trailer = len[0] + len[1];
+    len[0] += 7;
+    len[1] -= tail - dst;
+    type1_codec(bytes + len[0], plain, len[1], true);
+    memmove(bytes + len[0] + len[1], bytes + trailer, len[2]);
+    return true;
+}

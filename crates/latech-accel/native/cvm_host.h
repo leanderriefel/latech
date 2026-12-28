@@ -17,6 +17,9 @@ typedef struct {
     void (*diagnose)(void *, uint32_t, uint32_t, int, const uint8_t *, size_t);
     int (*output)(void *, unsigned, int, const uint8_t *, size_t);
     const char *jobname;
+    uint8_t *(*capture)(void *, size_t prefix, size_t length);
+    void *resume;
+    size_t length, prefix;
 } CvmHost;
 
 uint32_t latech_accel_cvm_host(const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *, size_t, uint8_t *,

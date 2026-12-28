@@ -12,6 +12,7 @@ import re
 import shlex
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -219,6 +220,8 @@ def run(cmd, directory, *, compile_pass=0):
         reason = "Poppler diagnostic"
     elif compile_pass and re.search(rb"^! |(?:^|\s)error\b|Missing character:", logs, re.I | re.M):
         reason = "compiler diagnostic"
+    elif "--passes" in cmd and b"preamble=hit" not in proc.stderr:
+        reason = "no preamble reuse"
     elif compile_pass == 2 and b"There were undefined references" in logs:
         reason = "unresolved references"
     else:
@@ -363,7 +366,14 @@ def benchmark(root, args, include, name, source):
         for engine in engines[start:] + engines[:start]:
             directory = root / f"{name}-{engine}-{index}"
             try:
-                times = trial(commands[engine], directory, name, source)
+                if engine == "cvm" and args.reuse_preamble:
+                    directory.mkdir()
+                    (directory / tex).write_text(source)
+                    cmd = [args.cvm_cli, "--passes", "2", *commands[engine][1:]]
+                    elapsed, _ = run(cmd, directory, compile_pass=1)
+                    times = [elapsed]
+                else:
+                    times = trial(commands[engine], directory, name, source)
             except (OSError, RuntimeError) as exc:
                 stage = f"round {index}" if index else "warm-up"
                 print(f"{name} {engine} FAILED {stage} {exc}", flush=True)
@@ -390,9 +400,12 @@ def benchmark(root, args, include, name, source):
             continue
         outputs[engine] = result
         times = [pair for _, pair in trials]
-        p1, p2 = zip(*times)
+        split = ["in process"]
+        if len(times[0]) == 2:
+            p1, p2 = zip(*times)
+            split = ["pass1", summary(p1), "pass2", summary(p2)]
         print(name, engine, f"n={len(trials)}", "2pass", summary(list(map(sum, times))),
-              "pass1", summary(p1), "pass2", summary(p2), "pages", len(result.pages),
+              *split, "pages", len(result.pages),
               "pdf_bytes", len(first[0]), flush=True)
         print(f"  round 1 pdf_sha256={hashlib.sha256(first[0]).hexdigest()} "
               f"aux_sha256={hashlib.sha256(first[1]).hexdigest()}")
@@ -405,7 +418,43 @@ def benchmark(root, args, include, name, source):
     return ok
 
 
+def build_cvm(argv):
+    parser = argparse.ArgumentParser(description="Build a standalone Linux x86-64-v3 CVM launcher")
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--format", type=Path)
+    parser.add_argument("--paths-file", type=Path)
+    parser.add_argument("--train", type=Path, action="append", default=[], metavar="SOURCE")
+    args = parser.parse_args(argv)
+    root = Path(__file__).resolve().parent.parent
+    cc = ["clang-21", "-std=c23", "-O3", "-march=x86-64-v3", "-fno-omit-frame-pointer",
+          root / "bench/compile.c", root / "native/tex_cvm.c", root / "native/tex_scan_avx2.c",
+          root / "native/flate_avx2.c"]
+    if not args.train:
+        subprocess.run([*cc, "-o", args.output], check=True)
+        return
+    if not args.format:
+        parser.error("--train requires --format")
+    fmt = args.format.resolve(strict=True)
+    include = includes(args.paths_file)
+    cc.extend(["-fuse-ld=lld-21", "-flto=thin"])
+    with tempfile.TemporaryDirectory(prefix="cvm-pgo-") as work:
+        tmp = Path(work)
+        train = tmp / "train"
+        subprocess.run([*cc, "-fprofile-instr-generate", "-o", train], check=True)
+        env = dict(os.environ, LLVM_PROFILE_FILE=str(tmp / "%m.profraw"), LATECH_BUILD_CACHE="0")
+        for i, source in enumerate(args.train):
+            project = tmp / str(i)
+            project.mkdir()
+            cmd = [train, "--passes", "2", *include, fmt, source.resolve(strict=True), "output.pdf"]
+            subprocess.run(cmd, check=True, cwd=project, stdout=subprocess.DEVNULL, env=env)
+        profile = tmp / "cvm.profdata"
+        subprocess.run(["llvm-profdata-21", "merge", "-o", profile, *tmp.glob("*.profraw")], check=True)
+        subprocess.run([*cc, f"-fprofile-instr-use={profile}", "-o", args.output], check=True)
+
+
 def main():
+    if sys.argv[1:2] == ["build"]:
+        return build_cvm(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__,
                                      epilog="Any failure or exact difference, including pdffonts, exits 1.")
     parser.add_argument("latech", type=Path, help="Latech source-pdf reference")
@@ -415,6 +464,7 @@ def main():
     parser.add_argument("--ltf", type=Path, help="prebuilt Latech snapshot (default: FORMAT with .ltf suffix)")
     parser.add_argument("--texlive-root", type=Path, required=True, help="TeX Live root for Latech")
     parser.add_argument("--paths-file", type=Path, help="extra CVM include directories, one per line")
+    parser.add_argument("--reuse-preamble", action="store_true", help="run both CVM passes in one process")
     parser.add_argument("--rounds", default=5, type=int)
     parser.add_argument("--cpu", default=2, type=int)
     args = parser.parse_args()

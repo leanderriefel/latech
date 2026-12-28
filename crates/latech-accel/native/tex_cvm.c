@@ -585,7 +585,7 @@ typedef struct {
     T capacity, top, at, nt, nb, depth, ns, ncond, na, rec, restricted, custom;
     T rescanned, after, delayed[DEPTH];
     uint64_t remaining;
-    bool simd, dump, rebuild, paragraph, math_mode, display;
+    bool simd, dump, rebuild, paragraph, math_mode, display, outer;
     Byte letters[16];
     const Byte *files;
     size_t files_len, out_len, out_max;
@@ -597,7 +597,7 @@ typedef struct {
     CvmFile in[16];
     size_t cursor[16];
     bool eof[16], writing[16];
-    T box_depth, last, in_csname;
+    T box_depth, last, in_csname, begin;
     int32_t last_penalty, last_type;
     Glue last_skip;
     BoxSize last_box;
@@ -685,9 +685,19 @@ static void emit(VM *v, const Byte *p, size_t n) {
 
 static T intern(VM *v, const Byte *p, T n, bool create) {
     Image *m = v->im;
+#if defined(__SSE4_2__)
+    T h = n;
+    for (T i = 0; i + 8 <= n; i += 8) {
+        uint64_t word;
+        memcpy(&word, p + i, 8);
+        h = _mm_crc32_u64(h, word);
+    }
+    for (T i = n & ~7u; i < n; i++) h = _mm_crc32_u8(h, p[i]);
+#else
     T h = 2166136261u;
     for (T i = 0; i < n; i++)
         h = (h ^ p[i]) * 16777619u;
+#endif
     for (T i = 0; i < HASH; i++, h++) {
         T *slot = m->hash + (h & (HASH - 1)), id = *slot;
         if (!id) {
@@ -762,6 +772,7 @@ static void set(VM *v, T key, Eq x, bool global) {
     if (level && e->level != level) save(v, key, *e);
     x.level = level;
     *e = x;
+    if (x.flags & OUTER) v->outer = true;
     if (key >= CAT && key < LC) {
         v->rebuild = true;
         if ((x.val == 11) != letter(key - CAT)) v->custom = 1;
@@ -964,6 +975,14 @@ static T raw_slow(VM *v) {
                 T *index = v->arg + f->mark;
                 T a = index[t - ARG - 1], b = index[t - ARG];
                 if (a > b || b > v->at) fail(v, FORMAT);
+                if (b == a + 1) {
+                    t = v->arg[a];
+                    if (t - ARG - 1 < 9) fail(v, FORMAT);
+                    if (v->outer && v->restricted && t >= CS && !(t & LITERAL) && (meaning(v, t).flags & OUTER))
+                        fail(v, BAD);
+                    charge(v, 1);
+                    return t;
+                }
                 if (a < b) {
                     Frame *g = frame(v);
                     g->p = v->arg + a;
@@ -985,7 +1004,7 @@ static T raw_slow(VM *v) {
             continue;
         }
         charge(v, 1);
-        if (v->restricted && t >= CS && !(t & LITERAL) && (meaning(v, t).flags & OUTER)) fail(v, BAD);
+        if (v->outer && v->restricted && t >= CS && !(t & LITERAL) && (meaning(v, t).flags & OUTER)) fail(v, BAD);
         return t;
     }
 }
@@ -996,7 +1015,7 @@ static inline __attribute__((always_inline)) T raw(VM *v) {
         if (f->n && !f->literal) {
             T t = *f->p;
             if (t - ARG - 1 >= 9) {
-                if (v->restricted && t >= CS && !(t & LITERAL) && (meaning(v, t).flags & OUTER))
+                if (v->outer && v->restricted && t >= CS && !(t & LITERAL) && (meaning(v, t).flags & OUTER))
                     fail(v, BAD);
                 charge(v, 1);
                 f->n--;
@@ -1104,6 +1123,32 @@ static void copy_plain_run(VM *v, T delim) {
 #endif
 }
 
+#if defined(__x86_64__)
+// Consume complete eight-token spans. Rare substitutions, short-macro
+// paragraphs and the final close remain with the scalar scanner.
+static AVX2 T group_span(const T *p, T n, T par, T *depth) {
+    T i = 0, d = *depth;
+    for (; i + 8 <= n; i += 8) {
+        __m256i a = load32(p + i), cat = _mm256_srli_epi32(a, 8);
+        __m256i exceptions = _mm256_or_si256(_mm256_cmpeq_epi32(a, _mm256_set1_epi32(par)),
+            _mm256_or_si256(_mm256_cmpeq_epi32(cat, _mm256_set1_epi32(16)),
+                             _mm256_cmpgt_epi32(a, _mm256_set1_epi32(LITERAL - 1))));
+        if (!_mm256_testz_si256(exceptions, exceptions)) break;
+        unsigned open = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(cat, _mm256_set1_epi32(1))));
+        unsigned close = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(cat, _mm256_set1_epi32(2))));
+        T next = d;
+        for (unsigned bits = open | close; bits; bits &= bits - 1) {
+            if (open & (bits & -bits)) next++;
+            else if (!--next) goto stop;
+        }
+        d = next;
+    }
+stop:
+    *depth = d;
+    return i;
+}
+#endif
+
 static T balanced(VM *v, bool long_ok) {
     T depth = 1;
     for (;;) {
@@ -1113,11 +1158,15 @@ static T balanced(VM *v, bool long_ok) {
             Frame *f = &v->stack[v->top - 1];
             if (f->n && !f->literal) {
                 T i = 0;
+#if defined(__x86_64__)
+                if (f->n >= 24 && v->simd && !v->outer)
+                    i = group_span(f->p, f->n, long_ok ? 0 : v->im->par, &depth);
+#endif
                 for (; i < f->n; i++) {
                     T t = f->p[i];
                     if (t - ARG - 1 < 9 || (t & LITERAL)) break;
                     if (t >= CS && ((!long_ok && t == v->im->par) ||
-                                    (v->restricted && (meaning(v, t).flags & OUTER)))) fail(v, BAD);
+                                    (v->outer && v->restricted && (meaning(v, t).flags & OUTER)))) fail(v, BAD);
                     if (cat(t) == 1) depth++;
                     if (cat(t) == 2 && !--depth) break;
                 }
@@ -1129,7 +1178,11 @@ static T balanced(VM *v, bool long_ok) {
                     f->p += i;
                     f->n -= i;
                 }
-                if (!depth) return need(v);
+                if (!depth) {
+                    charge(v, 1);
+                    f->n--;
+                    return *f->p++;
+                }
             }
         }
         T t = need(v);
@@ -1185,7 +1238,20 @@ static __attribute__((noinline)) void macro_args(VM *v, const T *p, T len, T pre
     v->restricted++;
     if (prefix == 1 && *p == ARG + 1) {
         argument(v, NULL, 0, long_ok);
-        index[++args] = v->nt - mark;
+        v->restricted--;
+        trim(v);
+        Frame *f = frame(v);
+        f->p = p + 1;
+        f->n = len - 1;
+        f->params = 1;
+        T n = v->nt - mark;
+        T *idx = allocate(v, 10 + n);
+        idx[0] = f->mark + 10;
+        idx[1] = v->at;
+        if (n == 1) idx[10] = v->tmp[mark];
+        else if (n) memcpy(idx + 10, v->tmp + mark, n * sizeof(T));
+        v->nt = mark;
+        return;
     } else {
         T i = 0;
         while (i < prefix && (p[i] < ARG + 1 || p[i] > ARG + 9)) {
@@ -2854,6 +2920,8 @@ static inline bool fast_count(VM *v, Eq e) {
     return true;
 }
 
+#include "cvm_checkpoint.h"
+
 static void execute(VM *v) {
     static void *const jump[Ops] = {[Undefined] = &&unknown,
                                     [Character] = &&character,
@@ -2892,6 +2960,7 @@ read:
     v->last = t;
     goto *jump[e.op];
 call:
+    if (t == v->begin && !flags) checkpoint(v, t);
     macro(v, e);
     goto read;
 expansion:
@@ -3466,6 +3535,7 @@ static void thaw(VM *v, const Byte *src, size_t len) {
             (i < 256 ? s.length != 0 : intern(v, names + m->names, s.length, true) != CS + i))
             fail(v, FORMAT);
         m->eq[i] = s.eq;
+        if (s.eq.flags & OUTER) v->outer = true;
     }
     if (m->names != h.names) fail(v, FORMAT);
     for (T i = 0; i < h.nregs; i++) {
@@ -3513,22 +3583,26 @@ uint32_t latech_accel_cvm_pages_host(const Byte *src, size_t n, const Byte *file
     v->simd = latech_accel_available();
     stats[1] = 0;
     if (setjmp(v->quit) == 0) {
-        if (load)
-            thaw(v, image, load);
-        else
-            init(v);
-        time_t now = time(NULL);
-        struct tm date;
-        if (gmtime_r(&now, &date)) strftime(v->timestamp, sizeof v->timestamp, "D:%Y%m%d%H%M%SZ", &date);
-        if (localtime_r(&now, &date)) {
-            v->im->eq[PARAM + 5].val = date.tm_hour * 60 + date.tm_min;
-            v->im->eq[PARAM + 6].val = date.tm_mday;
-            v->im->eq[PARAM + 7].val = date.tm_mon + 1;
-            v->im->eq[PARAM + 8].val = date.tm_year + 1900;
+        bool resume = pages && host && host->resume;
+        if (resume) {
+            resume_preamble(v, src, n);
+        } else {
+            if (load) thaw(v, image, load);
+            else init(v);
+            time_t now = time(NULL);
+            struct tm date;
+            if (gmtime_r(&now, &date)) strftime(v->timestamp, sizeof v->timestamp, "D:%Y%m%d%H%M%SZ", &date);
+            if (localtime_r(&now, &date)) {
+                v->im->eq[PARAM + 5].val = date.tm_hour * 60 + date.tm_min;
+                v->im->eq[PARAM + 6].val = date.tm_mday;
+                v->im->eq[PARAM + 7].val = date.tm_mon + 1;
+                v->im->eq[PARAM + 8].val = date.tm_year + 1900;
+            }
+            if (pages) layout_init(v, load != 0);
+            source(v, src, n);
+            if (load) list(v, v->im->eq[TPARAM].val, false);
+            if (pages && host && host->capture) v->begin = intern(v, (const Byte *)"begin", 5, false);
         }
-        if (pages) layout_init(v, load != 0);
-        source(v, src, n);
-        if (load) list(v, v->im->eq[TPARAM].val, false);
         execute(v);
         if (v->dump) stats[1] = freeze(v, image, size);
     }

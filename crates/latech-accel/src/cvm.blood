@@ -177,3 +177,27 @@ pub fn main() -> u8 {
         if r.written == 2 && out[0] == 52 && out[1] == 50 { 0 } else { 1 }
     }
 }
+
+@target(os: "linux")
+pub extern service CvmDriver {
+    priv fn compile(format: std.ffi.CStr, input: std.ffi.CStr, pdf: std.ffi.CStr,
+                    paths: [u8], passes: u32, cache_dir: std.ffi.CStr) -> u32 = "latech_accel_cvm_compile_document"
+}
+
+/// Compile one to three passes on the host filesystem. Auxiliary outputs use the
+/// current directory. An empty cache_dir disables persistent snapshots.
+pub fn cvm_compile_document(format: str, input: str, pdf: str, dirs: [str], passes: u32, cache_dir: str)
+    -> u32 needs { CvmDriver } fails { std.Malformed } {
+    if std.os.linux() {
+        let paths = std.bytes.Bytes.new()
+        for dir in dirs {
+            if dir.is_empty() || dir.contains("\x00") { return 10 }
+            paths.push_str(dir)
+            paths.push_byte(0)
+        }
+        provide { std.mem.Arena } {
+            CvmDriver.compile(std.ffi.CStr.from_str(format)?, std.ffi.CStr.from_str(input)?,
+                              std.ffi.CStr.from_str(pdf)?, paths.view_of(), passes, std.ffi.CStr.from_str(cache_dir)?)
+        }
+    } else { 9 }
+}

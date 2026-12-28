@@ -100,7 +100,7 @@ int main(int argc, char **argv) {
     strcpy(jobname, base ? base + 1 : argv[i]);
     char *ext = strrchr(jobname, '.');
     if (ext) *ext = 0;
-    CvmHost host = {&job, lookup, diagnose, output, jobname};
+    CvmHost host = {.context = &job, .lookup = lookup, .diagnose = diagnose, .output = output, .jobname = jobname};
     uint64_t stats[3] = {}, load = 0, start = nanos();
     uint8_t *out = mmap(NULL, OUT, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
     uint8_t *image = mmap(NULL, CAP, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);

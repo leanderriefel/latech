@@ -526,6 +526,8 @@ static int pdf_encoding(PdfPostScript *ps, PdfType1 *f) {
     return 0;
 }
 
+#include "cvm_type1.h"
+
 static int pdf_pfb(PdfType1 *f, uint8_t *bytes, size_t n) {
     if (!pdf_pfb_segments(f, bytes, n)) return 0;
     PdfPostScript ps = {.p = bytes, .end = bytes + f->lengths[0]};
@@ -706,6 +708,11 @@ static int pdf_embed(PdfWriter *pdf, const PdfFont *font, size_t id) {
         return pdf_error(pdf, "invalid or unsupported Type 1 program %s.pfb", font->name);
     }
     PdfBuffer *out = &pdf->out;
+    uint8_t *plain = malloc(f.lengths[1]);
+    if (plain) {
+        type1_subset(&f, font, bytes, plain);
+        free(plain);
+    }
     unsigned first = 0, last = 255;
     while (first < 255 && !font->used[first]) first++;
     while (last > first && !font->used[last]) last--;
