@@ -94,6 +94,22 @@ test "URL edits reindex references across changed delimiters and comment boundar
     }
 }
 
+test "newminted edits refresh opaque regions and restore the same source indexes" {
+    let source = "\\newminted[demo]{python}{}\r\n\\begin{demo*}{linenos}\r\n😀 \\cite{fake} \\ref{missing} }\r\n\\end{demo*}\r\n\\label{real}\\ref{real}\\cite{real}"
+    let snapshot = SyntaxSnapshot.new(source)
+    assert snapshot.tree().diagnostics.is_empty() && snapshot.citations().citations.len() == 1
+    for changed in [source.replace("[demo]", "[other]"), source.replace("\\newminted", "%\\newminted"),
+                    source.replace("{python}{}", "{python}"), source.replace("demo*", "example*")] {
+        check_snapshot(mut snapshot, changed)
+        assert snapshot.tree().diagnostics.len() == 2 && snapshot.citations().citations.len() == 2
+        check_snapshot(mut snapshot, source)
+        assert snapshot.tree().diagnostics.is_empty() && snapshot.citations().citations.len() == 1
+    }
+    check_snapshot(mut snapshot, source.replace("😀", "β🌱\r\n%"))
+    check_snapshot(mut snapshot, source.replace("\\end{demo*}", "\\end{demo}"))
+    check_snapshot(mut snapshot, source)
+}
+
 test "snapshots forget stale spellings after sustained label edits" {
     let snapshot = SyntaxSnapshot.new(r"\label{a}")
     let generation = snapshot.names().generation()

@@ -534,9 +534,24 @@ balanced structure inside arguments stays live, unclosed groups still report
 their opening delimiter, and unmatched top-level delimiters keep their
 diagnostics. This covers command and key-value templates, including split
 environment and math fragments passed across arguments.
-Commented-out or tokenized verbatim environments and literal custom verbatim
-environments also stay opaque. `filecontents` and `filecontents*` environments
-are opaque literal file bodies.
+
+The scanner treats code inside `verbatim`, `verbatim*`, `Verbatim`, `lstlisting`,
+`minted`, `comment`, `filecontents`, and `filecontents*` as literal text. Braces,
+math delimiters, labels, and citations in these bodies have no effect on the
+surrounding TeX.
+
+After `\newminted{python}{linenos}`, the scanner treats `pythoncode` and
+`pythoncode*` blocks in that file as literal text. With an explicit name,
+`\newminted[snippet]{python}{}` declares `snippet` and `snippet*` instead.
+The language and optional name can contain letters, digits, `-`, `_`, `+`,
+`.`, and `:`. The final braced options argument must be complete. An unfinished
+block reports a missing `\end` for the exact environment name.
+
+The scanner activates custom names from `\DefineVerbatimEnvironment`,
+`\lstnewenvironment`, `\lstdefinenewenvironment`, and `\newminted` in source
+order. Examples in comments, verbatim bodies, and protected templates do
+not register names. This analysis does not expand names, follow declarations
+across files, or evaluate TeX grouping and conditionals.
 
 The scanner treats a balanced, literal URL inside `\url{...}`, `\nolinkurl{...}`,
 `\href{...}{text}`, or `\hyperref{...}{category}{name}{text}` as verbatim text.
@@ -560,10 +575,9 @@ citation spans, project dependency edges and declaration indexes. Edits that
 introduce or remove commands, braces, delimiters or protected regions, change
 raw command operands or alter arguments still rebuild the affected raw parse or
 analysis. The debounced compiler check and explicit PDF command execute the
-document again rather than resuming TeX state. Built-in verbatim regions are
-speculatively collapsed during tokenization and verified against protected-context
-boundaries; custom verbatim definitions or protected region starts fall back to
-the full protected scan.
+document again rather than resuming TeX state. The scanner identifies protected
+commands before it collapses verbatim bodies.
+
 Direct literal `\hbox{...}`, `\vbox{...}`, `\vtop{...}`, `\vcenter{...}`, `\vadjust{...}`,
 `\vadjust pre{...}`, `\halign{...}` and `\valign{...}` bodies have independent raw
 math-delimiter nests. An

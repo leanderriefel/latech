@@ -132,6 +132,78 @@ test "filecontents environments stay opaque verbatim regions" {
     assert_errors("\\begin{filecontents*}{styles.css}\nbody { color: red; } $$ \\end{foo}\n\\end{filecontents*}\n", [])
 }
 
+test "newminted makes both generated environments opaque and keeps following TeX live" {
+    for (declaration, name) in [
+        (r"\newminted{python}{linenos}", "pythoncode"),
+        (r"\newminted[]{c++}{style={friendly}}", "c++code"),
+        ("\\newminted % name\r\n[my-code] % language\r\n{js}{breaklines}", "my-code")
+    ] {
+        let body = "\r\n😀 } $$ \\label{fake} \\ref{bad} \\cite{bad} \\end{other} %\r\n"
+        let source = "$declaration\r\n\\begin{$name}$body\\end{$name}\r\n\\begin{$name*}{linenos}$body\\end{$name*}\r\n😀\\ref{real}\\label{real}\\cite{real} }"
+        let tree = parse(source)
+        assert_lossless(source, tree)
+        assert tree.diagnostics.len() == 1 && tree.diagnostics[0].code == "L0001"
+        assert tree.diagnostics[0].span == span(source.len() - 1, source.len())
+        assert tree.citation_syntax(source).citations.len() == 1
+        let labels: Vec<SymbolKind> = []
+        for symbol in tree.symbols {
+            if symbol.kind is .LabelDefinition | .LabelReference {
+                assert symbol.name == "real"
+                if symbol.kind == .LabelReference { assert symbol.target.is_some() }
+                labels.push(symbol.kind)
+            }
+        }
+        assert labels == [.LabelReference, .LabelDefinition]
+    }
+}
+
+test "newminted declarations must be live complete and earlier than the block" {
+    let block = "\\begin{pythoncode}\n}\n\\end{pythoncode}\n"
+    for inactive in [
+        "% \\newminted{python}{}\n", r"\string\newminted{python}{}", r"\let\copy=\newminted{python}{}",
+        r"\def\later{\newminted{python}{}}", r"\verb|\newminted{python}{}|",
+        "\\begin{lstlisting}\n\\newminted{python}{}\n\\end{lstlisting}\n",
+        r"\newminted{python}", r"\newminted[other]{python}{}", r"\newminted{\language}{}",
+        r"\newminted[\name]{python}{}", r"\newmintedfile{python}{}"
+    ] {
+        assert_errors("$inactive\n$block", ["L0001"])
+    }
+    assert_errors("$block\\newminted{python}{}\n$block", ["L0001"])
+}
+
+test "newminted keeps incomplete blocks lossless and reports the missing matching end" {
+    let source = "\\newminted[demo]{ruby}{}\r\n\\begin{demo*}{linenos}\r\n😀 } $$ \\end{demo}\r\n"
+    assert_errors(source, ["L0006"])
+    for end in 0..=source.len() {
+        if source.is_char_boundary(end) {
+            let prefix = source[..end].clone()
+            assert_lossless(prefix, parse(prefix))
+        }
+    }
+}
+
+test "custom verbatim declarations apply in source order and ignore examples inside code" {
+    let block = "\\begin{demo}\n}\n\\end{demo}\n"
+    for declaration in [
+        r"\DefineVerbatimEnvironment{demo}{Verbatim}{}", r"\lstnewenvironment{demo}{}{}",
+        r"\lstdefinenewenvironment{demo}{}{}", r"\newminted[demo]{python}{}"
+    ] {
+        let example = "\\newminted{tex}{}\n\\begin{texcode}\n$declaration\n\\end{texcode}\n"
+        let source = "$example$block$declaration\n$block"
+        let tree = parse(source)
+        assert_lossless(source, tree)
+        assert tree.diagnostics.len() == 1 && tree.diagnostics[0].code == "L0001"
+        assert tree.diagnostics[0].span.start == example.len() + block.find("}\n\\end")?
+        let scopes: Vec<NodeKind> = []
+        for symbol in tree.symbols {
+            if symbol.kind == .EnvironmentReference && symbol.name == "demo" {
+                scopes.push(tree.nodes[symbol.scope].kind())
+            }
+        }
+        assert scopes == [.Document, .Environment, .Document, .Document]
+    }
+}
+
 test "literal URL destinations keep link text and the rest of the line live" {
     let source = r"\url{https://e/a%20b}\nolinkurl{β%23#frag}\href[page=1]{https://e/$x?y=1&z=2}{\ref{key}}\label{key} % \label{ignored}"
     let tree = parse(source)

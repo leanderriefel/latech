@@ -1,5 +1,26 @@
 namespace latech.lsp
 
+test "newminted hides label uses until an edit changes the environment name" {
+    provide { std.sys.MemFs } {
+        let docs = Documents {}
+        let source = "\\newminted[demo]{python}{}\r\n\\begin{demo*}{linenos}\r\n😀\\ref{real}\r\n\\end{demo*}\r\n😀\\label{real}\\ref{real}"
+        let _ = docs.open(open_item("x", source)?)?
+        let before = Project.refresh(docs)
+        let label = location_json("x", Range { start: pos(4, 9), end: pos(4, 13) })
+        assert query(before, docs, "x", "definition", 4, 20) == label
+        assert query(before, docs, "x", "definition", 2, 8).is_null()
+        assert query(before, docs, "x", "completion", 2, 8).as_array() is .Some(items) && items.is_empty()
+        let change = DidChangeTextDocumentParams { uri: Uri.parse("x")?, version: 2,
+            content_changes: [TextDocumentContentChangeEvent {
+                range: .Some(Range { start: pos(0, 11), end: pos(0, 15) }), text: "other" }] }
+        assert docs.change(change)?.is_some()
+        let after = Project.refresh(docs)
+        assert query(after, docs, "x", "definition", 2, 8) == label
+        let refs = query(after, docs, "x", "references", 4, 10)
+        assert refs.as_array() is .Some(rows) && rows.len() == 3
+    }
+}
+
 test "URL edits preserve UTF-16 label navigation in link text and after the link" {
     provide { std.sys.MemFs } {
         let docs = Documents {}

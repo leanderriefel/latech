@@ -4,6 +4,7 @@ priv const READ: u8 = 1
 priv const BODY: u8 = 2
 priv const OPAQUE: u8 = 4
 priv const VERBATIM: u8 = 8
+priv const VERBATIM_BEGIN: u8 = 16
 priv const TEMPLATE: u8 = 32
 priv const UNMATCHED: u32 = 0xffffffff
 
@@ -14,8 +15,12 @@ priv struct Scan {
     flags: Vec<u8> = []
     mates: Vec<u32> = []
     scopes: Vec<u32> = []
-    custom: Set<str> = []
     aliases: Map<u64, Alias> = []
+}
+
+priv struct VerbatimPlan {
+    skipped: Set<u64> = []
+    declarations: Map<u64, str> = []
 }
 
 @derive(Copy)
@@ -216,17 +221,26 @@ priv fn add_plain(mut scan: Scan, token: latech.core.lexer.Token) {
     }
 }
 
-priv fn lex(source: str, verbatim: bool, skipped: Set<u64>, custom: Set<str>) -> Scan from { source } {
+priv fn lex(source: str, plan: Option<view VerbatimPlan>) -> Scan from { source } {
     let scan = Scan { source }
     let at: u64 = 0
-    let bodies: Vec<u64> = []
+    let marks: Vec<(u64, u8)> = []
+    let custom: Set<str> = []
     while latech.core.lexer.token_at(source, at) is .Some(token) {
         let i = scan.tokens.len()
         add_plain(mut scan, token)
         at = token.span.end
-        if token.kind != .Command || skipped.contains(token.span.start) { continue }
+        if token.kind != .Command { continue }
         let command = text(source, token.span)
-        if verbatim && command is "\\verb" | "\\lstinline" | "\\mintinline" {
+        if plan is .Some(raw) {
+            if raw.skipped.contains(token.span.start) { continue }
+            if raw.declarations.get_view(token.span.start) is .Some(name) {
+                let _ = custom.insert(name.to_owned())
+                if command == "\\newminted" { let _ = custom.insert("$name*") }
+                continue
+            }
+        }
+        if plan.is_some() && command is "\\verb" | "\\lstinline" | "\\mintinline" {
             if verb_end(source, at, command) is .Some(region_end) {
                 scan.inline.insert(i, region_end.1)
                 if region_end.0 > at {
@@ -238,9 +252,10 @@ priv fn lex(source: str, verbatim: bool, skipped: Set<u64>, custom: Set<str>) ->
         }
         let body = if url_command(command) {
             url_body(source, at, command) ?? continue
-        } else if verbatim && command == "\\begin" && literal_span(source, at) is .Some(arg) {
+        } else if plan.is_some() && command == "\\begin" && literal_span(source, at) is .Some(arg) {
             let name = text(source, arg.0)
             if !is_verbatim(name) && !custom.contains(name) { continue }
+            marks.push((i, VERBATIM_BEGIN))
             span(arg.1, verbatim_end(source, arg.1, name))
         } else { continue }
         while at < body.start {
@@ -249,7 +264,7 @@ priv fn lex(source: str, verbatim: bool, skipped: Set<u64>, custom: Set<str>) ->
             at = member.span.end
         }
         if body.end > at {
-            bodies.push(scan.tokens.len())
+            marks.push((scan.tokens.len(), VERBATIM))
             scan.tokens.push(latech.core.lexer.Token { kind: .Text, span: body })
             at = body.end
         }
@@ -258,7 +273,7 @@ priv fn lex(source: str, verbatim: bool, skipped: Set<u64>, custom: Set<str>) ->
     scan.flags = Vec.filled(n, 0)
     scan.mates = Vec.filled(n, UNMATCHED)
     scan.scopes = Vec.filled(n, 0)
-    for i in bodies { scan.flags[i] = VERBATIM }
+    for (i, flag) in marks { scan.flags[i] = flag }
     scan
 }
 
@@ -401,7 +416,7 @@ priv fn template_count(command: str) -> u64 {
         "\\everyeof" | "\\everyjob" | "\\everypar" | "\\everymath" | "\\everydisplay" | "\\everycr" |
         "\\output" | "\\errhelp" | "\\mark" | "\\patterns" | "\\hyphenation" => 1
         "\\BeforeBeginEnvironment" | "\\AfterEndEnvironment" | "\\AtBeginEnvironment" | "\\AtEndEnvironment" |
-        "\\NewEnviron" | "\\RenewEnviron" | "\\newcolumntype" => 2
+        "\\NewEnviron" | "\\RenewEnviron" | "\\newcolumntype" | "\\newminted" => 2
         "\\defbeamertemplate" | "\\setbeamertemplate" | "\\setbeamercolor" | "\\setbeamerfont" => 3
         "\\pgfkeys" | "\\pgfkeysalso" | "\\pgfqkeys" | "\\tikzset" | "\\pgfplotsset" |
         "\\pgfplotstablestyles" | "\\pgfplotstablestyle" | "\\IncludeInRelease" | "\\StartIncludeInRelease" => 4
@@ -414,11 +429,6 @@ priv fn protect(mut scan: Scan, i: u64) {
     let n = scan.tokens.len()
     let next = significant(scan, i + 1)
     if next >= n { return }
-    if command is "\\DefineVerbatimEnvironment" | "\\lstnewenvironment" | "\\lstdefinenewenvironment" {
-        if literal_argument(scan.source, scan.tokens[i].span.end) is .Some(arg) {
-            let _ = scan.custom.insert(arg.0)
-        }
-    }
     if declaration(command) is .Some(decl) {
         protect_decl(mut scan, i, decl)
         return
@@ -492,9 +502,27 @@ priv fn prepare(mut scan: Scan) {
     }
 }
 
-priv fn verbatim_scan(plain: Scan) -> Option<Set<u64>> {
+priv fn minted_name(scan: Scan, after: u64) -> Option<str> {
+    let source: view str = scan.source
+    let start = skip_raw(source, after)
+    let end = after_literal_option(source, start)?
+    let language = literal_span(source, end)?
+    let options = significant(scan, token_after(scan, language.1))
+    if spelling(scan, options) != "{" || mate(scan, options).is_none() { return .None }
+    let lexer = text(source, language.0)
+    let name: view str = if end > start { source[start + 1..end - 1].trim_view() } else { "" }
+    if lexer.is_empty() { return .None }
+    for part in [lexer, name] {
+        for c in part.chars() {
+            if !std.text.is_alphanumeric(c) && !(c is '-' | '_' | '+' | '.' | ':') { return .None }
+        }
+    }
+    if name.is_empty() { .Some(std.text.concat(lexer, "code")) } else { .Some(name.to_owned()) }
+}
+
+priv fn verbatim_scan(plain: Scan) -> Option<VerbatimPlan> {
     let source: view str = plain.source
-    let skipped: Set<u64> = []
+    let plan = VerbatimPlan {}
     let special = false
     for i in 0..plain.tokens.len() {
         let token = plain.tokens[i]
@@ -503,20 +531,29 @@ priv fn verbatim_scan(plain: Scan) -> Option<Set<u64>> {
         let protected = plain.flags[i] & (READ | TEMPLATE | OPAQUE) != 0
         if url_command(name) {
             if protected {
-                let _ = skipped.insert(token.span.start)
+                let _ = plan.skipped.insert(token.span.start)
                 special = true
             }
             continue
         }
-        if !(name is "\\verb" | "\\lstinline" | "\\mintinline" | "\\begin") { continue }
-        if protected {
-            let _ = skipped.insert(token.span.start)
-        } else if name != "\\begin" {
-            special = true
-        } else if literal_span(source, token.span.end) is .Some(arg) {
-            let env = text(source, arg.0)
-            if is_verbatim(env) || plain.custom.contains(env) { special = true }
+        if name is "\\verb" | "\\lstinline" | "\\mintinline" | "\\begin" {
+            if protected {
+                let _ = plan.skipped.insert(token.span.start)
+            } else if name != "\\begin" {
+                special = true
+            } else if literal_span(source, token.span.end) is .Some(arg) {
+                if is_verbatim(text(source, arg.0)) { special = true }
+            }
+            continue
         }
+        if protected { continue }
+        let env = match name {
+            "\\newminted" => minted_name(plain, token.span.end) ?? continue
+            "\\DefineVerbatimEnvironment" | "\\lstnewenvironment" | "\\lstdefinenewenvironment" =>
+                (literal_argument(source, token.span.end) ?? continue).0
+            _ => continue
+        }
+        plan.declarations.insert(token.span.start, env)
     }
-    if special { .Some(skipped) } else { .None }
+    if special || !plan.declarations.is_empty() { .Some(plan) } else { .None }
 }

@@ -297,7 +297,7 @@ priv fn environment_node(mut tree: SyntaxTree, mut stack: Vec<Frame>, scan: Scan
         } else {
             let frame = close_through(mut tree, mut stack, target, command.start, i)
             // Group recovery can change the parent of the closing marker.
-            scope = if is_verbatim(name) || scan.custom.contains(name) {
+            scope = if scan.flags[frame.first] & VERBATIM_BEGIN != 0 {
                 tree.nodes[frame.node].parent
             } else { frame.node.to_u32() }
             marker(mut tree, scan, frame.node, i, after)
@@ -422,11 +422,10 @@ priv fn build_nodes(mut tree: SyntaxTree, mut scan: Scan) {
 
 pub fn SyntaxTree.reparse(mut tree: SyntaxTree, source: str) {
     assert source.len() < ENVIRONMENT_LABEL
-    let scan = lex(source, false, [], [])
+    let scan = lex(source, .None)
     prepare(mut scan)
-    if verbatim_scan(scan) is .Some(skipped) {
-        let custom = std.mem.take(mut scan.custom)
-        scan = lex(source, true, skipped, custom)
+    if verbatim_scan(scan) is .Some(plan) {
+        scan = lex(source, .Some(plan))
         prepare(mut scan)
     }
     if stale(tree.names) { tree.names = Names { generation: tree.names.generation().wrapping_add(1) } }
