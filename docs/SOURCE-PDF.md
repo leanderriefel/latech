@@ -937,8 +937,22 @@ field and flag lines and 49 reference strings. Their extracted PDF text
 matched byte-for-byte with BibLaTeX 3.21 and pdfLaTeX 1.40.28. Custom
 inheritance rules that suppress uniqueness tracking remain unsupported.
 
+The native backend supports static `@set` entries with `entryset` and
+dynamic sets declared with `\defbibentryset`. It resolves membership
+separately in each refsection after source maps and XDATA, before
+crossref counting and inheritance. The first surviving member supplies
+missing sorting and label fields. Members retain their declared order
+unless `sortsets` is enabled. Missing members warn and are omitted.
+Sets accept up to 4,096 member positions, including duplicates.
+Circular membership and exceeded dependency limits stop generation.
+
+Fifty-two documents matched Biber 2.21 on ordered BBL fields, flags,
+set links and warnings. Fifty produced byte-identical extracted PDF
+text with BibLaTeX 3.21 and pdfLaTeX 1.40.28, including ten builds
+through the native Latech PDF compiler.
+
 Remaining gaps include custom extra-date scopes, expansion of ambiguous
-truncated name lists, per-entry label overrides, sets, annotations,
+truncated name lists, per-entry label overrides, annotations,
 byte-identical name hashes, full Unicode collation and broader style coverage.
 Unsupported Perl regular-expression features include recursive or conditional
 patterns, code blocks, script-specific Unicode properties and `\G`.
