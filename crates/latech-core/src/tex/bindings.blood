@@ -126,7 +126,17 @@ priv fn detach_body(mut state: State, id: u64) {
         if owner.is_none() { owner = .Some(i) }
         state.borrowed[i].owner = owner ?? i
     }
-    if owner is .Some(i) { state.borrowed[i].detached = std.mem.take(mut state.definitions[id].body) }
+    if owner is .Some(i) {
+        state.borrowed[i].detached = if state.definitions[id].saved_end == 0 {
+            std.mem.take(mut state.definitions[id].body)
+        } else { macro_body(state.definitions[id], state.format_body).to_vec() }
+    }
+}
+
+priv fn take_free_body(mut state: State) -> Vec<PackedToken> {
+    if state.free_definitions.is_empty() { return [] }
+    let id = state.free_definitions[state.free_definitions.len() - 1]
+    std.mem.take(mut state.definitions[id].body)
 }
 
 priv fn release_binding(mut state: State, value: Meaning) {
@@ -136,7 +146,11 @@ priv fn release_binding(mut state: State, value: Meaning) {
         if !state.borrowed.is_empty() { detach_body(mut state, id) }
         let definition = state.definitions[id].definition
         if state.definitions[id].outer { state.outer_definitions -= 1 }
-        state.definitions[id] = Macro { definition, long: false, protected: false }
+        let body = std.mem.take(mut state.definitions[id].body)
+        if body.cap() > MAX_SPARE_TOKENS || state.free_definitions.len() >= MAX_SPARE_LISTS {
+            body = []
+        } else { body.clear() }
+        state.definitions[id] = Macro { definition, long: false, protected: false, body: move body }
         state.free_definitions.push(id)
     }
 }

@@ -234,14 +234,14 @@ priv fn assign_read_stream<P: latech.core.project.InputProvider>(mut e: TexEngin
     }
     let body = read_stream_tokens(mut e, mut stream, at, raw)?
     e.streams.inputs.insert(index, stream)
-    let _ = bind_replacement(mut e, key, Macro { definition, body: pack_tokens(body), long: false, protected: false }, global)?
+    let _ = bind_replacement(mut e, key, Macro { definition, body: move body, long: false, protected: false }, global)?
 }
 
 // The normal scanner handles a single physical line at a time. Stop it at
 // that boundary so only an unfinished \read group can consume another line.
-priv fn read_stream_tokens<P>(mut e: TexEngine<P>, mut stream: ReadStream, at: latech.core.source.Origin, raw: bool) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+priv fn read_stream_tokens<P>(mut e: TexEngine<P>, mut stream: ReadStream, at: latech.core.source.Origin, raw: bool) -> Vec<PackedToken> fails { latech.core.source.CompileError } {
     let span = e.source_map.sources[stream.source].span
-    let body: Vec<TexToken> = []
+    let body = take_free_body(mut e.state)
     let depth: u64 = 0
     let discarded = false
     let consumed: u64 = 0
@@ -280,7 +280,7 @@ priv fn read_stream_tokens<P>(mut e: TexEngine<P>, mut stream: ReadStream, at: l
             if consumed >= MAX_WHATSIT_TOKENS || consumed >= available {
                 fail e.source_map.error(at, "read token budget exceeded")
             }
-            charge(mut e, item)?
+            charge(mut e, item.origin)?
             if !raw && is_outer(e, item.kind) { fail forbidden_outer(e, item, .Defining(at)) }
             consumed += 1
             if discarded { continue }
@@ -292,10 +292,10 @@ priv fn read_stream_tokens<P>(mut e: TexEngine<P>, mut stream: ReadStream, at: l
                 }
                 .Character(_, .EndGroup) => depth -= 1
                 // The macro expander represents a literal parameter by a doubled token.
-                .Character(_, .Parameter) => body.push(item)
+                .Character(_, .Parameter) => body.push(pack_token(item))
                 _ => ()
             }
-            body.push(item)
+            body.push(pack_token(item))
         }
         if raw || depth == 0 { return body }
         if stream.eof {

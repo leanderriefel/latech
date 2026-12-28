@@ -69,6 +69,14 @@ priv fn scan_conversion_open<P: latech.core.project.InputProvider>(mut e: TexEng
     if !(open.kind is .Character(_, .BeginGroup)) { insert_left_brace(mut e, open)? }
 }
 
+priv fn conversion_packed<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, origin: latech.core.source.Origin, expand: bool) -> Vec<PackedToken> fails { latech.core.source.CompileError } {
+    let previous = e.scanner
+    e.scanner = .Some(.Absorbing(origin))
+    defer { e.scanner = previous }
+    scan_conversion_open(mut e, origin)?
+    collect_packed(mut e, origin, expand, .None, MAX_WHATSIT_TOKENS, "")?
+}
+
 priv fn conversion_list<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, origin: latech.core.source.Origin, expand: bool) -> Vec<TexToken> fails { latech.core.source.CompileError } {
     let previous = e.scanner
     e.scanner = .Some(.Absorbing(origin))

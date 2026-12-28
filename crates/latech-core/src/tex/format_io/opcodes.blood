@@ -142,6 +142,7 @@ priv fn encode_bindings(mut w: FormatWriter, fmt: TexFormat) fails { FormatError
 
 priv fn decode_bindings(mut r: FormatReader, map: latech.core.source.SourceMap, mut state: State) fails { FormatError } {
     let count = read_count(mut r, 2_000_000, 128)?
+    state.base.bindings = Map.with_capacity(count)
     for _ in 0..count {
         let code = read_word(mut r)?
         let key: Key = if code >= 0x80000000 { .Active(checked_scalar(code - 0x80000000)?) }
@@ -226,9 +227,12 @@ priv fn decode_bindings(mut r: FormatReader, map: latech.core.source.SourceMap, 
     }
 }
 
-priv fn encode_definitions(mut w: FormatWriter, macros: [Macro]) fails { FormatError } {
-    put_word(mut w, macros.len())?
-    for m in macros {
+priv fn encode_definitions(mut w: FormatWriter, state: State) fails { FormatError } {
+    put_word(mut w, state.definitions.len())?
+    let total: u64 = 0
+    for m in state.definitions { total += macro_body(m, state.format_body).len() }
+    put_word(mut w, total)?
+    for m in state.definitions {
         put_origin(mut w, m.definition)?
         let custom = m.delimiters.any { d => d.marker != '#' }
         let flags: u8 = if m.long { 1 } else { 0 }
@@ -246,16 +250,32 @@ priv fn encode_definitions(mut w: FormatWriter, macros: [Macro]) fails { FormatE
         }
         put_flag(mut w, m.default_argument.is_some())?
         if m.default_argument is .Some(tokens) { put_tokens(mut w, tokens.view().view_of())? }
-        put_word(mut w, m.body.len())?
-        for t in m.body {
-            put_kind(mut w, unpack_kind(t))?
-            put_origin(mut w, unpack_origin(t))?
+        let body = macro_body(m, state.format_body)
+        put_word(mut w, body.len())?
+        // Most definition tokens span a short range in the original file.
+        // Store their kind and span together, escaping generated or wide spans.
+        for t in body {
+            if t.parent == 0 && t.start < 0x1000000 && t.end >= t.start && t.end - t.start < 255 {
+                put_reserve(w, 8)?
+                w.out.push_u32_le(t.code)
+                w.out.push_u32_le(t.start | ((t.end - t.start) << 24))
+            } else {
+                put_reserve(w, 20)?
+                w.out.push_u32_le(t.code)
+                w.out.push_u32_le(std.u32.MAX)
+                w.out.push_u32_le(t.start)
+                w.out.push_u32_le(t.end)
+                w.out.push_u32_le(t.parent)
+            }
         }
     }
 }
 
 priv fn decode_definitions(mut r: FormatReader, mut state: State) fails { FormatError } {
     let count = read_count(mut r, 2_000_000, 256)?
+    let total = read_count(mut r, MAX_NATIVE_FORMAT_BYTES / 8, 16)?
+    if total > r.input.remaining() / 8 { fail bad_format("truncated macro bodies") }
+    state.format_body = Vec.with_capacity(total)
     state.definitions.reserve(count)
     for _ in 0..count {
         let definition = read_origin(mut r)?
@@ -281,13 +301,39 @@ priv fn decode_definitions(mut r: FormatReader, mut state: State) fails { Format
             if args == 0 { fail bad_format("default on a parameterless macro") }
             m.default_argument = .Some(Box.new(read_tokens(mut r)?))
         }
-        let length = read_count(mut r, MAX_WHATSIT_TOKENS, 64)?
-        m.body = Vec.with_capacity(length)
-        for _ in 0..length {
-            let code = read_kind_code(mut r)?
-            m.body.push(read_packed_origin(mut r, code)?)
+        let length = read_count(mut r, MAX_WHATSIT_TOKENS, 48)?
+        let start_index = state.format_body.len()
+        if length > total - start_index { fail bad_format("invalid macro body length") }
+        if length != 0 {
+            m.saved_start = start_index.to_u32()
+            m.saved_end = (start_index + length).to_u32()
         }
-        if prepare_replacement(mut m) is .Some((_, message)) { fail bad_format(message) }
+        for _ in 0..length {
+            let word = r.input.u64_le() ?? fail bad_format("truncated Blood snapshot")
+            let code = word.to_u32()
+            let span = (word >> 32).to_u32()
+            if code >= 0x80000000 {
+                if (code & 0x7fffffff).to_u64() >= r.names { fail bad_format("unknown control sequence in Blood snapshot") }
+            } else {
+                let tag = code >> 21
+                let ch = code & 0x1fffff
+                if tag < 16 || tag == 17 {
+                    let _ = checked_scalar(ch.to_u64())?
+                } else if code != PACKED_SPACE && !(tag == 19 && ch.to_u64() <= r.fonts && ch <= 65535) &&
+                    !(tag == 20 && ch <= 32767) { fail bad_format("invalid token kind in Blood snapshot") }
+            }
+            if span == std.u32.MAX {
+                state.format_body.push(read_packed_origin(mut r, code)?)
+            } else {
+                let start = span & 0xffffff
+                let end = start + (span >> 24)
+                let _ = origin_file(mut r, start.to_u64(), end.to_u64())?
+                state.format_body.push(PackedToken { code, start, end, parent: 0 })
+            }
+        }
+        m.delimited = m.delimiters.any { d => !d.tokens.is_empty() }
+        if prepare_replacement(state.format_body[start_index..], args, mut m.replacements) is .Some((_, message)) { fail bad_format(message) }
         state.definitions.push(m)
     }
+    if state.format_body.len() != total { fail bad_format("missing macro body tokens") }
 }

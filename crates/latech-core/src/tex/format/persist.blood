@@ -22,8 +22,22 @@ priv fn encode_format(mut w: FormatWriter, fmt: TexFormat) fails { FormatError }
         let bytes = fmt.map.source_bytes(file.span) ?? fail bad_format("missing source bytes")
         put_blob(mut w, bytes)?
     }
-    put_word(mut w, fmt.map.expansions.len())?
+    let compact = fmt.map.expansions.len() >= 256
+    put_word(mut w, fmt.map.expansions.len() | (if compact { 0x80000000 } else { 0 }))?
+    let introduced: u64 = 0
     for i in 0..fmt.map.expansions.len() {
+        if compact {
+            put_reserve(w, 8)?
+            if fmt.map.expansions.snapshot_word(i) is .Some(word) {
+                let id = word >> 46
+                if id < introduced && word != std.u64.MAX {
+                    w.out.push_u64_le(word)
+                    continue
+                }
+                introduced = id + 1
+            }
+            w.out.push_u64_le(std.u64.MAX)
+        }
         let t = fmt.map.expansions.get(i) ?? fail bad_format("missing expansion trace")
         put_origin(mut w, t.call)?
         put_origin(mut w, t.definition)?
@@ -55,7 +69,7 @@ priv fn encode_format(mut w: FormatWriter, fmt: TexFormat) fails { FormatError }
     }
     put_origin(mut w, fmt.dump)?
     encode_faces(mut w, fmt.state.fonts)?
-    encode_definitions(mut w, fmt.state.definitions)?
+    encode_definitions(mut w, fmt.state)?
     encode_boxes(mut w, fmt.state.packed)?
     encode_bindings(mut w, fmt)?
     encode_paragraph(mut w, fmt.state)?
@@ -94,12 +108,28 @@ priv fn append_snapshot_calls(mut r: FormatReader, mut rows: latech.core.source.
 }
 
 priv fn decode_traces(mut r: FormatReader) -> latech.core.source.ExpansionTraces fails { FormatError } {
-    let count = read_count(mut r, latech.core.source.MAX_FORMAT_TRACE_ENTRIES, 192)?
+    let header = read_word(mut r)?
+    let compact = header >= 0x80000000
+    let count = header & 0x7fffffff
+    if count > latech.core.source.MAX_FORMAT_TRACE_ENTRIES || count > r.input.remaining() {
+        fail bad_format("invalid Blood snapshot collection length")
+    }
+    read_claim(mut r, count * 192)?
     let rows = latech.core.source.ExpansionTraces.with_capacity(count) catch {
         latech.core.source.SourceError { message } => fail bad_format(message)
     }
     let lookup = latech.core.source.DefinitionIndex.for_format(r.names, count)
     while r.traces < count {
+        if compact {
+            let word = r.input.u64_le() ?? fail bad_format("truncated Blood snapshot")
+            if word != std.u64.MAX {
+                let start = word & 0x1ffffff
+                let file = origin_file(mut r, start, start)?
+                if !rows.restore_word(word, file) { fail bad_format("invalid Blood snapshot origin or definition") }
+                r.traces += 1
+                continue
+            }
+        }
         let call = read_origin(mut r)?
         let file = r.cached_file
         let definition = read_origin(mut r)?
@@ -109,7 +139,7 @@ priv fn decode_traces(mut r: FormatReader) -> latech.core.source.ExpansionTraces
             latech.core.source.SourceError { message } => fail bad_format(message)
         }
         r.traces += 1
-        if file is .Some(range) { append_snapshot_calls(mut r, mut rows, lookup, count, range) }
+        if !compact && file is .Some(range) { append_snapshot_calls(mut r, mut rows, lookup, count, range) }
     }
     rows
 }
@@ -137,8 +167,8 @@ priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
         fail bad_format("invalid Blood snapshot execution state")
     }
     let map = latech.core.source.SourceMap.new()
-    let names: Map<str, u32> = []
     r.names = read_count(mut r, 2_000_000, 160)?
+    let names: Map<str, u32> = Map.with_capacity(r.names)
     for i in 0..r.names {
         let name = read_text(mut r)?
         if names.contains(name) { fail bad_format("duplicate control sequence name") }

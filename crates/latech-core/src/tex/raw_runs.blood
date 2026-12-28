@@ -42,11 +42,10 @@ priv fn scan_name_replay<P>(mut e: TexEngine<P>, mut name: NameBuffer) {
     let tokens: [PackedToken] = replay_list(e, last)
     let pos = start
     while pos < end {
-        match unpack_kind(tokens[pos]) {
-            .Character(ch, _) => append_name_char(mut name, ch)
-            .Space => append_name_char(mut name, ' ')
-            _ => break
-        }
+        let code = tokens[pos].code
+        if code < PACKED_SPACE { append_name_char(mut name, code & 0x1fffff) }
+        else if code == PACKED_SPACE { append_name_char(mut name, ' ') }
+        else { break }
         pos += 1
     }
     if pos != start {
@@ -244,9 +243,9 @@ priv fn scan_skipped_replay<P>(mut e: TexEngine<P>, mut depth: u64) -> Option<(P
     let pos = start
     let result: Option<(Primitive, latech.core.source.Origin)> = .None
     while pos < end {
-        let kind = unpack_kind(tokens[pos])
-        if kind is .Control(_) | .Active(_) {
-            match meaning(e, kind) {
+        let code = tokens[pos].code
+        if command_code(code) {
+            match packed_meaning(e, code) {
                 .Macro(i) => if e.state.outer_definitions != 0 && e.state.definitions[i].outer { break }
                 .Primitive(op) => if skip_boundary(op, mut depth) {
                     let at = unpack_origin(tokens[pos])

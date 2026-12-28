@@ -37,9 +37,9 @@ test "Blood snapshots enforce envelope, checksum and allocation limits" {
     assert (try TexFormat.from_bytes_with_allocation_limit(bytes, 1)).is_err()
     assert (try TexFormat.from_bytes(b"LTFMT\n")).is_err()
     assert (try TexFormat.from_bytes(bytes[..bytes.len() - 1])).is_err()
-    bytes[8] = 2
-    assert (try TexFormat.from_bytes(bytes)) is .Err(err) && err.message.contains("version")
     bytes[8] = 1
+    assert (try TexFormat.from_bytes(bytes)) is .Err(err) && err.message.contains("version")
+    bytes[8] = BLOOD_FORMAT_VERSION.to_u8()
     bytes[16] = 2
     assert (try TexFormat.from_bytes(bytes)) is .Err(err) && err.message.contains("checksum")
     let end = bytes.len() - 32

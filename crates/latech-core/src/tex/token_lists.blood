@@ -53,17 +53,18 @@ priv struct Replay {
     close_frontend: Option<(latech.core.source.Origin, u64)> = .None
 }
 
-@inline
+@inline(always)
 priv fn replay_list<P>(e: TexEngine<P>, index: u64) -> [PackedToken] from { e } {
     let frame: view Replay = e.replay[index]
     if frame.borrowed is .Some(slot) {
         let body: view BorrowedBody = e.state.borrowed[slot]
-        if body.definition is .Some(id) { return e.state.definitions[id].body.view_of() }
+        if body.definition is .Some(id) { return macro_body(e.state.definitions[id], e.state.format_body) }
         return e.state.borrowed[body.owner].detached.view_of()
     }
     frame.tokens.view_of()
 }
 
+@inline(always)
 priv fn replay_floor<P>(e: TexEngine<P>) -> u64 {
     if e.input.is_empty() { return 0 }
     e.input[e.input.len() - 1].replay_depth
@@ -102,6 +103,29 @@ priv fn trim_replay<P>(mut e: TexEngine<P>) {
     }
 }
 
+priv fn replay_packed<P>(mut e: TexEngine<P>, move tokens: Vec<PackedToken>, at: latech.core.source.Origin, frozen: bool) fails { latech.core.source.CompileError } {
+    if tokens.is_empty() { recycle_macro_list(mut e.expansion, move tokens); return }
+    trim_replay(mut e)
+    if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
+    e.replay.push(Replay { tokens: move tokens, frozen })
+}
+
+priv fn packed_string<P>(mut e: TexEngine<P>, text: str, at: latech.core.source.Origin) -> Vec<PackedToken> {
+    let tokens = take_macro_list(mut e.expansion)
+    let t = pack_token(TexToken { kind: .Space, origin: at })
+    tokens.reserve(text.len())
+    for ch in text.chars() {
+        t.code = if ch == ' ' { PACKED_SPACE } else { (12 << 21) | ch }
+        tokens.push(t)
+    }
+    tokens
+}
+
+priv fn replay_string<P>(mut e: TexEngine<P>, text: str, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let tokens = packed_string(mut e, text, at)
+    replay_packed(mut e, move tokens, at, false)?
+}
+
 priv fn replay_tokens<P>(mut e: TexEngine<P>, move tokens: Vec<TexToken>, at: latech.core.source.Origin, frozen: bool, stop: bool) fails { latech.core.source.CompileError } {
     if tokens.is_empty() && !stop { return }
     trim_replay(mut e)
@@ -129,11 +153,11 @@ priv fn unread<P>(mut e: TexEngine<P>, token: TexToken) {
     e.replay.push(Replay { tokens, unread: true, frozen: e.frozen })
 }
 
-priv fn charge<P>(mut e: TexEngine<P>, token: TexToken) fails { latech.core.source.CompileError } {
+priv fn charge<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     e.tokens += 1
-    if e.tokens > e.budget { fail e.source_map.error(token.origin, "TeX token budget exceeded") }
+    if e.tokens > e.budget { fail e.source_map.error(at, "TeX token budget exceeded") }
     if e.tokens > e.next_cancel_check {
-        if e.cancelled is .Some(check) && check() { fail e.source_map.error(token.origin, "TeX execution cancelled") }
+        if e.cancelled is .Some(check) && check() { fail e.source_map.error(at, "TeX execution cancelled") }
         e.next_cancel_check = if e.cancelled.is_some() { e.tokens + 1023 } else { std.u64.MAX }
     }
 }
@@ -171,12 +195,27 @@ priv fn optional_equals<P: latech.core.project.InputProvider>(mut e: TexEngine<P
     if next_nonspace(mut e)? is .Some(t) && t.kind != .Character('=', .Other) { unread(mut e, t) }
 }
 
+priv fn packed_register<P>(mut e: TexEngine<P>, key: Slot) -> Vec<PackedToken> {
+    let output = take_macro_list(mut e.expansion)
+    if register_tokens(e.state, key) is .Some(list) {
+        output.reserve(list.len())
+        for item in list.view_of() { output.push(pack_token(item)) }
+    }
+    output
+}
+
 priv fn token_list(state: State, key: Slot) -> Vec<TexToken> {
+    if register_tokens(state, key) is .Some(list) { return list.to_owned() }
+    []
+}
+
+priv fn register_tokens(state: State, key: Slot) -> Option<view Vec<TexToken>> {
     for i in 0..state.groups.len() {
         let n = state.groups.len() - 1 - i
-        if state.groups[n].saved.lists.get_view(key) is .Some(list) { return list.to_owned() }
+        let saved = state.groups[n].saved.lists.get_view(key)
+        if saved.is_some() { return saved }
     }
-    state.base.lists.lookup(key) ?? []
+    state.base.lists.get_view(key)
 }
 
 priv fn set_list(mut state: State, key: Slot, move value: Vec<TexToken>, global: bool) {
@@ -248,14 +287,14 @@ priv fn collect_packed<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
             let scan = ReplayScan { expand, check_parameters: definition.is_some() && recovery_active(e) }
             depth = scan_grouped_replay(mut e, mut tokens, depth, limit, scan)
         }
-        let next = if expand { expanded(mut e)? } else { read_raw(mut e, .Scan)? }
+        let next = if expand { expanded_packed(mut e)? } else { read_packed(mut e, .Scan)? }
         let .Some(t) = next else { fail e.source_map.error(at, "unclosed token list") }
-        if !context.is_empty() && !e.frozen && !e.raw_noexpand && key_of(t.kind).is_some() && meaning(e, t.kind) == .Undefined {
+        if !context.is_empty() && !e.frozen && !e.raw_noexpand && command_code(t.code) && packed_meaning(e, t.code) == .Undefined {
             let name = ""
-            append_token_text(mut name, e, t.kind, false)
-            fail e.source_map.error(t.origin, "undefined control sequence in $context expansion: $name")
+            append_token_text(mut name, e, unpack_kind(t), false)
+            fail e.source_map.error(unpack_origin(t), "undefined control sequence in $context expansion: $name")
         }
-        if t.kind is .Character(_, .Parameter) && definition is .Some(target) && recovery_active(e) {
+        if t.code >> 21 == 6 && definition is .Some(target) && recovery_active(e) {
             if tokens.len() + 2 > limit { fail e.source_map.error(at, "token list budget exceeded") }
             let following = if expand { expanded(mut e)? } else { read_raw(mut e, .Scan)? }
             let item = following ?? fail e.source_map.error(at, "unclosed token list")
@@ -263,7 +302,7 @@ priv fn collect_packed<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
                 tokens.push(pack_token(item))
                 tokens.push(pack_token(item))
             } else if digit(item.kind, 10) is .Some(n) && n > 0 && n.to_u64() <= target.arity {
-                tokens.push(pack_token(t))
+                tokens.push(t)
                 tokens.push(pack_token(item))
             } else {
                 // TeX assumes a doubled marker and scans the offending token
@@ -274,21 +313,21 @@ priv fn collect_packed<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
                 append_token_text(mut name, e, control, false)
                 report_diagnostic(mut e, item.origin, "Illegal parameter number in definition of $name", .None, false,
                     "You meant to type ## instead of #, right?\nOr maybe a } was forgotten somewhere earlier, and things\nare all screwed up? I'm going to assume that you meant ##.")?
-                tokens.push(pack_token(t))
-                tokens.push(pack_token(t))
+                tokens.push(t)
+                tokens.push(t)
             }
             continue
         }
-        match t.kind {
-            .Character(_, .BeginGroup) => depth += 1
-            .Character(_, .EndGroup) => {
+        match t.code >> 21 {
+            1 => depth += 1
+            2 => {
                 if depth == 0 { return tokens }
                 depth -= 1
             }
             _ => ()
         }
         if tokens.len() >= limit { fail e.source_map.error(at, "token list budget exceeded") }
-        tokens.push(pack_token(t))
+        tokens.push(t)
     }
 }
 

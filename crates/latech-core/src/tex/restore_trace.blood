@@ -50,10 +50,11 @@ priv fn abbreviated_macro<P>(e: TexEngine<P>, m: Macro) -> str {
     }
     if !abbreviated_push(e, mut text, mut tally, "->") { return text }
     let i: u64 = 0
-    while i < m.body.len() {
-        let kind = unpack_kind(m.body[i])
+    let replacement = macro_body(m, e.state.format_body)
+    while i < replacement.len() {
+        let kind = unpack_kind(replacement[i])
         i += 1
-        if kind is .Character(c, .Parameter) && i < m.body.len() && unpack_kind(m.body[i]) is .Character(ch, _) {
+        if kind is .Character(c, .Parameter) && i < replacement.len() && unpack_kind(replacement[i]) is .Character(ch, _) {
             let item = std.text.from_scalar(c)
             item.push_scalar(ch)
             i += 1

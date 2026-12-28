@@ -196,7 +196,7 @@ priv fn show_internal_value<P: latech.core.project.InputProvider>(mut e: TexEngi
         let id = font_reference(mut e, at)?
         return diagnostic_tokens(e, [TexToken { kind: .Font(id), origin: at }], at)?
     }
-    let list = internal_tokens(mut e, first, at)?
+    let list = unpack_tokens(internal_tokens(mut e, first, at)?)
     diagnostic_tokens(e, list, at)?
 }
 
@@ -345,11 +345,12 @@ priv fn macro_context<P>(e: TexEngine<P>, frame_index: u64, trace: u32, mut cont
     let .Ok(pair) = try description.split_once("macro:") else { return false }
     let i: u64 = 0
     let consumed: u64 = 0
-    while i < m.body.len() && consumed < frame.pos {
-        let item = m.body[i]
+    let replacement = macro_body(m, e.state.format_body)
+    while i < replacement.len() && consumed < frame.pos {
+        let item = replacement[i]
         i += 1
-        if unpack_kind(item) is .Character(_, .Parameter) && i < m.body.len() {
-            let operand = m.body[i]
+        if unpack_kind(item) is .Character(_, .Parameter) && i < replacement.len() {
+            let operand = replacement[i]
             i += 1
             if digit(unpack_kind(operand), 10) is .Some(index) && index >= 1 && index <= 9 {
                 let end = consumed + frame.argument_lengths[index.to_u64() - 1].to_u64()
@@ -365,7 +366,7 @@ priv fn macro_context<P>(e: TexEngine<P>, frame_index: u64, trace: u32, mut cont
         }
         consumed += 1
     }
-    let after = token_text(e, unpack_tokens(m.body[i..]), true)
+    let after = token_text(e, unpack_tokens(replacement[i..]), true)
     let before = pair.after.strip_suffix(after) ?? return false
     contexts.push(ShowContext { label, before, after })
     true

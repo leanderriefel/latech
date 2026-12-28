@@ -166,6 +166,30 @@ priv fn write24(mut bytes: Vec<u8>, value: u32) {
     bytes.push((value >> 16).to_u8())
 }
 
+// A saved call can reference a definition already introduced by a full
+// record. The compact bits are independent of the in-memory chunk layout.
+pub fn ExpansionTraces.snapshot_word(rows: ExpansionTraces, index: u64) -> Option<u64> {
+    if index >= rows.len() || index >= MAX_FORMAT_TRACE_ENTRIES { return .None }
+    let block = rows.blocks[index / BLOCK]
+    let bit: u64 = 1 << (index % BLOCK)
+    if block.full_mask & bit != 0 { return .None }
+    let full = block.full_before.to_u64() + (block.full_mask & (bit - 1)).popcount()
+    .Some(compact_at(rows.compact, index - full))
+}
+
+pub fn ExpansionTraces.restore_word(mut rows: ExpansionTraces, word: u64, file: Span) -> bool {
+    let index = rows.len()
+    let start = word & 0x1ffffff
+    let distance = (word & DISTANCE_MASK) >> 31
+    if index >= MAX_FORMAT_TRACE_ENTRIES || word >> 46 >= rows.definitions.len() || distance > index ||
+        start < file.start || start + ((word >> 25) & 63) > file.end { return false }
+    if index % BLOCK == 0 {
+        rows.blocks.push(TraceBlock { full_before: rows.full.len().to_u32(), repeated_before: 0 })
+    }
+    push_compact(mut rows.compact, word)
+    true
+}
+
 pub fn ExpansionTraces.get(rows: ExpansionTraces, index: u64) -> Option<ExpansionTrace> {
     if index >= rows.len() { return .None }
     let block = index / BLOCK

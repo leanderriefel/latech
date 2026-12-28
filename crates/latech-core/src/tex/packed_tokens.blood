@@ -13,7 +13,7 @@ priv struct PackedToken {
 
 priv const PACKED_SPACE: u32 = 16 << 21
 
-@inline
+@inline(always)
 priv fn pack_kind(kind: TexTokenKind) -> u32 {
     match kind {
         .Control(id) => 0x80000000 | id
@@ -25,12 +25,12 @@ priv fn pack_kind(kind: TexTokenKind) -> u32 {
     }
 }
 
-@inline
+@inline(always)
 priv fn unpack_kind(t: PackedToken) -> TexTokenKind {
     decode_kind(t.code)
 }
 
-@inline
+@inline(always)
 priv fn decode_kind(code: u32) -> TexTokenKind {
     if code >= 0x80000000 {
         return .Control(if code == CONDITIONAL_RELAX { CONDITIONAL_RELAX } else { code & 0x7fffffff })
@@ -46,7 +46,7 @@ priv fn decode_kind(code: u32) -> TexTokenKind {
     }
 }
 
-@inline
+@inline(always)
 priv fn pack_token(t: TexToken) -> PackedToken {
     PackedToken {
         code: pack_kind(t.kind), start: t.origin.span.start.to_u32(), end: t.origin.span.end.to_u32()
@@ -54,7 +54,7 @@ priv fn pack_token(t: TexToken) -> PackedToken {
     }
 }
 
-@inline
+@inline(always)
 priv fn unpack_origin(t: PackedToken) -> latech.core.source.Origin {
     latech.core.source.Origin {
         span: latech.core.source.Span { start: t.start.to_u64(), end: t.end.to_u64() }
@@ -62,7 +62,7 @@ priv fn unpack_origin(t: PackedToken) -> latech.core.source.Origin {
     }
 }
 
-@inline
+@inline(always)
 priv fn unpack_token(t: PackedToken) -> TexToken {
     TexToken { kind: unpack_kind(t), origin: unpack_origin(t) }
 }
@@ -77,4 +77,18 @@ priv fn unpack_tokens(tokens: [PackedToken]) -> Vec<TexToken> {
     let result: Vec<TexToken> = Vec.with_capacity(tokens.len())
     for t in tokens { result.push(unpack_token(t)) }
     result
+}
+
+@inline(always)
+priv fn command_code(code: u32) -> bool {
+    code >= 0x80000000 || code >> 21 == 17
+}
+
+@inline(always)
+priv fn packed_meaning<P>(e: TexEngine<P>, code: u32) -> Meaning {
+    if code >= 0x80000000 && !e.observed.watch && e.alignment.frames.is_empty() {
+        let id = (code & 0x7fffffff).to_u64()
+        if id < e.state.controls.len() { return e.state.controls[id] }
+    }
+    meaning(e, decode_kind(code))
 }

@@ -13,7 +13,7 @@ priv fn accent_glyph<P>(mut e: TexEngine<P>, character: u32, origin: latech.core
 priv fn scan_accent_base<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) -> Option<Node> fails { latech.core.source.CompileError } {
     while next_nonspace_nonrelax(mut e)? is .Some(t) {
         if e.raw_noexpand { continue }
-        if (key_of(t.kind).is_some() || t.kind is .Font(_)) && execute_assignment(mut e, t, true)? { continue }
+        if (key_of(t.kind).is_some() || t.kind is .Font(_)) && execute_assignment(mut e, pack_token(t), true)? { continue }
         let character = match meaning(e, t.kind) {
             .Token(.Character(ch, .Letter | .Other)) | .Character(ch) => ch
             .Primitive(.Extra(.Char)) => scan_font_code(mut e, t.origin)?

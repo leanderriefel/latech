@@ -114,7 +114,7 @@ priv fn expand_utility<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
             "$n"
         }
     }
-    replay_tokens(mut e, string_tokens(text, at), at, false, false)?
+    replay_string(mut e, text, at)?
 }
 
 priv fn color_stack_tokens<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> Vec<TexToken> fails { latech.core.source.CompileError } {

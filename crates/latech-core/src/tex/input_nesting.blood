@@ -103,12 +103,11 @@ priv fn advance(mut frame: InputFrame, item: InputChar) {
     if item.synthetic { frame.prepared = false }
 }
 
-// Buffer decoded ASCII across a control word or a constructed name. A full
-// chunk still fits in an inline Blood string. Other scalars use the normal
-// Unicode encoder, including bytes above 127 in classic input.
+// Probe interned ASCII names directly, including long expl3 control words.
+// Non-ASCII scalars and longer names use the ordinary Unicode encoder.
 priv struct NameBuffer {
     text: str = ""
-    ascii: [u8; 23] = [0; 23]
+    ascii: [u8; 96] = [0; 96]
     used: u64 = 0
 }
 
@@ -129,6 +128,12 @@ priv fn append_name_char(mut name: NameBuffer, ch: u32) {
     if name.used == name.ascii.len() { flush_name(mut name) }
     name.ascii[name.used] = ch.to_u8()
     name.used += 1
+}
+
+priv fn lookup_name<P>(e: TexEngine<P>, mut name: NameBuffer) -> Option<u32> {
+    if name.text.is_empty() { return e.names.lookup_bytes(name.ascii[..name.used]) }
+    flush_name(mut name)
+    e.names.lookup(name.text)
 }
 
 priv fn finish_name(move name: NameBuffer) -> str {
@@ -246,44 +251,44 @@ priv fn resume_after_eof<P>(mut e: TexEngine<P>, i: u64, move frame: InputFrame)
     true
 }
 
-// Writable scratch only. Consumers either fill this slot from the current
-// frame or use the complete reader, including its EOF and error paths.
-priv const PENDING_TOKEN: TexToken = TexToken {
-    kind: .Space,
-    origin: latech.core.source.Origin { span: latech.core.source.Span { start: 0, end: 0 } }
+@inline(always)
+priv fn read_raw<P>(mut e: TexEngine<P>, access: RawAccess) -> Option<TexToken> fails { latech.core.source.CompileError } {
+    let t = read_packed(mut e, access)? ?? return .None
+    .Some(unpack_token(t))
 }
 
 @inline(always)
-priv fn read_plain_replay<P>(mut e: TexEngine<P>, access: RawAccess, mut t: TexToken) -> bool {
-    // The usual case is a token from a plain macro replay. Keep the file,
-    // frame-transition and diagnostic paths out of this small return path.
-    if e.tokens > 0 && e.replay.len() > replay_floor(e) && e.tokens < e.next_cancel_check && e.tokens < e.budget &&
-        e.alignment.frames.is_empty() && (e.state.outer_definitions == 0 || e.scanner.is_none() || access == .Inspect) {
-        let n = e.replay.len() - 1
-        let pos = e.replay[n].pos
-        let list = replay_list(e, n)
-        if pos < list.len() && !e.replay[n].noexpand && e.replay[n].alignment.is_none() {
-            t = unpack_token(list[pos])
-            if e.replay[n].body_trace is .Some(trace) { t.origin.expansion = .Some(trace) }
+priv fn read_packed<P>(mut e: TexEngine<P>, access: RawAccess) -> Option<PackedToken> fails { latech.core.source.CompileError } {
+    if e.tokens > 0 && e.tokens < e.next_cancel_check && e.tokens < e.budget && e.alignment.frames.is_empty() {
+        let floor = replay_floor(e)
+        while e.replay.len() > floor {
+            let n = e.replay.len() - 1
+            if e.replay[n].alignment.is_some() { break }
+            let pos = e.replay[n].pos
+            let list = replay_list(e, n)
+            if pos == list.len() {
+                if e.replay[n].stop || e.replay[n].close_frontend.is_some() { break }
+                pop_replay(mut e, n)
+                continue
+            }
+            if e.replay[n].noexpand { break }
+            let t = list[pos]
+            if access == .Scan && e.state.outer_definitions != 0 && e.scanner.is_some() && !e.replay[n].frozen &&
+                command_code(t.code) && is_outer(e, unpack_kind(t)) { break }
+            if e.replay[n].body_trace is .Some(trace) { t.parent = trace + 1 }
             e.replay[n].pos = pos + 1
             if !e.replay[n].unread { e.tokens += 1 }
             e.frozen = e.replay[n].frozen
             e.raw_noexpand = false
             e.converted_alias = .None
-            return true
+            return .Some(t)
         }
     }
-    false
-}
-
-priv fn read_raw<P>(mut e: TexEngine<P>, access: RawAccess) -> Option<TexToken> fails { latech.core.source.CompileError } {
-    let t = PENDING_TOKEN
-    if read_plain_replay(mut e, access, mut t) { return .Some(t) }
     read_raw_slow(mut e, access)?
 }
 
 @inline(never)
-priv fn read_raw_slow<P>(mut e: TexEngine<P>, access: RawAccess) -> Option<TexToken> fails { latech.core.source.CompileError } {
+priv fn read_raw_slow<P>(mut e: TexEngine<P>, access: RawAccess) -> Option<PackedToken> fails { latech.core.source.CompileError } {
     if e.tokens == 0 { validate_input(e, e.source_map.main_origin())? }
     e.frozen = false
     e.raw_noexpand = false
@@ -298,16 +303,16 @@ priv fn read_raw_slow<P>(mut e: TexEngine<P>, access: RawAccess) -> Option<TexTo
                 if finish_replay(mut e, last)? { return .None }
                 continue
             }
-            let t = unpack_token(list[pos])
-            if e.replay[last].body_trace is .Some(trace) { t.origin.expansion = .Some(trace) }
+            let t = list[pos]
+            if e.replay[last].body_trace is .Some(trace) { t.parent = trace + 1 }
             e.replay[last].pos = pos + 1
             if pos + 1 == end && e.replay[last].alignment is .Some(.Suffix(n)) {
-                if e.alignment.frames.len() != n + 1 { fail e.source_map.error(t.origin, "interwoven TeX alignment templates") }
+                if e.alignment.frames.len() != n + 1 { fail e.source_map.error(unpack_origin(t), "interwoven TeX alignment templates") }
                 e.alignment.frames[n].ending = true
             }
             e.frozen = e.replay[last].frozen
-            e.raw_noexpand = e.replay[last].noexpand && token_command_expandable(e, t.kind)
-            if !e.replay[last].unread { charge(mut e, t)? }
+            e.raw_noexpand = e.replay[last].noexpand && token_command_expandable(e, unpack_kind(t))
+            if !e.replay[last].unread { charge(mut e, unpack_origin(t))? }
             t
         } else {
             if e.input.is_empty() { return .None }
@@ -318,13 +323,13 @@ priv fn read_raw_slow<P>(mut e: TexEngine<P>, access: RawAccess) -> Option<TexTo
                 continue
             }
             e.input[i] = frame
-            charge(mut e, t)?
-            t
+            charge(mut e, t.origin)?
+            pack_token(t)
         }
-        if !e.alignment.frames.is_empty() && alignment_raw(mut e, token)? { continue }
+        if !e.alignment.frames.is_empty() && alignment_raw(mut e, unpack_token(token))? { continue }
         if access == .Scan && e.state.outer_definitions != 0 && !e.frozen && !e.raw_noexpand &&
-           e.scanner is .Some(context) && is_outer(e, token.kind) {
-            fail forbidden_outer(e, token, context)
+           e.scanner is .Some(context) && command_code(token.code) && is_outer(e, unpack_kind(token)) {
+            fail forbidden_outer(e, unpack_token(token), context)
         }
         return .Some(token)
     }

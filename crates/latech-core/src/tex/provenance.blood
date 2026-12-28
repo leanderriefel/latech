@@ -21,11 +21,17 @@ priv struct TraceIndex {
 // During initialization the map and trace rows grow in the same order.
 // Use a repeated trace ID as a hint into the dense entries. Only the full
 // key can authorize reuse, including both expansion parents and spans.
+@overflow(wrap)
+@inline(always)
+priv fn trace_slot(key: TraceIdentity) -> u64 {
+    let mixed = (key.start ^ key.name.rotate_left(11) ^ key.parent.rotate_left(22)) * 0x9e3779b1
+    (mixed >> 20).to_u64()
+}
+
 priv fn TraceIndex.lookup(mut index: TraceIndex, key: TraceIdentity) -> Option<u32> {
     if index.entries.len() < RECENT_TRACES { return index.entries.lookup(key) }
     if index.recent.is_empty() { index.recent = Vec.filled(RECENT_TRACES, std.u32.MAX) }
-    let site = (key.start ^ key.name ^ key.parent).to_u64()
-    let slot = site & (RECENT_TRACES - 1)
+    let slot = trace_slot(key)
     let row = index.recent[slot].to_u64()
     if row < index.entries.len() && index.entries.keys_view()[row] == key {
         return .Some(index.entries.values_view()[row])
@@ -80,37 +86,37 @@ priv fn pending_trace<P>(e: TexEngine<P>, trace: u32) -> bool {
     e.deferred_traces.contains(trace)
 }
 
-priv fn trace_call<P>(mut e: TexEngine<P>, t: TexToken, definition: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
-    let name = match t.kind {
-        .Control(id) => id
-        .Active(ch) => intern(mut e, std.text.from_scalar(ch))
-        _ => fail e.source_map.error(t.origin, "invalid macro name")
-    }
-    let trace = latech.core.source.ExpansionTrace { call: t.origin, definition, name }
+priv fn trace_call<P>(mut e: TexEngine<P>, t: PackedToken, definition: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
+    let origin = unpack_origin(t)
+    let name = if t.code >= 0x80000000 { t.code & 0x7fffffff }
+        else if t.code >> 21 == 17 { intern(mut e, std.text.from_scalar(t.code & 0x1fffff)) }
+        else { fail e.source_map.error(origin, "invalid macro name") }
+    let trace = latech.core.source.ExpansionTrace { call: origin, definition, name }
     if !e.initialization {
         let index = e.source_map.expansions.len()
-        if e.source_map.expansions.append_known_format_call(e.definition_index, t.origin, definition, name) {
+        if e.source_map.expansions.append_known_format_call(e.definition_index, origin, definition, name) {
             return index.to_u32()
         }
         return e.source_map.expansions.push(trace, mut e.definition_index, latech.core.source.MAX_TRACE_BYTES) catch {
-            latech.core.source.SourceError { message } => fail e.source_map.error(t.origin, message)
+            latech.core.source.SourceError { message } => fail e.source_map.error(origin, message)
         }
     }
     let key = TraceIdentity {
-        name, start: t.origin.span.start.to_u32(), end: t.origin.span.end.to_u32(), parent: t.origin.expansion ?? std.u32.MAX
+        name, start: t.start, end: t.end, parent: origin.expansion ?? std.u32.MAX
         definition_start: definition.span.start.to_u32(), definition_end: definition.span.end.to_u32()
         definition_parent: definition.expansion ?? std.u32.MAX
     }
     if e.trace_ids.lookup(key) is .Some(id) { return id }
-    if t.origin.expansion is .Some(parent) && e.source_map.expansions.get(parent.to_u64()) is .Some(old) &&
+    if origin.expansion is .Some(parent) && e.source_map.expansions.get(parent.to_u64()) is .Some(old) &&
         old.name == name && old.definition == definition && !pending_trace(e, parent) { return parent }
     let limit = latech.core.source.MAX_FORMAT_TRACE_ENTRIES
     if e.source_map.expansions.len() >= limit {
-        fail e.source_map.error(t.origin, "expansion provenance limit exceeded ($limit entries)")
+        fail e.source_map.error(origin, "expansion provenance limit exceeded ($limit entries)")
     }
     let id = e.source_map.expansions.push(trace, mut e.definition_index, latech.core.source.MAX_TRACE_BYTES) catch {
-        latech.core.source.SourceError { message } => fail e.source_map.error(t.origin, message)
+        latech.core.source.SourceError { message } => fail e.source_map.error(origin, message)
     }
     e.trace_ids.entries.insert(key, id)
+    if !e.trace_ids.recent.is_empty() { e.trace_ids.recent[trace_slot(key)] = id }
     id
 }

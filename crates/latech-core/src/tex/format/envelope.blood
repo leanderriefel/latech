@@ -3,9 +3,9 @@ namespace latech.core.tex
 /// Blood-only state, independent of the archived LTFMT opcode and object graph.
 /// Header is LTBLOOD LF, little-endian version and payload length. The final
 /// 32 bytes are BLAKE3 over header and payload. The digest detects corruption.
-pub const BLOOD_FORMAT_VERSION: u32 = 1
+pub const BLOOD_FORMAT_VERSION: u32 = 2
 
-pub fn TexFormat.producer_id() -> str { "latech-blood-snapshot-v1" }
+pub fn TexFormat.producer_id() -> str { "latech-blood-snapshot-v2" }
 
 pub fn TexFormat.stored_identity(fmt: TexFormat) -> Option<str> { fmt.stored.clone() }
 

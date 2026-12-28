@@ -5,7 +5,7 @@ priv fn optional_space<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
 }
 
 priv fn keyword<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, word: str) -> bool fails { latech.core.source.CompileError } {
-    let saved: Vec<PackedToken> = []
+    let saved: Vec<PackedToken> = e.expansion.unread_buffers.try_pop() ?? []
     for c in word.chars() {
         let next = if saved.is_empty() { next_nonspace(mut e)? } else { expanded(mut e)? }
         if next is .Some(t) {
@@ -18,6 +18,10 @@ priv fn keyword<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, word:
             e.replay.push(Replay { tokens: saved, unread: true })
         }
         return false
+    }
+    if saved.cap() <= MAX_UNREAD_CAPACITY && e.expansion.unread_buffers.len() < MAX_UNREAD_BUFFERS {
+        saved.clear()
+        e.expansion.unread_buffers.push(move saved)
     }
     true
 }
@@ -58,8 +62,12 @@ priv fn character_code<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
 }
 
 priv fn scan_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: TexToken) -> Option<Slot> fails { latech.core.source.CompileError } {
-    let at = t.origin
-    let key: Slot = match meaning(e, t.kind) {
+    let action = meaning(e, t.kind)
+    scan_slot_action(mut e, action, t.origin)?
+}
+
+priv fn scan_slot_action<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, action: Meaning, at: latech.core.source.Origin) -> Option<Slot> fails { latech.core.source.CompileError } {
+    let key: Slot = match action {
         .Register(slot) | .Primitive(.Parameter(slot)) => slot
         .Primitive(.Box(.Sfcode)) => .SfCode(character_code(mut e, at)?)
         .Primitive(.Expansion(.Defaulthyphenchar)) => .Count(DEFAULT_HYPHEN_CHAR)
@@ -238,6 +246,15 @@ priv fn digit(kind: TexTokenKind, radix: i64) -> Option<i64> {
     .None
 }
 
+@inline(always)
+priv fn packed_digit(code: u32, radix: i64) -> Option<i64> {
+    let ch = code & 0x1fffff
+    let cat = code >> 21
+    if cat == 12 && ch >= '0' && ch <= '9' && ch.to_i64() - 48 < radix { return .Some(ch.to_i64() - 48) }
+    if radix == 16 && (cat == 11 || cat == 12) && ch >= 'A' && ch <= 'F' { return .Some(ch.to_i64() - 55) }
+    .None
+}
+
 priv fn integer<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
     if e.number_depth >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "integer scanning depth exceeded") }
     e.number_depth += 1
@@ -268,15 +285,15 @@ priv fn integer<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: l
     if radix == 10 && digit(start.kind, radix).is_none() {
         return sign * numeric_value(mut e, start, .Number)?.0
     }
-    let token = if radix == 10 { start } else { required(mut e, at)? }
+    let token = pack_token(if radix == 10 { start } else { required(mut e, at)? })
     let value: i64 = 0
     loop {
-        let d = digit(token.kind, radix) ?? fail e.source_map.error(token.origin, "missing integer digits")
+        let d = packed_digit(token.code, radix) ?? fail e.source_map.error(unpack_origin(token), "missing integer digits")
         value = value * radix + d
-        if value > MAX_TEX_INTEGER { fail e.source_map.error(token.origin, "Number too big") }
-        let .Some(next) = expanded(mut e)? else { break }
-        if digit(next.kind, radix).is_none() {
-            if next.kind != .Space { unread(mut e, next) }
+        if value > MAX_TEX_INTEGER { fail e.source_map.error(unpack_origin(token), "Number too big") }
+        let .Some(next) = expanded_packed(mut e)? else { break }
+        if packed_digit(next.code, radix).is_none() {
+            if next.code != PACKED_SPACE { unread(mut e, unpack_token(next)) }
             break
         }
         token = next

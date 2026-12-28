@@ -213,29 +213,31 @@ pub fn TexEngine.set_input_mode<P>(mut e: TexEngine<P>, mode: TexInputMode) fail
     e.mode = mode
 }
 
-priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, first: TexToken, accent: bool) -> bool fails { latech.core.source.CompileError } {
+priv fn execute_assignment<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, first: PackedToken, accent: bool) -> bool fails { latech.core.source.CompileError } {
     let t = first
     let global = false
     let long = false
     let outer = false
     let protected = false
+    let m = packed_meaning(e, t.code)
     loop {
-        match meaning(e, t.kind) {
+        match m {
             .Primitive(.Global) => global = true
             .Primitive(.Long) => long = true
             .Primitive(.Outer) => outer = true
             .Primitive(.Protected) => protected = true
             _ => break
         }
-        t = next_nonspace_nonrelax(mut e)? ?? fail e.source_map.error(first.origin, "expected assignment after prefix")
+        let next = next_nonspace_nonrelax(mut e)? ?? fail e.source_map.error(unpack_origin(first), "expected assignment after prefix")
+        t = pack_token(next)
+        m = packed_meaning(e, t.code)
     }
-    let at = t.origin
-    let m = meaning(e, t.kind)
+    let at = unpack_origin(t)
     let def = m is .Primitive(.Def | .Edef | .Gdef | .Xdef)
     if (long || outer || protected) && !def { fail e.source_map.error(at, "macro prefix requires a definition") }
     let globaldefs = number(e.state, .GlobalDefs, 0)
     let force = globaldefs > 0 || (globaldefs == 0 && (global || (m is .Primitive(.Gdef | .Xdef))))
-    if scan_slot(mut e, t)? is .Some(key) {
+    if scan_slot_action(mut e, m, at)? is .Some(key) {
         assign_slot(mut e, key, at, force)?
     } else {
         match m {
@@ -417,18 +419,18 @@ pub fn TexEngine.next_until<P: latech.core.project.InputProvider>(mut e: TexEngi
     while !e.finished {
         if e.observed.startup { finish_clock_startup(mut e) }
         if stop is .Some(offset) && e.input.len() == 1 && e.input[0].cursor >= offset { break }
-        let .Some(item) = expanded(mut e)? else {
+        let .Some(item) = expanded_packed(mut e)? else {
             finish(mut e)?
             break
         }
-        let t = item
+        let t = unpack_token(item)
         let at = t.origin
         before_word_command(mut e, t)?
         if (e.frozen || e.raw_noexpand) && key_of(t.kind).is_some() { continue }
         if alignment_display_waiting(e) { finish_alignment_display(mut e, t)?; continue }
         if prepare_paragraph_token(mut e, t)? { continue }
         if source_math_token(mut e, t)? { continue }
-        if (key_of(t.kind).is_some() || t.kind is .Font(_)) && execute_assignment(mut e, t, false)? { continue }
+        if (key_of(t.kind).is_some() || t.kind is .Font(_)) && execute_assignment(mut e, item, false)? { continue }
         match meaning(e, t.kind) {
             .Primitive(.Begingroup | .Endgroup) => {
                 let open = meaning(e, t.kind) == .Primitive(.Begingroup)

@@ -85,7 +85,7 @@ priv fn new_counter<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, n
         let child = intern(mut e, name)
         let body: Vec<TexToken> = [TexToken { kind: .Control(child), origin: at }]
         match meaning(e, .Control(reset)) {
-            .Macro(index) => for t in e.state.definitions[index].body {
+            .Macro(index) => for t in macro_body(e.state.definitions[index], e.state.format_body) {
                 if body.len() >= 32767 { fail e.source_map.error(at, "counter reset list exceeds 32767 entries") }
                 body.push(unpack_token(t))
             }
@@ -107,10 +107,10 @@ priv fn reset_children<P>(mut e: TexEngine<P>, name: str, at: latech.core.source
         if seen.contains(reset) { continue }
         seen.insert(reset, true)
         let .Macro(index) = meaning(e, .Control(reset)) else { continue }
-        for i in 0..e.state.definitions[index].body.len() {
+        for i in 0..macro_body(e.state.definitions[index], e.state.format_body).len() {
             work += 1
             if work > MAX_NODE_WORK { fail e.source_map.error(at, "counter reset work limit exceeded") }
-            let .Control(id) = unpack_kind(e.state.definitions[index].body[i]) else { continue }
+            let .Control(id) = unpack_kind(macro_body(e.state.definitions[index], e.state.format_body)[i]) else { continue }
             let child = e.name(id).to_owned()
             let (_, count) = counter_id(mut e, child, at)?
             set_number(mut e.state, .Count(count), 0, true)
