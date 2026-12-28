@@ -4,12 +4,13 @@ namespace latech.core.shaping
 pub struct ShapedGlyph {
     pub x_offset: i64 = 0, pub y_offset: i64 = 0, pub advance: i64
     pub byte_start: u64, pub byte_len: u64, pub glyph_id: Option<u16> = .None
-    priv id: u16, priv mark: bool, priv order: u8, priv component: u64 = 0, priv parts: u64 = 1
+    priv form: Form = .None, priv formed: bool = false, priv level: u8 = 0, priv needs_anchor: bool = false
+    priv id: u16, priv mark: bool, priv order: u8, priv component: u16 = 0, priv parts: u16 = 1
 }
 pub struct ShapedText { pub glyphs: Vec<ShapedGlyph>, pub width: i64, pub adjusted: bool }
 pub struct Error { pub message: str }
 @derive(Copy)
-priv struct Lookup { at: u64, kind: u64, flags: u64 }
+priv struct Lookup { at: u64, kind: u64, flags: u64, form: Form = .None }
 
 priv fn word(d: [u8], p: u64) -> Option<u64> { .Some(latech.core.font.u16_at(d, p)?.to_u64()) }
 priv fn child(d: [u8], p: u64, off: u64) -> Option<u64> {
@@ -61,9 +62,227 @@ priv fn glyph_class(d: [u8], at: u64, id: u16) -> Option<u64> {
     .Some(0)
 }
 
-pub fn is_combining_mark(c: u32) -> bool { c >= 0x300 && c <= 0x36f }
+priv const ARABIC: u32 = 0x61726162
+priv const HEBREW: u32 = 0x68656272
+
+@derive(Copy, Eq)
+priv enum Joining { None, Right, Dual, Causing, Transparent }
+@derive(Copy, Eq)
+priv enum Form { None, Isolated, Final, Medial, Initial }
+
+pub fn is_arabic_mark(c: u32) -> bool { c >= 0x64b && c <= 0x652 }
+
+priv fn joining(c: u32) -> Joining {
+    if is_arabic_mark(c) || (c >= 0x300 && c <= 0x36f) { return .Transparent }
+    if c == 0x640 { return .Causing }
+    if c is 0x622 | 0x623 | 0x624 | 0x625 | 0x627 | 0x629 | 0x62f | 0x630 | 0x631 | 0x632 | 0x648 | 0x671 | 0x698 { return .Right }
+    if (c >= 0x626 && c <= 0x63a) || (c >= 0x641 && c <= 0x64a) || c is 0x67e | 0x686 | 0x6a9 | 0x6af | 0x6cc { return .Dual }
+    .None
+}
+
+pub fn unsupported_script(c: u32) -> bool {
+    if c < 0x590 { return false }
+    if c <= 0x8ff {
+        if (c >= 0x5d0 && c <= 0x5ea) || (c >= 0x5ef && c <= 0x5f4) || c is 0x5be | 0x5c0 | 0x5c3 | 0x5c6 { return false }
+        if (c >= 0x660 && c <= 0x66d) || (c >= 0x6f0 && c <= 0x6f9) || c is 0x60c | 0x61b | 0x61f | 0x621 { return false }
+        return joining(c) == .None
+    }
+    c <= 0x109f || (c >= 0x1700 && c <= 0x18af) || (c >= 0x1900 && c <= 0x1c7f)
+        || (c >= 0x1cd0 && c <= 0x1cff)
+        || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f)
+        || (c >= 0xa800 && c <= 0xaaff) || (c >= 0xabc0 && c <= 0xabff)
+        || (c >= 0xfb1d && c <= 0xfdff) || (c >= 0xfe70 && c <= 0xfeff)
+        || (c >= 0x10800 && c <= 0x11fff) || (c >= 0x1e800 && c <= 0x1eeff)
+}
+
+priv fn assign_forms(text: str, mut gs: Vec<ShapedGlyph>) {
+    let previous: Option<u64> = .None
+    for i in 0..gs.len() {
+        let kind = joining(std.text.decode_char(text,gs[i].byte_start).c)
+        if kind == .Transparent { continue }
+        if kind != .None && previous is .Some(p) {
+            if gs[p].form == .Isolated { gs[p].form = .Initial }
+            else if gs[p].form == .Final { gs[p].form = .Medial }
+            if kind != .Causing { gs[i].form = .Final }
+        } else if kind is .Dual | .Right { gs[i].form = .Isolated }
+        previous = if kind is .Dual | .Causing { .Some(i) } else { .None }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Bidi { Left, Right, Arabic, European, ArabicNumber, Mark, Separator, Common, Terminator, Neutral }
+
+@derive(Copy)
+priv struct Scalar { c: u32, kind: Bidi, close: u64 = 0, level: u8 = 0 }
+
+priv fn bidi_class(c: std.text.Char) -> Bidi {
+    if is_combining_mark(c) { return .Mark }
+    if (c >= '0' && c <= '9') || (c >= 0x6f0 && c <= 0x6f9) { return .European }
+    if (c >= 0x660 && c <= 0x669) || c is 0x66b | 0x66c { return .ArabicNumber }
+    if c is '+' | '-' | 0x2212 { return .Separator }
+    if c is ',' | '.' | ':' | '/' | 0xa0 | 0x60c | 0x202f { return .Common }
+    if c is '#' | '$' | '%' | 0x66a | 0xa2 | 0xa3 | 0xa4 | 0xa5 | 0x20ac { return .Terminator }
+    if c >= 0x590 && c <= 0x5ff { return .Right }
+    if c >= 0x600 && c <= 0x6ff { return .Arabic }
+    if std.text.is_alphabetic(c) { return .Left }
+    .Neutral
+}
+
+priv fn mirror(c: u32) -> u32 {
+    match c {
+        '(' => ')', ')' => '(', '[' => ']', ']' => '[', '{' => '}', '}' => '{', '<' => '>', '>' => '<',
+        _ => c
+    }
+}
+
+priv fn resolve_weak(mut chars: Vec<Scalar>, base: Bidi) {
+    let strong = base
+    let previous = base
+    for item in mut chars {
+        if item.kind == .Mark { item.kind = previous }
+        previous = item.kind
+        if item.kind is .Left | .Right | .Arabic { strong = item.kind }
+        if item.kind == .European && strong == .Arabic { item.kind = .ArabicNumber }
+        if item.kind == .Arabic { item.kind = .Right }
+    }
+    for i in 1..chars.len() {
+        if i+1 == chars.len() { break }
+        let a = chars[i-1].kind
+        if a != chars[i+1].kind { continue }
+        if a == .European && (chars[i].kind is .Separator | .Common) { chars[i].kind = a }
+        if a == .ArabicNumber && chars[i].kind == .Common { chars[i].kind = a }
+    }
+    let i: u64 = 0
+    while i < chars.len() {
+        if chars[i].kind != .Terminator { i += 1; continue }
+        let start = i
+        while i < chars.len() && chars[i].kind == .Terminator { i += 1 }
+        if (start > 0 && chars[start-1].kind == .European) || (i < chars.len() && chars[i].kind == .European) {
+            for j in start..i { chars[j].kind = .European }
+        }
+    }
+    strong = base
+    for item in mut chars {
+        if item.kind is .Separator | .Common | .Terminator { item.kind = .Neutral }
+        if item.kind is .Left | .Right { strong = item.kind }
+        if item.kind == .European && strong == .Left { item.kind = .Left }
+    }
+}
+
+priv fn direction(kind: Bidi) -> Bidi {
+    if kind is .ArabicNumber | .European { return .Right }
+    kind
+}
+
+priv fn resolve_brackets(mut chars: Vec<Scalar>, base: Bidi) fails { Error } {
+    let stack: Vec<u64> = []
+    for i in 0..chars.len() {
+        let c = chars[i].c
+        if c is '(' | '[' | '{' {
+            if stack.len() == 63 { fail Error { message: "bidirectional bracket nesting limit exceeded" } }
+            stack.push(i)
+        } else if c is ')' | ']' | '}' {
+            let j = stack.len()
+            while j > 0 {
+                j -= 1
+                let open = stack[j]
+                if chars[open].c == mirror(c) {
+                    chars[open].close = i
+                    stack.truncate(j)
+                    break
+                }
+            }
+        }
+    }
+    // N0 resolves outer pairs first. Numbers have right-to-left influence here.
+    let before = base
+    for i in 0..chars.len() {
+        let close = chars[i].close
+        if close != 0 {
+            let resolved = Bidi.Neutral
+            for j in i+1..close {
+                let inside = direction(chars[j].kind)
+                if inside == base { resolved = base; break }
+                if inside != .Neutral { resolved = before }
+            }
+            chars[i].kind = resolved
+            chars[close].kind = resolved
+        }
+        if chars[i].kind != .Neutral { before = direction(chars[i].kind) }
+    }
+}
+
+priv fn bidi_line(text: str) -> Vec<Scalar> fails { Error } {
+    let chars: Vec<Scalar> = []
+    if text.is_ascii() { return chars }
+    let at: u64 = 0
+    let active = false
+    while at < text.len() {
+        let ch = std.text.decode_char(text,at)
+        if unsupported_script(ch.c) {
+            let code = std.text.fmt_hex_u64_upper(ch.c.to_u64(),4)
+            fail Error { message: "unsupported text glyph U+$code at byte $at" }
+        }
+        if ch.c >= 0x590 && ch.c <= 0x6ff { active = true }
+        at += ch.len
+    }
+    if !active { return chars }
+    let base = Bidi.Neutral
+    at = 0
+    while at < text.len() {
+        if chars.len() >= 1048576 { fail Error { message: "bidirectional line length limit exceeded" } }
+        let ch = std.text.decode_char(text,at)
+        let kind = bidi_class(ch.c)
+        if base == .Neutral && (kind is .Left | .Right | .Arabic) {
+            base = if kind == .Left { .Left } else { .Right }
+        }
+        chars.push(Scalar { c: ch.c, kind })
+        at += ch.len
+    }
+    if base == .Neutral { base = .Left }
+    resolve_weak(mut chars,base)
+    resolve_brackets(mut chars,base)?
+    let before = base
+    let i: u64 = 0
+    while i < chars.len() {
+        let start = i
+        while i < chars.len() && chars[i].kind == .Neutral { i += 1 }
+        let after = if i == chars.len() { base } else { direction(chars[i].kind) }
+        let neutral = if before == after { before } else { base }
+        for j in start..i { chars[j].kind = neutral }
+        before = after
+        i += 1
+    }
+    for item in mut chars {
+        item.level = if item.kind == .Right { 1 } else if base == .Right || item.kind != .Left { 2 } else { 0 }
+    }
+    chars
+}
+
+priv fn visual_order(mut gs: Vec<ShapedGlyph>) {
+    // Without explicit embeddings, L2 needs only levels two and one.
+    let levels: [u8;2] = [2,1]
+    for level in levels {
+        let i: u64 = 0
+        while i < gs.len() {
+            if gs[i].level < level { i += 1; continue }
+            let start = i
+            while i < gs.len() && gs[i].level >= level { i += 1 }
+            for j in 0..(i-start)/2 {
+                let tmp = gs[start+j]
+                gs[start+j] = gs[i-1-j]
+                gs[i-1-j] = tmp
+            }
+        }
+    }
+}
+
+pub fn is_combining_mark(c: u32) -> bool { (c >= 0x300 && c <= 0x36f) || is_arabic_mark(c) }
 priv fn order(c: u32) -> u8 {
     if !is_combining_mark(c) { return 0 }
+    // Arabic shaping puts shadda before the vowels it combines with.
+    if c == 0x651 { return 22 }
+    if is_arabic_mark(c) { return (c - 0x64b + 27).to_u8() }
     if c >= 0x334 && c <= 0x338 { return 1 }
     if c is 0x321 | 0x322 | 0x327 | 0x328 { return 202 }
     if c == 0x31b { return 216 }
@@ -83,16 +302,28 @@ priv fn script(c: u32) -> u32 {
         || (c >= 0x2c60 && c <= 0x2c7f) || (c >= 0xa720 && c <= 0xa7ff) { return 0x6c61746e }
     if (c >= 0x370 && c <= 0x3ff) || (c >= 0x1f00 && c <= 0x1fff) { return 0x6772656b }
     if (c >= 0x400 && c <= 0x52f) || (c >= 0x1c80 && c <= 0x1c8f) || (c >= 0x2de0 && c <= 0x2dff) || (c >= 0xa640 && c <= 0xa69f) { return 0x6379726c }
-    if (c >= 0x590 && c <= 0x5ff) || (c >= 0xfb1d && c <= 0xfb4f) { return 0x68656272 }
-    if (c >= 0x600 && c <= 0x6ff) || (c >= 0x750 && c <= 0x77f) || (c >= 0x8a0 && c <= 0x8ff)
-        || (c >= 0xfb50 && c <= 0xfdff) || (c >= 0xfe70 && c <= 0xfeff) { return 0x61726162 }
-    if (c >= 0x900 && c <= 0x97f) || (c >= 0xa8e0 && c <= 0xa8ff) { return 0x64657661 }
+    if c >= 0x590 && c <= 0x5ff { return HEBREW }
+    if c >= 0x600 && c <= 0x6ff { return ARABIC }
     0
 }
 
-priv fn enabled(tag: [u8], sub: bool) -> bool {
-    if sub { return tag.eq(b"liga") || tag.eq(b"clig") || tag.eq(b"rlig") || tag.eq(b"ccmp") || tag.eq(b"locl") || tag.eq(b"calt") || tag.eq(b"rclt") }
-    tag.eq(b"kern") || tag.eq(b"mark") || tag.eq(b"mkmk") || tag.eq(b"curs")
+priv fn stage(tag: [u8], arabic: bool, sub: bool, required: bool) -> Option<u64> {
+    if !sub {
+        if required || tag.eq(b"kern") || tag.eq(b"mark") || tag.eq(b"mkmk") || tag.eq(b"curs") { return .Some(0) }
+        return .None
+    }
+    if tag.eq(b"ccmp") || tag.eq(b"locl") { return .Some(0) }
+    if arabic {
+        if tag.eq(b"isol") { return .Some(1) }
+        if tag.eq(b"fina") { return .Some(2) }
+        if tag.eq(b"medi") { return .Some(3) }
+        if tag.eq(b"init") { return .Some(4) }
+    }
+    if tag.eq(b"rlig") { return .Some(if arabic { 5 } else { 0 }) }
+    if tag.eq(b"calt") || tag.eq(b"rclt") { return .Some(if arabic { 6 } else { 0 }) }
+    if tag.eq(b"liga") || tag.eq(b"clig") { return .Some(if arabic { 7 } else { 0 }) }
+    if required { return .Some(0) }
+    .None
 }
 priv fn lookups(d: [u8], wanted: u32, sub: bool) -> Option<Vec<Lookup>> {
     let scripts = child(d, 0, 4)?
@@ -119,16 +350,21 @@ priv fn lookups(d: [u8], wanted: u32, sub: bool) -> Option<Vec<Lookup>> {
         if index >= word(d, features)? { return .None }
         let p = features + 2 + index * 6
         let feature = features + word(d, p + 4)?
-        if i != count && !enabled(d[p..p + 4], sub) { continue }
+        let .Some(phase) = stage(d[p..p + 4], wanted == ARABIC, sub, i == count) else { continue }
         let n = word(d, feature + 2)?
         if n > work { return .None }
         work -= n
-        for j in 0..n { let _ = indices.insert(word(d, feature + 4 + 2 * j)?) }
+        // The low 16 bits retain lookup order within each feature stage.
+        for j in 0..n { let _ = indices.insert((phase << 16) | word(d, feature + 4 + 2 * j)?) }
     }
     let keys = indices.items()
     keys.sort()
     let result: Vec<Lookup> = []
-    for index in keys {
+    for key in keys {
+        let index = key & 65535
+        let form: Form = match key >> 16 {
+            1 => .Isolated, 2 => .Final, 3 => .Medial, 4 => .Initial, _ => .None
+        }
         if index >= word(d, list)? { return .None }
         let at = child(d, list, 2 + index * 2)?
         let kind = word(d, at)?
@@ -136,7 +372,7 @@ priv fn lookups(d: [u8], wanted: u32, sub: bool) -> Option<Vec<Lookup>> {
         let n = word(d, at + 4)?
         if n > work { return .None }
         work -= n
-        result.push(Lookup { at, kind, flags })
+        result.push(Lookup { at, kind, flags, form })
     }
     .Some(result)
 }
@@ -363,9 +599,15 @@ priv fn position_at(d: [u8], gdef: Option<[u8]>, op: Lookup, guard: Filter, mut 
         } else if kind == 3 {
             let .Some(base) = visible(gs,guard,i,true,mut state.work)? else { break }
             let .Some((x,u,dy)) = cursive(d,t,gs[base].id,gs[i].id) else { continue }
-            gs[base].advance = x + gs[base].x_offset
-            gs[i].advance -= u + gs[i].x_offset
-            gs[i].x_offset = -u
+            if gs[i].level == 1 {
+                gs[base].advance -= x + gs[base].x_offset
+                gs[base].x_offset = -x
+                gs[i].advance = u + gs[i].x_offset
+            } else {
+                gs[base].advance = x + gs[base].x_offset
+                gs[i].advance -= u + gs[i].x_offset
+                gs[i].x_offset = -u
+            }
             state.cursive.push((base,i,dy,(op.flags & 1) != 0))
         } else if kind is 4 | 5 | 6 {
             if !gs[i].mark { break }
@@ -378,13 +620,14 @@ priv fn position_at(d: [u8], gdef: Option<[u8]>, op: Lookup, guard: Filter, mut 
                     base = prev
                 }
             }
-            let component: Option<u64> = if kind == 5 { .Some(gs[i].component) } else { .None }
+            let component: Option<u64> = if kind == 5 { .Some(gs[i].component.to_u64()) } else { .None }
             let .Some((x,y)) = attachment(d,t,gs[base].id,gs[i].id,component) else { continue }
             if state.marks.is_empty() {
                 charge(mut state.work,gs.len())?
                 state.marks = Vec.filled<MarkLink>(gs.len(),MarkLink {})
             }
             state.marks[i].parent = .Some(base)
+            gs[i].needs_anchor = false
             gs[i].x_offset = x
             gs[i].y_offset = y
         }
@@ -428,12 +671,18 @@ priv fn positions(d: [u8], tag: u32, gdef: Option<[u8]>, mut gs: Vec<ShapedGlyph
             }
         }
     }
+    if tag == ARABIC {
+        for g in mut gs { if g.mark { g.advance = 0 } }
+    }
     // A later SinglePos can move a base or change the pen between two anchors.
     let pen: i64 = 0
     for i in 0..state.marks.len() {
         state.marks[i].pen = pen
         if state.marks[i].parent is .Some(base) {
-            gs[i].x_offset += gs[base].x_offset + state.marks[base].pen - pen
+            let distance = if gs[i].level == 1 {
+                pen + gs[i].advance - state.marks[base].pen - gs[base].advance
+            } else { state.marks[base].pen - pen }
+            gs[i].x_offset += gs[base].x_offset + distance
             gs[i].y_offset += gs[base].y_offset
         }
         pen += gs[i].advance
@@ -441,24 +690,34 @@ priv fn positions(d: [u8], tag: u32, gdef: Option<[u8]>, mut gs: Vec<ShapedGlyph
 }
 
 pub fn shape_text(f: latech.core.font.Font, text: str) -> ShapedText fails { Error } {
-    let result = ShapedText { glyphs: [], width: 0, adjusted: false }
+    let chars = bidi_line(text)?
+    let result = ShapedText { glyphs: [], width: 0, adjusted: !chars.is_empty() }
     let order_work: u64 = 8000000
     let gdef = f.table_bytes("GDEF")
     let classes = if gdef is .Some(g) { child(g,0,4) ?? 0 } else { 0 }
-    let start: u64 = 0
-    while start < text.len() {
-        let space = text.byte(start) == ' '
-        let end = if space { start + 1 } else { text.find_from(" ", start) ?? text.len() }
+    let at: u64 = 0
+    let index: u64 = 0
+    while at < text.len() {
+        let space = text.byte(at) == ' '
+        let level: u8 = if chars.is_empty() { 0 } else { chars[index].level }
         let gs: Vec<ShapedGlyph> = []
         let tag: u32 = 0
-        let at = start
-        while at < end {
+        while at < text.len() {
+            if !chars.is_empty() && chars[index].level != level { break }
             let c = std.text.decode_char(text, at)
-            let .Some(g) = f.glyph(c.c) else { fail Error { message: "missing glyph at byte $at" } }
             if tag == 0 { tag = script(c.c) }
+            else if level == 1 {
+                let current = script(c.c)
+                if current != 0 && tag != current { break }
+            }
+            let code: u32 = c.c
+            if level == 1 { code = mirror(code) }
+            let .Some(g) = f.glyph(code) else { fail Error { message: "missing glyph at byte $at" } }
             let rank = order(c.c)
             let mark = if classes != 0 && gdef is .Some(table) { glyph_class(table,classes,g.id) == .Some(3) } else { is_combining_mark(c.c) }
-            let item = ShapedGlyph { id: g.id, advance: g.advance.to_i64(), byte_start: at, byte_len: c.len, mark, order: rank }
+            let item = ShapedGlyph { id: g.id, advance: g.advance.to_i64(), byte_start: at, byte_len: c.len,
+                mark, order: rank, level, needs_anchor: is_arabic_mark(c.c) }
+            if code != c.c { item.glyph_id = .Some(g.id) }
             let i = gs.len()
             gs.push(item)
             while rank != 0 && i > 0 && gs[i - 1].order > rank {
@@ -468,16 +727,26 @@ pub fn shape_text(f: latech.core.font.Font, text: str) -> ShapedText fails { Err
             }
             gs[i] = item
             at += c.len
+            index += 1
+            if space || (at < text.len() && text.byte(at) == ' ') { break }
         }
+        if tag == ARABIC { assign_forms(text,mut gs) }
         if !space && f.table_bytes("GSUB") is .Some(d) { substitutions(f, d, tag, mut gs)? }
         if !space && !gs.is_empty() && f.table_bytes("GPOS") is .Some(d) { positions(d, tag, gdef, mut gs)? }
         for g in gs {
+            if (g.form is .Initial | .Medial | .Final) && !g.formed {
+                fail Error { message: "missing Arabic joining form at byte ${g.byte_start}" }
+            }
+            if g.needs_anchor {
+                fail Error { message: "Arabic mark at byte ${g.byte_start} has no matching GPOS attachment" }
+            }
             result.width += g.advance
-            if g.glyph_id.is_some() || g.x_offset != 0 || g.y_offset != 0 || (f.glyph_by_id(g.id) is .Some(orig) && g.advance != orig.advance.to_i64()) { result.adjusted = true }
+            if !result.adjusted && (g.glyph_id.is_some() || g.x_offset != 0 || g.y_offset != 0
+                || (f.glyph_by_id(g.id) is .Some(orig) && g.advance != orig.advance.to_i64())) { result.adjusted = true }
             result.glyphs.push(g)
         }
-        start = end
     }
+    if !chars.is_empty() { visual_order(mut result.glyphs) }
     result
 }
 
@@ -547,7 +816,7 @@ namespace latech.core.shaping
 
 pub fn has_mark_positioning(d: [u8]) -> bool {
     // Match the default language systems reached by script() and the DFLT fallback.
-    let scripts: [u32; 7] = [0x44464c54, 0x6c61746e, 0x6772656b, 0x6379726c, 0x68656272, 0x61726162, 0x64657661]
+    let scripts: [u32; 6] = [0x44464c54, 0x6c61746e, 0x6772656b, 0x6379726c, HEBREW, ARABIC]
     for tag in scripts {
         let .Some(ops) = lookups(d, tag, false) else { continue }
         let work: u64 = 131072
@@ -774,6 +1043,10 @@ priv fn charge(mut work: u64, n: u64) fails { Error } {
 }
 priv fn apply(f: latech.core.font.Font, d: [u8], op: Lookup, mut gs: Vec<ShapedGlyph>, i: u64, depth: u64, mut work: u64) -> Option<Edit> fails { Error } {
     if i >= gs.len() || depth >= 8 { return .None }
+    if op.form != .None && gs[i].form != op.form {
+        charge(mut work,1)?
+        return .None
+    }
     let filter = filter(f.table_bytes("GDEF"),d,op)
     if ignores(filter,gs[i].id) { return .None }
     let n = word(d,op.at+4) ?? 0
@@ -799,6 +1072,7 @@ priv fn apply(f: latech.core.font.Font, d: [u8], op: Lookup, mut gs: Vec<ShapedG
                 if end >= current+edit.before { end = end-edit.before+edit.after }
                 else if end > current { end = current+edit.after }
             }
+            if op.form != .None && gs[i].glyph_id.is_some() { gs[i].formed = true }
             return .Some(Edit { before,after:std.num.max(1,end-i) })
         }
         if !(kind is 1 | 2 | 3 | 4 | 8) { continue }
@@ -813,12 +1087,12 @@ priv fn apply(f: latech.core.font.Font, d: [u8], op: Lookup, mut gs: Vec<ShapedG
         if gs.len()+insert > 1048576 { fail Error { message:"GSUB glyph count limit exceeded" } }
         let from_byte = source.byte_start
         let end_byte = from_byte + source.byte_len
-        let parts: u64 = 0
+        let parts: u16 = 0
         for k in 0..s.slots.len() {
             let slot = s.slots[k]
             from_byte = std.num.min(from_byte,gs[slot].byte_start)
             end_byte = std.num.max(end_byte,gs[slot].byte_start+gs[slot].byte_len)
-            parts += gs[slot].parts
+            parts = parts.saturating_add(gs[slot].parts)
             if k+1 < s.slots.len() {
                 for mark in slot+1..s.slots[k+1] { gs[mark].component = parts }
             }
@@ -831,11 +1105,13 @@ priv fn apply(f: latech.core.font.Font, d: [u8], op: Lookup, mut gs: Vec<ShapedG
             let .Some(glyph) = f.glyph_by_id(id) else { fail Error { message:"invalid GSUB output" } }
             let item = source
             item.id = id
+            if op.form != .None { item.formed = true }
             item.glyph_id = .Some(id)
             item.byte_start = from_byte
             item.byte_len = end_byte-from_byte
             item.advance = glyph.advance.to_i64()
             if filter.classes != 0 { item.mark = filter.class(id) == 3 }
+            if item.mark { item.form = .None }
             if remove > 0 { item.parts = parts }
             if k == 0 { gs[i] = item }
             else { gs.insert_copy(i+k,item) catch { NotFound {} => fail Error { message:"invalid multiple substitution" } } }

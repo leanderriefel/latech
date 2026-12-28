@@ -320,3 +320,52 @@ test "GPOS SinglePos adds Libertinus capital spacing to pair kerning only when s
     assert pair.width == 1245
     assert !spaced.shape_text("q")?.adjusted
 }
+
+namespace latech.core.shaping
+
+test "Hebrew uses HarfBuzz visual order and advances while preserving logical byte ranges" {
+    let f = latech.core.font.Font.bundled()?
+    let run = f.shape_text("שלום")?
+    assert run.adjusted && run.glyphs.len() == 4 && run.width == 1900
+    let ids: [u16;4] = [1184,1176,1183,1196]
+    let widths: [i64;4] = [527,285,476,612]
+    for i in 0..4 {
+        let g = run.glyphs[i]
+        assert g.id == ids[i] && g.advance == widths[i]
+        assert g.byte_start == 6 - 2*i && g.byte_len == 2
+    }
+}
+
+test "visual order keeps numbers and Latin words together and mirrors only odd levels" {
+    let f = latech.core.font.Font.bundled()?
+    for (logical,visual) in [
+        ("A אב 12 גד B","A דג 12 בא B"),
+        ("אב 12.34 xy גד","דג xy 12.34 בא"),
+        ("אב (CD 12) גד","דג (CD 12) בא"),
+        ("A (אב) B","A (בא) B"),
+        ("אב[גד]","[דג]בא"),
+        ("אב{ג<ד>}","{<ד>ג}בא"),
+        ("abcאב12","abc12בא"),
+        ("12 אב 34","34 בא 12")
+    ] {
+        let run = f.shape_text(logical)?
+        let at: u64 = 0
+        for g in run.glyphs {
+            let c = std.text.decode_char(visual,at)
+            let expected = f.glyph(c.c) ?? fail NotFound {}
+            assert g.id == expected.id
+            at += c.len
+        }
+        assert at == visual.len()
+    }
+}
+
+test "bidirectional bracket resolution reports excessive nesting" {
+    let f = latech.core.font.Font.bundled()?
+    let text = "א"
+    for _ in 0..63 { text.push("(") }
+    assert f.shape_text(text)?.glyphs.len() == 64
+    text.push("[")
+    let .Err(error) = try f.shape_text(text) else { fail NotFound {} }
+    assert error.message.contains("bracket nesting limit")
+}

@@ -130,3 +130,17 @@ test "text chunks span explicit and implicit default style and respect math and 
     assert text_chunk(content, 0, 6).1 == 1 && text_chunk(content, 1, 6).1 == 3
     assert text_chunk(content, 3, 6).1 == 6
 }
+
+test "article Hebrew line keeps logical text and projects visual glyphs to their source" {
+    let f = latech.core.font.Font.bundled()?
+    let lines = article_lines("שלום", latech.core.article_parse.Config {}, f)?
+    let line: view Line = lines[0]
+    assert line.text == "שלום" && line.positioned && line.runs.len() == 4
+    let x: [f32;4] = [0.0,5.27,8.12,12.88]
+    for i in 0..4 {
+        let run = line.runs[i]
+        assert run.range == span(6-2*i,8-2*i)
+        assert (run.x-x[i]).abs() < 0.001 && run.y == 0.0
+        assert line.origin_at(run.range.start) == .Some(latech.core.source.Origin { span:run.range })
+    }
+}

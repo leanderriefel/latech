@@ -80,7 +80,7 @@ test "inline style and literal reference errors retain the originating byte span
         (r"\ref{a\foo}", "reference label must be literal text"),
         (r"\unknown", r"unsupported inline command \unknown"),
         (r"$x", "unclosed inline math"),
-        ("א", "unsupported text glyph U+05D0; normalization/shaping is not implemented"),
+        ("ׁ", "unsupported text glyph U+05C1; normalization/shaping is not implemented"),
         ("́", "combining mark U+0301 requires a preceding base"),
         ("q\\textit{́}", "combining mark U+0301 requires a preceding base")
     ] {

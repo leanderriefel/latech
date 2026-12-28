@@ -205,6 +205,9 @@ priv fn Parser.flush_space<P>(mut p: Parser<P>) fails { latech.core.source.Compi
 
 priv fn Parser.emit<P>(mut p: Parser<P>, c: u32, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     let id = p.engine.selected_font_identity()
+    if latech.core.shaping.unsupported_script(c) || (c >= 0x590 && c <= 0x8ff && p.font.glyph(c).is_none()) {
+        fail p.error(origin, latech.core.content.unsupported(c))
+    }
     if !p.engine.font_character_present(id, c, origin)? || !p.engine.validate_resident_paint(id, origin)? { return }
     p.flush_space()?
     p.content.character(c, origin, p.style, p.font, p.engine.source_map)?

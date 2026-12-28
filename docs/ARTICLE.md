@@ -57,9 +57,49 @@ glyphs and are rejected when painting is requested.
   print their symbols. `\ ` supplies a normalized ordinary space.
 - `~` and category-11/12 literal spaces become nonbreaking spaces. Source `--`,
   `---`, two backticks, and two apostrophes become en/em dashes and double quotes.
-- Text is accepted when the embedded font contains its glyph, except control
-  characters and U+0590–08FF text requiring missing shaping support. U+0300–036F
-  combining marks are accepted when the selected script's GPOS `mark`
+- The embedded font must contain each input glyph. The decoder rejects
+  controls and limits U+0590–08FF to these characters.
+  - Hebrew letters and punctuation U+05BE, U+05C0, U+05C3, U+05C6,
+    U+05D0–05EA and U+05EF–05F4.
+  - Arabic punctuation U+060C, U+061B and U+061F, letters U+0621–063A,
+    tatweel U+0640, letters U+0641–064A, harakat U+064B–0652, digits and
+    punctuation U+0660–066D, U+0671, U+067E, U+0686, U+0698, U+06A9,
+    U+06AF, U+06CC and extended Arabic-Indic digits U+06F0–06F9.
+  - Hebrew points, other Arabic extensions, Syriac, Thaana and other
+    characters in this range fail explicitly. The decoder also rejects
+    Hebrew and Arabic presentation forms, explicit direction marks,
+    embeddings, overrides, isolates and their terminators, ZWJ and ZWNJ.
+    Indic and Southeast Asian shaping remain unsupported. The decoder
+    rejects the main Indic, Thai, Lao, Tibetan, Myanmar and Khmer blocks.
+- A horizontal line resolves direction independently within each continuous
+  text style between math objects. The first strong character selects the base
+  direction. Lines without a strong character default to left-to-right.
+  This subset of [UAX #9](https://www.unicode.org/reports/tr9/) resolves
+  nonspacing marks, European and Arabic-Indic numbers, common numeric
+  separators and neutral spans. It pairs `()`, `[]` and `{}` in opening order.
+  At odd levels it mirrors these brackets and `<>` using the font's cmap.
+  The shaper applies OpenType lookups in logical order and reorders the
+  resulting glyphs at levels two and one. Latin text and digits retain their
+  internal order. Line text and source offsets stay logical. PDF text
+  extractors can reorder ligature components or separate marks from a base.
+  A bidi segment allows 1,048,576 scalars and 63 open brackets.
+  Paragraph-wide resolution across line breaks, style or math boundaries,
+  the full Unicode bidi class and mirroring tables, and explicit directional
+  formatting remain open.
+- Arabic joining uses [Unicode joining types](https://www.unicode.org/Public/17.0.0/ucd/ArabicShaping.txt)
+  for the accepted letters. Right-joining letters connect to a preceding
+  dual-joining letter or tatweel. Dual-joining letters can also connect to the
+  next letter. Hamza breaks joining. Tatweel connects on both sides without
+  taking a positional form. Harakat are transparent to joining. Shadda sorts
+  ahead of vowels. The shaper applies `ccmp` and `locl`, then selects
+  `isol`, `fina`, `medi` or `init` per letter. It applies `rlig` (including
+  lam-alef in fonts that supply the ligature), then `calt` and `rclt`,
+  then `liga` and `clig`. Lookup indices determine order within each stage.
+  A required connected form without a matching substitution fails explicitly.
+  Harakat require a preceding base in the same style and a matching GPOS
+  attachment after substitution. Arabic marks have zero advance. Use
+  `compile --font` with a font such as DejaVu Sans for Arabic.
+- U+0300–036F combining marks are accepted when the selected script's GPOS `mark`
   lookups cover the mark and the preceding base glyph in the same style, or
   provide a mark-to-ligature anchor for that mark, and accept the mark under
   their GDEF lookup flags; otherwise unattached or unsupported combining
@@ -70,12 +110,13 @@ glyphs and are rejected when painting is requested.
   combining-mark sequence by Unicode Canonical Combining Class, preserving
   source order for equal classes and starting a new sequence at class zero,
   then applies bounded OpenType shaping for the default language system of the
-  first strong script in each space-delimited word. GDEF version 1.0–1.3
-  supplies glyph classes (base, ligature, mark and component),
+  first strong script in each space-delimited word. Direction changes and
+  transitions between Arabic and Hebrew also split shaping runs.
+  GDEF version 1.0–1.3 supplies glyph classes (base, ligature, mark and component),
   MarkAttachClassDef and MarkGlyphSetsDef. GSUB default features
   (`ccmp`, `locl`, `rlig`, `liga`, `clig`, `calt` and `rclt`, plus the selected
-  LangSys required feature) are applied in lookup-index order. Supported
-  lookups are SingleSubst formats 1 and 2, MultipleSubst format 1,
+  LangSys required feature) are applied in lookup-index order outside Arabic.
+  Supported lookups are SingleSubst formats 1 and 2, MultipleSubst format 1,
   AlternateSubst format 1 (selecting the first alternate), LigatureSubst
   format 1, ContextualSubst formats 1–3, ChainingContextualSubst formats 1–3,
   ReverseChainSingleSubst format 1 and extension lookup type 7 wrapping any of
@@ -102,11 +143,13 @@ glyphs and are rejected when painting is requested.
   the final base position and intervening advances. SinglePos reports
   unsupported device and variation adjustments explicitly.
   CursivePos format 1 connects a covered glyph's entry anchor to the
-  nearest preceding visible covered glyph's exit anchor, setting the preceding
-  advance to the exit x anchor and applying the entry anchor as an x offset and
-  advance reduction on the current glyph. Cursive cross-direction anchors
-  assign y offsets and propagate accumulated attachment offsets across chains;
-  the lookup `RightToLeft` flag selects the chain orientation as in HarfBuzz.
+  nearest preceding visible covered glyph's exit anchor. In left-to-right text,
+  the exit sets the preceding advance and the entry reduces the current
+  advance and shifts its origin. Right-to-left text uses the entry for the
+  current advance and the exit to adjust the preceding advance and origin.
+  Cursive cross-direction anchors assign y offsets and propagate accumulated
+  attachment offsets across chains.
+  The lookup `RightToLeft` flag selects the chain orientation as in HarfBuzz.
   GPOS `mark` MarkBasePos format 1 subtables (including lookup type 9 wrapping
   type 4) attach combining marks to the nearest preceding non-mark glyph in the
   word using anchor x and y offsets in design units, including any positioned
@@ -165,15 +208,14 @@ glyphs and are rejected when painting is requested.
   multiple-substitution clusters and alias-bearing CFF1 documents also emit
   bounded `/ActualText` spans. Other GSUB feature tags, device-table
   adjustments, language-specific LangSys records, vertical values, other
-  GPOS features, bidi reordering, Arabic joining
-  forms and Unicode normalization/composition are not applied. Cursive
-  positioning is limited to horizontal LTR layout, the selected default
-  LangSys, first-strong script selection and fonts without bidi reordering.
+  GPOS features and Unicode normalization or composition remain unsupported.
+  Cursive positioning is limited to horizontal layout and the selected
+  default LangSys.
   Mark-to-ligature positioning uses the same default LangSys, single-style,
   space-delimited word scope and GSUB ligature component tracking.
-  Canonical reordering covers only the accepted U+0300–036F marks before
-  shaping and attachment. Outside the GPOS errors described above, unsupported
-  lookups or malformed tables can be skipped. Malformed GDEF leaves glyph
+  Combining-mark reordering covers the accepted U+0300–036F marks and
+  Arabic harakat before shaping and attachment. Outside the GPOS errors
+  described above, unsupported lookups or malformed tables can be skipped. Malformed GDEF leaves glyph
   classes, mark classes and mark sets unavailable. A missing or out-of-range
   mark filtering set ignores all marks for that lookup. Reserved lookup-flag
   bits are ignored.
@@ -191,9 +233,9 @@ glyphs and are rejected when painting is requested.
   record counts; GDEF parsing caps mark glyph sets at 4,096 and total glyph
   entries across sets at 1,000,000. Text in scripts without a
   supported default-feature substitution or `kern`/`curs` feature, including
-  the bundled face's Hebrew coverage, keeps plain glyphs and advances;
-  combining marks whose font exposes no matching `mark` anchor, including those
-  in the CFF1 fixture, are rejected explicitly.
+  the bundled face's Hebrew coverage, keeps plain glyphs and advances.
+  The visual order can still change. Combining marks without a matching
+  attachment, including those in the CFF1 fixture, are rejected explicitly.
 - `\textbf`, `\textit`, `\emph`, `\textrm`, `\textnormal` take braced inline
   arguments. Nested emphasis toggles italic. Declarations `\bfseries`, `\itshape`,
   `\normalfont`, `\normalsize`, `\tiny`, `\small`, `\large`, `\Large`, `\huge` are scoped.

@@ -325,3 +325,101 @@ test "article paint identity includes HVAR coordinates even when the font progra
     assert doc.matches_paint_font(bold) && doc.matches_paint_font(same_weight)
     assert !doc.matches_paint_font(regular)
 }
+
+namespace latech.core.article
+
+priv fn arabic_substitutions() -> Vec<u8> {
+    let tags = ["liga","calt","rlig","isol","init","medi","fina","ccmp"]
+    let lookups = [
+        lookup(1,0,[1,6,1, 1,1,18]),
+        lookup(1,0,[1,6,2, 1,1,16]),
+        lookup(4,8,[1,30,2,10,20, 1,4,16,2,12, 1,4,17,2,12, 1,2,14,15]),
+        lookup(1,0,[1,6,5, 1,1,3]),
+        lookup(1,0,[2,10,2,9,14, 1,2,3,6]),
+        lookup(1,0,[2,10,2,10,15, 1,2,3,6]),
+        lookup(1,0,[2,12,3,12,11,13, 1,3,2,3,4]),
+        lookup(2,0,[1,14,1,8, 2,3,7, 1,1,20])
+    ]
+    let bytes = words([1,0,10,44,142, 1,0x6172,0x6162,8, 4,0, 0,65535,8,0,1,2,3,4,5,6,7, 8])
+    for i in 0..tags.len() {
+        bytes.push_bytes(tags[i])
+        bytes.push_u16_be(50+6*i.to_u16())
+    }
+    for i in 0..tags.len() { bytes.push_bytes(words([0,1,i.to_u16()])) }
+    bytes.push_u16_be(8)
+    for _ in tags { bytes.push_u16_be(0) }
+    for i in 0..lookups.len() {
+        bytes.put_u16_be(144+2*i,(bytes.len()-142).to_u16())
+        bytes.push_bytes(lookups[i])
+    }
+    bytes
+}
+
+test "article Arabic joining masks precede required ligatures and contextual and standard substitutions" {
+    let gdef = words([1,0,12,0,0,0, 1,7,1,3])
+    let gpos = feature("mark",[0],[mark_lookup(4,0,[(7,50,20)],[(9,145,440),(11,70,100),(19,350,620)])])
+    let f = fixture([500,250,300,500,500,200,600,0,510,260,320,530,280,540,300,330,450,470,490,520,560],
+        [(0x627,0x628,2),(0x62a,0x62a,4),(0x640,0x640,5),(0x644,0x644,6),(0x64a,0x64a,20),(0x64e,0x64e,7)],
+        [("GSUB",arabic_substitutions()),("GDEF",gdef),("GPOS",gpos)])?
+    assert matches_runs(f,"ب",[(.Some(8),0,2,0,0)])?
+    assert matches_runs(f,"ببب",[(.Some(11),4,6,0,0),(.Some(10),2,4,530,0),(.Some(9),0,2,850,0)])?
+    assert matches_runs(f,"باب",[(.Some(8),4,6,0,0),(.Some(12),2,4,510,0),(.Some(9),0,2,790,0)])?
+    assert matches_runs(f,"لا",[(.Some(19),0,4,0,0)])?
+    assert matches_runs(f,"بلا",[(.Some(17),2,6,0,0),(.Some(9),0,2,470,0)])?
+    assert matches_runs(f,"بـت",[(.Some(13),4,6,0,0),(.None,2,4,540,0),(.Some(9),0,2,740,0)])?
+    assert matches_runs(f,"بَت",[(.Some(13),4,6,0,0),(.None,2,4,635,420),(.Some(9),0,2,540,0)])?
+    assert matches_runs(f,"بي",[(.Some(7),2,4,20,80),(.Some(11),2,4,0,0),(.Some(9),0,2,530,0)])?
+    assert matches_runs(f,"لَا",[(.None,2,4,300,600),(.Some(19),0,6,0,0)])?
+    let .Err(error) = try compile(article_source("بَ"),f) else { fail NotFound {} }
+    assert error.message.contains("no matching GPOS attachment")
+}
+
+test "article preserves Arabic digits and mirrors the painted glyph without changing its logical range" {
+    let f = fixture([500,250,200,240,290,310,490,510,530,550],
+        [(40,41,2),(49,50,4),(0x5d0,0x5d1,6),(0x661,0x662,8)],[])?
+    assert matches_runs(f,"אב(١٢)",[(.Some(2),9,10,0,0),(.None,5,7,200,0),(.None,7,9,730,0),
+        (.Some(3),4,5,1280,0),(.None,2,4,1520,0),(.None,0,2,2030,0)])?
+    assert matches_runs(f,"אב12",[(.None,4,5,0,0),(.None,5,6,290,0),(.None,2,4,600,0),(.None,0,2,1110,0)])?
+}
+
+test "article rejects unsupported scripts and controls even if the font maps them" {
+    let rejected: Vec<u32> = [0x5b0,0x61c,0x710,0x780,0x800,0x8a0,0x915,0xe01,0x1780,0x200c,0x200d,0x200e,0x200f,
+        0x202a,0x202b,0x202c,0x202d,0x202e,0x2066,0x2067,0x2068,0x2069,0xfb1d,0xfefb]
+    for c in rejected {
+        let f = fixture([500,250,500],[(c.to_u16(),c.to_u16(),2)],[])?
+        let text = ""
+        text.push_scalar(c)
+        let .Err(error) = try compile(article_source(text),f) else { fail NotFound {} }
+        assert error.message.contains("unsupported text glyph")
+        let .Err(direct) = try f.shape_text(text) else { fail NotFound {} }
+        assert direct.message.contains("unsupported text glyph")
+    }
+    let plain = fixture([500,250,500],[(0x628,0x628,2)],[])?
+    let .Err(error) = try compile(article_source("بب"),plain) else { fail NotFound {} }
+    assert error.message.contains("missing Arabic joining form")
+    let mapped = fixture([500,250,500,500],[(0x628,0x628,2)],[("GSUB",feature("ccmp",[0],[lookup(1,0,[1,6,1,1,1,2])]))])?
+    let .Err(missing) = try mapped.shape_text("بب") else { fail NotFound {} }
+    assert missing.message.contains("missing Arabic joining form")
+}
+
+test "RTL cursive attachment uses the following visual pen and the lookup chain direction" {
+    let gpos = feature("curs",[0],[lookup(3,1,[1,14,2, 22,28, 34,40, 1,2,2,3,
+        1,120,200, 1,420,60, 1,80,40, 1,390,160])])
+    let f = fixture([500,250,1369,1184],[(0x5d0,0x5d1,2)],[("GPOS",gpos)])?
+    assert matches_runs(f,"אב",[(.None,2,4,0,0),(.None,0,2,-340,-20)])?
+    assert matches_runs(f,"אבא",[(.None,4,6,0,0),(.None,2,4,-270,40),(.None,0,2,-610,20)])?
+}
+
+test "an unmapped isolate or Arabic letter cannot disappear between visible glyphs" {
+    let f = fixture([500,250,500],[(65,65,2)],[])?
+    let codes: [u32;2] = [0x2066,0x628]
+    for code in codes {
+        let body = "A"
+        body.push_scalar(code)
+        body.push("A")
+        let source = article_source(body)
+        let .Err(error) = try compile(source,f) else { fail NotFound {} }
+        assert error.message.contains("unsupported text glyph")
+        assert source[error.span.start..error.span.end] == body[1..body.len()-1]
+    }
+}

@@ -74,7 +74,7 @@ priv fn append_char(mut content: Content, c: u32, origin: latech.core.source.Ori
     } else { content.styles.push(Styled { range: output, style }) }
 }
 
-priv fn unsupported(c: u32) -> str {
+pub fn unsupported(c: u32) -> str {
     let code = std.text.fmt_hex_u64_upper(c.to_u64(), 4)
     "unsupported text glyph U+$code; normalization/shaping is not implemented"
 }
@@ -128,14 +128,14 @@ priv fn replace_tail(mut content: Content, count: u64, origin: latech.core.sourc
 pub fn Content.character(mut content: Content, c: u32, origin: latech.core.source.Origin, style: Style,
     font: latech.core.font.Font, map: latech.core.source.SourceMap) fails { latech.core.source.CompileError } {
     let scalar = std.text.Char.check(c) ?? fail map.error(origin, unsupported(c))
-    if font.glyph(c).is_none() || c < 32 || (c >= 127 && c <= 159) || (c >= 0x590 && c <= 0x8ff) {
+    if font.glyph(c).is_none() || c < 32 || (c >= 127 && c <= 159) || latech.core.shaping.unsupported_script(c) {
         fail map.error(origin, unsupported(c))
     }
     if latech.core.shaping.is_combining_mark(c) {
         if !font.has_mark_positioning() { fail map.error(origin, unsupported(c)) }
         let mark = std.text.fmt_hex_u64_upper(c.to_u64(), 4)
         let base = preceding_base(content, style) ?? fail map.error(origin, "combining mark U+$mark requires a preceding base")
-        if !font.can_attach_mark(base, c) {
+        if !latech.core.shaping.is_arabic_mark(c) && !font.can_attach_mark(base, c) {
             let code = std.text.fmt_hex_u64_upper(base.to_u64(), 4)
             fail map.error(origin, "combining mark U+$mark has no GPOS mark attachment for base U+$code")
         }
