@@ -7,6 +7,9 @@ Package {
         symbols: [
             "CreateFileW", "GetFileInformationByHandleEx", "CloseHandle", "GetDriveTypeW",
             "GetKernelObjectSecurity", "GetTokenInformation", "CopySid",
+            "fork", "waitpid", "chdir", "setsid", "getpid", "kill", "signal", "execv",
+            "socket", "socketpair", "bind", "listen", "accept", "connect", "getsockopt",
+            "read", "write", "close", "chmod", "open", "dup2", "_exit",
         ]
         windows: Link { libs: ["kernel32", "advapi32"] }
     }

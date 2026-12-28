@@ -62,6 +62,7 @@ priv fn command_help(command: str) -> Option<str> {
         "source-pdf" => .Some("$PDF_HELP$INTERACTION_HELP")
         "source-dvi" => .Some("$DVI_HELP$INTERACTION_HELP")
         "build" => .Some(BUILD_HELP)
+        "daemon" => .Some(DAEMON_HELP)
         _ => .None
     }
 }

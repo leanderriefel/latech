@@ -1,0 +1,1111 @@
+namespace latech.cli
+
+priv const DAEMON_HELP: str = "Usage: latech daemon <start|stop|status> [--socket path] [--format saved.ltf] [--texlive-root directory] [--texmf-tree directory]\n\nManage a resident Linux copy-on-write fork() warm-format build daemon.\n  start   Start the background daemon and wait until its Unix socket is ready.\n  stop    Cleanly shut down the running daemon and remove its socket and pidfile.\n  status  Print the running daemon PID, socket path and warm cache counts.\n\nUse 'latech build --daemon ...' or set LATECH_DAEMON=1 to dispatch builds to the daemon.\nOverride the socket path with --daemon-socket or LATECH_DAEMON_SOCKET.\n"
+
+priv const DAEMON_MAGIC: [u8; 4] = [76, 84, 68, 49]
+priv const REQ_STATUS: u8 = 1
+priv const REQ_SHUTDOWN: u8 = 2
+priv const REQ_RUN_JOB: u8 = 3
+priv const FRAME_STDOUT: u8 = 1
+priv const FRAME_STDERR: u8 = 2
+priv const FRAME_EXIT: u8 = 3
+priv const FRAME_STALE: u8 = 4
+priv const MAX_DAEMON_REQ_BYTES: u64 = 1024 * 1024
+priv const MAX_DAEMON_FRAME_BYTES: u64 = 16 * 1024 * 1024
+priv const MAX_WARM_FORMATS: u64 = 4
+priv const MAX_WARM_HOLDERS: u64 = 4
+
+priv const AF_UNIX: i32 = 1
+priv const SOCK_STREAM: i32 = 1
+priv const SOL_SOCKET: i32 = 1
+priv const SO_PEERCRED: i32 = 17
+priv const SIGPIPE: i32 = 13
+priv const SIGTERM: i32 = 15
+priv const SIG_IGN: u64 = 1
+priv const O_RDWR: i32 = 2
+
+@repr(C)
+priv struct UnixAddr {
+    bytes: [u8; 110]
+}
+
+@derive(Copy)
+@repr(C)
+priv struct UnixPair {
+    first: i32
+    second: i32
+}
+
+@derive(Copy)
+@repr(C)
+priv struct LinuxUcred {
+    pid: i32
+    uid: u32
+    gid: u32
+}
+
+@derive(Copy)
+@repr(C)
+priv struct SockLen {
+    len: u32
+}
+
+pub shareable extern service DaemonPosix {
+    fn fork() -> i32 fails { std.os.Errno } = "fork"
+    fn waitpid(pid: i32, mut status: std.sys.SpawnStatus, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
+    fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir"
+    fn setsid() -> i32 fails { std.os.Errno } = "setsid"
+    fn getpid() -> i32 = "getpid"
+    fn kill(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill"
+    fn signal_ign(sig: i32, handler: u64) -> u64 = "signal"
+    fn execv(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execv"
+    fn socket(domain: i32, kind: i32, proto: i32) -> i32 fails { std.os.Errno } = "socket"
+    fn socketpair(domain: i32, kind: i32, proto: i32, mut fds: UnixPair) -> i32 fails { std.os.Errno } = "socketpair"
+    fn bind(fd: i32, addr: UnixAddr, len: u32) -> i32 fails { std.os.Errno } = "bind"
+    fn listen(fd: i32, backlog: i32) -> i32 fails { std.os.Errno } = "listen"
+    fn accept(fd: i32, addr: u64, len: u64) -> i32 fails { std.os.Errno } = "accept"
+    fn connect(fd: i32, addr: UnixAddr, len: u32) -> i32 fails { std.os.Errno } = "connect"
+    fn getsockopt_ucred(fd: i32, level: i32, opt: i32, mut out: LinuxUcred, mut len: SockLen) -> i32 fails { std.os.Errno } = "getsockopt"
+    fn read_raw(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read"
+    fn write_raw(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write"
+    fn close_raw(fd: i32) -> i32 fails { std.os.Errno } = "close"
+    fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"
+    fn open_dev(path: std.ffi.CStr, flags: i32, mode: u32) -> i32 fails { std.os.Errno } = "open"
+    fn dup2(oldfd: i32, newfd: i32) -> i32 fails { std.os.Errno } = "dup2"
+    fn _exit(status: i32) = "_exit"
+}
+
+priv struct DaemonArgs {
+    action: str
+    socket: Option<str> = .None
+    format: Option<str> = .None
+    trees: TreePaths = TreePaths {}
+    texlive_roots: Vec<str> = []
+    texmf_trees: Vec<str> = []
+    in_process: bool = false
+}
+
+priv struct WarmFormatEntry {
+    key: str
+    stamp: Option<std.sys.Stat> = .None
+    identity: Option<str> = .None
+    mode: latech.core.tex.TexInputMode = .ClassicBytes
+    limits: latech.core.tex.TexCodeLimits = .Native
+    format: latech.core.tex.TexFormat
+}
+
+priv struct WarmHolder {
+    key: str
+    pid: i32
+    sock: i32
+}
+
+priv struct WarmInProcessPreamble {
+    key: str
+    preamble: PassPreamble
+}
+
+priv struct DaemonServer {
+    formats: Vec<WarmFormatEntry> = []
+    holders: Vec<WarmHolder> = []
+    inline_preambles: Vec<WarmInProcessPreamble> = []
+    jobs_served: u64 = 0
+    format_hits: u64 = 0
+    preamble_hits: u64 = 0
+}
+
+priv struct DaemonJobRequest {
+    cwd: str
+    argv: Vec<str>
+    env: Vec<(str, str)>
+}
+
+priv enum DaemonRequest {
+    Status
+    Shutdown
+    RunJob(DaemonJobRequest)
+}
+
+priv fn change_dir(path: str) -> bool needs { DaemonPosix } {
+    provide { std.mem.Arena } {
+        let cpath = (try std.ffi.CStr.from_str(path)).ok() ?? return false
+        (try DaemonPosix.chdir(cpath)).is_ok()
+    }
+}
+
+priv fn chmod_path(path: str, mode: u32) needs { DaemonPosix } {
+    provide { std.mem.Arena } {
+        if (try std.ffi.CStr.from_str(path)).ok() is .Some(cpath) {
+            let _ = (try DaemonPosix.chmod(cpath, mode)).ok()
+        }
+    }
+}
+
+priv fn exec_self_serve(exe: str, argv_strs: [str]) needs { DaemonPosix } {
+    provide { std.mem.Arena } {
+        let .Some(cexe) = (try std.ffi.CStr.from_str(exe)).ok() else { return }
+        let ptrs: Vec<u64> = Vec.with_capacity(argv_strs.len() + 1)
+        for item in argv_strs {
+            let .Some(cstr) = (try std.ffi.CStr.from_str(item)).ok() else { return }
+            ptrs.push(cstr.as_ptr())
+        }
+        ptrs.push(0u64)
+        let _ = (try DaemonPosix.execv(cexe, ptrs)).ok()
+    }
+}
+
+priv fn redirect_stdio_to_null() needs { DaemonPosix } {
+    provide { std.mem.Arena } {
+        let .Some(cpath) = (try std.ffi.CStr.from_str("/dev/null")).ok() else { return }
+        let .Some(fd) = (try DaemonPosix.open_dev(cpath, O_RDWR, 0)).ok() else { return }
+        if fd >= 0 {
+            let _ = (try DaemonPosix.dup2(fd, 0)).ok()
+            let _ = (try DaemonPosix.dup2(fd, 1)).ok()
+            let _ = (try DaemonPosix.dup2(fd, 2)).ok()
+            if fd > 2 { let _ = (try DaemonPosix.close_raw(fd)).ok() }
+        }
+    }
+}
+
+priv fn encode_unix_addr(path: str) -> Option<(UnixAddr, u32)> {
+    if path.is_empty() || path.len() > 107 { return .None }
+    for i in 0..path.len() { if path.byte(i) == 0 { return .None } }
+    let addr = UnixAddr { bytes: [0u8; 110] }
+    addr.bytes[0] = AF_UNIX.to_u8()
+    addr.bytes[1] = 0
+    for i in 0..path.len() { addr.bytes[2 + i] = path.byte(i) }
+    .Some((addr, (2 + path.len() + 1).to_u32()))
+}
+
+priv fn unix_listen_fd(path: str) -> i32 needs { DaemonPosix } fails { Error } {
+    let (addr, len) = encode_unix_addr(path) ?? fail error("daemon socket path too long or invalid: $path")
+    let fd = DaemonPosix.socket(AF_UNIX, SOCK_STREAM, 0) catch {
+        e => fail error("socket() failed: os error ${e.code}")
+    }
+    if fd < 0 { fail error("socket() failed") }
+    let bound = DaemonPosix.bind(fd, addr, len) catch {
+        e => {
+            let _ = (try DaemonPosix.close_raw(fd)).ok()
+            fail error("bind($path) failed: os error ${e.code}")
+        }
+    }
+    if bound < 0 {
+        let _ = (try DaemonPosix.close_raw(fd)).ok()
+        fail error("bind($path) failed")
+    }
+    chmod_path(path, 384)
+    let ok = DaemonPosix.listen(fd, 32) catch {
+        e => {
+            let _ = (try DaemonPosix.close_raw(fd)).ok()
+            fail error("listen($path) failed: os error ${e.code}")
+        }
+    }
+    if ok < 0 {
+        let _ = (try DaemonPosix.close_raw(fd)).ok()
+        fail error("listen($path) failed")
+    }
+    fd
+}
+
+priv fn unix_connect_fd(path: str) -> Option<i32> needs { DaemonPosix } {
+    let (addr, len) = encode_unix_addr(path)?
+    let fd = (try DaemonPosix.socket(AF_UNIX, SOCK_STREAM, 0)).ok()?
+    if fd < 0 { return .None }
+    let rc = (try DaemonPosix.connect(fd, addr, len)).ok()
+    if rc is .Some(code) && code == 0 { return .Some(fd) }
+    let _ = (try DaemonPosix.close_raw(fd)).ok()
+    .None
+}
+
+priv fn unix_socketpair() -> Option<(i32, i32)> needs { DaemonPosix } {
+    let pair = UnixPair { first: -1, second: -1 }
+    let rc = (try DaemonPosix.socketpair(AF_UNIX, SOCK_STREAM, 0, mut pair)).ok()?
+    if rc != 0 || pair.first < 0 || pair.second < 0 { return .None }
+    .Some((pair.first, pair.second))
+}
+
+priv fn peer_uid_matches(fd: i32, expected: u32) -> bool needs { DaemonPosix } {
+    let cred = LinuxUcred { pid: 0, uid: std.u32.MAX, gid: std.u32.MAX }
+    let len = SockLen { len: 12 }
+    let rc = (try DaemonPosix.getsockopt_ucred(fd, SOL_SOCKET, SO_PEERCRED, mut cred, mut len)).ok()
+    rc == .Some(0) && len.len == 12 && cred.uid == expected
+}
+
+priv fn close_fd_quiet(fd: i32) needs { DaemonPosix } {
+    if fd >= 0 { let _ = (try DaemonPosix.close_raw(fd)).ok() }
+}
+
+priv fn write_all_raw(fd: i32, data: [u8]) needs { DaemonPosix } fails { std.sys.IoError } {
+    let at: u64 = 0
+    while at < data.len() {
+        let wrote = DaemonPosix.write_raw(fd, data[at..]) catch {
+            e => fail std.sys.io(.Other(e.code), "daemon-socket")
+        }
+        if wrote <= 0 { fail std.sys.io(.BrokenPipe, "daemon-socket") }
+        at += wrote.to_u64()
+    }
+}
+
+priv fn read_exact_raw(fd: i32, count: u64) -> Vec<u8> needs { DaemonPosix } fails { std.sys.IoError } {
+    let out = Vec.filled<u8>(count, 0)
+    let at: u64 = 0
+    while at < count {
+        let n = DaemonPosix.read_raw(fd, mut out.items.slice_mut(at, count)) catch {
+            e => fail std.sys.io(.Other(e.code), "daemon-socket")
+        }
+        if n <= 0 { fail std.sys.io(.BrokenPipe, "daemon-socket") }
+        at += n.to_u64()
+    }
+    out
+}
+
+priv fn send_frame_raw(fd: i32, tag: u8, payload: [u8]) needs { DaemonPosix } fails { std.sys.IoError } {
+    let header = std.bytes.Bytes.with_capacity(5)
+    header.push_byte(tag)
+    header.push_u32_le(payload.len().to_u32())
+    write_all_raw(fd, header)?
+    if !payload.is_empty() { write_all_raw(fd, payload)? }
+}
+
+priv layer SocketStdio(fd: i32): std.sys.Stdio needs { DaemonPosix } {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn is_tty(_fd: i32) -> bool { false }
+    fn write_out(data: [u8]) fails { std.sys.IoError } {
+        if !data.is_empty() { send_frame_raw(fd, FRAME_STDOUT, data)? }
+    }
+    fn write_err_bytes(data: [u8]) fails { std.sys.IoError } {
+        if !data.is_empty() { send_frame_raw(fd, FRAME_STDERR, data)? }
+    }
+    fn eprintln(text: str) {
+        let buf = std.bytes.Bytes.with_capacity(text.len() + 1)
+        buf.push_str(text)
+        buf.push_byte('\n')
+        let _ = (try send_frame_raw(fd, FRAME_STDERR, buf)).ok()
+    }
+}
+
+priv fn default_daemon_socket() -> str needs { std.sys.Fs, std.sys.Env } fails { Error } {
+    if std.sys.Env.var("LATECH_DAEMON_SOCKET") is .Some(explicit) && !explicit.is_empty() {
+        return explicit
+    }
+    let root = cache_root() ?? fail error("cannot determine daemon socket directory; set LATECH_DAEMON_SOCKET or HOME")
+    let dir = private_area(root, "daemon") ?? fail error("cannot create private daemon directory under $root")
+    let path = std.path.join(dir, "latech.sock")
+    if path.len() <= 107 { return path }
+    let uid = std.os.current_euid() ?? 0
+    let short_dir = private_area("/tmp", "latech-d-$uid") ?? fail error("daemon socket path exceeds Unix limit: $path")
+    std.path.join(short_dir, "d.sock")
+}
+
+priv fn pidfile_for(socket_path: str) -> str {
+    if socket_path.ends_with(".sock") {
+        "${socket_path[..socket_path.len() - 5]}.pid"
+    } else {
+        "$socket_path.pid"
+    }
+}
+
+priv fn encode_job_request(req: DaemonJobRequest) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    body.push_u32_le(req.cwd.len().to_u32())
+    body.push_str(req.cwd)
+    body.push_u32_le(req.argv.len().to_u32())
+    for arg in req.argv {
+        body.push_u32_le(arg.len().to_u32())
+        body.push_str(arg)
+    }
+    body.push_u32_le(req.env.len().to_u32())
+    for pair in req.env {
+        body.push_u32_le(pair.0.len().to_u32())
+        body.push_str(pair.0)
+        body.push_u32_le(pair.1.len().to_u32())
+        body.push_str(pair.1)
+    }
+    let pkt = std.bytes.Bytes.with_capacity(9 + body.len())
+    pkt.push_bytes(DAEMON_MAGIC)
+    pkt.push_byte(REQ_RUN_JOB)
+    pkt.push_u32_le(body.len().to_u32())
+    pkt.push_bytes(body)
+    pkt
+}
+
+priv fn encode_simple_request(kind: u8) -> std.bytes.Bytes {
+    let pkt = std.bytes.Bytes.with_capacity(9)
+    pkt.push_bytes(DAEMON_MAGIC)
+    pkt.push_byte(kind)
+    pkt.push_u32_le(0)
+    pkt
+}
+
+priv fn read_request(fd: i32) -> Option<DaemonRequest> needs { DaemonPosix } {
+    let header = (try read_exact_raw(fd, 9)).ok()?
+    let data = header.view_of()
+    if !data[..4].eq(DAEMON_MAGIC) { return .None }
+    let kind = data[4]
+    let len = std.bytes.load_u32_le(data, 5).to_u64()
+    if len > MAX_DAEMON_REQ_BYTES { return .None }
+    if kind == REQ_STATUS { return if len == 0 { .Some(.Status) } else { .None } }
+    if kind == REQ_SHUTDOWN { return if len == 0 { .Some(.Shutdown) } else { .None } }
+    if kind != REQ_RUN_JOB { return .None }
+    let payload = (try read_exact_raw(fd, len)).ok()?
+    let reader = std.bytes.Reader.new(payload.view_of())
+    let cwd_len = reader.u32_le()?.to_u64()
+    let cwd = reader.take(cwd_len)?.to_str() ?? return .None
+    let argc = reader.u32_le()?.to_u64()
+    if argc > 1024 { return .None }
+    let argv: Vec<str> = Vec.with_capacity(argc)
+    for _ in 0..argc {
+        let n = reader.u32_le()?.to_u64()
+        let item = reader.take(n)?.to_str() ?? return .None
+        argv.push(item)
+    }
+    let envc = reader.u32_le()?.to_u64()
+    if envc > 1024 { return .None }
+    let env: Vec<(str, str)> = Vec.with_capacity(envc)
+    for _ in 0..envc {
+        let kn = reader.u32_le()?.to_u64()
+        let k = reader.take(kn)?.to_str() ?? return .None
+        let vn = reader.u32_le()?.to_u64()
+        let v = reader.take(vn)?.to_str() ?? return .None
+        env.push((k, v))
+    }
+    if !reader.is_empty() { return .None }
+    .Some(.RunJob(DaemonJobRequest { cwd, argv, env }))
+}
+
+priv fn stream_response(fd: i32) -> u8 needs { DaemonPosix, std.sys.Stdio } fails { std.sys.IoError, Error } {
+    loop {
+        let header = read_exact_raw(fd, 5)?
+        let data = header.view_of()
+        let tag = data[0]
+        let len = std.bytes.load_u32_le(data, 1).to_u64()
+        if len > MAX_DAEMON_FRAME_BYTES { fail error("daemon response frame too large") }
+        let payload: Vec<u8> = if len > 0 { read_exact_raw(fd, len)? } else { [] }
+        match tag {
+            FRAME_STDOUT => std.sys.Stdio.write_out(payload)?
+            FRAME_STDERR => std.sys.Stdio.write_err_bytes(payload)?
+            FRAME_EXIT => {
+                if payload.len() != 1 { fail error("malformed daemon exit frame") }
+                return payload[0]
+            }
+            _ => fail error("unknown daemon response frame tag")
+        }
+    }
+}
+
+priv fn forwarded_env() -> Vec<(str, str)> needs { std.sys.Env } {
+    let keep: [str; 12] = [
+        "PATH", "HOME", "XDG_CACHE_HOME", "LATECH_CACHE_DIR", "LATECH_TEXLIVE_ROOT",
+        "LATECH_TIMINGS", "LATECH_BUILD_CACHE", "LATECH_PREAMBLE_CACHE", "LATECH_PREAMBLE_FORMAT",
+        "SOURCE_DATE_EPOCH", "FORCE_SOURCE_DATE", "max_print_line"
+    ]
+    let out: Vec<(str, str)> = []
+    for name in keep {
+        if std.sys.Env.var(name) is .Some(val) { out.push((name.clone(), val)) }
+    }
+    out
+}
+
+priv fn parse_daemon_args(values: [str]) -> DaemonArgs needs { std.sys.Fs } fails { Error } {
+    if values.is_empty() { fail error(DAEMON_HELP.clone()) }
+    let action = values[0].clone()
+    if !(action is "start" | "stop" | "status" | "serve") {
+        fail error("unknown daemon action: $action\n$DAEMON_HELP")
+    }
+    let args = Arguments { values: values[1..] }
+    let parsed = DaemonArgs { action: action.clone() }
+    while next_arg(mut args) is .Some(opt) {
+        match opt {
+            "--socket" if parsed.socket.is_none() =>
+                parsed.socket = .Some(require_arg(mut args, "--socket requires a path")?)
+            "--format" if (action == "start" || action == "serve") && parsed.format.is_none() =>
+                parsed.format = .Some(require_arg(mut args, "--format requires a native snapshot path")?)
+            "--texlive-root" if action == "start" || action == "serve" => {
+                let raw = require_arg(mut args, "--texlive-root requires a TeX Live installation directory")?
+                let fake = Arguments { values: [raw.clone()] }
+                tree_option(mut parsed.trees, opt, mut fake)?
+                parsed.texlive_roots.push(tex_directory(raw)?)
+            }
+            "--texmf-tree" if action == "start" || action == "serve" => {
+                let raw = require_arg(mut args, "--texmf-tree requires a directory containing ls-R")?
+                let fake = Arguments { values: [raw.clone()] }
+                tree_option(mut parsed.trees, opt, mut fake)?
+                parsed.texmf_trees.push(tex_directory(raw)?)
+            }
+            _ => fail error("unknown or repeated daemon option: ${quote(opt)}\n$DAEMON_HELP")
+        }
+    }
+    parsed
+}
+
+priv fn daemon_ping(socket_path: str) -> bool needs { DaemonPosix } {
+    let fd = unix_connect_fd(socket_path) ?? return false
+    defer close_fd_quiet(fd)
+    if (try write_all_raw(fd, encode_simple_request(REQ_STATUS))).is_err() { return false }
+    loop {
+        let header = (try read_exact_raw(fd, 5)).ok() ?? return false
+        let data = header.view_of()
+        let tag = data[0]
+        let len = std.bytes.load_u32_le(data, 1).to_u64()
+        if len > MAX_DAEMON_FRAME_BYTES { return false }
+        if len > 0 { let _ = (try read_exact_raw(fd, len)).ok() ?? return false }
+        if tag == FRAME_EXIT { return true }
+    }
+}
+
+priv fn read_pidfile(path: str) -> Option<i32> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let raw = text?
+    let parsed: Option<u64> = try std.num.parse_u64(raw.trim())
+    let value = parsed?
+    if value == 0 || value > 2147483647 { return .None }
+    .Some(value.to_i32())
+}
+
+priv fn pid_alive(pid: i32) -> bool needs { DaemonPosix } {
+    if pid <= 0 { return false }
+    (try DaemonPosix.kill(pid, 0)).is_ok()
+}
+
+priv fn cleanup_stale_socket(socket_path: str, pid_path: str) needs { std.sys.Fs } {
+    let _ = (try std.sys.Fs.remove(socket_path)).ok()
+    let _ = (try std.sys.Fs.remove(pid_path)).ok()
+}
+
+priv fn close_holder(holder: WarmHolder) needs { DaemonPosix } {
+    let _ = (try write_all_raw(holder.sock, encode_simple_request(REQ_SHUTDOWN))).ok()
+    close_fd_quiet(holder.sock)
+    let st = std.sys.SpawnStatus { value: 0 }
+    let _ = (try DaemonPosix.waitpid(holder.pid, mut st, 0)).ok()
+}
+
+priv fn evict_oldest_holder(mut holders: Vec<WarmHolder>) needs { DaemonPosix } {
+    if holders.len() >= MAX_WARM_HOLDERS {
+        if (try holders.swap_remove(0)).ok() is .Some(old) { close_holder(old) }
+    }
+}
+
+priv fn shutdown_all_holders(mut holders: Vec<WarmHolder>) needs { DaemonPosix } {
+    for h in holders { close_holder(h) }
+    holders.clear()
+}
+
+priv fn daemon_start(parsed: DaemonArgs) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, DaemonPosix }
+    fails { Error, std.sys.IoError } {
+    let socket_path = parsed.socket.clone() ?? default_daemon_socket()?
+    let pid_path = pidfile_for(socket_path)
+    if daemon_ping(socket_path) {
+        let pid = read_pidfile(pid_path) ?? 0
+        std.sys.Stdio.write_out("Latech daemon already running (pid $pid, socket $socket_path).\n")?
+        return 0
+    }
+    if std.sys.Fs.exists(socket_path)? { cleanup_stale_socket(socket_path, pid_path) }
+    if (try std.path.parent(socket_path)).ok() is .Some(parent) { std.sys.Fs.make_dir_all(parent)? }
+    let exe = std.sys.Fs.read_link("/proc/self/exe")?
+    let serve_argv: Vec<str> = [exe.clone(), "daemon", "serve", "--socket", socket_path.clone()]
+    if parsed.format is .Some(fmt) {
+        serve_argv.push("--format")
+        serve_argv.push(std.path.resolve(fmt)?)
+    }
+    for root in parsed.texlive_roots {
+        serve_argv.push("--texlive-root")
+        serve_argv.push(root.clone())
+    }
+    for tree in parsed.texmf_trees {
+        serve_argv.push("--texmf-tree")
+        serve_argv.push(tree.clone())
+    }
+    let first = DaemonPosix.fork() catch { e => fail error("fork() failed: os error ${e.code}") }
+    if first == 0 {
+        let _ = (try DaemonPosix.setsid()).ok()
+        let second = (try DaemonPosix.fork()).ok() ?? -1
+        if second == 0 {
+            redirect_stdio_to_null()
+            exec_self_serve(exe, serve_argv)
+            DaemonPosix._exit(127)
+        }
+        DaemonPosix._exit(0)
+        return 0
+    }
+    let status = std.sys.SpawnStatus { value: 0 }
+    let _ = (try DaemonPosix.waitpid(first, mut status, 0)).ok()
+    let deadline_ns = std.sys.Clock.now() + 30_000_000_000u64
+    while std.sys.Clock.now() < deadline_ns {
+        if daemon_ping(socket_path) {
+            let pid = read_pidfile(pid_path) ?? 0
+            std.sys.Stdio.write_out("Latech daemon started (pid $pid, socket $socket_path).\n")?
+            return 0
+        }
+        std.time.sleep(std.time.millis(20))
+    }
+    fail error("timed out waiting for Latech daemon at $socket_path")
+}
+
+priv fn daemon_stop(parsed: DaemonArgs) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, DaemonPosix }
+    fails { Error, std.sys.IoError } {
+    let socket_path = parsed.socket ?? default_daemon_socket()?
+    let pid_path = pidfile_for(socket_path)
+    let recorded_pid = read_pidfile(pid_path)
+    let my_pid = DaemonPosix.getpid()
+    if unix_connect_fd(socket_path) is .Some(fd) {
+        defer close_fd_quiet(fd)
+        if (try write_all_raw(fd, encode_simple_request(REQ_SHUTDOWN))).is_ok() {
+            let clean = try {
+                let _ = stream_response(fd)?
+                true
+            } catch {
+                Error { .. } => false
+                std.sys.IoError { .. } => false
+            }
+            if !clean && recorded_pid is .Some(pid) && pid != my_pid && pid_alive(pid) {
+                let _ = (try DaemonPosix.kill(pid, SIGTERM)).ok()
+            }
+        }
+    } else if recorded_pid is .Some(pid) && pid != my_pid && pid_alive(pid) {
+        let _ = (try DaemonPosix.kill(pid, SIGTERM)).ok()
+        std.sys.Stdio.write_out("Latech daemon stopping (pid $pid).\n")?
+    } else {
+        if std.sys.Fs.exists(socket_path)? || std.sys.Fs.exists(pid_path)? {
+            cleanup_stale_socket(socket_path, pid_path)
+        }
+        std.sys.Stdio.write_out("Latech daemon is not running.\n")?
+        return 0
+    }
+    if recorded_pid is .Some(pid) && pid != my_pid {
+        let deadline_ns = std.sys.Clock.now() + 3_000_000_000u64
+        while pid_alive(pid) && std.sys.Clock.now() < deadline_ns {
+            std.time.sleep(std.time.millis(15))
+        }
+        if pid_alive(pid) {
+            let _ = (try DaemonPosix.kill(pid, SIGTERM)).ok()
+            std.time.sleep(std.time.millis(50))
+        }
+    }
+    cleanup_stale_socket(socket_path, pid_path)
+    0
+}
+
+priv fn daemon_status(parsed: DaemonArgs) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, DaemonPosix }
+    fails { Error, std.sys.IoError } {
+    let socket_path = parsed.socket ?? default_daemon_socket()?
+    let .Some(fd) = unix_connect_fd(socket_path) else {
+        std.sys.Stdio.write_out("Latech daemon is not running (socket $socket_path).\n")?
+        return 1
+    }
+    defer close_fd_quiet(fd)
+    write_all_raw(fd, encode_simple_request(REQ_STATUS))?
+    stream_response(fd)?
+}
+
+priv fn find_or_load_format(mut server: DaemonServer, key: str, path: str, options: Execution) -> Option<u64>
+    needs { std.sys.Fs } {
+    let meta = std.sys.Fs.lstat(path) ?? return .None
+    for i in 0..server.formats.len() {
+        if server.formats[i].key == key && server.formats[i].stamp == .Some(meta) {
+            server.format_hits += 1
+            return .Some(i)
+        }
+    }
+    let loaded: Option<(latech.core.tex.TexFormat, Vec<u8>)> = try load_format(path, options)
+    let (format, _) = move loaded?
+    let identity = format.stored_identity()
+    let mode = format.input_mode()
+    let limits = format.code_limits()
+    for i in 0..server.formats.len() {
+        if server.formats[i].key == key {
+            server.formats[i] = WarmFormatEntry { key: key.clone(), stamp: .Some(meta), identity: identity.clone(), mode, limits, format: move format }
+            return .Some(i)
+        }
+    }
+    if server.formats.len() >= MAX_WARM_FORMATS { let _ = (try server.formats.remove(0)).ok() }
+    server.formats.push(WarmFormatEntry { key: key.clone(), stamp: .Some(meta), identity, mode, limits, format })
+    .Some(server.formats.len() - 1)
+}
+
+priv fn find_or_load_stock_format(mut server: DaemonServer, options: SourceOptions, init_path: str) -> Option<u64>
+    needs { StockCache, std.sys.Fs } {
+    let key = "stock:${key_hex(installation_key(options.trees))}"
+    let disk = stock_path(options.trees)
+    let stamp: Option<std.sys.Stat> = if disk is .Some(p) { (try std.sys.Fs.lstat(p)).ok() } else { .None }
+    for i in 0..server.formats.len() {
+        if server.formats[i].key == key && (stamp.is_none() || server.formats[i].stamp == stamp) {
+            server.format_hits += 1
+            return .Some(i)
+        }
+    }
+    let loaded: Option<Captured> = if disk is .Some(p) {
+        restore_stock(p, options.trees, init_path)
+    } else { .None }
+    let .Some(hit) = move loaded else { return .None }
+    let identity = hit.format.stored_identity()
+    let mode = hit.format.input_mode()
+    let limits = hit.format.code_limits()
+    if server.formats.len() >= MAX_WARM_FORMATS { let _ = (try server.formats.remove(0)).ok() }
+    server.formats.push(WarmFormatEntry { key, stamp, identity, mode, limits, format: hit.format })
+    .Some(server.formats.len() - 1)
+}
+
+/// Strictly single-threaded in the root daemon: resolves warm base format and
+/// computes the BLAKE3 preamble holder key without ever touching PoolTasks.
+priv fn inspect_request_keys(mut server: DaemonServer, command: str, values: [str])
+    -> (Option<u64>, Option<str>)
+    needs { StockCache, std.sys.Fs, std.sys.Env } {
+    if !(command is "build" | "source-pdf" | "source-dvi") { return (.None, .None) }
+    let parsed_opts: Option<SourceOptions> = try source_options(command, values)
+    let .Some(options) = parsed_opts else { return (.None, .None) }
+    if command == "build" {
+        let ok: Option<()> = try build_options(mut options)
+        if ok.is_none() { return (.None, .None) }
+    }
+    options.dvi = command == "source-dvi"
+    let fmt_idx: Option<u64> = if options.format is .Some(snapshot) {
+        let resolved = (try std.path.resolve(snapshot)).ok() ?? return (.None, .None)
+        find_or_load_format(mut server, "file:$resolved", resolved, options.execution)
+    } else if options.build && !options.fresh && options.init is .Some(init_path) {
+        find_or_load_stock_format(mut server, options, init_path)
+    } else { .None }
+    let .Some(fi) = fmt_idx else { return (.None, .None) }
+    if !preamble_cache_enabled(options) || !options.build || options.execution.interaction.is_some() {
+        return (.Some(fi), .None)
+    }
+    let path = (try std.path.resolve(options.input)).ok() ?? return (.Some(fi), .None)
+    let mode = server.formats[fi].format.input_mode()
+    if options.mode is .Some(m) {
+        if m != mode { return (.Some(fi), .None) }
+    }
+    options.mode = .Some(mode)
+    let src_opt: Option<latech.core.project.InputSnapshot> = try source_snapshot(path, mode)
+    let .Some(source) = src_opt else { return (.Some(fi), .None) }
+    let .Some(offset) = preamble_offset(source.text.as_bytes()) else { return (.Some(fi), .None) }
+    let .Some(key_bytes) = preamble_cache_key(options, source, offset, server.formats[fi].identity) else {
+        return (.Some(fi), .None)
+    }
+    (.Some(fi), .Some(key_hex(key_bytes)))
+}
+
+priv fn validate_holder_preamble(command: str, values: [str], inputs: latech.core.input_journal.PrefixInputs) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let parsed_opts: Option<SourceOptions> = try source_options(command, values)
+    let .Some(options) = parsed_opts else { return false }
+    if command == "build" {
+        let ok: Option<()> = try build_options(mut options)
+        if ok.is_none() { return false }
+    }
+    let prep_ok: Option<()> = try prepare_execution(mut options.execution)
+    if prep_ok.is_none() { return false }
+    let path = (try std.path.resolve(options.input)).ok() ?? return false
+    let files = local_files(path, options.execution)
+    if (try attach_trees(mut files, options)).is_err() { return false }
+    let parent = (try std.path.parent(path)).ok() ?? return false
+    if (try prepare_outputs(path, parent, options, mut files)).is_err() { return false }
+    let probe = (try files.for_pass([])).ok() ?? return false
+    probe.matches_prefix(inputs)
+}
+
+priv fn execute_daemon_job(job: DaemonJobRequest, move warm: Option<WarmSourceState>, mut retained: Option<PassPreamble>,
+    out_fd: i32) -> u8
+    needs { StockCache, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, DaemonPosix } {
+    let env_map = (try std.sys.EnvMap.from(job.env)).ok() ?? std.sys.EnvMap.empty()
+    let changed_dir = change_dir(job.cwd)
+    provide { std.sys.Env.Fixed(move env_map), SocketStdio(out_fd) } {
+        if !changed_dir {
+            std.sys.Stdio.eprintln("latech: cannot change directory to ${job.cwd}")
+            return 1u8
+        }
+        if !job.argv.is_empty() && (job.argv[0] is "build" | "source-pdf" | "source-dvi") {
+            try {
+                source_job_with_warm(job.argv[0], job.argv[1..], move warm, mut retained)?
+            } catch {
+                Error { message } => { std.sys.Stdio.eprintln("latech: $message"); 1u8 }
+                std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("latech: ${io_message(kind)}"); 1u8 }
+                latech.core.project.InputError { message } => { std.sys.Stdio.eprintln("latech: $message"); 1u8 }
+                latech.host.PublicationError { message, .. } => { std.sys.Stdio.eprintln("latech: $message"); 1u8 }
+                std.Malformed {} => { std.sys.Stdio.eprintln("latech: stream did not contain valid UTF-8"); 1u8 }
+            }
+        } else {
+            run(job.argv)
+        }
+    }
+}
+
+priv fn holder_process_loop(sock: i32, first_job: DaemonJobRequest, move warm_fmt: latech.core.tex.TexFormat,
+    warm_id: Option<str>, warm_mode: latech.core.tex.TexInputMode, warm_limits: latech.core.tex.TexCodeLimits,
+    base_cwd: str)
+    needs { StockCache, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, DaemonPosix } {
+    let retained: Option<PassPreamble> = .None
+    let warm = WarmSourceState {
+        format: .Some(move warm_fmt), format_identity: warm_id.clone(),
+        format_mode: .Some(warm_mode), format_limits: .Some(warm_limits), preamble: .None
+    }
+    let code = execute_daemon_job(first_job, .Some(move warm), mut retained, sock)
+    let _ = change_dir(base_cwd)
+    let has_pre: u8 = if code == 0 && retained.is_some() { 1u8 } else { 0u8 }
+    let _ = (try send_frame_raw(sock, FRAME_EXIT, [code, has_pre])).ok()
+    if has_pre == 0 { return }
+    loop {
+        let .Some(req) = read_request(sock) else { break }
+        match move req {
+            .Shutdown => break
+            .Status => {
+                let _ = (try send_frame_raw(sock, FRAME_EXIT, [0u8, 1u8])).ok()
+            }
+            .RunJob(job) => {
+                let .Some(pre) = move retained else {
+                    let _ = (try send_frame_raw(sock, FRAME_STALE, [])).ok()
+                    break
+                }
+                retained = .None
+                pre.abort_on_stale = true
+                let next_retained: Option<PassPreamble> = .None
+                let warm_next = WarmSourceState {
+                    format: .None, format_identity: warm_id.clone(),
+                    format_mode: .Some(warm_mode), format_limits: .Some(warm_limits),
+                    preamble: .Some(move pre)
+                }
+                let next_code = execute_daemon_job(job, .Some(move warm_next), mut next_retained, sock)
+                let _ = change_dir(base_cwd)
+                if next_code == DAEMON_STALE_CODE {
+                    let _ = (try send_frame_raw(sock, FRAME_STALE, [])).ok()
+                    break
+                }
+                let keep: u8 = if next_code == 0 && next_retained.is_some() { 1u8 } else { 0u8 }
+                retained = move next_retained
+                let _ = (try send_frame_raw(sock, FRAME_EXIT, [next_code, keep])).ok()
+                if keep == 0 { break }
+            }
+        }
+    }
+}
+
+priv fn run_inline_job(mut server: DaemonServer, job: DaemonJobRequest, fi: Option<u64>, pkey: Option<str>,
+    client: i32, base_cwd: str)
+    needs { StockCache, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, DaemonPosix } {
+    let warm_fmt: Option<latech.core.tex.TexFormat> = if fi is .Some(idx) {
+        .Some(server.formats[idx].format.clone())
+    } else { .None }
+    let warm_id: Option<str> = if fi is .Some(idx) { server.formats[idx].identity.clone() } else { .None }
+    let warm_mode: Option<latech.core.tex.TexInputMode> = if fi is .Some(idx) { .Some(server.formats[idx].mode) } else { .None }
+    let warm_limits: Option<latech.core.tex.TexCodeLimits> = if fi is .Some(idx) { .Some(server.formats[idx].limits) } else { .None }
+    let warm_pre: Option<PassPreamble> = .None
+    if pkey is .Some(key) {
+        let found: Option<u64> = for i in 0..server.inline_preambles.len() {
+            if server.inline_preambles[i].key == key { break .Some(i) }
+        } else { .None }
+        if found is .Some(idx) {
+            if (try server.inline_preambles.swap_remove(idx)).ok() is .Some(entry) {
+                let env_map = (try std.sys.EnvMap.from(job.env)).ok() ?? std.sys.EnvMap.empty()
+                let changed = change_dir(job.cwd)
+                let valid = if changed && !job.argv.is_empty() {
+                    provide { std.sys.Env.Fixed(env_map), SocketStdio(client) } {
+                        validate_holder_preamble(job.argv[0], job.argv[1..], entry.preamble.inputs)
+                    }
+                } else { false }
+                let _ = change_dir(base_cwd)
+                if valid {
+                    server.preamble_hits += 1
+                    warm_pre = .Some(entry.preamble)
+                }
+            }
+        }
+    }
+    let retained: Option<PassPreamble> = .None
+    let warm = WarmSourceState {
+        format: move warm_fmt, format_identity: warm_id,
+        format_mode: warm_mode, format_limits: warm_limits,
+        preamble: move warm_pre
+    }
+    let code = execute_daemon_job(job, .Some(move warm), mut retained, client)
+    let _ = change_dir(base_cwd)
+    if code == 0 && pkey is .Some(key) && move retained is .Some(pre) {
+        if server.inline_preambles.len() >= MAX_WARM_HOLDERS {
+            let _ = (try server.inline_preambles.swap_remove(0)).ok()
+        }
+        server.inline_preambles.push(WarmInProcessPreamble { key: key.clone(), preamble: move pre })
+    }
+    server.jobs_served += 1
+    let _ = (try send_frame_raw(client, FRAME_EXIT, [code])).ok()
+}
+
+/// Relay response frames from a holder socket to a client socket.
+/// Returns .Some((exit_code, keep_alive)) on normal completion, or .None on FRAME_STALE / disconnect.
+priv fn relay_holder_response(holder_sock: i32, client_fd: i32) -> Option<(u8, bool)> needs { DaemonPosix } {
+    loop {
+        let header = (try read_exact_raw(holder_sock, 5)).ok()?
+        let data = header.view_of()
+        let tag = data[0]
+        let len = std.bytes.load_u32_le(data, 1).to_u64()
+        if len > MAX_DAEMON_FRAME_BYTES { return .None }
+        let payload: Vec<u8> = if len > 0 { (try read_exact_raw(holder_sock, len)).ok()? } else { [] }
+        match tag {
+            FRAME_STDOUT | FRAME_STDERR => {
+                let _ = (try send_frame_raw(client_fd, tag, payload)).ok()
+            }
+            FRAME_EXIT => {
+                if payload.len() != 2 { return .None }
+                let code = payload[0]
+                let keep = payload[1] == 1u8
+                let _ = (try send_frame_raw(client_fd, FRAME_EXIT, [code])).ok()
+                return .Some((code, keep))
+            }
+            FRAME_STALE => return .None
+            _ => return .None
+        }
+    }
+}
+
+priv fn strip_daemon_flags(args: [str]) -> (bool, Option<str>, Vec<str>) fails { Error } {
+    let explicit = false
+    let socket: Option<str> = .None
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--daemon" {
+            explicit = true
+            i += 1
+        } else if arg == "--daemon-socket" {
+            if i + 1 >= args.len() { fail error("--daemon-socket requires a socket path") }
+            socket = .Some(args[i + 1].clone())
+            explicit = true
+            i += 2
+        } else {
+            out.push(arg.clone())
+            i += 1
+        }
+    }
+    (explicit, socket, out)
+}
+
+priv fn daemon_serve(parsed: DaemonArgs) -> u8
+    needs { StockCache, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, DaemonPosix }
+    fails { Error, std.sys.IoError } {
+    daemon_serve_ready(parsed, .None)?
+}
+
+priv fn daemon_serve_ready(parsed: DaemonArgs, ready: Option<view std.sync.Channel<bool>>) -> u8
+    needs { StockCache, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, DaemonPosix }
+    fails { Error, std.sys.IoError } {
+    let _ = DaemonPosix.signal_ign(SIGPIPE, SIG_IGN)
+    let socket_path = parsed.socket ?? default_daemon_socket()?
+    let pid_path = pidfile_for(socket_path)
+    if (try std.path.parent(socket_path)).ok() is .Some(parent) { std.sys.Fs.make_dir_all(parent)? }
+    let _ = (try std.sys.Fs.remove(socket_path)).ok()
+    let server = DaemonServer {}
+    if parsed.format is .Some(fmt) {
+        let resolved = std.path.resolve(fmt)?
+        let _ = find_or_load_format(mut server, "file:$resolved", resolved, Execution {})
+    } else if !parsed.trees.paths.is_empty() {
+        let opts = SourceOptions { input: ".", build: true, trees: parsed.trees.clone() }
+        opts.trees.cache = cache_root()
+        for tree in opts.trees.paths {
+            let cand = std.path.join(tree, DRIVER)
+            if is_file(cand) {
+                if (try std.path.resolve(cand)).ok() is .Some(driver) {
+                    let _ = find_or_load_stock_format(mut server, opts, driver)
+                }
+                break
+            }
+        }
+    }
+    let listener = unix_listen_fd(socket_path)?
+    defer close_fd_quiet(listener)
+    defer cleanup_stale_socket(socket_path, pid_path)
+    let my_pid = DaemonPosix.getpid()
+    let _ = (try latech.host.write_private(pid_path, "$my_pid\n")).ok()
+    if ready is .Some(ch) { let _ = ch.send(true) }
+    let my_uid = std.os.current_euid()
+    let base_cwd = std.path.resolve(".")?
+    loop {
+        let client = (try DaemonPosix.accept(listener, 0, 0)).ok() ?? -1
+        if client < 0 { continue }
+        if my_uid is .Some(uid) && !peer_uid_matches(client, uid) {
+            close_fd_quiet(client)
+            continue
+        }
+        let req = read_request(client)
+        let .Some(request) = move req else {
+            close_fd_quiet(client)
+            continue
+        }
+        match move request {
+            .Status => {
+                let pre_count = server.holders.len() + server.inline_preambles.len()
+                let msg = "Latech daemon running (pid $my_pid, socket $socket_path, formats ${server.formats.len()}, preambles $pre_count, jobs ${server.jobs_served}, format_hits ${server.format_hits}, preamble_hits ${server.preamble_hits}).\n"
+                let _ = (try send_frame_raw(client, FRAME_STDOUT, msg)).ok()
+                let _ = (try send_frame_raw(client, FRAME_EXIT, [0u8])).ok()
+                close_fd_quiet(client)
+            }
+            .Shutdown => {
+                shutdown_all_holders(mut server.holders)
+                let msg = "Latech daemon stopping (pid $my_pid).\n"
+                let _ = (try send_frame_raw(client, FRAME_STDOUT, msg)).ok()
+                let _ = (try send_frame_raw(client, FRAME_EXIT, [0u8])).ok()
+                close_fd_quiet(client)
+                break
+            }
+            .RunJob(job) => {
+                let env_map = (try std.sys.EnvMap.from(job.env)).ok() ?? std.sys.EnvMap.empty()
+                let changed_dir = change_dir(job.cwd)
+                let (fi, pkey): (Option<u64>, Option<str>) = if changed_dir && !job.argv.is_empty() {
+                    provide { std.sys.Env.Fixed(env_map.clone()) } {
+                        inspect_request_keys(mut server, job.argv[0], job.argv[1..])
+                    }
+                } else { (.None, .None) }
+                if changed_dir { let _ = change_dir(base_cwd) }
+                if parsed.in_process {
+                    run_inline_job(mut server, job, fi, pkey, client, base_cwd)
+                    close_fd_quiet(client)
+                    continue
+                }
+                let served_by_holder = false
+                if pkey is .Some(key) {
+                    let found: Option<u64> = for i in 0..server.holders.len() {
+                        if server.holders[i].key == key { break .Some(i) }
+                    } else { .None }
+                    if found is .Some(idx) {
+                        let pkt = encode_job_request(job)
+                        let sent = (try write_all_raw(server.holders[idx].sock, pkt)).is_ok()
+                        let relayed: Option<(u8, bool)> = if sent { relay_holder_response(server.holders[idx].sock, client) } else { .None }
+                        if relayed is .Some((_, keep)) {
+                            server.preamble_hits += 1
+                            server.jobs_served += 1
+                            served_by_holder = true
+                            if !keep {
+                                if (try server.holders.swap_remove(idx)).ok() is .Some(h) { close_holder(h) }
+                            }
+                        } else {
+                            if (try server.holders.swap_remove(idx)).ok() is .Some(h) { close_holder(h) }
+                        }
+                    }
+                }
+                if served_by_holder {
+                    close_fd_quiet(client)
+                    continue
+                }
+                if fi is .Some(fidx) && pkey is .Some(key) {
+                    evict_oldest_holder(mut server.holders)
+                    if unix_socketpair() is .Some((parent_sock, child_sock)) {
+                        let pid = (try DaemonPosix.fork()).ok() ?? -1
+                        if pid == 0 {
+                            close_fd_quiet(listener)
+                            close_fd_quiet(client)
+                            close_fd_quiet(parent_sock)
+                            for h in server.holders { close_fd_quiet(h.sock) }
+                            if (try server.formats.swap_remove(fidx)).ok() is .Some(entry) {
+                                holder_process_loop(child_sock, job, entry.format, entry.identity, entry.mode, entry.limits, base_cwd)
+                            } else {
+                                let _ = (try send_frame_raw(child_sock, FRAME_EXIT, [1u8, 0u8])).ok()
+                            }
+                            close_fd_quiet(child_sock)
+                            DaemonPosix._exit(0)
+                            return 0
+                        }
+                        close_fd_quiet(child_sock)
+                        if pid > 0 {
+                            server.jobs_served += 1
+                            if relay_holder_response(parent_sock, client) is .Some((_, keep)) && keep {
+                                server.holders.push(WarmHolder { key, pid, sock: parent_sock })
+                            } else {
+                                close_fd_quiet(parent_sock)
+                                let st = std.sys.SpawnStatus { value: 0 }
+                                let _ = (try DaemonPosix.waitpid(pid, mut st, 0)).ok()
+                            }
+                            close_fd_quiet(client)
+                            continue
+                        }
+                        close_fd_quiet(parent_sock)
+                    }
+                }
+                let pid = (try DaemonPosix.fork()).ok() ?? -1
+                if pid == 0 {
+                    close_fd_quiet(listener)
+                    for h in server.holders { close_fd_quiet(h.sock) }
+                    let warm: Option<WarmSourceState> = if fi is .Some(fidx) {
+                        if (try server.formats.swap_remove(fidx)).ok() is .Some(entry) {
+                            .Some(WarmSourceState { format: .Some(entry.format), format_identity: entry.identity, preamble: .None })
+                        } else { .None }
+                    } else { .None }
+                    let unused_pre: Option<PassPreamble> = .None
+                    let code = execute_daemon_job(job, move warm, mut unused_pre, client)
+                    let _ = (try send_frame_raw(client, FRAME_EXIT, [code])).ok()
+                    close_fd_quiet(client)
+                    DaemonPosix._exit(0)
+                    return 0
+                }
+                close_fd_quiet(client)
+                if pid > 0 {
+                    server.jobs_served += 1
+                    let status = std.sys.SpawnStatus { value: 0 }
+                    let _ = (try DaemonPosix.waitpid(pid, mut status, 0)).ok()
+                }
+            }
+        }
+    }
+    shutdown_all_holders(mut server.holders)
+    0
+}
+
+priv fn daemon_command(values: [str]) -> u8
+    needs { StockCache, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, DaemonPosix }
+    fails { Error, std.sys.IoError } {
+    if std.os.target() is .Windows {
+        fail error("the copy-on-write fork daemon is supported on Linux/Unix hosts")
+    }
+    let parsed = parse_daemon_args(values)?
+    match parsed.action {
+        "start" => daemon_start(parsed)?
+        "stop" => daemon_stop(parsed)?
+        "status" => daemon_status(parsed)?
+        "serve" => daemon_serve(parsed)?
+        _ => fail error(DAEMON_HELP.clone())
+    }
+}
+
+priv fn try_daemon_dispatch(args: [str]) -> Option<u8>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, DaemonPosix }
+    fails { Error, std.sys.IoError } {
+    if std.os.target() is .Windows || args.is_empty() { return .None }
+    if !(args[0] is "build" | "source-pdf" | "source-dvi") { return .None }
+    let (explicit, socket_opt, stripped) = strip_daemon_flags(args)?
+    let env_on = std.sys.Env.var("LATECH_DAEMON") == .Some("1")
+    if !explicit && !env_on { return .None }
+    let socket_path = socket_opt ?? default_daemon_socket()?
+    let .Some(fd) = unix_connect_fd(socket_path) else {
+        if explicit {
+            fail error("daemon is not running at $socket_path; start it with 'latech daemon start'")
+        }
+        return .None
+    }
+    defer close_fd_quiet(fd)
+    let cwd = std.path.resolve(".")?
+    let pkt = encode_job_request(DaemonJobRequest { cwd, argv: stripped, env: forwarded_env() })
+    write_all_raw(fd, pkt)?
+    .Some(stream_response(fd)?)
+}
+
+pub fn run_cli(args: [str]) -> u8
+    needs { StockCache, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, DaemonPosix } {
+    if !args.is_empty() && args[0] == "daemon" {
+        if args.len() > 1 && (args[1] == "--help" || args[1] == "-h") {
+            let _ = (try std.sys.Stdio.write_out(DAEMON_HELP)).ok()
+            return 0
+        }
+        return try {
+            daemon_command(args[1..])?
+        } catch {
+            Error { message } => { std.sys.Stdio.eprintln("latech: $message"); 1 }
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("latech: ${io_message(kind)}"); 1 }
+        }
+    }
+    let dispatched: Option<u8> = try {
+        try_daemon_dispatch(args)?
+    } catch {
+        Error { message } => { std.sys.Stdio.eprintln("latech: $message"); return 1 }
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("latech: ${io_message(kind)}"); return 1 }
+    }
+    if dispatched is .Some(code) { return code }
+    run(args)
+}

@@ -1,8 +1,11 @@
 namespace latech.scripts.optimized
 
-test "profile training covers five build projects and all six command examples" {
+test "profile training covers eight build projects and all six command examples" {
     provide { std.sys.Host } {
-        assert projects().len() == 5 && commands().len() == 6
+        assert projects().len() == 8 && commands().len() == 6
+        assert projects().contains("examples/research-paper")
+        assert projects().contains("examples/lost-sample")
+        assert projects().contains("examples/charging-curve")
         for path in projects() {
             let file = if path.ends_with(".tex") { path.clone() } else { std.path.join(path, "main.tex") }
             assert std.sys.Fs.stat(file)?.kind is .File
@@ -13,6 +16,20 @@ test "profile training covers five build projects and all six command examples" 
         let dest = tmp.join("thermal-ring")?
         copy_project("examples/thermal-ring", dest)?
         assert std.sys.Fs.read(std.path.join(dest, "references.bib"))? == std.sys.Fs.read("examples/thermal-ring/references.bib")?
+    }
+}
+
+test "optimized build uses opt 3, thin LTO, PGO and defaults BLOOD_CPU to native" {
+    let args = build_args("use=latech.profdata", "latech-opt")
+    assert args.contains("--opt") && args.contains("3")
+    assert args.contains("--lto") && args.contains("thin")
+    assert args.contains("--pgo") && args.contains("use=latech.profdata")
+    provide { std.sys.Env.Test } {
+        let defaulted = build_env()
+        assert defaulted.contains("BLOOD_CPU=native")
+        std.sys.Env.Test.set("BLOOD_CPU", "generic")
+        let explicit = build_env()
+        assert explicit.contains("BLOOD_CPU=generic") && !explicit.contains("BLOOD_CPU=native")
     }
 }
 

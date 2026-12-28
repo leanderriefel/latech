@@ -6,7 +6,7 @@ pub fn main() -> u8 {
             run(std.os.args())
         }
     }
-    provide { std.sys.Host, std.tasks.PoolTasks, PortableStockCache } {
-        run(std.os.args())
+    provide { std.sys.Host, std.tasks.PoolTasks, PortableStockCache, DaemonPosix } {
+        run_cli(std.os.args())
     }
 }

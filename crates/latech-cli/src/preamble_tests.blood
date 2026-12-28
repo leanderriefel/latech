@@ -97,7 +97,8 @@ test "a changed preamble can restart from the verified stock bytes after cache e
         let source = source_snapshot(path, .ClassicBytes)?
         let options = SourceOptions { input: path, build: true, rerun: true, started: .Some(std.sys.Clock.now()) }
         let _ = Recording.take()
-        assert run_passes(options, source, output, .Some(move hit), mut files, .None)? == 0
+        let retained: Option<PassPreamble> = .None
+        assert run_passes(options, source, output, .Some(move hit), mut files, .None, .None, .None, mut retained)? == 0
         let log = Recording.take()
         assert log.stderr.contains("Pass 2 preamble changed, restarting")
         assert log.stderr.contains("SECOND") && !log.stderr.contains("FIRST")

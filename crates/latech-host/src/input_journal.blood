@@ -1,7 +1,7 @@
 namespace latech.host
 
 @derive(Copy)
-priv enum Operation { Output, Managed, ManagedPath, Text, Source, ReadStream, Binary, Bytes, Size }
+priv enum Operation { Output, Managed, ManagedPath, Text, Source, ReadStream, Binary, Bytes, Size, SnapshotWatch }
 
 priv struct Request {
     operation: Operation
@@ -17,6 +17,7 @@ priv enum Answer {
     Source(Option<latech.core.project.InputSnapshot>)
     Binary(Option<latech.core.project.BinaryInputSource>)
     Size(Option<latech.core.project.BinaryFileInfo>)
+    Watched(Option<Watched>)
 }
 
 priv fn resolve_request(mut files: LocalFiles, request: Request) -> Answer
@@ -31,6 +32,7 @@ priv fn resolve_request(mut files: LocalFiles, request: Request) -> Answer
         .Binary => .Binary(files.try_load_binary(request.parent, request.name)?)
         .Bytes => .Binary(files.try_load_file_bytes(request.parent, request.name)?)
         .Size => .Size(files.file_size(request.parent, request.name)?)
+        .SnapshotWatch => .Watched(files.watch.clone())
     }
 }
 
@@ -171,4 +173,10 @@ pub fn LocalFiles.matches_remaining(mut files: LocalFiles, rest: latech.core.inp
 
 pub fn Provider.record(provider: Provider) -> latech.core.input_journal.Recording<Provider> {
     latech.core.input_journal.InputJournal.record(Provider { requests: provider.requests, replies: provider.replies, exchange: provider.exchange })
+}
+
+pub fn Provider.snapshot_watched(provider: Provider) -> Option<Watched> {
+    let answer = (try query(provider, .SnapshotWatch, "", "")).ok()?
+    let .Watched(watched) = answer else { return .None }
+    watched
 }

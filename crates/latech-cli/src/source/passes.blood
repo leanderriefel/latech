@@ -6,8 +6,10 @@ priv struct PassInitialization {
 }
 
 priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnapshot, output: str,
-    move saved: Option<Captured>, mut base: latech.host.LocalFiles, move cache: Option<BuildResult>) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+    move saved: Option<Captured>, mut base: latech.host.LocalFiles, move cache: Option<BuildResult>,
+    move warm_preamble: Option<PassPreamble>, move pre_ctx: Option<PreambleCacheContext>,
+    mut retained_preamble: Option<PassPreamble>) -> u8
+    needs { StockCache, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { Error, std.sys.IoError, latech.core.project.InputError, latech.host.PublicationError } {
     let bibliography = options.bibtex || options.biber
     let multiple = options.rerun || options.limit.is_some() || bibliography
@@ -25,8 +27,22 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
     let format: Option<latech.core.tex.TexFormat> = .None
     let fallback: Option<Vec<u8>> = .None
     let reusable = multiple || options.build || cache.is_some()
-    let files = base.for_pass([])?
-    if cache.is_some() { files.start_watching() }
+    let seeded_aux: Option<SeededAux> = if pre_ctx is .Some(ctx) {
+        load_aux_seed(ctx.dir, ctx.key, source.path, options)
+    } else { .None }
+    let files = if seeded_aux is .Some(seed) {
+        let next = base.for_pass(seed.generated)?
+        inputs.start_pass(next)
+        if seed.bib is .Some(bib) {
+            let bbl_text = latech.core.source.SourceText.from_bytes(bib.bbl_bytes) catch { e => fail error(e.message) }
+            next.overlay_source_text(bib.bbl_path, bbl_text)?
+            inputs.protect(bib.bbl_path)?
+        }
+        next
+    } else {
+        base.for_pass([])?
+    }
+    if cache.is_some() || pre_ctx.is_some() { files.start_watching() }
     let captured: Option<PassInitialization> = match move saved {
         .Some(init) => {
             if move init.cache is .Some(stock) {
@@ -47,16 +63,45 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
     if options.started is .Some(start) { std.sys.Stdio.eprintln("Build setup in ${phase_time(start)} ms") }
     let number: u64 = 0
     let preamble: Option<PassPreamble> = .None
+    let used_warm_preamble = false
+    if move warm_preamble is .Some(prefix) {
+        let abort_on_stale = prefix.abort_on_stale
+        let check = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
+        if can_resume_preamble(prefix, source) && files.matches_prefix(prefix.inputs) {
+            preamble = .Some(move prefix)
+            used_warm_preamble = true
+            if options.started.is_some() {
+                std.sys.Stdio.eprintln("Warm preamble validated in ${phase_time(check)} ms")
+            }
+        } else if abort_on_stale {
+            return DAEMON_STALE_CODE
+        }
+    }
+    let last_bib: Option<(SeededBib, latech.host.Watched)> = .None
+    let aux_seed_converged = false
     let required: [Option<i64>; 4] = [.None; 4]
     loop {
         number += 1
         let started = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
-        let record = number == 1 && options.build && captured.is_some() && options.execution.interaction.is_none()
+        let record = number == 1 && !used_warm_preamble && options.build && captured.is_some() && options.execution.interaction.is_none()
         // Move the decoded format into the first pass. Only a restart
         // needs it again, and the original validated bytes outlive the cache file.
-        if preamble.is_none() && format.is_none() && fallback is .Some(bytes) {
-            format = .Some(latech.core.tex.TexFormat.from_bytes(bytes) catch { e => fail error(e.message) })
-            fallback = .None
+        if preamble.is_none() && format.is_none() {
+            if fallback is .Some(bytes) {
+                format = .Some(latech.core.tex.TexFormat.from_bytes(bytes) catch { e => fail error(e.message) })
+                fallback = .None
+            } else if options.format is .Some(snapshot) {
+                let (loaded, _) = load_format(snapshot, options.execution)?
+                format = .Some(move loaded)
+            } else if options.init.is_some() {
+                let loaded = initialize_source(options, mut base) catch {
+                    std.Malformed {} => fail error("initialization input did not contain valid UTF-8")
+                    _ => ?
+                }
+                if loaded is .Some(init) {
+                    format = .Some(init.format)
+                }
+            }
         }
         let .Some(pass) = run_pass(options, source, mut format, reusable && fallback.is_none(),
             mut files, record, mut preamble)? else { return 1 }
@@ -78,6 +123,22 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
             }
             job.map.generated_files = passes.effective(job.map.generated_files, same_path)
             let stable = passes.stable(number, job.map.generated_files, same_path) catch { e => fail error(e.message) }
+            if !stable && number == 1 && !bibliography && seeded_aux is .Some(seed) &&
+                generated_files_match(job.map.generated_files, seed.generated) {
+                let bib_ok = if seed.bib is .Some(b) {
+                    seed_bib_control_matches(b, job.map.generated_files)
+                } else {
+                    let probe_watch: Option<latech.host.Watched> = .None
+                    auto_backend(source.path, job.map.generated_files, files, options.execution.roots, mut probe_watch)?.is_none()
+                }
+                if bib_ok {
+                    stable = true
+                    aux_seed_converged = true
+                    if options.started.is_some() {
+                        std.sys.Stdio.eprintln("Pass 1 converged from cached auxiliaries")
+                    }
+                }
+            }
             if !stable || (bibliography && job.map.generated_files.is_empty()) {
                 let next = base.for_pass(job.map.generated_files)?
                 // Backend selection and staging occur between TeX passes.
@@ -94,8 +155,15 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
                         }
                     }
                     if lookup is .Some(search) {
-                        extra = stage_bibliography(biber, source.path, job.map.generated_files, search, mut next, mut inputs,
-                            options, mut notices, mut messages, mut watch)?
+                        let bib_watch: Option<latech.host.Watched> = if pre_ctx.is_some() || watch.is_some() {
+                            .Some(latech.host.Watched {})
+                        } else { .None }
+                        let (staged, bib_seed) = stage_bibliography(biber, source.path, job.map.generated_files, search, mut next, mut inputs,
+                            options, mut notices, mut messages, mut watch, mut bib_watch)?
+                        extra = staged
+                        if pre_ctx.is_some() && bib_seed is .Some(info) && bib_watch is .Some(bw) {
+                            last_bib = .Some((info, bw))
+                        }
                     }
                 }
                 let phase: Option<latech.host.Initialization> = if captured is .Some(init) {
@@ -149,6 +217,9 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
         }
         if primary is .Preserve {
             std.sys.Stdio.write_out("No pages of output.\n")?
+            if job.diagnostics == 0 {
+                retained_preamble = move preamble
+            }
             return if job.diagnostics == 0 { 0 } else { 1 }
         }
         if options.build && !options.verbose {
@@ -157,11 +228,21 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
             let pass_unit = if number == 1 { "pass" } else { "passes" }
             let summary = "Wrote $output ($pages $page_unit, $number $pass_unit).\n"
             std.sys.Stdio.write_out(summary)?
+            if pre_ctx is .Some(ctx) && !aux_seed_converged && !supplied && job.diagnostics == 0 && !job.map.generated_files.is_empty() {
+                if preamble is .Some(saved_pre) && saved_pre.watched is .Some(pw) {
+                    let pre_watch = pw.clone()
+                    for tree in options.trees.paths { pre_watch.paths.insert(std.path.join(tree, "ls-R"), .Present) }
+                    let _ = save_aux_seed(ctx.dir, ctx.key, pre_watch, job.map.generated_files, last_bib)
+                }
+            }
             if cache is .Some(entry) && transcript is .Some(log) && job.diagnostics == 0 {
                 let start = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
                 if save_result(entry, mut files, job.map, required, summary, log, data) && options.started.is_some() {
                     std.sys.Stdio.eprintln("Build result saved in ${phase_time(start)} ms")
                 }
+            }
+            if job.diagnostics == 0 {
+                retained_preamble = move preamble
             }
             return if job.diagnostics == 0 { 0 } else { 1 }
         }
@@ -179,18 +260,31 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
 
 priv fn stage_bibliography(biber: bool, path: str, generated: [latech.core.source.GeneratedFile],
     lookup: latech.host.bibtex.BibliographyLookup, mut files: latech.host.LocalFiles, mut inputs: latech.host.BuildInputs,
-    options: SourceOptions, mut notices: Vec<str>, mut messages: Vec<Vec<u8>>, mut watch: Option<latech.host.Watched>)
-    -> Vec<latech.core.project.InputSnapshot> needs { std.sys.Fs, std.sys.Stdio }
+    options: SourceOptions, mut notices: Vec<str>, mut messages: Vec<Vec<u8>>, mut watch: Option<latech.host.Watched>,
+    mut bib_watch: Option<latech.host.Watched>)
+    -> (Vec<latech.core.project.InputSnapshot>, Option<SeededBib>) needs { std.sys.Fs, std.sys.Stdio }
     fails { Error, std.sys.IoError, latech.core.project.InputError } {
     let control = with_extension(path, if biber { "bcf" } else { "aux" })
-    if !generated.any({ file => same_path(file.path, control) }) {
+    let control_text: Option<str> = .None
+    for file in generated {
+        if same_path(file.path, control) {
+            control_text = .Some(file.text.clone())
+            break
+        }
+    }
+    let .Some(ctrl_body) = control_text else {
         if biber { fail error("--biber needs the generated BCF file $control") }
         fail error("--bibtex needs the generated AUX file $control")
     }
     let prepared = if biber {
-        latech.host.biblatex.prepare_biblatex_watched(control, lookup, files, mut watch)?
+        latech.host.biblatex.prepare_biblatex_watched(control, lookup, files, mut bib_watch)?
     } else {
-        latech.host.bibtex.prepare_bibliography_watched(control, lookup, files, 2, mut watch)?
+        latech.host.bibtex.prepare_bibliography_watched(control, lookup, files, 2, mut bib_watch)?
+    }
+    if watch.is_some() {
+        if bib_watch is .Some(bw) {
+            bw.paths.for_each { k, v => latech.host.watch_candidate(mut watch, k, v) }
+        }
     }
     let automatic = !options.bibtex && !options.biber
     notices.clear()
@@ -214,7 +308,10 @@ priv fn stage_bibliography(biber: bool, path: str, generated: [latech.core.sourc
         else { bibliography_messages([], prepared.messages)? }
     }
     if prepared.status != .Success { fail error("bibliography processing failed") }
-    for input in prepared.inputs.items_view() { inputs.protect(input)? }
+    for input in prepared.inputs.items_view() {
+        inputs.protect(input)?
+        latech.host.watch_path(mut bib_watch, input)
+    }
     let bbl = prepared.bbl ?? fail error("bibliography produced no BBL")
     let outputs: Vec<latech.core.project.InputSnapshot> = []
     for extension in ["bbl", "blg"] {
@@ -228,7 +325,14 @@ priv fn stage_bibliography(biber: bool, path: str, generated: [latech.core.sourc
         }
         else { outputs.push(latech.core.project.InputSnapshot { path: dest, text }) }
     }
-    outputs
+    let seed: Option<SeededBib> = if automatic {
+        .Some(SeededBib {
+            biber, control_path: control, control_digest: std.hash.blake3(ctrl_body),
+            bbl_path: with_extension(path, "bbl"), bbl_bytes: bbl.clone(),
+            blg_path: with_extension(path, "blg"), blg_bytes: prepared.log.clone()
+        })
+    } else { .None }
+    (outputs, seed)
 }
 
 priv fn auto_backend(path: str, generated: [latech.core.source.GeneratedFile], files: latech.host.LocalFiles, roots: [str],

@@ -12,7 +12,8 @@ priv struct Args {
 priv struct Error { reason: str }
 
 priv fn projects() -> Vec<str> {
-    ["examples/rain-gauge", "examples/thermal-ring", "examples/source-latex/main.tex",
+    ["examples/research-paper", "examples/lost-sample", "examples/charging-curve",
+     "examples/rain-gauge", "examples/thermal-ring", "examples/source-latex/main.tex",
      "examples/source-latex/longtable.tex", "examples/source-latex/tikz.tex"]
 }
 
@@ -116,9 +117,25 @@ priv fn train(binary: str, scratch: str, root: Option<str>)
     }
 }
 
-priv fn build(profile: str, output: str) needs { std.sys.Process } fails { std.sys.IoError, Error } {
+priv fn build_args(profile: str, output: str) -> Vec<str> {
+    ["build", "latech.cli.main", "--release", "--opt", "3", "--lto", "thin", "--pgo", profile.clone(), "-o", output.clone()]
+}
+
+priv fn build_env() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    let has_cpu = false
+    for pair in std.sys.Env.vars() {
+        if pair.0 == "BLOOD_CPU" && !pair.1.is_empty() { has_cpu = true }
+        env.push("${pair.0}=${pair.1}")
+    }
+    if !has_cpu { env.push("BLOOD_CPU=native") }
+    env
+}
+
+priv fn build(profile: str, output: str) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, Error } {
     let cmd = std.sys.command("blood")
-    cmd.args = ["build", "latech.cli.main", "--release", "--pgo", profile.clone(), "-o", output.clone()]
+    cmd.args = build_args(profile, output)
+    cmd.env = .Some(build_env())
     let _ = checked(cmd)?
 }
 

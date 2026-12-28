@@ -1,0 +1,433 @@
+namespace latech.cli
+
+priv const PREAMBLE_FORMAT_MAGIC: [u8; 7] = [76, 84, 80, 82, 69, 49, 10]
+priv const PREAMBLE_AUX_MAGIC: [u8; 7] = [76, 84, 65, 85, 88, 49, 10]
+priv const MAX_PREAMBLE_AUX_BYTES: u64 = 16 * 1024 * 1024
+priv const MAX_PREAMBLE_WATCHED_PATHS: u64 = 32_768
+priv const MAX_PREAMBLE_GENERATED: u64 = 256
+
+priv struct PreambleCacheContext {
+    dir: str
+    key: [u8; 32]
+}
+
+priv struct PreambleFormatHit {
+    format: latech.core.tex.TexFormat
+    body: latech.core.project.InputSnapshot
+    watched: latech.host.Watched
+}
+
+priv struct SeededBib {
+    biber: bool
+    control_path: str
+    control_digest: [u8; 32]
+    bbl_path: str
+    bbl_bytes: Vec<u8>
+    blg_path: str
+    blg_bytes: Vec<u8>
+}
+
+priv struct SeededAux {
+    generated: Vec<latech.core.source.GeneratedFile>
+    bib: Option<SeededBib>
+    watched: latech.host.Watched
+}
+
+priv fn preamble_cache_enabled(options: SourceOptions) -> bool needs { std.sys.Env } {
+    if options.fresh || options.dvi || options.execution.interaction.is_some() || (options.paint.backend is .Dvips { .. }) {
+        return false
+    }
+    let setting = std.sys.Env.var("LATECH_PREAMBLE_CACHE")
+    if setting == .Some("0") { return false }
+    options.build || setting == .Some("1")
+}
+
+priv fn preamble_format_capture_allowed(options: SourceOptions) -> bool needs { std.sys.Env } {
+    let .Some(init_path) = options.init else { return false }
+    if std.sys.Env.var("LATECH_PREAMBLE_FORMAT") == .Some("0") { return false }
+    if std.sys.Env.var("LATECH_PREAMBLE_FORMAT") == .Some("1") { return true }
+    !init_path.ends_with(DRIVER)
+}
+
+priv fn preamble_cache_dir(trees: TreePaths) -> Option<str> needs { std.sys.Fs } {
+    private_area(trees.cache?, "preambles")
+}
+
+priv fn hash_field(mut h: std.hash.Blake3, data: [u8]) {
+    let len = std.bytes.Bytes.new()
+    len.push_u64_le(data.len())
+    h.update(len)
+    h.update(data)
+}
+
+priv fn preamble_cache_key(options: SourceOptions, source: latech.core.project.InputSnapshot, offset: u64,
+    format_identity: Option<str>) -> Option<[u8; 32]> needs { std.sys.Fs, std.sys.Env } {
+    let h = std.hash.Blake3.new()
+    hash_field(mut h, "latech-preamble-cache-v2")
+    hash_field(mut h, latech.core.tex.TexFormat.producer_id())
+    if format_identity is .Some(id) {
+        hash_field(mut h, "fmt")
+        hash_field(mut h, id)
+    } else if options.init is .Some(init_path) {
+        let resolved_init = std.path.resolve(init_path) ?? return .None
+        let init_bytes = std.sys.Fs.read_regular_bounded_nofollow(resolved_init, latech.core.tex.MAX_INPUT_BYTES) ?? return .None
+        hash_field(mut h, "init")
+        hash_field(mut h, init_path)
+        hash_field(mut h, resolved_init)
+        hash_field(mut h, std.hash.blake3(init_bytes))
+    } else {
+        hash_field(mut h, "none")
+    }
+    hash_field(mut h, installation_key(options.trees))
+    let scratch = std.bytes.Bytes.new()
+    for tree in options.trees.paths {
+        let index_path = std.path.join(tree, "ls-R")
+        let resolved = std.path.resolve(index_path) ?? return .None
+        let meta = std.sys.Fs.lstat(resolved) ?? return .None
+        if meta.kind != .File || meta.len > MAX_STOCK_INPUT_BYTES { return .None }
+        let digest = observed_digest(resolved, meta.len, mut scratch)?
+        hash_field(mut h, index_path)
+        hash_field(mut h, resolved)
+        hash_field(mut h, digest)
+    }
+    hash_field(mut h, source.path)
+    let raw = source.text.as_bytes()
+    if offset > raw.len() { return .None }
+    let key_end = preamble_line_end(raw, offset) ?? offset
+    hash_field(mut h, raw[..key_end])
+    let mode_tag = match options.mode {
+        .Some(.ClassicBytes) => "classic"
+        .Some(.Unicode) => "unicode"
+        .None => if options.pdftex { "classic" } else { "unicode" }
+    }
+    hash_field(mut h, mode_tag)
+    let limit_tag = match options.execution.codes {
+        .Some(.Tex82) => "tex82"
+        .Some(.Etex) => "etex"
+        _ => "native"
+    }
+    hash_field(mut h, limit_tag)
+    hash_field(mut h, if options.pdftex { "pdftex" } else { "plain" })
+    hash_field(mut h, if options.bibtex { "bibtex" } else if options.biber { "biber" } else { "auto" })
+    hash_field(mut h, std.sys.Env.var("max_print_line") ?? "")
+    hash_field(mut h, "${options.execution.roots.len()}")
+    for root in options.execution.roots { hash_field(mut h, root) }
+    .Some(h.finish())
+}
+
+priv fn key_hex(key: [u8; 32]) -> str {
+    let out = ""
+    for i in 0..16 { out.push(std.text.fmt_hex_u64(key[i].to_u64(), 2)) }
+    out
+}
+
+priv fn padded_body_source(source: latech.core.project.InputSnapshot, offset: u64) -> Option<latech.core.project.InputSnapshot> {
+    let raw = source.text.as_bytes()
+    if offset > raw.len() { return .None }
+    let lines: u64 = 0
+    for i in 0..offset { if raw[i] == '\n' { lines += 1 } }
+    let buf = std.bytes.Bytes.with_capacity(lines * 2 + (raw.len() - offset))
+    for _ in 0..lines {
+        buf.push_byte('%')
+        buf.push_byte('\n')
+    }
+    buf.push_bytes(raw[offset..])
+    let text = latech.core.source.SourceText.from_bytes(buf) ?? return .None
+    .Some(latech.core.project.InputSnapshot { path: source.path.clone(), text })
+}
+
+priv fn write_watched_table(watched: latech.host.Watched, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    if watched.paths.len() > MAX_PREAMBLE_WATCHED_PATHS { return false }
+    let scratch = std.bytes.Bytes.new()
+    let remaining = MAX_STOCK_INPUT_BYTES
+    let filtered: Vec<str> = []
+    for path in watched.paths.keys_view() {
+        if path != "/dev/null" && !path.starts_with("latech:") { filtered.push(path.clone()) }
+    }
+    out.push_u64_le(filtered.len())
+    for path in filtered {
+        let .Some(presence) = watched.paths.get_cloned(path) else { return false }
+        if !std.path.is_abs(path) { return false }
+        out.push_u64_le(path.len())
+        out.push_str(path)
+        match presence {
+            .Present => {
+                let real = std.path.resolve(path) ?? return false
+                let meta = std.sys.Fs.lstat(real) ?? return false
+                if meta.kind == .Dir {
+                    out.push_byte(4)
+                    out.push_u64_le(real.len())
+                    out.push_str(real)
+                    out.push_bytes([2u8; 32])
+                } else if meta.kind == .File && meta.len <= remaining {
+                    let .Some(digest) = observed_digest(real, meta.len, mut scratch) else { return false }
+                    if (std.sys.Fs.lstat(real) ?? return false) != meta { return false }
+                    remaining -= meta.len
+                    out.push_byte(1)
+                    out.push_u64_le(real.len())
+                    out.push_str(real)
+                    out.push_bytes(digest)
+                } else {
+                    return false
+                }
+            }
+            .Missing => {
+                let err = (try std.sys.Fs.lstat(path)).err() ?? return false
+                if err.kind != .NotFound { return false }
+                out.push_byte(2)
+                out.push_u64_le(0)
+                out.push_bytes([0u8; 32])
+            }
+            .NotADirectory => {
+                let err = (try std.sys.Fs.lstat(path)).err() ?? return false
+                if err.kind != .NotDir { return false }
+                out.push_byte(3)
+                out.push_u64_le(0)
+                out.push_bytes([1u8; 32])
+            }
+        }
+    }
+    true
+}
+
+priv fn verify_watched_table(mut reader: std.bytes.Reader) -> Option<latech.host.Watched> needs { std.sys.Fs } {
+    let count = reader.u64_le()?
+    if count > MAX_PREAMBLE_WATCHED_PATHS { return .None }
+    let watched = latech.host.Watched {}
+    let scratch = std.bytes.Bytes.new()
+    let remaining = MAX_STOCK_INPUT_BYTES
+    for _ in 0..count {
+        let len = reader.u64_le()?
+        let path = reader.take(len)?.to_str() ?? return .None
+        let tag = reader.u8()?
+        let real_len = reader.u64_le()?
+        let expected_real = if real_len > 0 { reader.take(real_len)?.to_str() ?? return .None } else { "" }
+        let expected = reader.take(32)?
+        if !std.path.is_abs(path) { return .None }
+        match tag {
+            1 => {
+                let real = std.path.resolve(path) ?? return .None
+                if real != expected_real { return .None }
+                let meta = std.sys.Fs.lstat(real) ?? return .None
+                if meta.kind != .File || meta.len > remaining { return .None }
+                let digest = observed_digest(real, meta.len, mut scratch)?
+                if !expected.eq(digest) { return .None }
+                remaining -= meta.len
+                watched.paths.insert(path, .Present)
+            }
+            2 => {
+                let err = (try std.sys.Fs.lstat(path)).err()?
+                if err.kind != .NotFound { return .None }
+                watched.paths.insert(path, .Missing)
+            }
+            3 => {
+                let err = (try std.sys.Fs.lstat(path)).err()?
+                if err.kind != .NotDir { return .None }
+                watched.paths.insert(path, .NotADirectory)
+            }
+            4 => {
+                let real = std.path.resolve(path) ?? return .None
+                if real != expected_real { return .None }
+                let meta = std.sys.Fs.lstat(real) ?? return .None
+                if meta.kind != .Dir { return .None }
+                watched.paths.insert(path, .Present)
+            }
+            _ => return .None
+        }
+    }
+    .Some(watched)
+}
+
+priv fn load_preamble_format(cache_dir: str, key: [u8; 32], source: latech.core.project.InputSnapshot, offset: u64)
+    -> Option<PreambleFormatHit> needs { std.sys.Fs } {
+    let path = std.path.join(cache_dir, "fmt-${key_hex(key)}.cache")
+    let limit = latech.core.tex.MAX_NATIVE_FORMAT_BYTES + 8 * 1024 * 1024 + 64
+    let bytes = private_bytes(path, limit)?
+    if bytes.len() < 7 + 32 + 32 { return .None }
+    let data = bytes.view_of()
+    let end = bytes.len() - 32
+    if !data[..7].eq(PREAMBLE_FORMAT_MAGIC) || !data[end..].eq(std.hash.blake3(data[..end])) { return .None }
+    if !data[7..39].eq(key) { return .None }
+    let reader = std.bytes.Reader.new(data[39..end])
+    let watched = verify_watched_table(mut reader)?
+    let fmt_len = reader.u64_le()?
+    if fmt_len != reader.remaining() { return .None }
+    let fmt_bytes = reader.take(fmt_len)?
+    let format = latech.core.tex.TexFormat.from_bytes(fmt_bytes) ?? return .None
+    let body = padded_body_source(source, offset)?
+    .Some(PreambleFormatHit { format, body, watched })
+}
+
+priv fn capture_and_save_preamble_format(cache_dir: str, key: [u8; 32], options: SourceOptions,
+    source: latech.core.project.InputSnapshot, offset: u64, base_files: latech.host.LocalFiles)
+    -> Option<PreambleFormatHit> needs { std.sys.Fs, std.tasks.Tasks } {
+    let init_path = options.init.clone()?
+    let resolved_init = std.path.resolve(init_path) ?? return .None
+    let init_bytes = std.sys.Fs.read_regular_bounded_nofollow(resolved_init, latech.core.tex.MAX_INPUT_BYTES) ?? return .None
+    let init_text = latech.core.source.SourceText.from_bytes(init_bytes) ?? return .None
+    let raw = source.text.as_bytes()
+    if offset > raw.len() { return .None }
+    let parent = (try std.path.parent(source.path)).ok()?
+    let init_overlay = std.path.join(parent, "__latech_preamble_init__.tex")
+    let wrapper = std.bytes.Bytes.with_capacity(offset + 256)
+    wrapper.push_str(r"\catcode123=1\catcode125=2\let\latechsaveddump\dump\def\dump{\let\dump\latechsaveddump\endinput}\catcode123=12\catcode125=12\input __latech_preamble_init__.tex")
+    wrapper.push_byte('\n')
+    wrapper.push_str(r"\the\everyjob\everyjob{}")
+    wrapper.push_byte('\n')
+    wrapper.push_bytes(raw[..offset])
+    wrapper.push_byte('\n')
+    wrapper.push_str(r"\dump")
+    wrapper.push_byte('\n')
+    let synthetic_text = latech.core.source.SourceText.from_bytes(wrapper) ?? return .None
+    let synthetic = latech.core.project.InputSnapshot { path: source.path.clone(), text: synthetic_text }
+    let files = base_files.for_pass([]) ?? return .None
+    if (try files.overlay_source_text(init_overlay, init_text)).is_err() { return .None }
+    if (try std.path.parent(init_path)).ok() is .Some(init_dir) { files.add_root(init_dir) }
+    files.start_watching()
+    let mode = (try resolve_mode(options)).ok()?
+    let captured: Option<latech.core.tex.TexFormat> = files.with_provider { mut provider =>
+        let client = provider
+        let engine = latech.core.tex.TexEngine.initialization_with_source(synthetic.clone(), mode, move client) ?? return .None
+        if (try configure(mut engine, options.execution, true)).is_err() { return .None }
+        if options.pdftex && (try engine.enable_pdftex_compatibility()).is_err() { return .None }
+        if (try engine.enable_format_capture()).is_err() { return .None }
+        if (try engine.run_format_initialization()).is_err() { return .None }
+        if engine.diagnostic_count() != 0 || !engine.source_map.generated_files.is_empty() ||
+            engine.source_map.warnings.any({ w => !hidden_notice(w.message) }) || engine.read_creation_date() {
+            return .None
+        }
+        let regs = engine.observed_clock_registers()
+        for r in regs { if r.is_some() { return .None } }
+        (try engine.capture_format()).ok()
+    }
+    let format = captured?
+    let watched = files.finish_watching()?
+    watched.paths.insert(init_path, .Present)
+    for tree in options.trees.paths { watched.paths.insert(std.path.join(tree, "ls-R"), .Present) }
+    let fmt_bytes = (try format.to_bytes()).ok()?
+    let out = std.bytes.Bytes.with_capacity(7 + 32 + fmt_bytes.len() + 4096)
+    out.push_bytes(PREAMBLE_FORMAT_MAGIC)
+    out.push_bytes(key)
+    if !write_watched_table(watched, mut out) { return .None }
+    out.push_u64_le(fmt_bytes.len())
+    out.push_bytes(fmt_bytes)
+    let digest = std.hash.blake3(out)
+    out.push_bytes(digest)
+    let cache_path = std.path.join(cache_dir, "fmt-${key_hex(key)}.cache")
+    if (try latech.host.write_private(cache_path, out)).is_err() { return .None }
+    let body = padded_body_source(source, offset)?
+    .Some(PreambleFormatHit { format, body, watched })
+}
+
+priv fn load_aux_seed(cache_dir: str, key: [u8; 32], source_path: str, options: SourceOptions)
+    -> Option<SeededAux> needs { std.sys.Fs } {
+    if !options.build || options.bibtex || options.biber { return .None }
+    let path = std.path.join(cache_dir, "aux-${key_hex(key)}.cache")
+    let bytes = private_bytes(path, MAX_PREAMBLE_AUX_BYTES)?
+    if bytes.len() < 7 + 32 + 32 { return .None }
+    let data = bytes.view_of()
+    let end = bytes.len() - 32
+    if !data[..7].eq(PREAMBLE_AUX_MAGIC) || !data[end..].eq(std.hash.blake3(data[..end])) { return .None }
+    if !data[7..39].eq(key) { return .None }
+    let reader = std.bytes.Reader.new(data[39..end])
+    let watched = verify_watched_table(mut reader)?
+    let gen_count = reader.u64_le()?
+    if gen_count > MAX_PREAMBLE_GENERATED { return .None }
+    let generated: Vec<latech.core.source.GeneratedFile> = Vec.with_capacity(gen_count)
+    for _ in 0..gen_count {
+        let p_len = reader.u64_le()?
+        let g_path = reader.take(p_len)?.to_str() ?? return .None
+        let t_len = reader.u64_le()?
+        let g_text = reader.take(t_len)?.to_str() ?? return .None
+        generated.push(latech.core.source.GeneratedFile {
+            path: g_path, text: g_text,
+            origin: latech.core.source.Origin { span: latech.core.source.Span { start: 0, end: 0 } }
+        })
+    }
+    let has_bib = reader.u8()?
+    let bib: Option<SeededBib> = if has_bib == 0 {
+        // If no bib was cached, ensure a newly dropped disk .bbl isn't ignored (handled naturally by TeX reading disk).
+        .None
+    } else if has_bib == 1 || has_bib == 2 {
+        let bib_watched = verify_watched_table(mut reader)?
+        // Verify disk .bbl is still absent (if user supplied one, do not use cached in-memory .bbl).
+        let bbl_disk = with_extension(source_path, "bbl")
+        if (try std.sys.Fs.exists(bbl_disk)).ok() != .Some(false) { return .None }
+        let cp_len = reader.u64_le()?
+        let control_path = reader.take(cp_len)?.to_str() ?? return .None
+        let cd_slice = reader.take(32)?
+        let control_digest = [0u8; 32]
+        for i in 0..32 { control_digest[i] = cd_slice[i] }
+        let bp_len = reader.u64_le()?
+        let bbl_path = reader.take(bp_len)?.to_str() ?? return .None
+        let bb_len = reader.u64_le()?
+        let bbl_bytes = reader.take(bb_len)?.to_vec()
+        let lp_len = reader.u64_le()?
+        let blg_path = reader.take(lp_len)?.to_str() ?? return .None
+        let lb_len = reader.u64_le()?
+        let blg_bytes = reader.take(lb_len)?.to_vec()
+        bib_watched.paths.for_each { k, v => watched.paths.insert(k.clone(), v) }
+        .Some(SeededBib { biber: has_bib == 2, control_path, control_digest, bbl_path, bbl_bytes, blg_path, blg_bytes })
+    } else { return .None }
+    if !reader.is_empty() { return .None }
+    .Some(SeededAux { generated, bib, watched })
+}
+
+priv fn save_aux_seed(cache_dir: str, key: [u8; 32], preamble_watched: latech.host.Watched,
+    generated: [latech.core.source.GeneratedFile], bib: Option<(SeededBib, latech.host.Watched)>) -> bool
+    needs { std.sys.Fs } {
+    if generated.len() > MAX_PREAMBLE_GENERATED { return false }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(PREAMBLE_AUX_MAGIC)
+    out.push_bytes(key)
+    if !write_watched_table(preamble_watched, mut out) { return false }
+    out.push_u64_le(generated.len())
+    for item in generated {
+        out.push_u64_le(item.path.len())
+        out.push_str(item.path)
+        out.push_u64_le(item.text.len())
+        out.push_str(item.text)
+    }
+    if bib is .Some((info, bib_watched)) {
+        out.push_byte(if info.biber { 2 } else { 1 })
+        if !write_watched_table(bib_watched, mut out) { return false }
+        out.push_u64_le(info.control_path.len())
+        out.push_str(info.control_path)
+        out.push_bytes(info.control_digest)
+        out.push_u64_le(info.bbl_path.len())
+        out.push_str(info.bbl_path)
+        out.push_u64_le(info.bbl_bytes.len())
+        out.push_bytes(info.bbl_bytes)
+        out.push_u64_le(info.blg_path.len())
+        out.push_str(info.blg_path)
+        out.push_u64_le(info.blg_bytes.len())
+        out.push_bytes(info.blg_bytes)
+    } else {
+        out.push_byte(0)
+    }
+    if out.len() + 32 > MAX_PREAMBLE_AUX_BYTES { return false }
+    let digest = std.hash.blake3(out)
+    out.push_bytes(digest)
+    let path = std.path.join(cache_dir, "aux-${key_hex(key)}.cache")
+    (try latech.host.write_private(path, out)) is .Ok(_)
+}
+
+priv fn generated_files_match(actual: [latech.core.source.GeneratedFile], seeded: [latech.core.source.GeneratedFile]) -> bool {
+    if actual.len() != seeded.len() { return false }
+    for item in actual {
+        let matched = for expected in seeded {
+            if same_path(item.path, expected.path) && item.text == expected.text { break true }
+        } else { false }
+        if !matched { return false }
+    }
+    true
+}
+
+priv fn seed_bib_control_matches(bib: SeededBib, actual: [latech.core.source.GeneratedFile]) -> bool {
+    for item in actual {
+        if same_path(item.path, bib.control_path) {
+            return std.hash.blake3(item.text).eq(bib.control_digest)
+        }
+    }
+    false
+}

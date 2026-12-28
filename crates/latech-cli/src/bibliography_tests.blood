@@ -57,7 +57,8 @@ test "automatic bibliography replays its transcript and invalidates on edits, ov
         files.keep_intermediates_in_memory()
         files.manage_output(tmp.join("job.aux")?)?
         let entry = bibliography_result(root)
-        assert run_passes(options, source, output, .None, mut files, .Some(bibliography_result(root)))? == 0
+        let retained: Option<PassPreamble> = .None
+        assert run_passes(options, source, output, .None, mut files, .Some(bibliography_result(root)), .None, .None, mut retained)? == 0
         let original = Recording.take()
         assert original.stderr.starts_with("Running BibTeX in memory for job.aux.\n") && original.stderr.contains("staged")
         let pdf = std.sys.Fs.read(output)?
@@ -70,11 +71,13 @@ test "automatic bibliography replays its transcript and invalidates on edits, ov
         std.sys.Fs.remove(local)?
         std.sys.write_text(db, "@article{A,title={same size}}")?
         assert !reuse_result(entry, output, .None)?
-        assert run_passes(options, source, output, .None, mut files, .Some(bibliography_result(root)))? == 0
+        let retained: Option<PassPreamble> = .None
+        assert run_passes(options, source, output, .None, mut files, .Some(bibliography_result(root)), .None, .None, mut retained)? == 0
         let _ = Recording.take()
         std.sys.write_text(bbl, r"\message{LaTeX Warning: supplied}")?
         assert !reuse_result(entry, output, .None)?
-        assert run_passes(options, source, output, .None, mut files, .Some(bibliography_result(root)))? == 0
+        let retained: Option<PassPreamble> = .None
+        assert run_passes(options, source, output, .None, mut files, .Some(bibliography_result(root)), .None, .None, mut retained)? == 0
         let supplied = Recording.take()
         assert supplied.stderr.starts_with("Using existing bibliography job.bbl. Use --bibtex to regenerate it.\n")
         assert supplied.stderr.contains("supplied")

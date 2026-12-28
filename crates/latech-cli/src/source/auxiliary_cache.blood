@@ -12,6 +12,13 @@ priv struct Pass {
 priv struct PassPreamble {
     state: latech.core.tex.TexPreamble
     inputs: latech.core.input_journal.PrefixInputs
+    watched: Option<latech.host.Watched> = .None
+    prefix_end: u64 = 0
+    prefix_hash: [u8; 32] = [0u8; 32]
+    main_len: u64 = 0
+    body_hash: [u8; 32] = [0u8; 32]
+    main_limit: u64 = 0
+    abort_on_stale: bool = false
 }
 
 // A literal is only a scheduling hint. TeX still tokenizes it normally,
@@ -25,6 +32,19 @@ priv fn preamble_offset(source: [u8]) -> Option<u64> {
         start += 1
     }
     .None
+}
+
+priv fn preamble_line_end(source: [u8], offset: u64) -> Option<u64> {
+    if offset == 0 || offset > source.len() || source[offset - 1] != '\n' { return .None }
+    let end = std.bytes.find_byte(source, offset, source.len(), '\n')
+    .Some(if end < source.len() { end + 1 } else { source.len() })
+}
+
+priv fn can_resume_preamble(saved: PassPreamble, source: latech.core.project.InputSnapshot) -> bool {
+    let raw = source.text.as_bytes()
+    if raw.len() == saved.main_len && std.hash.blake3(raw).eq(saved.body_hash) { return true }
+    saved.prefix_end > 0 && raw.len() >= saved.prefix_end && raw.len() <= saved.main_limit &&
+        std.hash.blake3(raw[..saved.prefix_end]).eq(saved.prefix_hash)
 }
 
 priv fn run_pass(options: SourceOptions, source: latech.core.project.InputSnapshot,

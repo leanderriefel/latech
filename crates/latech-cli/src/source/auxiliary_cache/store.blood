@@ -9,6 +9,11 @@ priv fn private_cache(trees: TreePaths, area: str) -> Option<str> needs { std.sy
 
 priv fn private_directory(dir: str, area: str) -> Option<str> needs { std.sys.Fs } {
     if !(std.os.target() is .Linux) || std.os.current_euid()? == 0 { return .None }
+    private_area(dir, area)
+}
+
+priv fn private_area(dir: str, area: str) -> Option<str> needs { std.sys.Fs } {
+    if std.os.target() is .Windows { return .None }
     let _ = std.sys.Fs.make_dir_all(dir) ?? return .None
     let base = std.path.join(dir, area)
     if !(std.sys.Fs.exists(base) ?? return .None) {

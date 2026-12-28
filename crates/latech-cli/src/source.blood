@@ -23,6 +23,8 @@ priv struct SourceOptions {
     watch_startup: bool = false
     fresh: bool = false
     verbose: bool = false
+    daemon: bool = false
+    daemon_socket: Option<str> = .None
     typeset: bool = false
     dvi: bool = false
     paint: latech.pdf.SourcePaintOptions = latech.pdf.SourcePaintOptions {}
@@ -73,6 +75,9 @@ priv fn source_options(command: str, values: [str]) -> SourceOptions needs { std
             "--typeset" if replay && !options.typeset => options.typeset = true
             "--fresh" if build && !options.fresh => options.fresh = true
             "--verbose" if build && !options.verbose => options.verbose = true
+            "--daemon" if source && !options.daemon => options.daemon = true
+            "--daemon-socket" if source && options.daemon_socket.is_none() =>
+                options.daemon_socket = .Some(require_arg(mut args, "--daemon-socket requires a socket path")?)
             "-o" if !replay && options.output.is_none() => options.output = .Some(require_arg(mut args, "-o requires an output path")?)
             "--init" if source && options.init.is_none() => options.init = .Some(require_arg(mut args, "--init requires a source path")?)
             "--format" if source && options.format.is_none() => options.format = .Some(require_arg(mut args, "--format requires a native snapshot path")?)
@@ -190,8 +195,15 @@ priv fn execute_pass(options: SourceOptions, source: latech.core.project.InputSn
     move provider: latech.core.input_journal.Recording<latech.host.Provider>, mut preamble: Option<PassPreamble>) -> Option<Pass>
     needs { std.sys.Stdio } fails { Error } {
     if preamble is .Some(saved) {
-        let resumed = saved.state.resume(move provider)
-        return finish_pass(options, mut resumed)
+        if can_resume_preamble(saved, source) {
+            let resumed = saved.state.resume(move provider)
+            let raw = source.text.as_bytes()
+            if !resumed.source_map.file_bytes(resumed.source_map.main_source).eq(raw) {
+                let _ = resumed.source_map.replace_main(source.text)
+            }
+            return finish_pass(options, mut resumed)
+        }
+        preamble = .None
     }
     if move start_pass(options, source, mut format, reusable, move provider)? is .Some(engine) {
         return execute_first_pass(options, source, mut engine, mut preamble)
@@ -203,6 +215,9 @@ priv fn execute_first_pass(options: SourceOptions, source: latech.core.project.I
     mut engine: latech.core.tex.TexEngine<latech.core.input_journal.Recording<latech.host.Provider>>,
     mut preamble: Option<PassPreamble>) -> Option<Pass> needs { std.sys.Stdio } {
     if engine.provider.journal.is_active() && preamble_offset(source.text.as_bytes()) is .Some(offset) {
+        if engine.source_map.sources.len() == engine.source_map.main_source + 1 {
+            engine.source_map.main_reserve = 1_048_576
+        }
         latech.pdf.execute_preamble(mut engine, offset) catch {
             failure => {
                 source_messages(options, engine.source_map, .Some(failure), .None)
@@ -211,7 +226,18 @@ priv fn execute_first_pass(options: SourceOptions, source: latech.core.project.I
         }
         if engine.provider.journal.is_active() && move engine.capture_preamble() is .Some(state)
             && engine.provider.journal.checkpoint() is .Some(inputs) {
-            preamble = .Some(PassPreamble { state, inputs })
+            let watched = engine.provider.provider.snapshot_watched()
+            let raw = source.text.as_bytes()
+            let body_hash = std.hash.blake3(raw)
+            let main_len = raw.len()
+            let main_limit = main_len + engine.source_map.main_reserve
+            let prefix_end: u64 = 0
+            let prefix_hash = [0u8; 32]
+            if preamble_line_end(raw, offset) is .Some(pe) {
+                prefix_end = pe
+                prefix_hash = std.hash.blake3(raw[..pe])
+            }
+            preamble = .Some(PassPreamble { state, inputs, watched, prefix_end, prefix_hash, main_len, body_hash, main_limit })
         }
     }
     finish_pass(options, mut engine)
@@ -233,7 +259,24 @@ priv fn finish_pass(options: SourceOptions,
     })
 }
 
+priv const DAEMON_STALE_CODE: u8 = 254
+
+priv struct WarmSourceState {
+    format: Option<latech.core.tex.TexFormat> = .None
+    format_identity: Option<str> = .None
+    format_mode: Option<latech.core.tex.TexInputMode> = .None
+    format_limits: Option<latech.core.tex.TexCodeLimits> = .None
+    preamble: Option<PassPreamble> = .None
+}
+
 priv fn source_job(command: str, values: [str]) -> u8
+    needs { StockCache, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+    fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
+    let unused_pre: Option<PassPreamble> = .None
+    source_job_with_warm(command, values, .None, mut unused_pre)?
+}
+
+priv fn source_job_with_warm(command: str, values: [str], move warm: Option<WarmSourceState>, mut retained_preamble: Option<PassPreamble>) -> u8
     needs { StockCache, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
     let started: Option<u64> = if command == "build" && std.sys.Env.var("LATECH_TIMINGS") == .Some("1") {
@@ -247,7 +290,57 @@ priv fn source_job(command: str, values: [str]) -> u8
     prepare_execution(mut options.execution)?
     let output = options.output ?? with_extension(options.input, if options.dvi { "dvi" } else { "pdf" })
     let path = std.path.resolve(options.input)?
-    let saved: Option<Captured> = if options.format is .Some(snapshot) {
+    let warm_preamble: Option<PassPreamble> = .None
+    let warm_format: Option<latech.core.tex.TexFormat> = .None
+    let warm_identity: Option<str> = .None
+    let warm_mode: Option<latech.core.tex.TexInputMode> = .None
+    let warm_limits: Option<latech.core.tex.TexCodeLimits> = .None
+    if move warm is .Some(state) {
+        warm_format = move state.format
+        warm_identity = state.format_identity
+        warm_mode = state.format_mode
+        warm_limits = state.format_limits
+        warm_preamble = move state.preamble
+    }
+    let has_warm_preamble = warm_preamble.is_some()
+    let saved: Option<Captured> = if move warm_format is .Some(format) {
+        if options.format is .Some(snapshot) {
+            let resolved = std.path.resolve(snapshot)?
+            if options.execution.codes is .Some(limits) {
+                if limits != format.code_limits() {
+                    fail error("--code-limits conflicts with the native format's saved code limits")
+                }
+            }
+            if options.mode is .Some(mode) {
+                if mode != format.input_mode() {
+                    fail error("--input-mode conflicts with the native format's saved input mode")
+                }
+            }
+            options.mode = .Some(format.input_mode())
+            options.format = .Some(resolved)
+        } else {
+            options.mode = .Some(format.input_mode())
+        }
+        .Some(Captured { format, diagnostics: 0, map: latech.core.source.SourceMap.new() })
+    } else if has_warm_preamble {
+        if options.format is .Some(snapshot) {
+            options.format = .Some(std.path.resolve(snapshot)?)
+        }
+        if options.execution.codes is .Some(limits) && warm_limits is .Some(saved_limits) {
+            if limits != saved_limits {
+                fail error("--code-limits conflicts with the native format's saved code limits")
+            }
+        }
+        if warm_mode is .Some(saved_mode) {
+            if options.mode is .Some(mode) {
+                if mode != saved_mode {
+                    fail error("--input-mode conflicts with the native format's saved input mode")
+                }
+            }
+            options.mode = .Some(saved_mode)
+        }
+        .None
+    } else if options.format is .Some(snapshot) {
         let path = std.path.resolve(snapshot)?
         let (format, bytes) = load_format(path, options.execution)?
         if options.mode is .Some(mode) {
@@ -255,6 +348,7 @@ priv fn source_job(command: str, values: [str]) -> u8
         }
         options.mode = .Some(format.input_mode())
         options.format = .Some(path)
+        warm_identity = format.stored_identity()
         let fallback: Option<Vec<u8>> = if options.build { .Some(move bytes) } else { .None }
         .Some(Captured { format, diagnostics: 0, map: latech.core.source.SourceMap.new(), fallback })
     } else { .None }
@@ -272,11 +366,43 @@ priv fn source_job(command: str, values: [str]) -> u8
     // index. On a miss keep index errors ahead of output grant errors.
     if eligible { attach_trees(mut files, options)? }
     grants?
-    let captured = if saved.is_some() { saved } else { initialize_source(options, mut files)? }
+    let pre_enabled = preamble_cache_enabled(options)
+    let pre_offset = preamble_offset(source.text.as_bytes())
+    let pre_dir: Option<str> = if pre_enabled && pre_offset.is_some() { preamble_cache_dir(options.trees) } else { .None }
+    let pre_key: Option<[u8; 32]> = if pre_dir.is_some() && pre_offset is .Some(off) {
+        preamble_cache_key(options, source, off, warm_identity)
+    } else { .None }
+    let preamble_fmt_hit = false
+    let captured: Option<Captured> = .None
+    if warm_preamble.is_none() && saved.is_none() && pre_dir is .Some(dir) && pre_key is .Some(key) && pre_offset is .Some(off) {
+        let loaded = load_preamble_format(dir, key, source, off)
+        let chosen: Option<PreambleFormatHit> = if loaded.is_some() {
+            loaded
+        } else if preamble_format_capture_allowed(options) {
+            capture_and_save_preamble_format(dir, key, options, source, off, files)
+        } else { .None }
+        if move chosen is .Some(hit) {
+            source = hit.body
+            preamble_fmt_hit = true
+            captured = .Some(Captured { format: hit.format, diagnostics: 0, map: latech.core.source.SourceMap.new() })
+        }
+    }
+    if captured.is_none() && !has_warm_preamble {
+        captured = if saved.is_some() { saved } else { initialize_source(options, mut files)? }
+    }
+    if warm_identity.is_none() && captured is .Some(init) {
+        warm_identity = init.format.stored_identity()
+        if pre_dir.is_some() && pre_offset is .Some(off) {
+            pre_key = preamble_cache_key(options, source, off, warm_identity)
+        }
+    }
     // A freshly captured format did not pass the pre-build identity check.
-    if options.init.is_some() && !(captured is .Some(init) && init.fallback.is_some()) { cache = .None }
+    if options.init.is_some() && !preamble_fmt_hit && !(captured is .Some(init) && init.fallback.is_some()) { cache = .None }
     options.watch_startup = cache.is_some() && options.init.is_some()
-    run_passes(options, source, output, move captured, mut files, move cache)?
+    let pre_ctx: Option<PreambleCacheContext> = if !preamble_fmt_hit && pre_dir is .Some(dir) && pre_key is .Some(key) {
+        .Some(PreambleCacheContext { dir, key })
+    } else { .None }
+    run_passes(options, source, output, move captured, mut files, move cache, move warm_preamble, move pre_ctx, mut retained_preamble)?
 }
 
 priv fn prepare_outputs(path: str, parent: str, options: SourceOptions, mut files: latech.host.LocalFiles)
