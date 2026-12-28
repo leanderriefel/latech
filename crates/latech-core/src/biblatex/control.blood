@@ -96,6 +96,7 @@ pub struct BcfControl {
     pub lists: Vec<DataList> = []
     pub sections: Vec<u64> = []
     pub sorting: str = ""
+    inheritance: Inheritance = Inheritance {}
     alpha_templates: Map<str,Vec<AlphaElement>> = Map.new()
     labels: LabelRules = LabelRules {}
     type_labels: Map<str, LabelRules> = Map.new()
@@ -306,6 +307,94 @@ priv fn BcfControl.template(mut ctrl: BcfControl, node: Node) {
     ctrl.templates.insert(name, passes)
 }
 
+priv fn BcfControl.reference_options(mut ctrl: BcfControl, node: Node) {
+    for option in node.children {
+        let .Some(k) = option.child("key") else { continue }
+        let key = k.text.trim()
+        if key == "usecrossref" {
+            ctrl.issue(option, "unsupported BCF usecrossref option; using inheritance rules", true)
+            continue
+        }
+        if !(key is "mincrossrefs" | "minxrefs") { continue }
+        let value = if option.child("value") is .Some(v) { v.text.trim() } else { "" }
+        let parsed: Option<u64> = try std.num.parse_u64(value)
+        let .Some(minimum) = parsed else {
+            ctrl.issue(option, "invalid BCF $key value '$value'; using default", true)
+            continue
+        }
+        if key == "mincrossrefs" { ctrl.inheritance.min_crossrefs = minimum }
+        else { ctrl.inheritance.min_xrefs = minimum }
+    }
+}
+
+priv fn BcfControl.check_inheritance(mut ctrl: BcfControl, node: Node, allowed: Vec<str>) {
+    for name in node.attrs.keys_view() {
+        if !allowed.contains(name) {
+            ctrl.issue(node, "unsupported BCF inheritance attribute '$name' on ${node.local}; attribute ignored", true)
+        }
+    }
+}
+
+priv fn BcfControl.inheritance_flag(mut ctrl: BcfControl, node: Node, name: str) -> Option<bool> {
+    let .Some(raw) = node.attrs.get_view(name) else { return .None }
+    if raw is "true" | "false" | "1" | "0" { return .Some(parse_bool(raw)) }
+    ctrl.issue(node, "invalid BCF inheritance $name value '$raw'; attribute ignored", true)
+    .None
+}
+
+priv fn BcfControl.inheritance_rules(mut ctrl: BcfControl, node: Node) {
+    ctrl.check_inheritance(node, [])
+    for group in node.children {
+        let defaults = group.local == "defaults"
+        if defaults {
+            ctrl.check_inheritance(group, ["inherit_all", "override_target"])
+            ctrl.inheritance.all = ctrl.inheritance_flag(group, "inherit_all") ?? true
+            ctrl.inheritance.overwrite = ctrl.inheritance_flag(group, "override_target") ?? false
+        } else if group.local == "inherit" {
+            ctrl.check_inheritance(group, [])
+        } else {
+            ctrl.issue(group, "unsupported BCF inheritance element '${group.local}'", true)
+            continue
+        }
+        let rule = InheritRule {}
+        for item in group.children {
+            let source = item.attr("source").trim().ascii_lower_str()
+            let target = item.attr("target").trim().ascii_lower_str()
+            if item.local == "type_pair" {
+                if source.is_empty() || target.is_empty() {
+                    ctrl.issue(item, "BCF inheritance type_pair requires source and target; pair skipped", true)
+                    continue
+                }
+                let pair = TypePair { source, target }
+                if defaults {
+                    ctrl.check_inheritance(item, ["source", "target", "inherit_all", "override_target"])
+                    let all = ctrl.inheritance_flag(item, "inherit_all")
+                    let overwrite = ctrl.inheritance_flag(item, "override_target")
+                    ctrl.inheritance.exceptions.push(DefaultRule { pair, all, overwrite })
+                } else {
+                    ctrl.check_inheritance(item, ["source", "target"])
+                    rule.pairs.push(pair)
+                }
+            } else if !defaults && item.local == "field" {
+                ctrl.check_inheritance(item, ["source", "target", "skip", "override_target"])
+                let skip = ctrl.inheritance_flag(item, "skip") ?? false
+                let overwrite = ctrl.inheritance_flag(item, "override_target") ?? false
+                if source.is_empty() || (!skip && target.is_empty()) {
+                    ctrl.issue(item, "invalid BCF inheritance field; mapping skipped", true)
+                    continue
+                }
+                let transfer = if skip { Transfer.Skip } else { Transfer.Copy { target, overwrite } }
+                rule.fields.push(FieldRule { source, transfer })
+            } else { ctrl.issue(item, "unsupported BCF inheritance element '${item.local}'", true) }
+        }
+        if !defaults {
+            if rule.pairs.is_empty() || rule.fields.is_empty() {
+                ctrl.issue(group, "BCF inheritance requires type pairs and fields; rule skipped", true)
+            } else { ctrl.inheritance.rules.push(rule) }
+        }
+    }
+}
+
 pub fn parse_control(root: Node) -> BcfControl {
     let ctrl = BcfControl { version: root.attr("version") }
     if root.local != "controlfile" { ctrl.issue(root, "unexpected XML root element ${root.name}", false) }
@@ -317,6 +406,10 @@ pub fn parse_control(root: Node) -> BcfControl {
     let sections: Set<u64> = Set.new()
     for node in root.children {
         match node.local {
+            "inheritance" => ctrl.inheritance_rules(node)
+            "options" if node.attr("component") == "biber" && node.attr("type") == "global" => {
+                ctrl.reference_options(node)
+            }
             "options" if node.attr("component") == "biblatex" && node.attr("type") == "global" => {
                 label_options(mut ctrl, node)
                 for option in node.children {

@@ -252,7 +252,7 @@ pub fn prepare_job_with_glob(main: latech.core.bibtex.InputFile,
         let known: Set<str> = Set.new()
         let generated: u64 = 0
         for i in 0..data.entries.len() {
-            add_entry(ctrl, section, data.entries[i], i, false, mut rows, mut known, mut generated, mut uniq, mut r)
+            add_entry(ctrl, section, data.entries[i], i, .Cited, mut rows, mut known, mut generated, mut uniq, mut r)
         }
         let missing: Vec<str> = []
         for cite in section.citations {
@@ -268,7 +268,7 @@ pub fn prepare_job_with_glob(main: latech.core.bibtex.InputFile,
         let entries: Vec<EntryData> = []
         let alpha_bytes: u64 = 0
         for row in rows {
-            if !row.dependency && !ctrl.hidden.contains(row.kind) {
+            if !(row.selection is .Dependency) && !ctrl.hidden.contains(row.kind) {
                 let entry = parse_entry(ctrl, row, section, generated, data.entries.len(), mut alpha_bytes) catch {
                     AlphaError { message } => {
                         report(mut r, row.location.clone(), "BibLaTeX labelalpha for '${row.key}': $message", .Error)
@@ -303,7 +303,11 @@ priv fn consume_read(move raw: latech.core.bibtex.Outcome<latech.core.bibtex.Rea
     if r.errors > 0 { .None } else { raw.data }
 }
 
+@derive(Copy)
+priv enum Selection { Cited, Dependency, Crossref, Xref }
+
 priv struct Pending {
+    name_origins: Map<str,NameOrigin> = Map.new()
     key: str
     entrykey: str
     kind: str
@@ -315,7 +319,7 @@ priv struct Pending {
     scan: u64
     generated: Option<u64> = .None
     nocite: bool = false
-    dependency: bool = false
+    selection: Selection = .Cited
 }
 
 priv struct Unique {
@@ -348,13 +352,13 @@ priv fn insert_generated(mut states: Vec<Pending>, move state: Pending) {
     } else { states.push(state) }
 }
 
-priv fn add_entry(ctrl: BcfControl, section: Section, entry: latech.core.bibtex.Entry, index: u64, dependency: bool, mut rows: Vec<Pending>, mut known: Set<str>, mut generated: u64, mut uniq: Unique, mut r: Reporter) {
+priv fn add_entry(ctrl: BcfControl, section: Section, entry: latech.core.bibtex.Entry, index: u64, selection: Selection, mut rows: Vec<Pending>, mut known: Set<str>, mut generated: u64, mut uniq: Unique, mut r: Reporter) {
     let key = std.text.from_utf8_lossy(entry.key)
     let folded = key.ascii_lower_str()
     let _ = known.insert(folded.clone())
     let original = Pending {
         key: key.clone(), entrykey: key.clone(), kind: std.text.from_utf8_lossy(entry.entry_type)
-        location: entry.location.clone(), index, scan: entry.scan_order, dependency
+        location: entry.location.clone(), index, scan: entry.scan_order, selection
     }
     for name in entry.field_order {
         if entry.fields.get_view(name) is .Some(value) {
@@ -363,7 +367,7 @@ priv fn add_entry(ctrl: BcfControl, section: Section, entry: latech.core.bibtex.
     }
     let states: Vec<Pending> = [original]
     if !apply_maps(ctrl, section, mut states, mut uniq, mut r) {
-        if section.wildcard.is_none() && (section.keys.contains(folded) || dependency) {
+        if section.wildcard.is_none() && (section.keys.contains(folded) || selection is .Dependency) {
             report(mut r, entry.location.clone(), "Entry with key '$key' in section '${section.number}' is cited and found but not created (likely due to sourcemap)", .Warning)
         }
         return
@@ -375,7 +379,7 @@ priv fn add_entry(ctrl: BcfControl, section: Section, entry: latech.core.bibtex.
             if !states[i].nocite && !section.keys.contains(newkey) && section.wildcard.is_none() { continue }
             states[i].generated = .Some(generated)
             generated += 1
-            states[i].dependency = false
+            states[i].selection = .Cited
         }
         parse_dates(mut states[i], mut r)
         rows.push(states[i].clone())
@@ -573,6 +577,8 @@ priv fn parse_dates(mut row: Pending, mut r: Reporter) {
 }
 
 priv struct EntryData {
+    name_origins: Map<str,NameOrigin>
+    selection: Selection = .Cited
     key: str
     kind: str
     location: latech.core.bibtex.Location
@@ -594,9 +600,9 @@ priv struct EntryData {
 priv fn parse_entry(ctrl: BcfControl, row: Pending, section: Section, generated: u64, count: u64, mut alpha_bytes: u64) -> EntryData fails { AlphaError } {
     let cite = section.keys.lookup(row.key.ascii_lower_str())
     let entry = EntryData {
-        key: row.key.clone(), kind: row.kind.clone(), fields: row.fields.clone(), index: row.index
+        key: row.key.clone(), kind: row.kind.clone(), fields: row.fields.clone(), index: row.index, selection: row.selection
         location: row.location.clone()
-        dates: row.dates.clone()
+        dates: row.dates.clone(), name_origins: row.name_origins.clone()
         nocite: row.nocite || (cite is .Some(key) && key.nocite) || (section.wildcard.is_some() && cite.is_none())
         warnings: row.warnings.clone()
     }
@@ -645,7 +651,10 @@ priv fn parse_entry(ctrl: BcfControl, row: Pending, section: Section, generated:
 }
 
 priv fn sort_initial(e: EntryData, source: InitialSource) -> str {
-    if source is .CiteOrder { return "${e.order}"[..1].clone() }
+    if source is .CiteOrder {
+        if e.selection is .Crossref | .Xref { return "" }
+        return "${e.order}"[..1].clone()
+    }
     if source is .Alpha {
         if !e.alpha.sort.is_empty() { return std.text.from_scalar(e.alpha.sort.decode_char(0).c) }
         for field in ["sorttitle", "title"] {
@@ -709,12 +718,13 @@ priv fn normalize(text: str) -> str {
 }
 
 @derive(Eq, Ord)
-priv enum SortValue { Absent, Integer(i64), Text(str), MissingYear }
+priv enum SortValue { Absent, Integer(i64), Text(str), MissingYear, Uncited }
 
 priv fn sort_value(e: EntryData, item: SortItem, ctrl: BcfControl) -> SortValue {
     let key = item.field.clone()
     if !item.literal {
         if key == "labelalpha" && !e.alpha.sort.is_empty() { return .Text(alpha_sort_key(e.alpha.sort)) }
+        if (key is "citeorder" | "intciteorder") && e.selection is .Crossref | .Xref { return .Uncited }
         if key == "citeorder" { return .Integer(e.order.to_i64()) }
         if key == "intciteorder" { return .Integer(e.intorder.to_i64()) }
         if key == "labelyear" && e.labeldate is .Some(date) && date.year is .Some(year) {
@@ -758,6 +768,8 @@ priv fn included(e: EntryData, list: DataList) -> bool {
 }
 
 priv fn render_section(ctrl: BcfControl, section: u64, entries: [EntryData], mut r: Reporter) -> str {
+    let cited: Set<str> = Set.new()
+    for entry in entries { let _ = cited.insert(entry.key.clone()) }
     let labels = disambiguate(ctrl, entries, mut r)
     if r.errors > 0 { return "" }
     let lists: Vec<u64> = []
@@ -814,7 +826,7 @@ priv fn render_section(ctrl: BcfControl, section: u64, entries: [EntryData], mut
             break .Names
         } else { .Names }
         let counters = ListLabels { initial }
-        for j in order { render_entry(mut out, ctrl, entries[j], labels[j], mut counters) }
+        for j in order { render_entry(mut out, ctrl, entries[j], labels[j], cited, mut counters) }
         out.push("  \\enddatalist\n")
     }
     out
@@ -871,7 +883,7 @@ priv fn render_pages(mut out: str, pages: str) {
     out.push("      \\field{pages}{$formatted}\n")
 }
 
-priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData, labels: Disambiguation, mut counters: ListLabels) {
+priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData, labels: Disambiguation, cited: Set<str>, mut counters: ListLabels) {
     out.push("    \\entry{${e.key}}{${e.kind}}{}{}\n")
     let names = e.names.keys_view().to_vec()
     names.sort()
@@ -884,8 +896,9 @@ priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData, labels: Disam
     for key in names {
         let .Some(list) = e.names.get_view(key) else { continue }
         out.push("      \\name{$key}{${list.names.len()}}{}{%\n")
+        let levels = labels.given.get_view(key)
         for i in 0..list.names.len() {
-            let given: Option<u8> = if key == e.labelname { labels.given.get_cloned(i) } else { .None }
+            let given: Option<u8> = if levels is .Some(values) { values.get_cloned(i) } else { .None }
             render_name(mut out, list.names[i], given)
         }
         out.push("      }\n")
@@ -914,7 +927,7 @@ priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData, labels: Disam
     if extra_name > 0 { out.push("      \\field{extraname}{$extra_name}\n") }
     if !e.alpha.text.is_empty() { out.push("      \\field{labelalpha}{${e.alpha.text}}\n") }
     let initial = sort_initial(e, counters.initial)
-    if !initial.is_empty() {
+    if !initial.is_empty() || counters.initial is .CiteOrder {
         out.push("      \\field{sortinit}{$initial}\n      \\field{sortinithash}{${sort_initial_hash(initial)}}\n")
     }
     if e.labeldate is .Some(date) {
@@ -926,6 +939,8 @@ priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData, labels: Disam
     }
     let extra_alpha = next_label(mut counters.alphas, labels.alpha_group)
     if extra_alpha > 0 { out.push("      \\field{extraalpha}{$extra_alpha}\n") }
+    if e.selection is .Crossref { out.push("      \\true{crossrefsource}\n") }
+    if e.selection is .Xref { out.push("      \\true{xrefsource}\n") }
     if !e.labelname.is_empty() { out.push("      \\field{labelnamesource}{${e.labelname}}\n") }
     if !e.labeltitle.is_empty() { out.push("      \\field{labeltitlesource}{${e.labeltitle}}\n") }
     let pages: Option<str> = .None
@@ -936,7 +951,9 @@ priv fn render_entry(mut out: str, ctrl: BcfControl, e: EntryData, labels: Disam
         if key == "keywords" { continue }
         let .Some(spec) = ctrl.fields.get_view(key) else { continue }
         if spec.skip_output || (value.is_empty() && !spec.nullok) { continue }
-        if spec.datatype == "verbatim" || spec.datatype == "uri" {
+        if key is "crossref" | "xref" {
+            if cited.contains(value) { out.push("      \\strng{$key}{$value}\n") }
+        } else if spec.datatype == "verbatim" || spec.datatype == "uri" {
             if key == "url" { render_verb(mut out, "urlraw", value) }
             render_verb(mut out, key, value)
         } else if spec.datatype == "range" && key == "pages" {
@@ -1004,22 +1021,27 @@ priv fn references(ctrl: BcfControl, section: u64, mut row: Pending, mut r: Repo
     refs
 }
 
-priv fn inherit_value(mut row: Pending, mut size: u64, name: str, value: str, mut r: Reporter) {
-    size += value.len()+name.len()
-    if size > 64*1024*1024 {
+priv fn inherit_value(mut row: Pending, mut budget: InheritanceBudget, move name: str, move value: str, mut r: Reporter) {
+    budget.fields += 1
+    if budget.fields > MAX_INHERITED_FIELDS {
+        report(mut r, row.location.clone(), "bibliography inherited field limit exceeded", .Error)
+        return
+    }
+    budget.bytes += value.len()+name.len()
+    if budget.bytes > 64*1024*1024 {
         report(mut r, row.location.clone(), "bibliography inherited text limit exceeded", .Error)
         return
     }
-    row.fields.insert(name.clone(), value.clone())
+    row.fields.insert(name, value)
 }
 
-priv fn inherit(ctrl: BcfControl, section: u64, mut row: Pending, source: Pending, x: XdataRef, mut size: u64, mut r: Reporter) {
+priv fn inherit(ctrl: BcfControl, section: u64, mut row: Pending, source: Pending, x: XdataRef, mut budget: InheritanceBudget, mut r: Reporter) {
     if x.target.is_empty() {
         for name in source.fields.keys_view() {
             if name == "ids" { continue }
             let .Some(value) = source.fields.lookup(name) else { continue }
             if value.is_empty() && !(ctrl.fields.get_view(name) is .Some(spec) && spec.nullok) { continue }
-            inherit_value(mut row, mut size, name, value, mut r)
+            inherit_value(mut row, mut budget, name.clone(), value, mut r)
             if r.errors > 0 { return }
         }
         return
@@ -1038,7 +1060,7 @@ priv fn inherit(ctrl: BcfControl, section: u64, mut row: Pending, source: Pendin
         return
     }
     if spec.fieldtype != "list" {
-        inherit_value(mut row, mut size, x.target, raw, mut r)
+        inherit_value(mut row, mut budget, x.target.clone(), raw, mut r)
         return
     }
     let values = split_name_pieces(raw)
@@ -1053,7 +1075,7 @@ priv fn inherit(ctrl: BcfControl, section: u64, mut row: Pending, source: Pendin
         insert = values[i].clone()
     }
     if x.piece < target.len() { target[x.piece] = insert } else { target.push(insert) }
-    inherit_value(mut row, mut size, x.target, std.text.join(target, " and "), mut r)
+    inherit_value(mut row, mut budget, x.target.clone(), std.text.join(target, " and "), mut r)
 }
 
 priv fn resolve_dependencies(main: latech.core.bibtex.InputFile, ctrl: BcfControl, section: Section,
@@ -1063,29 +1085,53 @@ priv fn resolve_dependencies(main: latech.core.bibtex.InputFile, ctrl: BcfContro
     let refs: Vec<Vec<XdataRef>> = []
     let state: Vec<u8> = []
     let cursor: Vec<u64> = []
+    let depth: u64 = 0
+    let edges: u64 = 0
     while refs.len() < rows.len() {
         let needed: Vec<latech.core.bibtex.Reference> = []
         for i in refs.len()..rows.len() {
             let folded = rows[i].key.ascii_lower_str()
             if !index.contains(folded) { index.insert(folded, i) }
             let links = references(ctrl, section.number, mut rows[i], mut r)
+            for name in ["crossref", "xref"] {
+                let .Some(key) = rows[i].fields.lookup(name) else { continue }
+                if key.is_empty() { continue }
+                edges += 1
+                if known.insert(key.ascii_lower_str()) {
+                    needed.push(latech.core.bibtex.Reference { name: std.bytes.of_str(key), location: rows[i].location.clone() })
+                }
+            }
+            edges += links.len()
+            if edges > MAX_INHERITED_FIELDS {
+                report(mut r, rows[i].location.clone(), "bibliography dependency limit exceeded", .Error)
+                return
+            }
             for x in links {
                 if known.insert(x.source.ascii_lower_str()) {
                     needed.push(latech.core.bibtex.Reference { name: std.bytes.of_str(x.source), location: main.location(0,0) })
                 }
+            }
+            if known.len() > 100000 {
+                report(mut r, rows[i].location.clone(), "bibliography entry limit exceeded", .Error)
+                return
             }
             refs.push(links)
             state.push(0)
             cursor.push(0)
         }
         if needed.is_empty() { break }
+        depth += 1
+        if depth > MAX_INHERITANCE_DEPTH {
+            report(mut r, needed[0].location.clone(), "bibliography dependency depth limit exceeded", .Error)
+            return
+        }
         let raw = latech.core.bibtex.read_biblatex_databases(main, sources, needed, .None, schema, resolve)
         let .Some(data) = consume_read(raw, mut r) else { return }
         let found: Set<str> = Set.new()
         for entry in data.entries {
             let _ = found.insert(std.text.from_utf8_lossy(entry.key).ascii_lower_str())
             let i = rows.len()
-            add_entry(ctrl, section, entry, i, true, mut rows, mut known, mut generated, mut uniq, mut r)
+            add_entry(ctrl, section, entry, i, .Dependency, mut rows, mut known, mut generated, mut uniq, mut r)
         }
         for reference in needed {
             let folded = std.text.from_utf8_lossy(reference.name).ascii_lower_str()
@@ -1110,7 +1156,7 @@ priv fn resolve_dependencies(main: latech.core.bibtex.InputFile, ctrl: BcfContro
     }
 
     // Traverse the inheritance graph without consuming native stack for deep chains.
-    let size: u64 = 0
+    let budget = InheritanceBudget {}
     let stack: Vec<u64> = []
     for root in 0..rows.len() {
         if state[root] == 2 || rows[root].kind == "xdata" { continue }
@@ -1135,7 +1181,7 @@ priv fn resolve_dependencies(main: latech.core.bibtex.InputFile, ctrl: BcfContro
                     continue
                 }
                 let base = rows[j].clone()
-                inherit(ctrl, section.number, mut rows[i], base, x, mut size, mut r)
+                inherit(ctrl, section.number, mut rows[i], base, x, mut budget, mut r)
                 if r.errors > 0 { return }
             } else {
                 let reason = if source.is_none() { "does not exist" } else { "is not an XDATA entry" }
@@ -1145,4 +1191,5 @@ priv fn resolve_dependencies(main: latech.core.bibtex.InputFile, ctrl: BcfContro
             cursor[i] += 1
         }
     }
+    resolve_crossrefs(ctrl, section.number, index, mut rows, mut budget, mut r)
 }

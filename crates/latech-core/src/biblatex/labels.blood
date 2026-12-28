@@ -177,7 +177,7 @@ priv fn visible_names(list: NameList, rules: LabelRules) -> u64 {
 }
 
 priv struct Disambiguation {
-    given: Vec<u8> = []
+    given: Map<str,Vec<u8>> = Map.new()
     name_group: Option<u64> = .None
     date_group: Option<u64> = .None
     alpha_group: Option<u64> = .None
@@ -208,8 +208,7 @@ priv fn disambiguate(ctrl: BcfControl, entries: [EntryData], mut r: Reporter) ->
     let total: u64 = 0
     for e in entries {
         let rules = label_rules(ctrl, e.kind)
-        if !labels_active(rules) { continue }
-        if e.fields.get_view("options") is .Some(options) {
+        if labels_active(rules) && e.fields.get_view("options") is .Some(options) {
             for option in split_fixed_list(options) {
                 let key = option[..option.find("=") ?? option.len()].trim()
                 if key is "skiplab" | "labelalpha" | "maxalphanames" | "minalphanames" | "labelalphanametemplatename" |
@@ -241,12 +240,12 @@ priv fn disambiguate(ctrl: BcfControl, entries: [EntryData], mut r: Reporter) ->
     let dates: Map<str,u64> = Map.new()
     let alphas: Map<str,u64> = Map.new()
     let truncated = Variants {}
+    let levels: Map<NameOrigin,Vec<u8>> = Map.new()
     let result: Vec<Disambiguation> = []
     for pos in 0..entries.len() {
         let e: view EntryData = entries[pos]
         result.push(Disambiguation {})
         let rules = label_rules(ctrl, e.kind)
-        if !labels_active(rules) { continue }
         if !e.alpha.text.is_empty() {
             if alphas.lookup(e.alpha.text) is .Some(first) {
                 result[first].alpha_group = .Some(first)
@@ -256,6 +255,7 @@ priv fn disambiguate(ctrl: BcfControl, entries: [EntryData], mut r: Reporter) ->
         let context = ""
         if e.names.get_view(e.labelname) is .Some(list) {
             let visible = visible_names(list, rules)
+            let given: Vec<u8> = []
             for i in 0..visible {
                 let n: view Name = list.names[i]
                 let family = family_key(n, rules)
@@ -264,12 +264,16 @@ priv fn disambiguate(ctrl: BcfControl, entries: [EntryData], mut r: Reporter) ->
                 let level: u8 = if !families.ambiguous.contains(family) || n.given.is_empty() { 0 }
                     else if rules.unique is .Full && initials.ambiguous.contains("$family\u{1f}${n.giveni}") { 2 }
                     else { 1 }
-                result[pos].given.push(level)
+                given.push(level)
                 if level == 1 { context.push(n.giveni) }
                 if level == 2 { context.push(label_text(n.given)) }
             }
+            if !given.is_empty() {
+                let origin = e.name_origins.lookup(e.labelname) ?? NameOrigin { entry: e.key.clone(), field: e.labelname.clone() }
+                levels.insert(origin, given)
+            }
             if list.more || visible < list.names.len() { context.push("+") }
-            if rules.unique_list && visible < list.names.len() {
+            if labels_active(rules) && rules.unique_list && visible < list.names.len() {
                 truncated.observe(context.clone(), list.hash)
                 if truncated.ambiguous.contains(context) {
                     report(mut r, e.location.clone(), "BibLaTeX uniquelist expansion for '${e.key}' is unsupported; using the truncated citation names", .Warning)
@@ -289,6 +293,16 @@ priv fn disambiguate(ctrl: BcfControl, entries: [EntryData], mut r: Reporter) ->
             result[first].date_group = .Some(first)
             result[pos].date_group = .Some(first)
         } else { dates.insert(key, pos) }
+    }
+    // Biber shares disambiguation across copies of an inherited name list.
+    if !levels.is_empty() {
+        for pos in 0..entries.len() {
+            let e: view EntryData = entries[pos]
+            for field in e.names.keys_view() {
+                let origin = e.name_origins.lookup(field) ?? NameOrigin { entry: e.key.clone(), field: field.clone() }
+                if levels.lookup(origin) is .Some(given) { result[pos].given.insert(field.clone(), given) }
+            }
+        }
     }
     result
 }

@@ -169,6 +169,7 @@ pub fn parse_name_piece(piece: str) -> Option<Name> {
 // Biber 2.21 hashes the printed level-one sort key. These are the UCA 13
 // primary weights for ASCII letters and digits in the default English locale.
 priv fn sort_initial_hash(initial: str) -> str {
+    if initial.is_empty() { return std.enc.hex_str(std.crypto.md5("[| | |]")) }
     if initial.len() != 1 { return hash_hex(initial) }
     let letter_weights: [u64; 26] = [
         0x1fa2, 0x1fbc, 0x1fd6, 0x1feb, 0x2007, 0x2042, 0x2051, 0x2075, 0x2090,

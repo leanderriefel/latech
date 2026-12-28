@@ -84,3 +84,40 @@ priv fn render_dates(mut out: str, dates: [DateMetadata]) {
         if date.start is .Era(era) { out.push("      \\field{${prefix}dateera}{$era}\n") }
     }
 }
+
+// Biber treats split dates as a unit only when both records have a split publication date.
+// Legacy year and month fields otherwise inherit independently.
+priv fn prepare_inherited_dates(parent: Pending, mut child: Pending, overwrite: bool, mut processed: Set<str>) {
+    let source_split = for date in parent.dates { if date.prefix.is_empty() { break true } } else { false }
+    let target_split = for date in child.dates { if date.prefix.is_empty() { break true } } else { false }
+    if !source_split || !target_split { return }
+    for prefix in ["","event","orig","url"] {
+        let parts: Vec<str> = ["year","month","day","endyear","endmonth","endday"]
+        let source = for part in parts { if parent.fields.contains("$prefix$part") { break true } } else { false }
+        let target = for part in parts { if child.fields.contains("$prefix$part") { break true } } else { false }
+        if !source || !target { continue }
+        for part in parts {
+            if overwrite { let _ = child.fields.remove("$prefix$part") }
+            else { let _ = processed.insert("$prefix$part") }
+        }
+    }
+}
+
+priv fn inherit_date_eras(parent: Pending, mut child: Pending) {
+    for date in parent.dates {
+        let prefix = date.prefix
+        let existing = for i in 0..child.dates.len() {
+            if child.dates[i].prefix == prefix { break i }
+        } else { child.dates.len() }
+        if existing == child.dates.len() {
+            child.dates.push(DateMetadata { prefix: prefix.clone(), start: .Unmarked })
+        }
+        if date.start is .Era && child.fields.contains("${prefix}year") {
+            child.dates[existing].start = date.start.clone()
+        }
+        if date.end is .Era && child.fields.contains("${prefix}endyear") {
+            child.dates[existing].end = date.end.clone()
+        }
+    }
+    child.dates.sort_by { a, b => a.prefix.cmp(b.prefix) }
+}

@@ -1,0 +1,209 @@
+namespace latech.core.biblatex
+
+priv struct TypePair {
+    source: str
+    target: str
+}
+
+priv fn TypePair.matches(pair: TypePair, source: str, target: str) -> bool {
+    (pair.source == "*" || pair.source == source) && (pair.target == "*" || pair.target == target)
+}
+
+priv struct DefaultRule {
+    pair: TypePair
+    all: Option<bool>
+    overwrite: Option<bool>
+}
+
+priv enum Transfer { Skip, Copy { target: str, overwrite: bool } }
+
+priv struct FieldRule {
+    source: str
+    transfer: Transfer
+}
+
+priv struct InheritRule {
+    pairs: Vec<TypePair> = []
+    fields: Vec<FieldRule> = []
+}
+
+priv struct Inheritance {
+    min_crossrefs: u64 = 2
+    min_xrefs: u64 = 2
+    all: bool = true
+    overwrite: bool = false
+    exceptions: Vec<DefaultRule> = []
+    rules: Vec<InheritRule> = []
+}
+
+priv const MAX_INHERITANCE_DEPTH: u64 = 64
+priv const MAX_INHERITED_FIELDS: u64 = 250000
+priv const MAX_INHERITANCE_WORK: u64 = MAX_INHERITED_FIELDS * MAX_INHERITANCE_DEPTH
+
+@derive(Copy)
+priv struct InheritanceBudget {
+    bytes: u64 = 0
+    fields: u64 = 0
+    work: u64 = 0
+}
+
+@derive(Copy)
+priv enum Visit { New, Visiting, Done(u64) }
+
+@derive(Copy)
+priv struct Links {
+    parent: Option<u64> = .None
+    crossrefs: u64 = 0
+    xrefs: u64 = 0
+    visit: Visit = .New
+}
+
+priv fn resolve_crossrefs(ctrl: BcfControl, section: u64, index: Map<str,u64>, mut rows: Vec<Pending>, mut budget: InheritanceBudget, mut r: Reporter) {
+    let links = Vec.filled(rows.len(), Links {})
+    for i in 0..rows.len() {
+        for name in ["xref", "crossref"] {
+            let .Some(key) = rows[i].fields.lookup(name) else { continue }
+            let .Some(j) = index.lookup(key.ascii_lower_str()) else {
+                let _ = rows[i].fields.shift_remove(name)
+                if !key.is_empty() {
+                    let msg = "I didn't find a database entry for $name '$key' in entry '${rows[i].key}' - ignoring (section $section)"
+                    report(mut r, rows[i].location.clone(), msg, .Warning)
+                }
+                continue
+            }
+            if key != rows[j].key {
+                let canonical = rows[j].key.clone()
+                rows[i].fields.insert(name.clone(), canonical)
+            }
+            if name == "crossref" { links[i].parent = .Some(j) }
+            if rows[i].selection is .Dependency { continue }
+            if name == "crossref" { links[j].crossrefs += 1 }
+            else { links[j].xrefs += 1 }
+        }
+    }
+
+    // Only the original citations contribute counts. A crossref promotion wins a tie.
+    for i in 0..rows.len() {
+        if !(rows[i].selection is .Dependency) { continue }
+        if links[i].crossrefs > 0 && links[i].crossrefs >= ctrl.inheritance.min_crossrefs {
+            rows[i].selection = .Crossref
+        } else if links[i].xrefs > 0 && links[i].xrefs >= ctrl.inheritance.min_xrefs {
+            rows[i].selection = .Xref
+        }
+    }
+
+    let path: Vec<u64> = []
+    for root in 0..rows.len() {
+        if rows[root].selection is .Dependency || links[root].visit is .Done { continue }
+        let i = root
+        while links[i].visit is .New {
+            links[i].visit = .Visiting
+            let .Some(parent) = links[i].parent else {
+                links[i].visit = .Done(0)
+                break
+            }
+            if links[parent].visit is .Visiting {
+                report(mut r, rows[i].location.clone(), "Circular inheritance between '${rows[parent].key}'<->'${rows[i].key}'", .Error)
+                return
+            }
+            path.push(i)
+            if path.len() > MAX_INHERITANCE_DEPTH { break }
+            i = parent
+        }
+        let depth = if links[i].visit is .Done(d) { d } else { 0 }
+        if path.len()+depth > MAX_INHERITANCE_DEPTH {
+            report(mut r, rows[root].location.clone(), "bibliography crossref depth limit exceeded", .Error)
+            return
+        }
+        while !path.is_empty() {
+            let child = path.pop() ?? return
+            let target = rows[child].clone()
+            inherit_crossref(ctrl, rows[i], mut target, mut budget, mut r)
+            if r.errors > 0 { return }
+            rows[child] = target
+            depth += 1
+            links[child].visit = .Done(depth)
+            i = child
+        }
+    }
+}
+
+priv fn excluded_fields(ctrl: BcfControl, row: Pending, mut r: Reporter) -> Set<str> {
+    let excluded: Set<str> = Set.new()
+    let .Some(options) = row.fields.get_view("options") else { return excluded }
+    for option in split_fixed_list(options) {
+        let sep = option.find("=") ?? option.len()
+        let key = option[..sep].trim()
+        if key == "noinherit" {
+            let name = if sep < option.len() { option[sep+1..].trim().ascii_lower_str() } else { "" }
+            if ctrl.field_sets.get_view(name) is .Some(set) {
+                for field in set.view_of() { let _ = excluded.insert(field.clone()) }
+            } else {
+                report(mut r, row.location.clone(), "unknown noinherit data field set '$name' in '${row.key}'; option ignored", .Warning)
+            }
+        } else if key is "usecrossref" | "override" {
+            report(mut r, row.location.clone(), "unsupported entry option '$key' in '${row.key}'; using BCF inheritance rules", .Warning)
+        }
+    }
+    excluded
+}
+
+@derive(Eq, Hash)
+priv struct NameOrigin {
+    entry: str
+    field: str
+}
+
+priv fn copy_parent_field(ctrl: BcfControl, parent: Pending, mut child: Pending, source: str, move target: str,
+    mut budget: InheritanceBudget, mut r: Reporter) {
+    let .Some(value) = parent.fields.lookup(source) else { return }
+    if ctrl.fields.get_view(target) is .Some(spec) && spec.datatype == "name" {
+        let origin = parent.name_origins.lookup(source) ?? NameOrigin { entry: parent.key.clone(), field: source.clone() }
+        child.name_origins.insert(target.clone(), origin)
+    }
+    inherit_value(mut child, mut budget, target, value, mut r)
+}
+
+priv fn inherit_crossref(ctrl: BcfControl, parent: Pending, mut child: Pending, mut budget: InheritanceBudget, mut r: Reporter) {
+    let rules: view Inheritance = ctrl.inheritance
+    let all = rules.all
+    let overwrite = rules.overwrite
+    let processed: Set<str> = Set.new()
+    budget.work += rules.exceptions.len() + parent.fields.len()
+    let excluded = excluded_fields(ctrl, child, mut r)
+    for exception in rules.exceptions {
+        if exception.pair.matches(parent.kind, child.kind) {
+            all = exception.all ?? all
+            overwrite = exception.overwrite ?? overwrite
+        }
+    }
+    for rule in rules.rules {
+        budget.work += rule.pairs.len() + rule.fields.len()
+        if budget.work > MAX_INHERITANCE_WORK { break }
+        let applies = for pair in rule.pairs { if pair.matches(parent.kind, child.kind) { break true } } else { false }
+        if !applies { continue }
+        for field in rule.fields {
+            if !parent.fields.contains(field.source) { continue }
+            if field.transfer is .Copy { target, overwrite: replace } {
+                if excluded.contains(target) { continue }
+                if replace || !child.fields.contains(target) {
+                    copy_parent_field(ctrl, parent, mut child, field.source, target.clone(), mut budget, mut r)
+                    if r.errors > 0 { return }
+                }
+            }
+            let _ = processed.insert(field.source.clone())
+        }
+    }
+    if budget.work > MAX_INHERITANCE_WORK {
+        report(mut r, child.location.clone(), "bibliography inheritance work limit exceeded", .Error)
+        return
+    }
+    if !all { return }
+    prepare_inherited_dates(parent, mut child, overwrite, mut processed)
+    for name in parent.fields.keys_view() {
+        if processed.contains(name) || excluded.contains(name) || (!overwrite && child.fields.contains(name)) { continue }
+        copy_parent_field(ctrl, parent, mut child, name, name.clone(), mut budget, mut r)
+        if r.errors > 0 { return }
+    }
+    inherit_date_eras(parent, mut child)
+}

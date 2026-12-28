@@ -1,0 +1,244 @@
+namespace latech.core.biblatex
+
+priv fn inheritance_control(citations: str, cross: u64, xref: u64) -> str {
+    let rules = """
+<bcf:options component="biber" type="global">
+  <bcf:option><bcf:key>mincrossrefs</bcf:key><bcf:value>$cross</bcf:value></bcf:option>
+  <bcf:option><bcf:key>minxrefs</bcf:key><bcf:value>$xref</bcf:value></bcf:option>
+</bcf:options>
+<bcf:datafieldset name="setnames"><bcf:member fieldtype="list" datatype="name"/></bcf:datafieldset>
+<bcf:inheritance>
+  <bcf:defaults inherit_all="true" override_target="false"/>
+  <bcf:inherit>
+    <bcf:type_pair source="book" target="inbook"/>
+    <bcf:field source="author" target="author"/>
+    <bcf:field source="author" target="bookauthor"/>
+  </bcf:inherit>
+  <bcf:inherit>
+    <bcf:type_pair source="book" target="inbook"/>
+    <bcf:type_pair source="collection" target="incollection"/>
+    <bcf:type_pair source="proceedings" target="inproceedings"/>
+    <bcf:field source="title" target="booktitle"/>
+    <bcf:field source="shorttitle" skip="true"/>
+  </bcf:inherit>
+  <bcf:inherit>
+    <bcf:type_pair source="mvcollection" target="collection"/>
+    <bcf:field source="title" target="maintitle"/>
+  </bcf:inherit>
+  <bcf:inherit>
+    <bcf:type_pair source="*" target="*"/>
+    <bcf:field source="crossref" skip="true"/>
+    <bcf:field source="xref" skip="true"/>
+    <bcf:field source="options" skip="true"/>
+  </bcf:inherit>
+</bcf:inheritance>
+"""
+    let fields = """
+<bcf:field fieldtype="list" datatype="name">bookauthor</bcf:field>
+<bcf:field fieldtype="field" datatype="literal">maintitle</bcf:field>
+<bcf:field fieldtype="field" datatype="literal">shorttitle</bcf:field>
+<bcf:field fieldtype="field" datatype="entrykey">crossref</bcf:field>
+<bcf:field fieldtype="field" datatype="entrykey">xref</bcf:field>
+<bcf:field fieldtype="field" datatype="option" skip_output="true">options</bcf:field>
+"""
+    let types = ""
+    for name in ["proceedings", "collection", "mvcollection", "incollection", "inbook"] {
+        types.push("<bcf:entrytype>$name</bcf:entrytype>")
+    }
+    xdata_control(citations).replace("<bcf:datamodel>", "$rules<bcf:datamodel>")
+        .replace("</bcf:fields>", "$fields</bcf:fields>")
+        .replace("</bcf:entrytypes>", "$types</bcf:entrytypes>")
+}
+
+test "crossref inherits mapped fields before labels even when the parent precedes its child and stays uncited" {
+    let db = """
+@proceedings{p,title={Conference},shorttitle={Conf},editor={Ana Lee},address={Town},date={2020-07}}
+@conference{c,title={Paper},crossref={p}}
+"""
+    let job = run_bcf(inheritance_control(cite(1,1,"c"),2,2), db)
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    assert !text.contains("\\entry{p}") && !text.contains("crossref")
+    let child = record(text,"c")
+    assert child.contains("\\field{booktitle}{Conference}") && child.contains("\\field{title}{Paper}")
+    assert !child.contains("shorttitle")
+    assert child.contains("\\field{labelnamesource}{editor}") && child.contains("\\field{sortinit}{L}")
+    assert child.contains("\\list{location}{1}") && child.contains("{Town}")
+    assert child.contains("\\field{month}{7}") && child.contains("\\field{year}{2020}") && child.contains("\\field{dateera}{ce}")
+}
+
+test "crossref counts distinct cited children once below at and above the threshold" {
+    let db = """
+@inbook{a,title={A},crossref={p}}
+@inbook{b,title={B},crossref={p}}
+@inbook{uncited,title={Another},crossref={p}}
+@book{p,title={Book},author={Jane Doe},year=1999}
+"""
+    let cited = "${cite(1,1,"a")}${cite(2,1,"b")}${cite(3,1,"a")}"
+    for minimum in 1..=3 {
+        let job = run_bcf(inheritance_control(cited,minimum,2), db)
+        assert job.status == .Success && job.diagnostics.is_empty()
+        let text = output(job)
+        assert text.contains("\\entry{p}") == (minimum <= 2)
+        assert record(text,"p").contains("\\true{crossrefsource}") == (minimum <= 2)
+        assert !text.contains("uncited")
+        assert record(text,"a").contains("\\field{extraname}{1}")
+        assert record(text,"b").contains("\\field{extraname}{2}")
+        for key in ["a","b"] {
+            let child = record(text,key)
+            assert child.contains("\\strng{crossref}{p}") == (minimum <= 2)
+            assert child.contains("\\field{booktitle}{Book}")
+            assert child.contains("\\name{author}") && child.contains("\\name{bookauthor}")
+        }
+    }
+    let explicit = output(run_bcf(inheritance_control("$cited${cite(4,1,"p")}",2,2),db))
+    assert explicit.contains("\\strng{crossref}{p}") && !explicit.contains("crossrefsource")
+    let all = output(run_bcf(inheritance_control(cite(1,1,"*"),2,2),db))
+    assert all.contains("\\strng{crossref}{p}") && !all.contains("crossrefsource")
+}
+
+test "xref has an independent threshold and never supplies fields" {
+    let db = """
+@misc{a,title={A},xref={p}}
+@misc{b,title={B},xref={p}}
+@misc{c,title={C},crossref={p}}
+@book{p,title={Target},year=2004}
+"""
+    let cited = "${cite(1,1,"a")}${cite(2,1,"b")}${cite(3,1,"c")}"
+    let text = output(run_bcf(inheritance_control(cited,2,2),db))
+    assert record(text,"p").contains("\\true{xrefsource}") && !text.contains("crossrefsource")
+    assert record(text,"c").contains("\\strng{crossref}{p}") && record(text,"c").contains("\\field{year}{2004}")
+    assert record(text,"b").contains("\\strng{xref}{p}") && !record(text,"b").contains("year")
+    let below = output(run_bcf(inheritance_control(cited,2,3),db))
+    assert !below.contains("\\entry{p}") && !below.contains("\\strng{xref}")
+    let both = output(run_bcf(inheritance_control(cited,1,1),db))
+    assert both.contains("\\true{crossrefsource}") && !both.contains("\\true{xrefsource}")
+}
+
+test "crossref cascades parent first after XDATA with a single automatic inclusion pass" {
+    let db = """
+@incollection{c,title={Chapter},crossref={v}}
+@collection{v,title={Volume},crossref={m},xdata={shared}}
+@mvcollection{m,title={Series},year=1980,publisher={Press}}
+@xdata{shared,year=1985,editor={Lee, Amy}}
+"""
+    let job = run_bcf(inheritance_control(cite(1,1,"c"),1,1),db)
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    let child = record(text,"c")
+    assert child.contains("\\field{booktitle}{Volume}") && child.contains("\\field{maintitle}{Series}")
+    assert child.contains("\\field{year}{1985}") && child.contains("\\name{editor}")
+    assert child.contains("{Press}") && child.contains("\\strng{crossref}{v}")
+    assert record(text,"v").contains("\\true{crossrefsource}") && !text.contains("\\entry{m}")
+}
+
+test "missing references warn without retaining dangling strings and crossref cycles stop BBL output" {
+    let source = inheritance_control(cite(1,1,"a"),1,1)
+    let missing = run_bcf(source,"@book{a,title={A},crossref={lost},xref={gone}}")
+    assert missing.status == .Success && missing.diagnostics.len() == 2
+    let log = std.text.from_utf8_lossy(missing.log)
+    assert log.contains("for crossref 'lost' in entry 'a'") && log.contains("for xref 'gone' in entry 'a'")
+    assert !output(missing).contains("ref}{") && !output(missing).contains("\\warn")
+    let cycle = run_bcf(source,"@book{a,crossref={b}} @book{b,crossref={a}}")
+    assert cycle.status == .BibliographyError && cycle.bbl.is_none()
+    assert cycle.diagnostics[0].message.contains("Circular inheritance between 'a'<->'b'")
+}
+
+test "crossref applies type defaults separately from explicit field overrides and per-entry noinherit sets" {
+    let source = inheritance_control("${cite(1,1,"a")}${cite(2,1,"b")}",3,2)
+    let db = """
+@inbook{a,title={Child},booktitle={Local},year=1990,crossref={p},options={noinherit=setnames}}
+@book{p,title={Parent},year=2020,author={Alex Hall},shorttitle={Hidden}}
+@incollection{b,title={Chapter},crossref={v}}
+@collection{v,title={Essays},year=1950}
+"""
+    let defaults = """
+<bcf:defaults inherit_all="false" override_target="false">
+  <bcf:type_pair source="book" target="*" inherit_all="true"/>
+  <bcf:type_pair source="*" target="inbook" override_target="true"/>
+</bcf:defaults>
+"""
+    let custom = source.replace(r#"<bcf:defaults inherit_all="true" override_target="false"/>"#,defaults)
+    let text = output(run_bcf(custom,db))
+    let a = record(text,"a")
+    assert a.contains("\\field{booktitle}{Local}") && a.contains("\\field{year}{2020}")
+    assert a.contains("\\field{title}{Child}") && !a.contains("shorttitle") && !a.contains("\\name{")
+    let b = record(text,"b")
+    assert b.contains("\\field{booktitle}{Essays}") && !b.contains("year")
+    let forced = custom.replace(r#"target="booktitle""#,r#"target="booktitle" override_target="true""#)
+    assert record(output(run_bcf(forced,db)),"a").contains("\\field{booktitle}{Parent}")
+}
+
+test "crossref preserves child date precision unless default inheritance overrides the entire date" {
+    let source = inheritance_control(cite(1,1,"a"),2,2)
+    let db = "@book{a,crossref={p},date={1990}} @book{p,date={2020-07-14}}"
+    let local = record(output(run_bcf(source,db)), "a")
+    assert local.contains("\\field{year}{1990}") && !local.contains("month") && !local.contains("day")
+    let forced = source.replace(r#"override_target="false""#,r#"override_target="true""#)
+    let changed = record(output(run_bcf(forced,db)), "a")
+    assert changed.contains("\\field{year}{2020}") && changed.contains("\\field{month}{7}") && changed.contains("\\field{day}{14}")
+}
+
+test "unsupported inheritance options and attributes give actionable diagnostics" {
+    let source = inheritance_control(cite(1,1,"a"),2,2)
+        .replace("<bcf:inherit>", "<bcf:inherit ignore=\"uniquename\">")
+        .replace("<bcf:value>2</bcf:value>", "<bcf:value>bogus</bcf:value>")
+    let job = run_bcf(source,"@inbook{a,crossref={b},options={usecrossref=false}} @book{b,title={Parent}}")
+    let log = std.text.from_utf8_lossy(job.log)
+    assert job.status == .Success && log.contains("unsupported BCF inheritance attribute 'ignore'")
+    assert log.contains("invalid BCF mincrossrefs") && log.contains("invalid BCF minxrefs")
+    assert log.contains("unsupported entry option 'usecrossref'")
+    assert record(output(job),"a").contains("\\field{booktitle}{Parent}")
+}
+
+test "crossref graph detects long chains even when every parent is already cited" {
+    let source = inheritance_control(cite(1,1,"*"),2,2)
+    let db = "@book{k0,title={Root}}"
+    for i in 1..=65 { db.push("@book{k$i,crossref={k${i-1}}}") }
+    let job = run_bcf(source,db)
+    assert job.status == .BibliographyError && job.bbl.is_none()
+    assert job.diagnostics[0].message.contains("depth limit exceeded")
+}
+
+test "mapped crossrefs and xref-promoted parents resolve before section filtering" {
+    let source = inheritance_control("${cite(1,1,"a")}${cite(2,1,"b")}",1,1)
+    let maps = """
+<bcf:maps datatype="bibtex" level="user">
+  <bcf:map>
+    <bcf:per_type>inbook</bcf:per_type>
+    <bcf:map_step map_field_source="note" map_field_target="crossref"/>
+  </bcf:map>
+</bcf:maps>
+"""
+    let db = """
+@inbook{a,title={Page},note={p}}
+@book{p,title={Book},author={Jane Smith}}
+@misc{b,title={Mention},xref={z}}
+@incollection{z,title={Auto},crossref={y}}
+@collection{y,title={Essays},year=1900}
+"""
+    let job = run_bcf(source.replace("<bcf:sourcemap>","<bcf:sourcemap>$maps"),db)
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    assert record(text,"a").contains("\\field{booktitle}{Book}") && !record(text,"a").contains("\\field{note}")
+    assert record(text,"z").contains("\\field{booktitle}{Essays}") && record(text,"z").contains("\\true{xrefsource}")
+    assert !record(text,"b").contains("\\field{year}") && !text.contains("\\entry{y}")
+}
+
+test "author-year name flags follow inherited name lists without conflating equal independent names" {
+    let source = with_nodes(inheritance_control("${cite(1,1,"a")}${cite(2,1,"b")}",2,2), """
+<bcf:options component="biblatex" type="global">
+  <bcf:option><bcf:key>labeldateparts</bcf:key><bcf:value>1</bcf:value></bcf:option>
+  <bcf:option><bcf:key>uniquename</bcf:key><bcf:value>full</bcf:value></bcf:option>
+</bcf:options>
+""")
+    let job = run_bcf(source, """
+@inbook{a,title={First},crossref={p}}
+@book{p,title={Volume},author={Lea Miller},year=1990}
+@inbook{b,title={Second},author={Leo Miller},bookauthor={Leo Miller}}
+""")
+    assert job.status == .Success && job.diagnostics.is_empty()
+    let text = output(job)
+    assert record(text,"a").split("givenun=2").len() == 3
+    assert record(text,"b").split("givenun=2").len() == 2
+}
