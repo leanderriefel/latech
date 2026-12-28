@@ -923,6 +923,20 @@ and flag lines and produced byte-identical extracted PDF text with
 BibLaTeX 3.21 and pdfLaTeX 1.40.28. Variable-width label templates,
 padding, name ranges and custom label name-part templates remain unsupported.
 
+The native backend resolves `crossref` after source maps and XDATA and
+before label generation and sorting. It applies BCF inheritance defaults,
+type-pair exceptions, field mappings, `override_target`, `skip` and
+per-entry `noinherit` field sets. Nested parents supply fields recursively.
+`xref` links entries without copying fields. The `mincrossrefs` and
+`minxrefs` thresholds count cited children independently in each refsection.
+Missing parents warn and lose their dangling links. Circular inheritance
+and exceeded dependency limits stop bibliography generation.
+
+Eleven multi-entry documents matched Biber 2.21 on 89 entries, 754 BBL
+field and flag lines and 49 reference strings. Their extracted PDF text
+matched byte-for-byte with BibLaTeX 3.21 and pdfLaTeX 1.40.28. Custom
+inheritance rules that suppress uniqueness tracking remain unsupported.
+
 Remaining gaps include custom extra-date scopes, expansion of ambiguous
 truncated name lists, per-entry label overrides, sets, annotations,
 byte-identical name hashes, full Unicode collation and broader style coverage.
@@ -3307,15 +3321,27 @@ unhinted rasterizer. `font-metrics` continues to print font-wide `vhea`/`MVAR`
 vertical metrics, while per-glyph horizontal and vertical advances and side
 bearings are available through `Font::horizontal_side_bearings`,
 `Font::vertical_advance` and `Font::vertical_side_bearings`. Remaining
-variation support is explicitly unclaimed: CFF2/variable CFF fonts, `VVAR`
-vertical-origin mappings, `GSUB`/`GPOS` feature variations and composite
-point-attached `gvar` deltas. Font-wide metrics without a supported MVAR tag
+variation support is explicitly unclaimed: unsupported CFF2 variation maps,
+`VVAR` vertical-origin mappings, `GSUB`/`GPOS` feature variations and
+composite point-attached `gvar` deltas. Font-wide metrics without a supported MVAR tag
 remain at their default values; `gasp` behavior flags are exposed but the
 native rasterizer remains unhinted, and `cvar` entries are exposed through
 `Font::cvt_values` without being referenced by hint instructions. TrueType hint
 instructions are still not executed or grid-fitted, and the static PDF
 instance also drops hinting programs and composite structure. General shaping,
 bidi, variation selectors and MATH table variation remain separate work.
+
+## Variable CFF2 fonts
+
+`compile --font` accepts supported OpenType CFF2 faces at default,
+named and explicit axis coordinates. It embeds the selected outlines
+as a static CID-keyed CFF1 subset with varied advances, instance bounds
+and Unicode mappings. See [CFF2 instances](CFF.md#cff2-instances)
+for examples and limits.
+
+Remaining variation work includes unsupported CFF2 variation maps,
+`VVAR` vertical-origin mappings, `GSUB`/`GPOS` feature variations,
+composite point-attached `gvar` deltas and hint execution.
 
 ## Geometry, publication and limits
 
