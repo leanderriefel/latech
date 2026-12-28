@@ -48,7 +48,7 @@ priv fn valid_restore(vm: Vm, id: u64, s: Saved) -> bool {
             .Sequence(i, _) => survives(vm, id, s, .Array(i, true))
             .ForAll(v, _, p) => survives(vm, id, s, v) && survives(vm, id, s, p)
             .For(_, _, _, _, p) | .Repeat(_, p) => survives(vm, id, s, p)
-            .ImageMask(_) => true
+            .Image(_) => true
         }
         if !ok { return false }
     }

@@ -32,7 +32,7 @@ priv enum Task {
     ForAll(Value, u64, Value)
     For(f64, f64, f64, bool, Value)
     Repeat(u64, Value)
-    ImageMask(latech.pdf.postscript.graphics.Mask)
+    Image(latech.pdf.postscript.graphics.PendingImage)
 }
 
 pub struct Vm {
@@ -138,6 +138,7 @@ priv fn has_operator(vm: Vm, n: str) -> bool {
         "rmoveto" | "lineto" | "rlineto" | "curveto" | "currentpoint" | "newpath" | "closepath" |
         "fill" | "stroke" | "clip" | "setcolor" | "setgray" | "setrgbcolor" | "setcmykcolor" |
         "setfont" | "findfont" | "definefont" | "show" | "showpage" | "setcachedevice" | "imagemask" |
+        "image" | "colorimage" |
         "file" | "run" | "deletefile" | "renamefile" | "print" | "==" | "=" |
         "quit" | "setpagedevice" | "pdfmark" | "type" | "cvx" | "cvlit" | "cvs" |
         "cvrs" | "cvn" | "for" | "loop" | "repeat" | "readonly" | "noaccess" |
@@ -351,7 +352,7 @@ priv fn token(mut vm: Vm, move v: Value) fails { latech.pdf.Error } {
                     vm.tasks.push(.Execute(p.clone()))
                 }
             }
-            .ImageMask(m) => finish_mask(mut vm,m)?
+            .Image(pending) => finish_image(mut vm,pending)?
         }
         if vm.tasks.len() > MAX_DEPTH { fail error("PostScript execution stack exceeds 128 frames") }
     }
@@ -724,7 +725,11 @@ priv fn operation(mut vm: Vm, op: str) fails { latech.pdf.Error } {
             let i = vm.tasks.len()
             while i > 0 {
                 i -= 1
-                if vm.tasks[i] is .ImageMask(_) { fail error("PostScript invalidexit: cannot exit an imagemask datasource") }
+                if vm.tasks[i] is .Image(pending) {
+                    let name = pending.kind.name()
+                    let article = if name == "colorimage" { "a" } else { "an" }
+                    fail error("PostScript invalidexit: cannot exit $article $name datasource")
+                }
                 if vm.tasks[i] is .ForAll(_,_,_) | .For(_,_,_,_,_) | .Repeat(_,_) { vm.tasks.truncate(i); return }
             }
             fail error("PostScript invalidexit")

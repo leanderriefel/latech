@@ -242,6 +242,8 @@ pub struct DvipsBackend<R> {
     priv marked: MarkedContent = .{}
     priv properties: Map<str,str> = []
     priv property_counter: u32 = 0
+    priv page_images: Vec<latech.pdf.pdfmark.ImageXObject> = []
+    priv image_counter: u32 = 0
     priv page_marks: Vec<latech.pdf.pdfmark.PageMarks> = []
 }
 
@@ -336,6 +338,8 @@ pub fn DvipsBackend.begin_document<R: SourceBackendResources>(mut b: DvipsBacken
     b.bytes = 0
     b.properties.clear()
     b.property_counter = 0
+    b.page_images.clear()
+    b.image_counter = 0
     b.page_marks.clear()
     b.origin = .None
     b.special_origin = .None

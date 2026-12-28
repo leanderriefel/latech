@@ -83,6 +83,23 @@ priv fn emit<R>(mut b: DvipsBackend<R>, glyph: Option<[u8]>, mut content: std.by
                 content.push_bytes(pdf)
                 content.push_str("Q\n")
             }
+            .Image { prefix,matrix,image } => {
+                painted(mut b.marked,false)
+                if b.image_counter >= 4096 { fail error("dvips source PDF exceeds the 4096-image limit") }
+                b.image_counter += 1
+                let name = "Im${b.image_counter}"
+                content.push_bytes(prefix)
+                for n in matrix { content.push_str("${latech.pdf.pdfmark.fixed(n)} ") }
+                content.push_str("cm\n/$name Do\nQ\n")
+                b.page_images.push(.{
+                    name,
+                    width: image.width,
+                    height: image.height,
+                    bits: image.bits,
+                    color_space: image.color_space,
+                    data: image.data
+                })
+            }
         }
         if content.len() > 268435456 { fail error("source PDF content exceeds 256 MiB") }
     }
@@ -111,6 +128,7 @@ pub fn DvipsBackend.begin_page<R>(mut b: DvipsBackend<R>, index: u64, height_bp:
     if !b.ready || b.page.is_some() || index != b.page_marks.len() { fail error("dvips page lifecycle is out of order") }
     b.page = .Some((index,height_bp))
     b.marked = .{}
+    b.page_images.clear()
     b.vm.set_pdf_mark_page(.Some(index))
     b.vm.run("TeXDict begin ${index+1} $index bop")?
     if b.vm.showpages() != index { fail error("PostScript bop emitted an unexpected page") }
@@ -215,7 +233,8 @@ pub fn DvipsBackend.end_page<R>(mut b: DvipsBackend<R>, index: u64, mut content:
     b.page = .None
     let marked = std.mem.replace(mut b.marked,MarkedContent {})
     marked.properties.sort()
-    b.page_marks.push(.{ coverage: marked.coverage, properties: marked.properties })
+    let images = std.mem.take(mut b.page_images)
+    b.page_marks.push(.{ coverage: marked.coverage, properties: marked.properties, images })
 }
 
 pub fn DvipsBackend.end_document<R>(mut b: DvipsBackend<R>) fails { latech.pdf.Error } {

@@ -185,11 +185,101 @@ test "EPS imagemask rejects invalid operands and discards all paint on failure" 
         ("1 1 true matrix {gsave grestore <80>} imagemask", "changes graphics state"),
         ("1 1 true matrix {(mask) (r) file} imagemask", "unsupported executed PostScript operator \"file\""),
         ("1 1 true matrix {systemdict /showpage get exec <80>} imagemask", "showpage"),
-        ("image", "undefined executable name \"image\""),
-        ("colorimage", "undefined executable name \"colorimage\""),
         ("plotfile", "undefined executable name \"plotfile\"")
     ] {
         let .Err(e) = try vm.run_eps("1 1 true matrix <80> imagemask ${bad.0}") else { fail error("accepted ${bad.0}") }
+        if !e.message.contains(bad.1) { fail error("expected ${bad.1} for ${bad.0}, got ${e.message}") }
+    }
+    assert vm.draws().is_empty() && vm.showpages() == 0
+    vm.graphics_balanced()?
+}
+
+test "EPS image and colorimage preserve matrices, clips, packing and VM isolation" {
+    let vm = eps_vm()?
+    vm.run("/keep 77 def 11 10 20 translate 2 4 scale")?
+    vm.run("0 0 moveto 4 0 lineto 4 2 lineto closepath clip newpath 3 4 moveto")?
+    vm.run_eps("/keep 99 def /buf <AA10203040BB> def
+        2 2 8 [2 0 0 -2 0 2] buf 1 4 getinterval image
+        2 1 8 [2 0 0 1 0 0] {<FF000000FF00>} false 3 colorimage
+        1 2 4 [-1 0 0 -2 1 2] <F00F0F00> false 4 colorimage
+        5 2 1 [5 0 0 -2 0 2] {<A850>} false 1 colorimage
+        3 2 2 [3 0 0 -2 0 2] <C400000C8000> false 3 colorimage
+        showpage 5 5 translate 123")?
+    let draws = vm.draws()
+    assert draws.len() == 5 && vm.showpages() == 0
+    let .Image { prefix: p0, matrix: m0, image: i0 } = draws[0].1 else { fail std.NotFound {} }
+    assert std.text.from_utf8_lossy(p0).contains("18.0000000000 28.0000000000 l\nh\nW n\n")
+    assert m0 == [2.0, 0.0, 0.0, 4.0, 10.0, 20.0]
+    assert i0.width == 2 && i0.height == 2 && i0.bits == 8 && i0.color_space == .Gray && i0.data == [0x10, 0x20, 0x30, 0x40]
+    let .Image { matrix: m1, image: i1, .. } = draws[1].1 else { fail std.NotFound {} }
+    assert m1 == [2.0, 0.0, 0.0, -4.0, 10.0, 24.0]
+    assert i1.width == 2 && i1.height == 1 && i1.bits == 8 && i1.color_space == .Rgb && i1.data.len() == 6
+    let .Image { matrix: m2, image: i2, .. } = draws[2].1 else { fail std.NotFound {} }
+    assert m2 == [-2.0, 0.0, 0.0, 4.0, 12.0, 20.0]
+    assert i2.width == 1 && i2.height == 2 && i2.bits == 4 && i2.color_space == .Cmyk && i2.data == [0xF0, 0x0F, 0x0F, 0x00]
+    let .Image { image: i3, .. } = draws[3].1 else { fail std.NotFound {} }
+    assert i3.width == 5 && i3.height == 2 && i3.bits == 1 && i3.color_space == .Gray && i3.data == [0xA8, 0x50]
+    let .Image { image: i4, .. } = draws[4].1 else { fail std.NotFound {} }
+    assert i4.width == 3 && i4.height == 2 && i4.bits == 2 && i4.color_space == .Rgb && i4.data == [0xC4, 0x00, 0x00, 0x0C, 0x80, 0x00]
+    vm.run("keep currentpoint")?
+    let expected: Vec<Value> = [.Int(11), .Int(77), .Real(3.0), .Real(4.0)]
+    assert vm.operands().to_vec() == expected
+    vm.graphics_balanced()?
+}
+
+test "image and colorimage allow local loop exit but block exit across data sources" {
+    let vm = eps_vm()?
+    vm.run_eps("1 {2 1 8 matrix {1 {exit} repeat <1020>} image} repeat
+        1 {1 1 8 matrix {1 {exit} repeat <FF0080>} false 3 colorimage} repeat")?
+    assert vm.draws().len() == 2
+    for source in [
+        "1 {1 1 8 matrix {1 setgray exit} image} repeat",
+        "1 1 1 {pop 1 1 8 matrix {exit} image} for",
+        "[1] {pop 1 1 8 matrix {<80> exit} image} forall",
+        "1 {1 1 8 matrix {exit} false 3 colorimage} repeat",
+        "1 1 1 {pop 1 1 8 matrix {<FF0000> exit} false 3 colorimage} for"
+    ] {
+        assert (try vm.run_eps(source)) is .Err(e) && e.message.contains("invalidexit")
+        assert rejects(source, "invalidexit")
+    }
+    assert vm.draws().is_empty()
+}
+
+test "EPS image and colorimage enforce bounds, reject invalid operands and discard paint on failure" {
+    let vm = eps_vm()?
+    for bad in [
+        ("image", "stackunderflow"),
+        ("colorimage", "stackunderflow"),
+        ("<< /ImageType 1 >> image", "dictionary-form"),
+        ("1 1 8 matrix image", "matrix array required"),
+        ("1 1 3 matrix <80> image", "bits/component"),
+        ("1 1 12 matrix <FFF0> image", "bits/component"),
+        ("1 1 16 matrix <FFFF> image", "bits/component"),
+        ("1 1 8 [0 0 0 0 0 0] <80> image", "singular"),
+        ("1 1 8 matrix [128] image", "string/procedure"),
+        ("1 1 8 matrix {} image", "leave one string"),
+        ("1 1 8 matrix {1 <80>} image", "leave one string"),
+        ("1 1 8 matrix {42} image", "return a string"),
+        ("1 1 8 matrix {1 setgray <80>} image", "changes graphics state"),
+        ("1 1 8 matrix {gsave grestore <80>} image", "changes graphics state"),
+        ("1 1 8 matrix {systemdict /showpage get exec <80>} image", "showpage"),
+        ("0 1 8 matrix <> image", "bounded dimensions"),
+        ("1 -1 8 matrix <> image", "bounded dimensions"),
+        ("16385 1 8 matrix <> image", "bounded dimensions"),
+        ("1024 1025 8 matrix <> image", "1 MiB"),
+        ("1024 1024 1 matrix <> image", "1000000"),
+        ("2 2 8 matrix <010203> image", "shorter"),
+        ("2 2 8 matrix <0102030405> image", "exceeds"),
+        ("1 1 8 matrix <FF> <00> <00> true 3 colorimage", "multiproc"),
+        ("1 1 8 matrix <FF> false 2 colorimage", "ncomp"),
+        ("1 1 8 matrix <FF> false 5 colorimage", "ncomp"),
+        ("1 1 12 matrix <FFFF> false 3 colorimage", "bits/component"),
+        ("1 1 8 matrix <FF00> false 3 colorimage", "shorter"),
+        ("1 1 8 matrix <FF000000> false 3 colorimage", "exceeds"),
+        ("1 1 8 matrix {1 setgray <FF0000>} false 3 colorimage", "changes graphics state"),
+        ("513 512 8 matrix <> false 4 colorimage", "1 MiB")
+    ] {
+        let .Err(e) = try vm.run_eps("1 1 8 matrix <80> image ${bad.0}") else { fail error("accepted ${bad.0}") }
         if !e.message.contains(bad.1) { fail error("expected ${bad.1} for ${bad.0}, got ${e.message}") }
     }
     assert vm.draws().is_empty() && vm.showpages() == 0

@@ -317,6 +317,133 @@ showpage"))
     assert job.map.source_slice(origin.span) == .Some(r"\special")
 }
 
+test "PSfile transports EPS image and colorimage as PDF image XObjects across bit depths and color spaces" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=0
+\shipout\hbox{\special{papersize=200bp,200bp}\special{PSfile=rasters.eps}}\end"
+    let engine = latech.core.tex.TexEngine.new_initialization(source)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let job = latech.pdf.execute_source(mut engine)?
+    let r = programs()
+    r.eps_files.insert("rasters.eps",std.bytes.of_str("%!PS-Adobe-3.0 EPSF-3.0
+gsave
+20 20 scale
+2 2 8 [2 0 0 -2 0 2] <104080F0> image
+grestore
+gsave
+30 0 translate 20 20 scale
+2 2 8 [2 0 0 2 0 0] {<FF000000FF000000FFFFFFFF>} false 3 colorimage
+grestore
+gsave
+60 0 translate 20 20 scale
+2 1 8 [2 0 0 -1 0 1] <FF00000000FF0000> false 4 colorimage
+grestore
+gsave
+90 0 translate 10 10 scale
+5 2 1 [5 0 0 -2 0 2] <A850> image
+grestore
+gsave
+110 0 translate 10 10 scale
+3 2 2 [3 0 0 -2 0 2] <C400000C8000> false 3 colorimage
+grestore
+gsave
+130 0 translate 10 10 scale
+1 2 4 [1 0 0 -2 0 2] <F00F0F00> false 4 colorimage
+grestore
+showpage"))
+    let b = DvipsBackend.new(move r)
+    let painted = job.paint_dvips(.{},mut b)?
+    let data = painted.pdf.view_of()
+    let doc = pdf.parse_doc(data)?
+    assert pdf.check_doc(data,mut doc)?.pages == 1
+    let text = std.text.from_utf8_lossy(data)
+    assert text.contains("/XObject << /Im1 ")
+    assert text.contains("/Im6 ")
+    assert text.contains("/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray")
+    assert text.contains("/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceRGB")
+    assert text.contains("/Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceCMYK")
+    assert text.contains("/Type /XObject /Subtype /Image /Width 5 /Height 2 /BitsPerComponent 1 /ColorSpace /DeviceGray")
+    assert text.contains("/Type /XObject /Subtype /Image /Width 3 /Height 2 /BitsPerComponent 2 /ColorSpace /DeviceRGB")
+    assert text.contains("/Type /XObject /Subtype /Image /Width 1 /Height 2 /BitsPerComponent 4 /ColorSpace /DeviceCMYK")
+    assert text.contains("/Im1 Do\nQ\n") && text.contains("/Im6 Do\nQ\n")
+    let rc = programs()
+    rc.eps_files.insert("gray.eps",std.bytes.of_str("%!PS-Adobe-3.0 EPSF-3.0\n10 10 scale\n2 2 8 [2 0 0 -2 0 2] <104080F0> image\nshowpage"))
+    let bc = DvipsBackend.new(move rc)
+    bc.begin_document(.{})?
+    bc.preflight(0,"PSfile=gray.eps",at(1))?
+    bc.end_preflight()?
+    let g = latech.pdf.Geometry.for_page(.{},.None,[0;3],[.None;2],[0;2],1000,.None)?
+    let out = std.bytes.Bytes.new()
+    bc.begin_page(0,g.height,mut out)?
+    bc.render(0,"PSfile=gray.eps",[72.0,28.0],at(1),mut out)?
+    bc.end_page(0,mut out)?
+    bc.end_document()?
+    let w = bc.take_pdf_marks()
+    let doc_c = latech.pdf.Pdf.new(.{object_compression:0, final_compression:6})?
+    doc_c.page_tree([3],"")?
+    let next = 5u32
+    let res = w.resources(0,mut next)?
+    doc_c.page(3,g,"",res,out,0)?
+    let compressed = w.finish(move doc_c,[3],latech.pdf.source_objects.ObjectIds.new())?
+    let cdoc = pdf.parse_doc(compressed)?
+    assert pdf.check_doc(compressed,mut cdoc)?.pages == 1
+    let ctext = std.text.from_utf8_lossy(compressed)
+    assert ctext.contains("/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /FlateDecode")
+}
+
+test "direct ps: streams and repeated transformed clipped EPS figures honor matrices and isolate state" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=0
+\shipout\hbox{\special{papersize=200bp,200bp}\special{ps: gsave 10 20 translate 90 rotate 10 20 scale 2 1 8 [-2 0 0 -1 2 1] <20E0> image grestore}\special{PSfile=box.eps}\special{PSfile=box.eps angle=90}}\end"
+    let engine = latech.core.tex.TexEngine.new_initialization(source)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let job = latech.pdf.execute_source(mut engine)?
+    let r = programs()
+    r.eps_files.insert("box.eps",std.bytes.of_str("%!PS-Adobe-3.0 EPSF-3.0
+/seen where { pop /leaked_error_op } if
+/seen 1 def
+newpath 0 0 moveto 10 0 lineto 10 10 lineto 0 10 lineto closepath clip newpath
+10 10 scale
+2 2 8 [2 0 0 -2 0 2] <0055AAFF> false 1 colorimage
+showpage"))
+    let b = DvipsBackend.new(move r)
+    let painted = job.paint_dvips(.{},mut b)?
+    let data = painted.pdf.view_of()
+    let doc = pdf.parse_doc(data)?
+    assert pdf.check_doc(data,mut doc)?.pages == 1
+    let text = std.text.from_utf8_lossy(data)
+    assert text.contains("W n\n")
+    assert text.contains("/Im1 Do\nQ\n") && text.contains("/Im2 Do\nQ\n") && text.contains("/Im3 Do\nQ\n")
+}
+
+test "PSfile rejects unsupported image and colorimage forms at the failing special" {
+    let source = r"\catcode123=1 \catcode125=2 \pdfoutput=0
+\shipout\hbox{\special{PSfile=bad.eps}}\end"
+    let engine = latech.core.tex.TexEngine.new_initialization(source)
+    engine.set_input_mode(.ClassicBytes)?
+    engine.enable_pdftex_compatibility()?
+    let job = latech.pdf.execute_source(mut engine)?
+    for (body, expected) in [
+        ("<< /ImageType 1 >> image", "dictionary-form"),
+        ("1 1 8 matrix <FF> <00> <00> true 3 colorimage", "multiproc"),
+        ("1 1 12 matrix <FFF0> image", "bits/component"),
+        ("1 1 8 matrix <FFFF> false 2 colorimage", "ncomp"),
+        ("2 2 8 matrix <010203> image", "shorter"),
+        ("2 2 8 matrix <0102030405> image", "exceeds"),
+        ("0 2 8 matrix <> image", "bounded dimensions"),
+        ("16385 1 8 matrix <> image", "bounded dimensions"),
+        ("513 512 8 matrix <> false 4 colorimage", "1 MiB")
+    ] {
+        let r = programs()
+        r.eps_files.insert("bad.eps",std.bytes.of_str("%!PS-Adobe-3.0 EPSF-3.0\n$body"))
+        let failed = DvipsBackend.new(move r)
+        let .Err(e) = try job.paint_dvips(.{},mut failed) else { fail error("accepted $body") }
+        assert e.message.contains("PostScript EPS \"bad.eps\"") && e.message.contains(expected)
+        let origin = failed.failure_origin() ?? fail std.NotFound {}
+        assert job.map.source_slice(origin.span) == .Some(r"\special")
+    }
+}
+
 test "the source driver carries setup UUID metadata into the final PDF" {
     let source = r"\catcode123=1 \catcode125=2 \pdfoutput=0
 \shipout\hbox{\special{! << /DocumentUUID (doc-A) /InstanceUUID (instance) >> setpagedevice}

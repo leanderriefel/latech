@@ -41,72 +41,145 @@ priv fn show_glyph(mut vm: Vm) fails { latech.pdf.Error } {
     }
 }
 
+priv fn image_bits(op: str, bits: i32) -> u8 fails { latech.pdf.Error } {
+    if bits is 1 | 2 | 4 | 8 { return bits.to_u8() }
+    fail error("PostScript rangecheck: unsupported $op bits/component $bits (expected 1, 2, 4 or 8)")
+}
+
+priv fn begin_image(mut vm: Vm, w: i32, h: i32, kind: latech.pdf.postscript.graphics.ImageOperator,
+    image: [f64; 6], move source: Value) fails { latech.pdf.Error } {
+    let op = kind.name()
+    if w <= 0 || h <= 0 || w > 16384 || h > 16384 {
+        fail error("PostScript $op exceeds bounded dimensions/1 MiB data")
+    }
+    let width = w.to_u64()
+    let height = h.to_u64()
+    if kind.stride(width) * height > 1048576 {
+        fail error("PostScript $op exceeds bounded dimensions/1 MiB data")
+    }
+    let pending = latech.pdf.postscript.graphics.PendingImage {
+        width, height, kind, image, ctm: vm.graphics.state.ctm,
+        depth: vm.stack.len(), revision: vm.graphics.revision
+    }
+    if source is .String(_, _, _) {
+        push(mut vm, move source)?
+        finish_image(mut vm, pending)?
+    } else if source is .Array(_, true) {
+        vm.tasks.push(.Image(pending))
+        vm.tasks.push(.Execute(source))
+    } else { fail error("PostScript $op supports string/procedure sources only") }
+}
+
 priv fn image_mask(mut vm: Vm) fails { latech.pdf.Error } {
     let source = pop(mut vm)?
     let image = pop_matrix(mut vm)?
     let polarity = boolean(mut vm)?
     let h = integer(mut vm)?
     let w = integer(mut vm)?
-    if w <= 0 || h <= 0 || w > 16384 || h > 16384 || (w+7)/8*h > 1048576 {
-        fail error("PostScript imagemask exceeds bounded dimensions/1 MiB data")
-    }
-    let mask = latech.pdf.postscript.graphics.Mask {
-        width: w.to_u64(), height: h.to_u64(), image, polarity, ctm: vm.graphics.state.ctm,
-        depth: vm.stack.len(), revision: vm.graphics.revision
-    }
-    if source is .String(_, _, _) {
-        push(mut vm, move source)?
-        finish_mask(mut vm, mask)?
-    } else if source is .Array(_, true) {
-        vm.tasks.push(.ImageMask(mask))
-        vm.tasks.push(.Execute(source))
-    } else { fail error("PostScript imagemask supports string/procedure sources only") }
+    begin_image(mut vm, w, h, .Mask(polarity), image, move source)?
 }
 
-priv fn finish_mask(mut vm: Vm, mask: latech.pdf.postscript.graphics.Mask) fails { latech.pdf.Error } {
-    let w = mask.width
-    let h = mask.height
+priv fn image_operator(mut vm: Vm) fails { latech.pdf.Error } {
+    let source = pop(mut vm)?
+    if source is .Dict(_) | .PageDevice(_) {
+        fail error("PostScript dictionary-form image is not supported")
+    }
+    let image = pop_matrix(mut vm)?
+    let bits = image_bits("image", integer(mut vm)?)?
+    let h = integer(mut vm)?
+    let w = integer(mut vm)?
+    begin_image(mut vm, w, h, .Image(bits), image, move source)?
+}
+
+priv fn color_image_operator(mut vm: Vm) fails { latech.pdf.Error } {
+    let ncomp = integer(mut vm)?
+    let space: latech.pdf.pdfmark.ImageColorSpace = match ncomp {
+        1 => .Gray
+        3 => .Rgb
+        4 => .Cmyk
+        _ => fail error("PostScript rangecheck: unsupported colorimage ncomp $ncomp (expected 1, 3 or 4)")
+    }
+    let multiproc = boolean(mut vm)?
+    if multiproc {
+        fail error("PostScript colorimage with multiproc true (multiple data sources) is not supported")
+    }
+    let source = pop(mut vm)?
+    let image = pop_matrix(mut vm)?
+    let bits = image_bits("colorimage", integer(mut vm)?)?
+    let h = integer(mut vm)?
+    let w = integer(mut vm)?
+    begin_image(mut vm, w, h, .ColorImage(bits, space), image, move source)?
+}
+
+priv fn finish_image(mut vm: Vm, pending: latech.pdf.postscript.graphics.PendingImage) fails { latech.pdf.Error } {
+    let w = pending.width
+    let h = pending.height
+    let op = pending.kind.name()
     steps(mut vm, w * h)?
-    if vm.graphics.revision != mask.revision {
-        fail error("PostScript imagemask datasource changes graphics state; graphics in image sources are not implemented")
+    if vm.graphics.revision != pending.revision {
+        fail error("PostScript $op datasource changes graphics state; graphics in image sources are not implemented")
     }
-    if vm.stack.len() != mask.depth + 1 { fail error("PostScript imagemask datasource must leave one string") }
-    let .String(id, start, len) = pop(mut vm)? else { fail error("PostScript imagemask datasource must return a string") }
-    let stride = (w + 7) / 8
-    if len < stride*h {
-        fail error("PostScript imagemask datasource is shorter than image data; incremental sources are not implemented")
+    if vm.stack.len() != pending.depth + 1 { fail error("PostScript $op datasource must leave one string") }
+    let .String(id, start, len) = pop(mut vm)? else { fail error("PostScript $op datasource must return a string") }
+    let stride = pending.kind.stride(w)
+    let expected = stride * h
+    if len < expected {
+        fail error("PostScript $op datasource is shorter than image data; incremental sources are not implemented")
     }
-    let data = string_bytes(vm, id, start, stride*h)
-    let image = latech.pdf.postscript.graphics.multiply(latech.pdf.postscript.graphics.inverse(mask.image)?,
+    if !(pending.kind is .Mask(_)) && len > expected {
+        fail error("PostScript $op datasource exceeds expected $expected image bytes (got $len)")
+    }
+    let image = latech.pdf.postscript.graphics.multiply(latech.pdf.postscript.graphics.inverse(pending.image)?,
         [w.to_f64(), 0.0, 0.0, -h.to_f64(), 0.0, h.to_f64()])
-    let m = latech.pdf.postscript.graphics.multiply(mask.ctm, image)
+    let m = latech.pdf.postscript.graphics.multiply(pending.ctm, image)
     latech.pdf.postscript.graphics.finite(m)?
-    let painted: u64 = 0
-    for row in 0..h {
-        for col in 0..w {
-            let bit = data[row*stride+col/8] & (128u8 >> (col%8).to_u8()) != 0
-            if bit == mask.polarity { painted += 1 }
+    match pending.kind {
+        .Mask(polarity) => {
+            let data = string_bytes(vm, id, start, expected)
+            let painted: u64 = 0
+            for row in 0..h {
+                for col in 0..w {
+                    let bit = data[row*stride+col/8] & (128u8 >> (col%8).to_u8()) != 0
+                    if bit == polarity { painted += 1 }
+                }
+            }
+            if painted == 0 { return }
+            let out = vm.graphics.prefix()?
+            if painted == w*h {
+                let verb = "m"
+                for point in [[0.0f64, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]] {
+                    let p = latech.pdf.postscript.graphics.point_at(m, point)
+                    for x in p { out.push("${latech.pdf.pdfmark.fixed(x*vm.graphics.scale)} ") }
+                    out.push("$verb\n")
+                    verb = "l"
+                }
+                out.push("h f\nQ\n")
+            } else {
+                for x in m { out.push("${latech.pdf.pdfmark.fixed(x*vm.graphics.scale)} ") }
+                let decode = if polarity { "1 0" } else { "0 1" }
+                out.push("cm\nBI /W $w /H $h /IM true /BPC 1 /D [$decode] /F /AHx ID\n")
+                out.push(std.enc.hex_str_in(data, .Upper))
+                out.push(">\nEI\nQ\n")
+            }
+            draw(mut vm, .Graphics(std.bytes.of_str(out)))?
+        }
+        .Image(bits) | .ColorImage(bits, _) => {
+            let color_space: latech.pdf.pdfmark.ImageColorSpace = match pending.kind {
+                .ColorImage(_, space) => space
+                _ => .Gray
+            }
+            let scaled = m
+            for i in 0..6 { scaled[i] *= vm.graphics.scale }
+            latech.pdf.postscript.graphics.finite(scaled)?
+            let prefix = std.bytes.of_str(vm.graphics.clip_prefix()?)
+            let pixels = string_bytes(vm, id, start, expected).to_vec()
+            draw(mut vm, .Image {
+                prefix,
+                matrix: scaled,
+                image: .{ width: w, height: h, bits, color_space, data: pixels }
+            })?
         }
     }
-    if painted == 0 { return }
-    let out = vm.graphics.prefix()?
-    if painted == w*h {
-        let op = "m"
-        for point in [[0.0f64, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]] {
-            let p = latech.pdf.postscript.graphics.point_at(m, point)
-            for x in p { out.push("${latech.pdf.pdfmark.fixed(x*vm.graphics.scale)} ") }
-            out.push("$op\n")
-            op = "l"
-        }
-        out.push("h f\nQ\n")
-    } else {
-        for x in m { out.push("${latech.pdf.pdfmark.fixed(x*vm.graphics.scale)} ") }
-        let decode = if mask.polarity { "1 0" } else { "0 1" }
-        out.push("cm\nBI /W $w /H $h /IM true /BPC 1 /D [$decode] /F /AHx ID\n")
-        out.push(std.enc.hex_str_in(data, .Upper))
-        out.push(">\nEI\nQ\n")
-    }
-    draw(mut vm, .Graphics(std.bytes.of_str(out)))?
 }
 
 // An EPS program inherits the page geometry and restricted special.pro shims.

@@ -220,9 +220,30 @@ pub struct Annotation {
     pub entries: Option<latech.core.pdf_input.objects.PdfEntries> = .None
 }
 
+@derive(Copy, Eq)
+pub enum ImageColorSpace { Gray, Rgb, Cmyk }
+
+pub fn ImageColorSpace.components(c: ImageColorSpace) -> u64 {
+    match c { .Gray => 1, .Rgb => 3, .Cmyk => 4 }
+}
+
+pub fn ImageColorSpace.pdf_name(c: ImageColorSpace) -> str {
+    match c { .Gray => "/DeviceGray", .Rgb => "/DeviceRGB", .Cmyk => "/DeviceCMYK" }
+}
+
+pub struct ImageXObject {
+    pub name: str
+    pub width: u64
+    pub height: u64
+    pub bits: u8
+    pub color_space: ImageColorSpace
+    pub data: Vec<u8>
+}
+
 pub struct PageMarks {
     pub coverage: latech.pdf.pdfmark.structure.Coverage = .{}
     pub properties: Fields = .{}
+    pub images: Vec<ImageXObject> = []
     pub tabs: bool = false
 }
 
@@ -265,10 +286,21 @@ pub fn MarkWriter.annotate(mut w: MarkWriter, move a: Annotation) fails { latech
 }
 
 /// Pass the first free number after source objects and all page streams.
-/// Reserve one properties object for each page that uses optional content.
+/// Reserve one properties object and image XObjects for each page that uses them.
 pub fn MarkWriter.resources(w: MarkWriter, page: u64, mut next: u32) -> str fails { latech.pdf.Error } {
-    if page >= w.pages.len() || w.pages[page].properties.pairs.is_empty() { return "" }
-    " /Properties ${latech.pdf.allocate_id(mut next)?} 0 R"
+    if page >= w.pages.len() { return "" }
+    let out = ""
+    if !w.pages[page].properties.pairs.is_empty() {
+        out.push(" /Properties ${latech.pdf.allocate_id(mut next)?} 0 R")
+    }
+    if !w.pages[page].images.is_empty() {
+        out.push(" /XObject <<")
+        for img in w.pages[page].images {
+            out.push(" /${img.name} ${latech.pdf.allocate_id(mut next)?} 0 R")
+        }
+        out.push(" >>")
+    }
+    out
 }
 
 priv fn MarkWriter.allocate_annotations(w: MarkWriter, mut refs: References, mut next: u32, mut doc: latech.pdf.Pdf) fails { latech.pdf.Error } {
@@ -335,6 +367,7 @@ pub fn MarkWriter.write(mut w: MarkWriter, mut doc: latech.pdf.Pdf, pages: [u32]
             let _ = latech.pdf.allocate_id(mut next)?
             latech.pdf.pdfmark.structure.collect(p.properties, mut roots)
         }
+        for _ in p.images { let _ = latech.pdf.allocate_id(mut next)? }
     }
     let hierarchy = latech.pdf.pdfmark.catalog.validate(w.catalog, w.structure, coverage, mut doc)?
     latech.pdf.pdfmark.structure.collect(w.catalog, mut roots)
@@ -355,11 +388,18 @@ pub fn MarkWriter.write(mut w: MarkWriter, mut doc: latech.pdf.Pdf, pages: [u32]
     if w.document_uuid.is_some() && !w.catalog.has("Metadata") { let _ = latech.pdf.allocate_id(mut next)? }
     if !w.destinations.is_empty() { let _ = latech.pdf.allocate_id(mut next)? }
     let articles = latech.pdf.pdfmark.threads.prepare(w.beads,next,mut refs)?
+    let compression = doc.final_compression()
     for p in w.pages {
-        if p.properties.pairs.is_empty() { continue }
-        for item in p.properties.pairs { latech.pdf.pdfmark.oc.property(w.structure, item.1, refs, mut doc)? }
-        let id = doc.next_id()?
-        doc.object(id, "<<${p.properties.entries(refs)?} >>")?
+        if !p.properties.pairs.is_empty() {
+            for item in p.properties.pairs { latech.pdf.pdfmark.oc.property(w.structure, item.1, refs, mut doc)? }
+            let id = doc.next_id()?
+            doc.object(id, "<<${p.properties.entries(refs)?} >>")?
+        }
+        for img in p.images {
+            let id = doc.next_id()?
+            let entries = " /Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} /BitsPerComponent ${img.bits} /ColorSpace ${img.color_space.pdf_name()}"
+            doc.generated_stream(id, img.data, .None, entries, compression)?
+        }
     }
     for a in w.annotations {
         let body = std.bytes.Bytes.new()

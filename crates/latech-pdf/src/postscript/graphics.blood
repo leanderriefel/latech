@@ -44,14 +44,55 @@ pub struct Graphics {
 
 pub fn Graphics.new() -> Graphics { Graphics {} }
 
-pub struct Mask {
+@derive(Copy, Eq)
+pub enum ImageOperator {
+    Mask(bool)
+    Image(u8)
+    ColorImage(u8, latech.pdf.pdfmark.ImageColorSpace)
+}
+
+pub fn ImageOperator.name(op: ImageOperator) -> str {
+    match op {
+        .Mask(_) => "imagemask"
+        .Image(_) => "image"
+        .ColorImage(_, _) => "colorimage"
+    }
+}
+
+pub fn ImageOperator.bits(op: ImageOperator) -> u64 {
+    match op {
+        .Mask(_) => 1
+        .Image(bits) | .ColorImage(bits, _) => bits.to_u64()
+    }
+}
+
+pub fn ImageOperator.components(op: ImageOperator) -> u64 {
+    match op {
+        .Mask(_) | .Image(_) => 1
+        .ColorImage(_, space) => space.components()
+    }
+}
+
+pub fn ImageOperator.stride(op: ImageOperator, width: u64) -> u64 {
+    (width * op.components() * op.bits() + 7) / 8
+}
+
+pub struct PendingImage {
     pub width: u64
     pub height: u64
-    pub polarity: bool
+    pub kind: ImageOperator
     pub image: [f64; 6]
     pub ctm: [f64; 6]
     pub depth: u64
     pub revision: u64
+}
+
+pub struct RasterImage {
+    pub width: u64
+    pub height: u64
+    pub bits: u8
+    pub color_space: latech.pdf.pdfmark.ImageColorSpace
+    pub data: Vec<u8>
 }
 
 pub fn State.bytes(s: State) -> u64 {
@@ -124,12 +165,17 @@ pub fn path(mut out: str, segments: [Segment], scale: f64, transform: Option<[f6
     }
 }
 
-pub fn Graphics.prefix(g: Graphics) -> str fails { latech.pdf.Error } {
+pub fn Graphics.clip_prefix(g: Graphics) -> str fails { latech.pdf.Error } {
     let out = "q\n"
     for clip in g.state.clips {
         path(mut out,clip.0,g.scale,.None)?
         out.push(if clip.1 { "W* n\n" } else { "W n\n" })
     }
+    out
+}
+
+pub fn Graphics.prefix(g: Graphics) -> str fails { latech.pdf.Error } {
+    let out = g.clip_prefix()?
     for i in 0..g.state.channels {
         let n = g.state.color[i]
         out.push(if n == 0.0 || n == 1.0 { latech.pdf.pdfmark.fixed(n) } else { latech.pdf.source_graphics.decimal(n) })
@@ -162,6 +208,7 @@ namespace latech.pdf.postscript
 pub enum Draw {
     Graphics(Vec<u8>)
     Glyph { prefix: Vec<u8>, matrix: [f64;6] }
+    Image { prefix: Vec<u8>, matrix: [f64;6], image: latech.pdf.postscript.graphics.RasterImage }
     BeginMarkedContent { tag: str, mcid: Option<u32>, property: Option<latech.pdf.pdfmark.Operand> }
     EndMarkedContent
 }
@@ -199,6 +246,7 @@ priv fn draw(mut vm: Vm, move item: Draw) fails { latech.pdf.Error } {
     let n: u64 = match item {
         .Graphics(bytes) => bytes.len()
         .Glyph { prefix, .. } => prefix.len()
+        .Image { prefix, image, .. } => prefix.len() + image.data.len()
         .BeginMarkedContent { tag, .. } => tag.len()
         .EndMarkedContent => 0
     }
@@ -495,6 +543,8 @@ priv fn graphics_operation(mut vm: Vm, op: str) fails { latech.pdf.Error } {
         "currentcmykcolor" => color(mut vm, op)?
         "show" => show_glyph(mut vm)?
         "imagemask" => image_mask(mut vm)?
+        "image" => image_operator(mut vm)?
+        "colorimage" => color_image_operator(mut vm)?
         "showpage" => {
             if vm.graphics.encapsulated { fail error("EPS cannot submit a page through showpage") }
             vm.graphics.showpages += 1
