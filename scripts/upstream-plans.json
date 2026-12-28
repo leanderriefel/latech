@@ -1297,6 +1297,56 @@
           "diagnostics": true,
           "tracing_online": true,
           "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlcs03a.lvt",
+          "managed_outputs": [
+            "tlcs03a.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlcs06a.lvt",
+          "managed_outputs": [
+            "tlcs06a.aux"
+          ],
+          "typeset": true,
+          "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlcs07a0.lvt",
+          "managed_outputs": [
+            "tlcs07a0.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlxs03a.lvt",
+          "managed_outputs": [
+            "tlxs03a.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlxs06a.lvt",
+          "managed_outputs": [
+            "tlxs06a.aux"
+          ],
+          "typeset": true,
+          "compare_final_pass": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles/tlxs07a0.lvt",
+          "managed_outputs": [
+            "tlxs07a0.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
         }
       ]
     },
@@ -2046,6 +2096,16 @@
           "source": "base/testfiles-lthooks/github-0464.lvt"
         },
         {
+          "source": "base/testfiles-lthooks/github-0565.lvt",
+          "typeset": true,
+          "diagnostics": true
+        },
+        {
+          "source": "base/testfiles-lthooks/github-0606.lvt",
+          "typeset": true,
+          "diagnostics": true
+        },
+        {
           "source": "base/testfiles-lthooks/github-0648b.lvt"
         },
         {
@@ -2070,6 +2130,11 @@
           "source": "base/testfiles-lthooks/github-0888.lvt"
         },
         {
+          "source": "base/testfiles-lthooks/github-1052.lvt",
+          "typeset": true,
+          "diagnostics": true
+        },
+        {
           "source": "base/testfiles-lthooks/github-1162.lvt",
           "managed_outputs": [
             "github-1162.aux"
@@ -2086,6 +2151,11 @@
         {
           "source": "base/testfiles-lthooks/github-1459.lvt",
           "typeset": true
+        },
+        {
+          "source": "base/testfiles-lthooks/github-1513.lvt",
+          "typeset": true,
+          "diagnostics": true
         },
         {
           "source": "base/testfiles-lthooks/github-1591.lvt",
@@ -2108,6 +2178,11 @@
           "diagnostics": true
         },
         {
+          "source": "base/testfiles-lthooks/ltcmdhooks-008.lvt",
+          "typeset": true,
+          "diagnostics": true
+        },
+        {
           "source": "base/testfiles-lthooks/ltcmdhooks-009.lvt",
           "managed_outputs": [
             "ltcmdhooks-009.aux"
@@ -2125,6 +2200,21 @@
         },
         {
           "source": "base/testfiles-lthooks/ltcmdhooks-012.lvt"
+        },
+        {
+          "source": "base/testfiles-lthooks/ltcmdhooks-013.lvt",
+          "typeset": true,
+          "diagnostics": true
+        },
+        {
+          "source": "base/testfiles-lthooks/ltcmdhooks-014.lvt",
+          "typeset": true,
+          "diagnostics": true
+        },
+        {
+          "source": "base/testfiles-lthooks/ltcmdhooks-015.lvt",
+          "typeset": true,
+          "diagnostics": true
         },
         {
           "source": "base/testfiles-lthooks/lthooks-001.lvt"
@@ -2183,7 +2273,52 @@
           "source": "base/testfiles-lthooks/lthooks-025.lvt"
         },
         {
+          "source": "base/testfiles-lthooks/lthooks-028.lvt",
+          "typeset": true,
+          "diagnostics": true
+        },
+        {
+          "source": "base/testfiles-lthooks/lthooks-029-deprecated-after.lvt",
+          "typeset": true,
+          "diagnostics": true
+        },
+        {
+          "source": "base/testfiles-lthooks/lthooks-029-deprecated-before.lvt",
+          "typeset": true,
+          "diagnostics": true
+        },
+        {
+          "source": "base/testfiles-lthooks/lthooks-029-deprecated.lvt",
+          "typeset": true,
+          "diagnostics": true
+        },
+        {
+          "source": "base/testfiles-lthooks/lthooks-029.lvt",
+          "typeset": true,
+          "diagnostics": true
+        },
+        {
+          "source": "base/testfiles-lthooks/lthooks-029b.lvt",
+          "typeset": true,
+          "diagnostics": true
+        },
+        {
+          "source": "base/testfiles-lthooks/lthooks-030.lvt",
+          "typeset": true,
+          "diagnostics": true
+        },
+        {
           "source": "base/testfiles-lthooks/lthooks-032.lvt"
+        },
+        {
+          "source": "base/testfiles-lthooks/lthooks-033.lvt",
+          "typeset": true,
+          "diagnostics": true
+        },
+        {
+          "source": "base/testfiles-lthooks/lthooks-034.lvt",
+          "typeset": true,
+          "diagnostics": true
         },
         {
           "source": "base/testfiles-lthooks/lthooks-errors-deprecated.lvt",
@@ -2253,10 +2388,20 @@
           "pdf_output": true
         },
         {
+          "source": "base/testfiles-lthooks/lthooks-000.lvt",
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
           "source": "base/testfiles-lthooks/lthooks-008.lvt",
           "managed_outputs": [
             "lthooks-008.aux"
           ],
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles-lthooks/lthooks-009.lvt",
+          "typeset": true,
           "pdf_output": true
         },
         {
@@ -2291,10 +2436,25 @@
           "pdf_output": true
         },
         {
+          "source": "base/testfiles-lthooks/lthooks-026.lvt",
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles-lthooks/lthooks-legacy.lvt",
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
           "source": "base/testfiles-lthooks/shipout-002.lvt",
           "managed_outputs": [
             "shipout-002.aux"
           ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "base/testfiles-lthooks/shipout-004.lvt",
           "typeset": true,
           "pdf_output": true
         },
@@ -5272,6 +5432,17 @@
           "typeset": true
         },
         {
+          "source": "required/tools/testfiles/github-0106.lvt",
+          "managed_outputs": [
+            "github-0106-a.aux",
+            "github-0106-b.aux",
+            "github-0106.aux"
+          ],
+          "typeset": true,
+          "diagnostics": true,
+          "compare_final_pass": true
+        },
+        {
           "source": "required/tools/testfiles/github-0131.lvt",
           "managed_outputs": [
             "github-0131.aux"
@@ -6075,6 +6246,30 @@
           "source": "required/amsmath/testfiles/github-1289.lvt",
           "managed_outputs": [
             "github-1289.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/amsmath/testfiles/tlb-alignedspace-01.lvt",
+          "managed_outputs": [
+            "tlb-alignedspace-01.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/amsmath/testfiles/tlb-alignedspace-02.lvt",
+          "managed_outputs": [
+            "tlb-alignedspace-02.aux"
+          ],
+          "typeset": true,
+          "pdf_output": true
+        },
+        {
+          "source": "required/amsmath/testfiles/tlb-alignedspace-03.lvt",
+          "managed_outputs": [
+            "tlb-alignedspace-03.aux"
           ],
           "typeset": true,
           "pdf_output": true
@@ -8268,6 +8463,24 @@
         },
         {
           "source": "l3experimental/l3draw/testfiles/m3draw002.lvt",
+          "diagnostics": true,
+          "pdf_output": true
+        },
+        {
+          "source": "l3experimental/l3draw/testfiles/m3draw003.lvt",
+          "typeset": true,
+          "diagnostics": true,
+          "pdf_output": true
+        },
+        {
+          "source": "l3experimental/l3draw/testfiles/m3draw004.lvt",
+          "typeset": true,
+          "diagnostics": true,
+          "pdf_output": true
+        },
+        {
+          "source": "l3experimental/l3draw/testfiles/m3draw007.lvt",
+          "typeset": true,
           "diagnostics": true,
           "pdf_output": true
         }

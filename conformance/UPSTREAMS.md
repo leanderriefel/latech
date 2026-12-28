@@ -53,7 +53,18 @@ adapter. Discovery alone does not establish that a test ran or passed.
 
 ## Reviewed adapters
 
-The catalog has 928 reviewed adapters and 1,033 entries awaiting adapters.
+The catalog has 963 reviewed adapters and 998 entries awaiting adapters.
+
+[Batch 31 and its replay commands](../docs/CONFORMANCE.md#replay-the-35-cases-in-batch-31)
+cover 32 LaTeX2e cases at `04688cfa` and three LaTeX3 cases at `519a404a`.
+The existing pinned trees supply all 35 jobs. The batch adds 22 hook
+cases, six class tests, three AMSMath spacing tests, the tools case
+`github-0106` and the drawing tests `m3draw003`, `m3draw004` and `m3draw007`.
+All 46 normalized log pairs matched between engines, and the 35 final
+logs matched the original baselines. All 23 final and 15 intermediate
+`.aux` pairs matched, including the two external files that `github-0106`
+creates with `filecontents`.
+
 [Batch 30 and its replay commands](../docs/CONFORMANCE.md#replay-the-23-cases-in-batch-30)
 cover 23 LaTeX2e cases at `04688cfa`. All 48 normalized log pairs matched
 between engines. The 23 final logs matched the complete pinned baselines.
@@ -193,7 +204,7 @@ See the exact cases and local opt-in commands in
 [CONFORMANCE.md](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
 The `l3build-latex2e-1run`, `l3build-latex2e-lthooks`,
-`l3build-latex2e-ltcmd`, and `l3build-latex2e-lttemplates` adapters replay 86
+`l3build-latex2e-ltcmd`, and `l3build-latex2e-lttemplates` adapters replay 108
 reviewed one-pass cases from the pinned `config-1run.lua`,
 `config-lthooks.lua`, `config-ltcmd.lua`, and `config-lttemplates.lua` base
 configurations. The `l3build-latex2e-lthooks2` adapter adds 13 reviewed
@@ -204,8 +215,8 @@ lthooks, and lthooks2 profiles stage the declared `checksuppfiles` support,
 including `test2e.tex` without `regression-test.cfg`, so cases using
 `regression-test.tex` retain the upstream l3build header. Both engines must
 complete every declared pass and match the complete original normalized
-`.tlg`. Reviewed diagnostic cases require nonzero exits. The 38 cases using
-native `--typeset` include 13 in lthooks, nine in ltcmd, seven in lttemplates
+`.tlg`. Reviewed diagnostic cases require nonzero exits. The 60 cases using
+native `--typeset` include 35 in lthooks, nine in ltcmd, seven in lttemplates
 and nine in lthooks2. An earlier group of 19 added diagnostic transcripts
 with complete recovered-error baselines under the reviewed
 `max_print_line=9999` environment: six in lthooks, seven in ltcmd and six in
@@ -286,7 +297,7 @@ final-pass comparison after its first pass adds a label rerun warning.
 
 The `l3build-latex2e-tools` adapter extracts the pinned tools DocStrip drivers
 and installs their declared generated package and support files, then replays
-55 reviewed cases in three passes each with the repository support set and
+56 reviewed cases in three passes each with the repository support set and
 `required/tools/testfiles/support`. The `github-1682` job also extracts
 `amstext` from the pinned AMSMath sources for use with `calc`.
 The `l3build-latex2e-graphics` adapter

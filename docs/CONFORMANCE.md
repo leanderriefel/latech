@@ -205,17 +205,17 @@ its complete 17-line `.tlg`, including its configuration-file check and both
 intentional diagnostic contexts. The LaTeX3 `m3plain002.lvt` adapter checks
 recovery from an explicit error and the five group-restoration records that
 follow it. One-pass adapters cover 169 LaTeX3 macro cases, six backend
-cases and 24 package cases across xparse (10), xtemplate (7), l3draw (3),
+cases and 27 package cases across xparse (10), xtemplate (7), l3draw (6),
 xfp (2), l3keys2e (1) and xcoffins (1).
-Reviewed LaTeX2e adapters cover 365 base cases, one xparse-configured base
-case, 32 AMSMath cases, one AMSMath-TU case, 124 cases across nine additional
-base profiles, one base-TU case, 55 default tools cases, eight tools-search
+Reviewed LaTeX2e adapters cover 371 base cases, one xparse-configured base
+case, 35 AMSMath cases, one AMSMath-TU case, 146 cases across nine additional
+base profiles, one base-TU case, 56 default tools cases, eight tools-search
 cases, one tools-legacy case, 19 graphics cases, one cyrillic case, three
 firstaid cases and 108 latex-lab cases across fourteen profiles. Six
 l3build example cases and one l3build root test also replay
 from the pinned l3build repository. Together with the three source/protocol
-adapters above, 928 of the 1,961 upstream entries have reviewed execution
-adapters. The other 1,033 upstream entries still await adapters.
+adapters above, 963 of the 1,961 upstream entries have reviewed execution
+adapters. The other 998 upstream entries still await adapters.
 TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -880,9 +880,9 @@ Native replay used `--typeset` for 14 cases and left no residual tokens.
   editing either transcript. Only seven jobs need permission to replace
   an existing `.aux`. The eighth, `tlb0884`, writes none.
 
-`d3pdfmode`, `m3box004` and `m3draw003` through `m3draw007` remain
-unadapted. For example, native box diagnostics print `\pdfgraphics Ok(Save)`
-where pdfTeX prints `\pdfsave`.
+At this revision the native box diagnostics printed `\pdfgraphics Ok(Save)`
+where pdfTeX printed `\pdfsave`. [Batch 31](#replay-the-35-cases-in-batch-31)
+revisits these cases after the trace fixes.
 
 After [fetching the pinned inputs](#fetch-the-upstream-corpus), run from
 the repository root on Linux.
@@ -1010,6 +1010,106 @@ blood run latech.scripts.conformance.main -- --suite upstream --reference --stri
   --case upstream.latex2e.tlb2105.dbccd9778c38 \
   --case upstream.latex2e.tlb4024.9355bc5b13c2 \
   --case upstream.latex2e.tlb4500.b915f4748dea
+for job in "target/conformance/runs/$run"/upstream.*; do
+  for log in "$job"/native-*.tlg; do
+    cmp "$log" "$job/reference-${log##*/native-}"
+  done
+  for file in "$job"/native/*.aux "$job"/reference/*.aux; do
+    [ -f "$file" ] || continue
+    cmp "$job/native/${file##*/}" "$job/reference/${file##*/}"
+  done
+done
+```
+
+### Replay the 35 cases in batch 31
+
+The Linux release CLI built from `7a9a31fa` and live pdfTeX 1.40.28
+(TeX Live 2025) ran 32 LaTeX2e cases from `04688cfa` and three LaTeX3
+cases from `519a404a`. All 46 normalized log pairs matched byte for byte.
+All 35 final logs matched their complete pinned `.tlg` files after
+line-ending normalization.
+
+| Comparison | Bytes per engine | Lines | Numbered test blocks |
+| --- | ---: | ---: | ---: |
+| All 35 final transcripts | 193,691 | 5,415 | 41 |
+| All 46 passes | 203,587 | 5,651 | 41 |
+
+- The 22 one-pass hook cases cover command hooks, hook labels, ordering,
+  deprecation and shipout. They include `github-0565` and five
+  `lthooks-029` variants. The three one-pass `l3draw` cases check PDF
+  save and restore nodes in path, stroke and fill diagnostics.
+- The six `tlcs` and `tlxs` cases run twice and check page progress for
+  bibliographies, citations and section headings. The three two-pass
+  AMSMath cases check spacing in `aligned` and `gathered`.
+- The three-pass `github-0106` case reads labels through two external
+  auxiliary files. Both engines wrote the same `2016/05/20` headers
+  with `SOURCE_DATE_EPOCH=1463734800` and `FORCE_SOURCE_DATE=1`.
+
+Only `github-0106`, `tlcs06a` and `tlxs06a` needed a second pass to
+match the pinned baseline. Both engines agreed on their first passes.
+The 23 final `.aux` pairs matched byte for byte (4,348 bytes per engine).
+Replaying the earlier passes in clean copies of the job directories also
+matched all 15 intermediate pairs (4,462 bytes per engine).
+
+All 35 cases use native `--typeset`. Seventeen use PDF mode and 18 use
+DVI mode. Both engines exited 1 on 23 intentional diagnostic passes and
+0 on the other 23. These checks cover source logs and auxiliary files.
+They do not compare rendered pages.
+
+The backend cases `d3pdfmode` and `m3box004`, plus `m3draw005` and
+`m3draw006`, remain unadapted. In a box containing
+`\pdfsave\pdfsetmatrix{1 0 0 1}\pdfrestore`, both engines print the
+save and restore nodes. Latech prints only `\pdfsetmatrix` where pdfTeX
+includes the matrix values.
+
+After [fetching the pinned inputs](#fetch-the-upstream-corpus), run from
+the repository root on Linux.
+
+```sh
+set -e
+blood build --release latech.cli.main -o target/release/latech
+blood run latech.scripts.conformance_corpus.main -- verify
+blood run latech.scripts.conformance_corpus.main -- catalog --output target/rebuilt-upstream.json
+cmp conformance/upstream.json target/rebuilt-upstream.json
+run="batch31-$(date +%s)-$$"
+blood run latech.scripts.conformance.main -- --suite upstream --reference --strict \
+  --binary target/release/latech --timeout 150 --run-id "$run" \
+  --reference-bin /usr/bin --texmf-root /usr/share/texlive/texmf-dist \
+  --case upstream.latex2e.github-0106.2cc8fdddf9c3 \
+  --case upstream.latex2e.github-0565.d8d943cf9952 \
+  --case upstream.latex2e.github-0606.7f050e2ce113 \
+  --case upstream.latex2e.github-1052.d9d971a1ea8a \
+  --case upstream.latex2e.github-1513.d7764364eeb5 \
+  --case upstream.latex2e.ltcmdhooks-008.1ea10c095ef1 \
+  --case upstream.latex2e.ltcmdhooks-013.fd1c024ae4d4 \
+  --case upstream.latex2e.ltcmdhooks-014.17c04b7a53ce \
+  --case upstream.latex2e.ltcmdhooks-015.7651a8fd190c \
+  --case upstream.latex2e.lthooks-000.65de72f4e1e8 \
+  --case upstream.latex2e.lthooks-009.483ca73d0ea7 \
+  --case upstream.latex2e.lthooks-026.227145237d42 \
+  --case upstream.latex2e.lthooks-028.54c35f2a936d \
+  --case upstream.latex2e.lthooks-029-deprecated-after.bb990ecd080b \
+  --case upstream.latex2e.lthooks-029-deprecated-before.bb65565732aa \
+  --case upstream.latex2e.lthooks-029-deprecated.e8aca95b6cbe \
+  --case upstream.latex2e.lthooks-029.73d8d55c559f \
+  --case upstream.latex2e.lthooks-029b.5a8128d3d5c2 \
+  --case upstream.latex2e.lthooks-030.105723f7e8e5 \
+  --case upstream.latex2e.lthooks-033.577971593174 \
+  --case upstream.latex2e.lthooks-034.68a40e398085 \
+  --case upstream.latex2e.lthooks-legacy.d0486a562fe3 \
+  --case upstream.latex2e.shipout-004.f0874464ba09 \
+  --case upstream.latex2e.tlb-alignedspace-01.17f689d4db38 \
+  --case upstream.latex2e.tlb-alignedspace-02.0dbf73612379 \
+  --case upstream.latex2e.tlb-alignedspace-03.da2971101ac5 \
+  --case upstream.latex2e.tlcs03a.961c3043c663 \
+  --case upstream.latex2e.tlcs06a.5f392cac56e7 \
+  --case upstream.latex2e.tlcs07a0.d7b04293d984 \
+  --case upstream.latex2e.tlxs03a.3fb1ed6e0376 \
+  --case upstream.latex2e.tlxs06a.5b449cbdd6cb \
+  --case upstream.latex2e.tlxs07a0.dfcdb5325b49 \
+  --case upstream.latex3.m3draw003.624e80a9be4d \
+  --case upstream.latex3.m3draw004.31f23cd05415 \
+  --case upstream.latex3.m3draw007.e219d56fa366
 for job in "target/conformance/runs/$run"/upstream.*; do
   for log in "$job"/native-*.tlg; do
     cmp "$log" "$job/reference-${log##*/native-}"

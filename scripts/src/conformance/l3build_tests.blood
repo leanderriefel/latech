@@ -217,8 +217,8 @@ test "the checked catalog binds every format case to its reviewed directory, gra
                 if tree.stage == "package-unpack" { assert !packages.drivers.is_empty() }
             }
         }
-        assert counts == [0, 294, 527, 95, 9]
-        assert outputs == 191
+        assert counts == [0, 319, 536, 96, 9]
+        assert outputs == 208
     }
 }
 
