@@ -1061,8 +1061,9 @@ static void list(VM *v, T id, bool literal) {
 #if defined(__x86_64__)
 // Stop before a parameter substitution, any control sequence or either brace category.
 static AVX2 T plain_run(const T *p, T n, T delim) {
-    T i = 0;
-    for (; i + 8 <= n; i += 8) {
+    // The caller guarantees at least eight tokens. Overlap the last load
+    // with an already checked prefix to avoid rescanning the tail one token at a time.
+    for (T i = 0;; i = i + 8 < n - 8 ? i + 8 : n - 8) {
         __m256i a = load32(p + i), k = _mm256_srli_epi32(a, 8);
         __m256i b = _mm256_or_si256(_mm256_cmpeq_epi32(k, _mm256_set1_epi32(1)),
                                     _mm256_cmpeq_epi32(k, _mm256_set1_epi32(2)));
@@ -1071,8 +1072,8 @@ static AVX2 T plain_run(const T *p, T n, T delim) {
                                                        _mm256_cmpeq_epi32(a, _mm256_set1_epi32(delim))));
         unsigned mask = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_or_si256(b, stop)));
         if (mask) return i + first_bit(mask);
+        if (i == n - 8) return n;
     }
-    return i;
 }
 #endif
 static void copy_plain_run(VM *v, T delim) {
@@ -1126,7 +1127,8 @@ static void argument(VM *v, const T *d, T n, bool long_ok) {
         // A non-long macro may use \par in its delimiter but never in the captured argument.
         if (!long_ok && !first_par && t == v->im->par) first_par = v->nt;
         if (first_par && v->nt - first_par >= n) fail(v, BAD);
-        if (t == d[n - 1] && v->nt - start >= n && !memcmp(v->tmp + v->nt - n, d, n * sizeof(T))) {
+        if (t == d[n - 1] && (n == 1 || (v->nt - start >= n &&
+                                         !memcmp(v->tmp + v->nt - n, d, n * sizeof(T))))) {
             v->nt -= n;
             break;
         }
@@ -1754,6 +1756,10 @@ static void decimal(VM *v, int64_t n) {
         put(v, '-');
         n = -n;
     }
+    if (n < 10) {
+        put(v, '0' + n);
+        return;
+    }
     Byte digits[20];
     T i = 0;
     do {
@@ -1929,6 +1935,12 @@ static T csname(VM *v, bool create) {
                 charge(v, 1);
                 put(v, *f->p++);
                 f->n--;
+            }
+            if (f->n && *f->p >= CS && *f->p < CS + SYMBOLS && meaning(v, *f->p).op == Endcsname) {
+                charge(v, 1);
+                f->p++;
+                f->n--;
+                break;
             }
         }
         if (render_count(v)) continue;
