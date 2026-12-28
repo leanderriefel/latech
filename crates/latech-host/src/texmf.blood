@@ -6,9 +6,45 @@ priv const MAX_PATH_BYTES: u64 = 4096
 priv const MAX_DIRECTORIES: u64 = 131_072
 priv const MAX_ENTRIES: u64 = 1_000_000
 priv const MAX_NAME_CANDIDATES: u64 = 64
+priv const MAX_BUCKETS: u64 = 2_097_152
 
 @derive(Copy, Eq)
 pub enum TreeInputKind { Text, Image, Tfm, VirtualFont, BitmapFont, Bib, Bst, PdftexMap, DvipsMap, Type1, Encoding, DvipsHeader }
+
+priv fn kind_to_u8(kind: TreeInputKind) -> u8 {
+    match kind {
+        .Text => 0
+        .Image => 1
+        .Tfm => 2
+        .VirtualFont => 3
+        .BitmapFont => 4
+        .Bib => 5
+        .Bst => 6
+        .PdftexMap => 7
+        .DvipsMap => 8
+        .Type1 => 9
+        .Encoding => 10
+        .DvipsHeader => 11
+    }
+}
+
+priv fn kind_from_u8(tag: u8) -> Option<TreeInputKind> {
+    match tag {
+        0 => .Some(.Text)
+        1 => .Some(.Image)
+        2 => .Some(.Tfm)
+        3 => .Some(.VirtualFont)
+        4 => .Some(.BitmapFont)
+        5 => .Some(.Bib)
+        6 => .Some(.Bst)
+        7 => .Some(.PdftexMap)
+        8 => .Some(.DvipsMap)
+        9 => .Some(.Type1)
+        10 => .Some(.Encoding)
+        11 => .Some(.DvipsHeader)
+        _ => .None
+    }
+}
 
 priv fn resource_kind(resource: latech.pdf.IndexedPdfResource) -> TreeInputKind {
     match resource {
@@ -46,8 +82,19 @@ priv fn metadata_kind(name: str) -> Option<TreeInputKind> {
 
 priv fn component(part: str) -> bool {
     if part is "" | "." | ".." { return false }
-    for c in part.chars() {
-        if c < 32 || (c >= 127 && c <= 159) || (c is '/' | '\\' | ':') { return false }
+    let non_ascii = false
+    for i in 0..part.len() {
+        let b = part.byte(i)
+        if b < 128 {
+            if b < 32 || b == 127 || b == '/' || b == '\\' || b == ':' { return false }
+        } else {
+            non_ascii = true
+        }
+    }
+    if non_ascii {
+        for c in part.chars() {
+            if c < 32 || (c >= 127 && c <= 159) || (c is '/' | '\\' | ':') { return false }
+        }
     }
     true
 }
@@ -57,10 +104,37 @@ priv fn relative_path(path: str) -> bool {
     true
 }
 
-priv struct Section {
-    path: str
+@derive(Copy)
+priv struct FlatSection {
+    path_off: u32
+    path_len: u32
     kind: TreeInputKind
     generic: bool
+}
+
+@derive(Copy)
+priv struct NameEntry {
+    name_off: u32
+    name_len: u16
+    cand_len: u16
+    cand_off: u32
+    hash: u32
+}
+
+@derive(Copy)
+priv struct BuildEntry {
+    name_off: u32
+    name_len: u16
+    count: u16
+    head: u32
+    tail: u32
+    hash: u32
+}
+
+@derive(Copy)
+priv struct CandNode {
+    section_id: u32
+    next: u32
 }
 
 priv fn within_tree(path: str, prefix: str) -> bool {
@@ -109,15 +183,50 @@ pub struct TexLiveTreeStatistics {
 
 pub struct TexLiveTree {
     priv root: str
-    priv sections: Vec<Section> = []
-    priv names: Map<str, Vec<u32>> = []
+    priv pool: str = ""
+    priv sections: Vec<FlatSection> = []
+    priv buckets: Vec<u32> = []
+    priv entries: Vec<NameEntry> = []
+    priv cand_ids: Vec<u32> = []
     priv stats: TexLiveTreeStatistics
+    priv database_path: str = ""
+    priv database_digest: [u8; 32] = [0; 32]
+    priv database_stat: Option<std.sys.Stat> = .None
     priv ordered: bool = false
     priv cache_hit: bool = false
 }
 
 pub fn TexLiveTree.root(tree: TexLiveTree) -> view str { tree.root }
 pub fn TexLiveTree.statistics(tree: TexLiveTree) -> TexLiveTreeStatistics { tree.stats }
+pub fn TexLiveTree.database_path(tree: TexLiveTree) -> view str { tree.database_path }
+pub fn TexLiveTree.database_digest(tree: TexLiveTree) -> [u8; 32] { tree.database_digest }
+pub fn TexLiveTree.database_stat(tree: TexLiveTree) -> Option<std.sys.Stat> { tree.database_stat }
+
+@overflow(wrap)
+priv fn hash_name_bytes(bytes: [u8]) -> u32 {
+    let h: u64 = 0xcbf29ce484222325
+    for b in bytes { h = (h ^ b.to_u64()) * 0x100000001b3 }
+    ((h >> 32) ^ h).to_u32()
+}
+
+priv fn next_pow2(target: u64) -> u64 {
+    let cap: u64 = 16
+    while cap < target && cap < MAX_BUCKETS { cap *= 2 }
+    cap
+}
+
+priv fn rehash_buckets(mut buckets: Vec<u32>, entries: [BuildEntry]) {
+    let next_cap = buckets.len() * 2
+    if next_cap > MAX_BUCKETS { return }
+    let fresh: Vec<u32> = Vec.filled(next_cap, 0)
+    let mask = next_cap - 1
+    for i in 0..entries.len() {
+        let slot = entries[i].hash.to_u64() & mask
+        while fresh[slot] != 0 { slot = (slot + 1) & mask }
+        fresh[slot] = (i + 1).to_u32()
+    }
+    buckets = fresh
+}
 
 priv fn check_tree_path(root: str, path: str) fails { latech.core.project.InputError } {
     if !under(path, root) { fail input_error("indexed TeX input escapes supplied tree $root: $path") }
@@ -127,25 +236,79 @@ priv fn tree_line(number: u64, message: str) -> latech.core.project.InputError {
     input_error("TeX tree ls-R line $number: $message")
 }
 
-priv fn add_name(mut tree: TexLiveTree, move line: str, id: u64, number: u64) fails { latech.core.project.InputError } {
-    if tree.names.get_view(line) is .Some(ids) {
-        for old in ids.view_of() {
-            if tree.sections[old.to_u64()].path == tree.sections[id].path { return }
+priv fn insert_name(mut pool: std.bytes.Bytes, sections: [FlatSection], mut buckets: Vec<u32>,
+    mut entries: Vec<BuildEntry>, mut nodes: Vec<CandNode>, mut stats: TexLiveTreeStatistics,
+    line: str, sec_id: u64, number: u64) fails { latech.core.project.InputError } {
+    let needle: [u8] = line
+    let h = hash_name_bytes(needle)
+    let mask = buckets.len() - 1
+    let slot = h.to_u64() & mask
+    loop {
+        let raw = buckets[slot]
+        if raw == 0 {
+            let name_off = pool.len().to_u32()
+            pool.push_str(line)
+            let node_ref = (nodes.len() + 1).to_u32()
+            nodes.push(CandNode { section_id: sec_id.to_u32(), next: 0 })
+            entries.push(BuildEntry {
+                name_off, name_len: line.len().to_u16(), count: 1,
+                head: node_ref, tail: node_ref, hash: h
+            })
+            buckets[slot] = entries.len().to_u32()
+            stats.indexed_entries += 1
+            if entries.len() * 2 >= buckets.len() { rehash_buckets(mut buckets, entries) }
+            return
         }
-        if ids.len() >= MAX_NAME_CANDIDATES { fail tree_line(number, "indexed basename exceeds 64 directory candidates") }
+        let idx = raw.to_u64() - 1
+        let existing = entries[idx]
+        if existing.hash == h && existing.name_len.to_u64() == needle.len() {
+            let off = existing.name_off.to_u64()
+            if pool.view_range(off, off + needle.len()).eq(needle) {
+                let sec_new = sections[sec_id]
+                let new_start = sec_new.path_off.to_u64()
+                let new_end = new_start + sec_new.path_len.to_u64()
+                let cur = existing.head
+                while cur != 0 {
+                    let node = nodes[cur.to_u64() - 1]
+                    let old_sec = sections[node.section_id.to_u64()]
+                    if old_sec.path_len == sec_new.path_len {
+                        let old_start = old_sec.path_off.to_u64()
+                        if pool.view_range(old_start, old_start + old_sec.path_len.to_u64())
+                            .eq(pool.view_range(new_start, new_end)) {
+                            return
+                        }
+                    }
+                    cur = node.next
+                }
+                if existing.count.to_u64() >= MAX_NAME_CANDIDATES {
+                    fail tree_line(number, "indexed basename exceeds 64 directory candidates")
+                }
+                let node_ref = (nodes.len() + 1).to_u32()
+                nodes.push(CandNode { section_id: sec_id.to_u32(), next: 0 })
+                nodes[existing.tail.to_u64() - 1].next = node_ref
+                entries[idx].tail = node_ref
+                entries[idx].count = (existing.count.to_u64() + 1).to_u16()
+                stats.indexed_entries += 1
+                return
+            }
+        }
+        slot = (slot + 1) & mask
     }
-    tree.names.push_entry(line, id.to_u32())
-    tree.stats.indexed_entries += 1
 }
 
-priv fn parse_database(root: str, source: str, bibliography: bool, cached: [u8], mut rows: std.bytes.Bytes)
+priv fn parse_database(root: str, source: str, bibliography: bool)
     -> TexLiveTree fails { latech.core.project.InputError } {
-    let tree = TexLiveTree { root: root.clone(), stats: TexLiveTreeStatistics { database_bytes: source.len() } }
+    let stats = TexLiveTreeStatistics { database_bytes: source.len() }
+    let pool_bytes = std.bytes.Bytes.with_capacity(std.num.min(source.len(), 1_048_576))
+    let sections: Vec<FlatSection> = Vec.with_capacity(std.num.min(source.len() / 128 + 16, 16_384))
+    let est = std.num.min(source.len() / 24 + 16, 65_536)
+    let buckets: Vec<u32> = Vec.filled(next_pow2(est * 2), 0)
+    let build_entries: Vec<BuildEntry> = Vec.with_capacity(est)
+    let nodes: Vec<CandNode> = Vec.with_capacity(est)
     let id: Option<u64> = .None
     let prefix: u64 = 0
     let at: u64 = 0
     let number: u64 = 0
-    let row: u64 = 0
     while at < source.len() {
         number += 1
         let start = at
@@ -159,53 +322,65 @@ priv fn parse_database(root: str, source: str, bibliography: bool, cached: [u8],
             if number == 1 { fail input_error("TeX tree ls-R has no supported filename-database header") }
             continue
         }
-        if !cached.is_empty() && number != 1 {
-            if row + 2 > cached.len() { fail input_error("truncated ls-R cache") }
-            at += std.bytes.load_u16_le(cached, row).to_u64()
-            row += 2
-            if at <= start || at > source.len() || !source.is_char_boundary(at) ||
-                (at < source.len() && source.byte(at) != '\n') { fail input_error("invalid cached ls-R row") }
-        } else {
-            at = source.find_byte_in(at, source.len(), '\n')
-        }
+        at = source.find_byte_in(at, source.len(), '\n')
         let end = if at < source.len() && at > start && source.byte(at - 1) == '\r' { at - 1 } else { at }
         let line: view str = source[start..end]
         if number == 1 {
             if line != HEADER { fail input_error("TeX tree ls-R has no supported filename-database header") }
         } else {
             if line.len() > MAX_PATH_BYTES { fail tree_line(number, "line is too long or contains a control character") }
-            if cached.is_empty() && !bibliography { rows.push_u16_le((at - start).to_u16()) }
             if line == ".:" || (line.starts_with("./") && line.ends_with(":")) {
-                let path: str = if line == ".:" { "" } else { line[2..line.len() - 1].clone() }
+                let path: view str = if line == ".:" { "" } else { line[2..line.len() - 1] }
                 if !path.is_empty() && !relative_path(path) { fail tree_line(number, "directory must contain only relative path components") }
-                tree.stats.directory_sections += 1
-                if tree.stats.directory_sections > MAX_DIRECTORIES { fail tree_line(number, "directory-section limit exceeded") }
+                stats.directory_sections += 1
+                if stats.directory_sections > MAX_DIRECTORIES { fail tree_line(number, "directory-section limit exceeded") }
                 prefix = path.len()
                 id = .None
                 if section_kind(path, bibliography) is .Some(kind) {
-                    id = .Some(tree.sections.len())
+                    let path_off = pool_bytes.len().to_u32()
+                    pool_bytes.push_str(path)
+                    id = .Some(sections.len())
                     let generic = within_tree(path, "tex/generic")
-                    tree.sections.push(Section { path, kind, generic })
+                    sections.push(FlatSection { path_off, path_len: path.len().to_u32(), kind, generic })
                 }
             } else {
                 if !component(line) { fail tree_line(number, "filename must be a single relative path component") }
-                if tree.stats.directory_sections == 0 { fail tree_line(number, "filename appears before its directory section") }
+                if stats.directory_sections == 0 { fail tree_line(number, "filename appears before its directory section") }
                 if prefix + 1 + line.len() > MAX_PATH_BYTES { fail tree_line(number, "combined filename exceeds 4096 bytes") }
-                tree.stats.listed_entries += 1
-                if tree.stats.listed_entries > MAX_ENTRIES { fail tree_line(number, "filename-entry limit exceeded") }
-                if id is .Some(index) && indexes(tree.sections[index].kind, line) { add_name(mut tree, line.to_owned(), index, number)? }
+                stats.listed_entries += 1
+                if stats.listed_entries > MAX_ENTRIES { fail tree_line(number, "filename-entry limit exceeded") }
+                if id is .Some(index) && indexes(sections[index].kind, line) {
+                    insert_name(mut pool_bytes, sections, mut buckets, mut build_entries, mut nodes, mut stats, line, index, number)?
+                }
             }
         }
         if at < source.len() { at += 1 }
     }
-    if row != cached.len() { fail input_error("extra cached ls-R rows") }
     if number == 0 { fail input_error("TeX tree ls-R has no supported filename-database header") }
-    if tree.stats.directory_sections == 0 { fail input_error("TeX tree ls-R contains no directory sections") }
-    tree.stats.indexed_names = tree.names.len()
-    tree
+    if stats.directory_sections == 0 { fail input_error("TeX tree ls-R contains no directory sections") }
+    let entries: Vec<NameEntry> = Vec.with_capacity(build_entries.len())
+    let cand_ids: Vec<u32> = Vec.with_capacity(nodes.len())
+    for b in build_entries {
+        let cand_off = cand_ids.len().to_u32()
+        let cur = b.head
+        while cur != 0 {
+            let node = nodes[cur.to_u64() - 1]
+            cand_ids.push(node.section_id)
+            cur = node.next
+        }
+        entries.push(NameEntry {
+            name_off: b.name_off, name_len: b.name_len,
+            cand_len: b.count, cand_off, hash: b.hash
+        })
+    }
+    if entries.is_empty() { buckets.clear() }
+    stats.indexed_names = entries.len()
+    let pool = pool_bytes.into_str() ?? fail input_error("TeX tree ls-R is not UTF-8")
+    TexLiveTree { root: root.clone(), pool, sections, buckets, entries, cand_ids, stats }
 }
 
-priv fn load_database(dir: str) -> (str, str) needs { std.sys.Fs } fails { latech.core.project.InputError } {
+priv fn load_database_bytes(dir: str) -> (str, str, std.sys.Stat, std.bytes.Bytes)
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let root = identity(dir)?
     let meta = std.sys.Fs.lstat(root) ?? fail input_error("cannot resolve TeX tree $dir")
     if !(meta.kind is .Dir) { fail input_error("TeX tree is not a directory: $root") }
@@ -214,14 +389,17 @@ priv fn load_database(dir: str) -> (str, str) needs { std.sys.Fs } fails { latec
     let stamp = std.sys.Fs.lstat(db) ?? fail input_error("cannot resolve $root/ls-R")
     if stamp.len > MAX_DATABASE_BYTES { fail input_error("TeX tree ls-R exceeds 32 MiB") }
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(db, MAX_DATABASE_BYTES) ?? fail input_error("cannot read $db")
-    let source = bytes.to_str() ?? fail input_error("TeX tree ls-R is not UTF-8")
-    (root, source)
+    (root, db, stamp, bytes)
 }
 
 priv fn open_tree(dir: str, bibliography: bool, ordered: bool) -> TexLiveTree needs { std.sys.Fs } fails { latech.core.project.InputError } {
-    let (root, source) = load_database(dir)?
-    let rows = std.bytes.Bytes.new()
-    let tree = parse_database(root, source, bibliography, [], mut rows)?
+    let (root, db, stamp, bytes) = load_database_bytes(dir)?
+    let digest = std.hash.blake3(bytes)
+    let source = bytes.into_str() ?? fail input_error("TeX tree ls-R is not UTF-8")
+    let tree = parse_database(root, source, bibliography)?
+    tree.database_path = db
+    tree.database_digest = digest
+    tree.database_stat = .Some(stamp)
     tree.ordered = ordered
     tree
 }
@@ -236,6 +414,27 @@ pub fn TexLiveTree.from_installation_tree(dir: str) -> TexLiveTree needs { std.s
 
 pub fn TexLiveTree.from_bibliography_directory(dir: str) -> TexLiveTree needs { std.sys.Fs } fails { latech.core.project.InputError } {
     open_tree(dir, true, false)?
+}
+
+priv fn lookup_candidates(tree: TexLiveTree, basename: str) -> Option<(u64, u64)> {
+    if tree.buckets.is_empty() { return .None }
+    let needle: [u8] = basename
+    let h = hash_name_bytes(needle)
+    let mask = tree.buckets.len() - 1
+    let slot = h.to_u64() & mask
+    let pool_len = tree.pool.len()
+    loop {
+        let raw = tree.buckets[slot]
+        if raw == 0 { return .None }
+        let entry = tree.entries[raw.to_u64() - 1]
+        if entry.hash == h && entry.name_len.to_u64() == needle.len() {
+            let off = entry.name_off.to_u64()
+            if off + needle.len() <= pool_len && tree.pool[off..off + needle.len()] == basename {
+                return .Some((entry.cand_off.to_u64(), entry.cand_len.to_u64()))
+            }
+        }
+        slot = (slot + 1) & mask
+    }
 }
 
 priv fn tree_names(requested: str, kind: TreeInputKind) -> Vec<str> {
@@ -255,10 +454,10 @@ priv fn tree_names(requested: str, kind: TreeInputKind) -> Vec<str> {
     names
 }
 
-priv fn matches_section(section: Section, name: str, relative: str, kind: TreeInputKind) -> bool {
+priv fn matches_section(section_path: str, name: str, relative: str, kind: TreeInputKind) -> bool {
     if !name.contains("/") {
-        if kind is .BitmapFont && name.ends_with(".pk") && (try section.path.rfind("/dpi")).ok() is .Some(at) {
-            return !resolution(section.path[at + 4..])
+        if kind is .BitmapFont && name.ends_with(".pk") && (try section_path.rfind("/dpi")).ok() is .Some(at) {
+            return !resolution(section_path[at + 4..])
         }
         return true
     }
@@ -278,13 +477,15 @@ pub fn resolve_tree(tree: TexLiveTree, requested: str, kind: TreeInputKind, mut 
         for name in names {
             if (kind is .Text | .Image | .Tfm) && metadata_kind(name) != .Some(kind) { continue }
             let basename = std.path.file_name(name) ?? continue
-            let .Some(ids) = tree.names.get_view(basename) else { continue }
+            let .Some((cand_off, cand_len)) = lookup_candidates(tree, basename) else { continue }
             let matches: Vec<str> = []
-            for id in ids.view_of() {
-                let section: view Section = tree.sections[id.to_u64()]
+            for ci in cand_off..(cand_off + cand_len) {
+                let section = tree.sections[tree.cand_ids[ci].to_u64()]
                 if section.kind != target || section.generic != generic { continue }
-                let relative = std.path.join(section.path, basename)
-                if !matches_section(section, name, relative, kind) { continue }
+                let sec_off = section.path_off.to_u64()
+                let sec_path = tree.pool[sec_off..sec_off + section.path_len.to_u64()].clone()
+                let relative = std.path.join(sec_path, basename)
+                if !matches_section(sec_path, name, relative, kind) { continue }
                 let candidate = lookup_path(tree.root, relative)
                 let path = std.path.resolve(candidate) catch {
                     std.sys.IoError { kind: error, .. } => {

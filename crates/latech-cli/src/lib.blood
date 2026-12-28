@@ -27,9 +27,28 @@ priv fn io_message(kind: std.sys.IoKind) -> str {
     "$kind (os error $code)"
 }
 
+pub shareable service SyntaxEngine {
+    fn parse(source: str) -> latech.core.syntax.SyntaxTree
+}
+
+pub layer PortableSyntax: SyntaxEngine {
+    fn parse(source: str) -> latech.core.syntax.SyntaxTree { latech.core.syntax.parse(source) }
+}
+
+pub layer NativeSyntax: SyntaxEngine needs { latech.accel.Accel } {
+    fn parse(source: str) -> latech.core.syntax.SyntaxTree { latech.core.syntax.parse_native(source) }
+}
+
 /// The first argument is the command. No executable name is included.
 pub fn run(args: [str]) -> u8
     needs { StockCache, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    provide { PortableSyntax } {
+        run_with_syntax(args)
+    }
+}
+
+pub fn run_with_syntax(args: [str]) -> u8
+    needs { StockCache, SyntaxEngine, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
     let message = try {
         return dispatch(args)?
     } catch {
@@ -67,7 +86,7 @@ priv fn command_help(command: str) -> Option<str> {
     }
 }
 
-priv fn dispatch(args: [str]) -> u8 needs { StockCache, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+priv fn dispatch(args: [str]) -> u8 needs { StockCache, SyntaxEngine, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
         std.sys.Stdio.write_out(global_help())?
@@ -159,20 +178,98 @@ priv fn lint_options(args: [str]) -> latech.core.lint.LintPolicy fails { Error }
     policy
 }
 
+priv struct CliLabelSearch {
+    missing: Map<str, Vec<latech.core.source.Span>> = []
+    resolved: Set<latech.core.source.Span> = []
+    seen: Set<str> = []
+    remaining: u64 = 8388608
+    lookups: u64 = 128
+}
+
+priv fn cli_lint_local_path(name: str) -> bool {
+    if name.is_empty() || name.len() > 4096 || name.starts_with("/") { return false }
+    for c in name.chars() {
+        if !std.text.is_alphanumeric(c) && !(c is '.' | '_' | '-' | '/') { return false }
+    }
+    for part in name.split("/") { if part == ".." { return false } }
+    true
+}
+
+priv fn cli_visit_labels<P: latech.core.project.InputProvider>(mut search: CliLabelSearch, path: str, source: str,
+    tree: latech.core.syntax.SyntaxTree, mut files: P, depth: u64) -> bool needs { SyntaxEngine } {
+    let visible: Vec<bool> = []
+    for node in tree.nodes {
+        visible.push(node.kind() == .Document || (node.kind() == .Environment &&
+            node.parent() is .Some(parent) && visible[parent]))
+    }
+    let shadow = source.len()
+    for symbol in tree.symbols {
+        if symbol.kind == .MacroDefinition && symbol.name is "\\input" | "\\include" | "\\label" {
+            shadow = std.num.min(shadow, symbol.span.start)
+        }
+    }
+    for symbol in tree.symbols {
+        if symbol.kind != .MacroReference || !visible[symbol.scope] { continue }
+        let command: view str = symbol.name
+        if symbol.span.start >= shadow || command.starts_with("\\if") || latech.core.syntax.reads_token(command) ||
+            command is "\\includeonly" | "\\endinput" | "\\catcode" | "\\ExplSyntaxOn" | "\\csname" ||
+            (command == "\\end" && latech.core.syntax.literal_argument(source, symbol.span.end) is .Some(arg) && arg.0 == "document") {
+            return false
+        }
+        if !(command is "\\input" | "\\include" | "\\label") { continue }
+        if symbol.target.is_some() || source[symbol.span.start..symbol.span.end] != command { return false }
+        if command == "\\label" {
+            let label = latech.core.syntax.label_argument(source, symbol.span.end) ?? return false
+            if search.missing.remove(label.0) is .Some(spans) {
+                for span in spans { let _ = search.resolved.insert(span) }
+                if search.missing.is_empty() { return false }
+            }
+            continue
+        }
+        let arg = latech.core.syntax.literal_argument(source, symbol.span.end) ?? return false
+        if depth >= 32 || !cli_lint_local_path(arg.0) || search.lookups == 0 { return false }
+        search.lookups -= 1
+        let child = (files.try_load(path, arg.0) ?? return false) ?? return false
+        if search.seen.insert(child.path.clone()) {
+            if child.text.len() > search.remaining { return false }
+            search.remaining -= child.text.len()
+            let nested = SyntaxEngine.parse(child.text)
+            if !cli_visit_labels(mut search, child.path, child.text, nested, mut files, depth + 1) { return false }
+        }
+    }
+    shadow == source.len()
+}
+
+priv fn resolve_lint_labels<P: latech.core.project.InputProvider>(path: str, source: str,
+    mut tree: latech.core.syntax.SyntaxTree, mut files: P) needs { SyntaxEngine } {
+    let search = CliLabelSearch {}
+    let _ = search.seen.insert(path.clone())
+    for symbol in tree.symbols {
+        if symbol.kind == .LabelReference && symbol.target.is_none() {
+            search.missing.push_entry(symbol.name.clone(), symbol.span)
+        }
+    }
+    let _ = cli_visit_labels(mut search, path, source, tree, mut files, 0)
+    tree.diagnostics.retain { item => item.code != latech.core.lint.UNDEFINED_LABEL || !search.resolved.contains(item.span) }
+}
+
 priv fn check_file(path: str, policy: latech.core.lint.LintPolicy) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Error, std.sys.IoError, std.Malformed } {
+    needs { SyntaxEngine, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Error, std.sys.IoError, std.Malformed } {
     let source = std.sys.Fs.read_text(path)?
-    let items = if policy.enabled(latech.core.lint.UNDEFINED_LABEL) && (try std.path.resolve(path)).ok() is .Some(name) {
-        // The label search checks the literal command span before loading a child.
-        // A match in a comment merely starts the normal filesystem worker.
+    let tree = SyntaxEngine.parse(source)
+    let has_missing = for item in tree.diagnostics {
+        if item.code == latech.core.lint.UNDEFINED_LABEL { break true }
+    } else { false }
+    if has_missing && policy.enabled(latech.core.lint.UNDEFINED_LABEL) && (try std.path.resolve(path)).ok() is .Some(name) {
         if source.contains(r"\input") || source.contains(r"\include") {
             let files = latech.host.LocalFiles.for_lint(std.path.parent(name) ?? ".")
-            files.with_provider { mut provider => latech.core.lint.lint_with_provider(name, source, mut provider) }
+            files.with_provider { mut provider => resolve_lint_labels(name, source, mut tree, mut provider) }
         } else {
             let files = latech.core.project.MemoryFiles.new()
-            latech.core.lint.lint_with_provider(name, source, mut files)
+            resolve_lint_labels(name, source, mut tree, mut files)
         }
-    } else { latech.core.lint.lint(source) }
+    }
+    let items = move tree.diagnostics
     policy.apply(mut items)
     let out = std.io.StdoutWriter.new()
     let status: u8 = 0
@@ -189,8 +286,8 @@ priv fn check_file(path: str, policy: latech.core.lint.LintPolicy) -> u8
     status
 }
 
-priv fn syntax(source: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let tree = latech.core.syntax.parse(source)
+priv fn syntax(source: str) -> u8 needs { SyntaxEngine, std.sys.Stdio } fails { std.sys.IoError } {
+    let tree = SyntaxEngine.parse(source)
     let out = std.io.StdoutWriter.new()
     for id in 0..tree.nodes.len() {
         let node = tree.nodes[id]

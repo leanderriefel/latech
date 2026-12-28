@@ -28,7 +28,7 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
     let fallback: Option<Vec<u8>> = .None
     let reusable = multiple || options.build || cache.is_some()
     let seeded_aux: Option<SeededAux> = if pre_ctx is .Some(ctx) {
-        load_aux_seed(ctx.dir, ctx.key, source.path, options)
+        load_aux_seed(ctx.dir, ctx.key, source.path, options, .Some(base))
     } else { .None }
     let files = if seeded_aux is .Some(seed) {
         let next = base.for_pass(seed.generated)?
@@ -42,7 +42,8 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
     } else {
         base.for_pass([])?
     }
-    if cache.is_some() || pre_ctx.is_some() { files.start_watching() }
+    let watch_preamble = options.build && preamble_offset(source.text.as_bytes()).is_some()
+    if cache.is_some() || pre_ctx.is_some() || watch_preamble { files.start_watching() }
     let captured: Option<PassInitialization> = match move saved {
         .Some(init) => {
             if move init.cache is .Some(stock) {
@@ -64,10 +65,11 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
     let number: u64 = 0
     let preamble: Option<PassPreamble> = .None
     let used_warm_preamble = false
+    let wall_now = std.sys.Clock.wall()
     if move warm_preamble is .Some(prefix) {
         let abort_on_stale = prefix.abort_on_stale
         let check = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
-        if can_resume_preamble(prefix, source) && files.matches_prefix(prefix.inputs) {
+        if can_resume_preamble(prefix, source) && validate_preamble_inputs(prefix, options, mut files) {
             preamble = .Some(move prefix)
             used_warm_preamble = true
             if options.started.is_some() {
@@ -105,6 +107,17 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
         }
         let .Some(pass) = run_pass(options, source, mut format, reusable && fallback.is_none(),
             mut files, record, mut preamble)? else { return 1 }
+        if number == 1 && !used_warm_preamble {
+            preamble = match move preamble {
+                .Some(saved_pre) => {
+                    if saved_pre.fast_check.is_none() && saved_pre.watched is .Some(pw) {
+                        saved_pre.fast_check = build_fast_preamble_check(pw, options, files, wall_now)
+                    }
+                    .Some(move saved_pre)
+                }
+                .None => .None
+            }
+        }
         let job = pass.job
         // An earlier pass can steer later passes via generated files.
         if pass.exact_date { cache = .None }
@@ -182,7 +195,7 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
                 let check = if options.started.is_some() { std.sys.Clock.now() } else { 0u64 }
                 // After a split the remaining journal describes only the body.
                 // A failed prefix check invalidates both reuse paths.
-                let valid = if preamble is .Some(prefix) { files.matches_prefix(prefix.inputs) } else { true }
+                let valid = if preamble is .Some(prefix) { validate_preamble_inputs(prefix, options, mut files) } else { true }
                 if preamble.is_some() && options.started.is_some() {
                     let status = if valid { "validated" } else { "changed, restarting" }
                     std.sys.Stdio.eprintln("Pass ${number + 1} preamble $status in ${phase_time(check)} ms")
@@ -232,7 +245,8 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
                 if preamble is .Some(saved_pre) && saved_pre.watched is .Some(pw) {
                     let pre_watch = pw.clone()
                     for tree in options.trees.paths { pre_watch.paths.insert(std.path.join(tree, "ls-R"), .Present) }
-                    let _ = save_aux_seed(ctx.dir, ctx.key, pre_watch, job.map.generated_files, last_bib)
+                    let _ = save_aux_seed(ctx.dir, ctx.key, pre_watch, job.map.generated_files, last_bib,
+                        options.trees, wall_now, .Some(base))
                 }
             }
             if cache is .Some(entry) && transcript is .Some(log) && job.diagnostics == 0 {

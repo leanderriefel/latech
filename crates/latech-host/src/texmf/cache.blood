@@ -1,8 +1,8 @@
 namespace latech.host
 
-priv const CACHE_MAGIC: str = "LTLSR2"
+priv const CACHE_MAGIC: str = "LTLSR3"
 priv const CHECKSUM_BYTES: u64 = 32
-priv const MAX_RECORD_BYTES: u64 = 2 * (MAX_DIRECTORIES + MAX_ENTRIES)
+priv const MAX_CACHE_BYTES: u64 = 64 * 1024 * 1024
 
 priv fn cache_path(dir: str, root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let base = lookup_path(dir, "texmf")
@@ -17,44 +17,160 @@ priv fn cache_path(dir: str, root: str) -> str needs { std.sys.Fs } fails { std.
     lookup_path(base, "ls-R-$key.idx")
 }
 
-// Only row lengths are cached. Names, path validity and permissions always come from live inputs.
-priv fn cache_rows(path: str, header: [u8], size: u64) -> Vec<u8> needs { std.sys.Fs } {
-    let limit = header.len() + std.num.min(size, MAX_RECORD_BYTES) + CHECKSUM_BYTES
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, limit) ?? return []
-    if bytes.len() <= header.len() + CHECKSUM_BYTES { return [] }
+priv fn encode_cached_tree(header: [u8], tree: TexLiveTree) -> std.bytes.Bytes {
+    let payload_size = 40 + 20 + tree.pool.len() + tree.sections.len() * 10 +
+        tree.buckets.len() * 4 + tree.entries.len() * 16 + tree.cand_ids.len() * 4
+    let out = std.bytes.Bytes.with_capacity(header.len() + payload_size + CHECKSUM_BYTES)
+    out.push_bytes(header)
+    out.push_u64_le(tree.stats.database_bytes)
+    out.push_u64_le(tree.stats.directory_sections)
+    out.push_u64_le(tree.stats.listed_entries)
+    out.push_u64_le(tree.stats.indexed_entries)
+    out.push_u64_le(tree.stats.indexed_names)
+    out.push_u32_le(tree.pool.len().to_u32())
+    out.push_u32_le(tree.sections.len().to_u32())
+    out.push_u32_le(tree.buckets.len().to_u32())
+    out.push_u32_le(tree.entries.len().to_u32())
+    out.push_u32_le(tree.cand_ids.len().to_u32())
+    out.push_str(tree.pool)
+    for sec in tree.sections {
+        out.push_u32_le(sec.path_off)
+        out.push_u32_le(sec.path_len)
+        out.push_byte(kind_to_u8(sec.kind))
+        out.push_byte(if sec.generic { 1u8 } else { 0u8 })
+    }
+    for b in tree.buckets { out.push_u32_le(b) }
+    for e in tree.entries {
+        out.push_u32_le(e.name_off)
+        out.push_u16_le(e.name_len)
+        out.push_u16_le(e.cand_len)
+        out.push_u32_le(e.cand_off)
+        out.push_u32_le(e.hash)
+    }
+    for cid in tree.cand_ids { out.push_u32_le(cid) }
+    let checksum = std.hash.blake3(out)
+    out.push_bytes(checksum)
+    out
+}
+
+priv fn load_cached_tree(path: str, root: str, header: [u8], source_len: u64) -> Option<TexLiveTree>
+    needs { std.sys.Fs } {
+    let limit = std.num.min(MAX_CACHE_BYTES, header.len() + 2048 + source_len * 20)
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, limit) ?? return .None
+    if bytes.len() <= header.len() + 60 + CHECKSUM_BYTES { return .None }
     let end = bytes.len() - CHECKSUM_BYTES
     let data = bytes.view_of()
-    if (end - header.len()) % 2 != 0 || !data[..header.len()].eq(header) { return [] }
-    if !data[end..].eq(std.hash.blake3(data[..end])) { return [] }
-    data[header.len()..end].to_vec()
+    if !data[..header.len()].eq(header) { return .None }
+    if !data[end..].eq(std.hash.blake3(data[..end])) { return .None }
+    let at = header.len()
+    let database_bytes = std.bytes.load_u64_le(data, at)
+    let directory_sections = std.bytes.load_u64_le(data, at + 8)
+    let listed_entries = std.bytes.load_u64_le(data, at + 16)
+    let indexed_entries = std.bytes.load_u64_le(data, at + 24)
+    let indexed_names = std.bytes.load_u64_le(data, at + 32)
+    at += 40
+    if database_bytes != source_len || directory_sections == 0 || directory_sections > MAX_DIRECTORIES ||
+        listed_entries > MAX_ENTRIES || indexed_entries > MAX_ENTRIES {
+        return .None
+    }
+    let pool_len = std.bytes.load_u32_le(data, at).to_u64()
+    let sections_len = std.bytes.load_u32_le(data, at + 4).to_u64()
+    let buckets_len = std.bytes.load_u32_le(data, at + 8).to_u64()
+    let entries_len = std.bytes.load_u32_le(data, at + 12).to_u64()
+    let cand_ids_len = std.bytes.load_u32_le(data, at + 16).to_u64()
+    at += 20
+    if sections_len > MAX_DIRECTORIES || buckets_len > MAX_BUCKETS || entries_len != indexed_names ||
+        cand_ids_len != indexed_entries || pool_len > source_len {
+        return .None
+    }
+    if buckets_len != 0 && (buckets_len & (buckets_len - 1)) != 0 { return .None }
+    if entries_len > 0 && buckets_len == 0 { return .None }
+    let expected_end = at + pool_len + sections_len * 10 + buckets_len * 4 + entries_len * 16 + cand_ids_len * 4
+    if expected_end != end { return .None }
+    let pool = std.text.from_utf8_slice(data[at..at + pool_len]) ?? return .None
+    at += pool_len
+    let sections: Vec<FlatSection> = Vec.with_capacity(sections_len)
+    for _ in 0..sections_len {
+        let path_off = std.bytes.load_u32_le(data, at)
+        let path_len = std.bytes.load_u32_le(data, at + 4)
+        let kind = kind_from_u8(data[at + 8])?
+        let generic_byte = data[at + 9]
+        if generic_byte > 1 { return .None }
+        let p_end = path_off.to_u64() + path_len.to_u64()
+        if p_end > pool_len || !pool.is_char_boundary(path_off.to_u64()) || !pool.is_char_boundary(p_end) {
+            return .None
+        }
+        sections.push(FlatSection { path_off, path_len, kind, generic: generic_byte == 1 })
+        at += 10
+    }
+    let buckets: Vec<u32> = Vec.with_capacity(buckets_len)
+    for _ in 0..buckets_len {
+        let raw = std.bytes.load_u32_le(data, at)
+        if raw.to_u64() > entries_len { return .None }
+        buckets.push(raw)
+        at += 4
+    }
+    let entries: Vec<NameEntry> = Vec.with_capacity(entries_len)
+    for _ in 0..entries_len {
+        let name_off = std.bytes.load_u32_le(data, at)
+        let name_len = std.bytes.load_u16_le(data, at + 4)
+        let cand_len = std.bytes.load_u16_le(data, at + 6)
+        let cand_off = std.bytes.load_u32_le(data, at + 8)
+        let hash = std.bytes.load_u32_le(data, at + 12)
+        let n_end = name_off.to_u64() + name_len.to_u64()
+        if n_end > pool_len || !pool.is_char_boundary(name_off.to_u64()) || !pool.is_char_boundary(n_end) {
+            return .None
+        }
+        if cand_len.to_u64() > MAX_NAME_CANDIDATES || cand_off.to_u64() + cand_len.to_u64() > cand_ids_len {
+            return .None
+        }
+        entries.push(NameEntry { name_off, name_len, cand_len, cand_off, hash })
+        at += 16
+    }
+    let cand_ids: Vec<u32> = Vec.with_capacity(cand_ids_len)
+    for _ in 0..cand_ids_len {
+        let cid = std.bytes.load_u32_le(data, at)
+        if cid.to_u64() >= sections_len { return .None }
+        cand_ids.push(cid)
+        at += 4
+    }
+    let stats = TexLiveTreeStatistics {
+        database_bytes, directory_sections, listed_entries, indexed_entries, indexed_names
+    }
+    .Some(TexLiveTree { root: root.clone(), pool, sections, buckets, entries, cand_ids, stats })
 }
 
 pub fn TexLiveTree.from_cached_directory(dir: str, ordered: bool, cache_root: str, mut fingerprint: std.hash.Blake3)
     -> TexLiveTree needs { std.sys.Fs } fails { latech.core.project.InputError } {
-    let (root, source) = load_database(dir)?
-    fingerprint.update(source)
-    let header = std.bytes.Bytes.new()
+    let (root, db, stamp, bytes) = load_database_bytes(dir)?
+    let source_len = bytes.len()
+    let db_digest = std.hash.blake3(bytes)
+    fingerprint.update(db_digest)
+    let header = std.bytes.Bytes.with_capacity(CACHE_MAGIC.len() + 72)
     header.push_str(CACHE_MAGIC)
     header.push_bytes(std.hash.blake3(root))
-    header.push_u64_le(source.len())
+    header.push_u64_le(source_len)
     header.push_bytes(fingerprint.finish())
     let index = (try cache_path(cache_root, root)).ok()
-    let rows = std.bytes.Bytes.new()
     if index is .Some(path) {
-        let cache = cache_rows(path, header, source.len())
-        if !cache.is_empty() && (try parse_database(root, source, false, cache, mut rows)).ok() is .Some(hit) {
+        if load_cached_tree(path, root, header, source_len) is .Some(hit) {
+            hit.database_path = db
+            hit.database_digest = db_digest
+            hit.database_stat = .Some(stamp)
             hit.ordered = ordered
             hit.cache_hit = true
             return hit
         }
     }
-    let tree = parse_database(root, source, false, [], mut rows)?
+    let source = bytes.into_str() ?? fail input_error("TeX tree ls-R is not UTF-8")
+    let tree = parse_database(root, source, false)?
+    tree.database_path = db
+    tree.database_digest = db_digest
+    tree.database_stat = .Some(stamp)
     tree.ordered = ordered
     if index is .Some(path) {
-        header.push_bytes(rows)
-        let checksum = std.hash.blake3(header)
-        header.push_bytes(checksum)
-        let _ = (try write_private(path, header)).ok()
+        let encoded = encode_cached_tree(header, tree)
+        let _ = (try write_private(path, encoded)).ok()
     }
     tree
 }

@@ -1,7 +1,7 @@
 namespace latech.cli
 
-priv const PREAMBLE_FORMAT_MAGIC: [u8; 7] = [76, 84, 80, 82, 69, 49, 10]
-priv const PREAMBLE_AUX_MAGIC: [u8; 7] = [76, 84, 65, 85, 88, 49, 10]
+priv const PREAMBLE_FORMAT_MAGIC: [u8; 7] = [76, 84, 80, 82, 69, 50, 10]
+priv const PREAMBLE_AUX_MAGIC: [u8; 7] = [76, 84, 65, 85, 88, 50, 10]
 priv const MAX_PREAMBLE_AUX_BYTES: u64 = 16 * 1024 * 1024
 priv const MAX_PREAMBLE_WATCHED_PATHS: u64 = 32_768
 priv const MAX_PREAMBLE_GENERATED: u64 = 256
@@ -60,8 +60,48 @@ priv fn hash_field(mut h: std.hash.Blake3, data: [u8]) {
     h.update(data)
 }
 
+priv fn is_installed_tree_path(path: str, trees: TreePaths) -> bool {
+    let flavor = std.path.host_flavor()
+    for i in 0..trees.paths.len() {
+        if trees.installed[i] && std.path.is_under_in(flavor, path, trees.paths[i]) { return true }
+    }
+    false
+}
+
+priv fn is_settled_installed_file(path: str, trees: TreePaths, meta: std.sys.Stat, now: std.time.Timestamp) -> bool {
+    meta.kind == .File && meta.file_id().is_some() && meta.modified.ns < now.ns &&
+        stock_settled(meta.changed, now) && is_installed_tree_path(path, trees)
+}
+
+priv fn stat_matches_fast(actual: std.sys.Stat, expected: std.sys.Stat) -> bool {
+    actual.kind == expected.kind && actual.dev == expected.dev && actual.inode == expected.inode &&
+        actual.inode_hi == expected.inode_hi && actual.nlink == expected.nlink &&
+        actual.mode == expected.mode && actual.len == expected.len &&
+        actual.modified.ns == expected.modified.ns && actual.changed.ns == expected.changed.ns
+}
+
+priv fn lsr_digest_for(resolved: str, meta: std.sys.Stat, files: Option<view latech.host.LocalFiles>,
+    mut lsr_cache: Map<str, (std.sys.Stat, [u8; 32])>, cache_lsr: bool, now: std.time.Timestamp,
+    mut scratch: std.bytes.Bytes) -> Option<[u8; 32]> needs { std.sys.Fs } {
+    if files is .Some(local) {
+        if local.texmf_tree_digest(resolved) is .Some(digest) { return .Some(digest) }
+    }
+    if cache_lsr {
+        if lsr_cache.get_view(resolved) is .Some(entry) {
+            if stat_matches_fast(meta, entry.0) && meta.modified.ns < now.ns && stock_settled(meta.changed, now) {
+                return .Some(entry.1)
+            }
+        }
+    }
+    let digest = observed_digest(resolved, meta.len, mut scratch)?
+    if cache_lsr { lsr_cache.insert(resolved.clone(), (meta, digest)) }
+    .Some(digest)
+}
+
 priv fn preamble_cache_key(options: SourceOptions, source: latech.core.project.InputSnapshot, offset: u64,
-    format_identity: Option<str>) -> Option<[u8; 32]> needs { std.sys.Fs, std.sys.Env } {
+    format_identity: Option<str>, files: Option<view latech.host.LocalFiles>,
+    mut lsr_cache: Map<str, (std.sys.Stat, [u8; 32])>, cache_lsr: bool, now: std.time.Timestamp)
+    -> Option<[u8; 32]> needs { std.sys.Fs, std.sys.Env } {
     let h = std.hash.Blake3.new()
     hash_field(mut h, "latech-preamble-cache-v2")
     hash_field(mut h, latech.core.tex.TexFormat.producer_id())
@@ -85,7 +125,7 @@ priv fn preamble_cache_key(options: SourceOptions, source: latech.core.project.I
         let resolved = std.path.resolve(index_path) ?? return .None
         let meta = std.sys.Fs.lstat(resolved) ?? return .None
         if meta.kind != .File || meta.len > MAX_STOCK_INPUT_BYTES { return .None }
-        let digest = observed_digest(resolved, meta.len, mut scratch)?
+        let digest = lsr_digest_for(resolved, meta, files, mut lsr_cache, cache_lsr, now, mut scratch)?
         hash_field(mut h, index_path)
         hash_field(mut h, resolved)
         hash_field(mut h, digest)
@@ -136,7 +176,33 @@ priv fn padded_body_source(source: latech.core.project.InputSnapshot, offset: u6
     .Some(latech.core.project.InputSnapshot { path: source.path.clone(), text })
 }
 
-priv fn write_watched_table(watched: latech.host.Watched, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+priv fn push_stat_fields(meta: std.sys.Stat, mut out: std.bytes.Bytes) {
+    out.push_u64_le(meta.dev)
+    out.push_u64_le(meta.inode)
+    out.push_u64_le(meta.inode_hi)
+    out.push_u64_le(meta.nlink)
+    out.push_u32_le(meta.mode.to_u32())
+    out.push_u64_le(meta.len)
+    out.push_u64_le(meta.modified.ns.to_u64())
+    out.push_u64_le(meta.changed.ns.to_u64())
+}
+
+priv fn read_stat_matches(mut reader: std.bytes.Reader, meta: std.sys.Stat) -> Option<bool> {
+    let dev = reader.u64_le()?
+    let inode = reader.u64_le()?
+    let inode_hi = reader.u64_le()?
+    let nlink = reader.u64_le()?
+    let mode = reader.u32_le()?
+    let len = reader.u64_le()?
+    let mod_ns = reader.u64_le()?
+    let chg_ns = reader.u64_le()?
+    .Some(meta.kind == .File && meta.dev == dev && meta.inode == inode && meta.inode_hi == inode_hi &&
+        meta.nlink == nlink && meta.mode.to_u32() == mode && meta.len == len &&
+        meta.modified.ns.to_u64() == mod_ns && meta.changed.ns.to_u64() == chg_ns)
+}
+
+priv fn write_watched_table(watched: latech.host.Watched, trees: TreePaths, now: std.time.Timestamp,
+    files: Option<view latech.host.LocalFiles>, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
     if watched.paths.len() > MAX_PREAMBLE_WATCHED_PATHS { return false }
     let scratch = std.bytes.Bytes.new()
     let remaining = MAX_STOCK_INPUT_BYTES
@@ -160,13 +226,26 @@ priv fn write_watched_table(watched: latech.host.Watched, mut out: std.bytes.Byt
                     out.push_str(real)
                     out.push_bytes([2u8; 32])
                 } else if meta.kind == .File && meta.len <= remaining {
-                    let .Some(digest) = observed_digest(real, meta.len, mut scratch) else { return false }
+                    let cached_digest: Option<[u8; 32]> = if files is .Some(local) {
+                        local.texmf_tree_digest(real)
+                    } else { .None }
+                    let .Some(digest) = (if cached_digest.is_some() { cached_digest } else { observed_digest(real, meta.len, mut scratch) }) else {
+                        return false
+                    }
                     if (std.sys.Fs.lstat(real) ?? return false) != meta { return false }
                     remaining -= meta.len
-                    out.push_byte(1)
-                    out.push_u64_le(real.len())
-                    out.push_str(real)
-                    out.push_bytes(digest)
+                    if is_settled_installed_file(real, trees, meta, now) {
+                        out.push_byte(5)
+                        out.push_u64_le(real.len())
+                        out.push_str(real)
+                        out.push_bytes(digest)
+                        push_stat_fields(meta, mut out)
+                    } else {
+                        out.push_byte(1)
+                        out.push_u64_le(real.len())
+                        out.push_str(real)
+                        out.push_bytes(digest)
+                    }
                 } else {
                     return false
                 }
@@ -190,7 +269,8 @@ priv fn write_watched_table(watched: latech.host.Watched, mut out: std.bytes.Byt
     true
 }
 
-priv fn verify_watched_table(mut reader: std.bytes.Reader) -> Option<latech.host.Watched> needs { std.sys.Fs } {
+priv fn verify_watched_table(mut reader: std.bytes.Reader, trees: TreePaths,
+    files: Option<view latech.host.LocalFiles>) -> Option<latech.host.Watched> needs { std.sys.Fs } {
     let count = reader.u64_le()?
     if count > MAX_PREAMBLE_WATCHED_PATHS { return .None }
     let watched = latech.host.Watched {}
@@ -210,10 +290,33 @@ priv fn verify_watched_table(mut reader: std.bytes.Reader) -> Option<latech.host
                 if real != expected_real { return .None }
                 let meta = std.sys.Fs.lstat(real) ?? return .None
                 if meta.kind != .File || meta.len > remaining { return .None }
-                let digest = observed_digest(real, meta.len, mut scratch)?
+                let digest = if files is .Some(local) && local.texmf_tree_digest(real) is .Some(known) {
+                    known
+                } else {
+                    observed_digest(real, meta.len, mut scratch)?
+                }
                 if !expected.eq(digest) { return .None }
                 remaining -= meta.len
                 watched.paths.insert(path, .Present)
+            }
+            5 => {
+                if !is_installed_tree_path(expected_real, trees) { return .None }
+                if files is .Some(local) && local.texmf_tree_digest(expected_real) is .Some(known) {
+                    if !expected.eq(known) { return .None }
+                    let _ = reader.skip(60)?
+                    watched.paths.insert(path, .Present)
+                } else {
+                    let meta = if path == expected_real {
+                        std.sys.Fs.lstat(path) ?? return .None
+                    } else {
+                        let real = std.path.resolve(path) ?? return .None
+                        if real != expected_real { return .None }
+                        std.sys.Fs.lstat(real) ?? return .None
+                    }
+                    if meta.len > remaining || !read_stat_matches(mut reader, meta)? { return .None }
+                    remaining -= meta.len
+                    watched.paths.insert(path, .Present)
+                }
             }
             2 => {
                 let err = (try std.sys.Fs.lstat(path)).err()?
@@ -238,7 +341,154 @@ priv fn verify_watched_table(mut reader: std.bytes.Reader) -> Option<latech.host
     .Some(watched)
 }
 
-priv fn load_preamble_format(cache_dir: str, key: [u8; 32], source: latech.core.project.InputSnapshot, offset: u64)
+priv fn build_fast_preamble_check(watched: latech.host.Watched, options: SourceOptions,
+    files: latech.host.LocalFiles, now: std.time.Timestamp) -> Option<FastPreambleCheck> needs { std.sys.Fs } {
+    if watched.paths.len() > MAX_PREAMBLE_WATCHED_PATHS { return .None }
+    let watched_set: Set<str> = []
+    let overlay_digests: Map<str, [u8; 32]> = []
+    let entries: Vec<FastWatchEntry> = Vec.with_capacity(watched.paths.len() + options.trees.paths.len())
+    let scratch = std.bytes.Bytes.new()
+    let remaining = MAX_STOCK_INPUT_BYTES
+    let seen_disk: Set<str> = []
+    for path in watched.paths.keys_view() {
+        if path == "/dev/null" || path.starts_with("latech:") { continue }
+        if !std.path.is_abs(path) { return .None }
+        let _ = watched_set.insert(path.clone())
+        if files.overlay_digest(path) is .Some(ov_digest) {
+            overlay_digests.insert(path.clone(), ov_digest)
+            continue
+        }
+        let .Some(presence) = watched.paths.get_cloned(path) else { return .None }
+        let _ = seen_disk.insert(path.clone())
+        match presence {
+            .Missing => {
+                let err = (try std.sys.Fs.lstat(path)).err() ?? return .None
+                if err.kind != .NotFound { return .None }
+                entries.push(FastWatchEntry { path: path.clone(), kind: .Missing })
+            }
+            .NotADirectory => {
+                let err = (try std.sys.Fs.lstat(path)).err() ?? return .None
+                if err.kind != .NotDir { return .None }
+                entries.push(FastWatchEntry { path: path.clone(), kind: .NotADirectory })
+            }
+            .Present => {
+                let real = std.path.resolve(path) ?? return .None
+                let meta = std.sys.Fs.lstat(real) ?? return .None
+                if meta.kind == .Dir {
+                    entries.push(FastWatchEntry { path: path.clone(), kind: .Dir { real, stat: meta } })
+                } else if meta.kind == .File && meta.len <= remaining {
+                    remaining -= meta.len
+                    if is_settled_installed_file(real, options.trees, meta, now) {
+                        entries.push(FastWatchEntry { path: path.clone(), kind: .SettledFile { real, stat: meta } })
+                    } else {
+                        let digest = observed_digest(real, meta.len, mut scratch)?
+                        if (std.sys.Fs.lstat(real) ?? return .None) != meta { return .None }
+                        entries.push(FastWatchEntry { path: path.clone(), kind: .HashedFile { real, digest } })
+                    }
+                } else {
+                    return .None
+                }
+            }
+        }
+    }
+    for tree in options.trees.paths {
+        let lsr = std.path.join(tree, "ls-R")
+        if seen_disk.contains(lsr) { continue }
+        let real = std.path.resolve(lsr) ?? return .None
+        let meta = std.sys.Fs.lstat(real) ?? return .None
+        if meta.kind != .File || meta.len > remaining { return .None }
+        remaining -= meta.len
+        if is_settled_installed_file(real, options.trees, meta, now) {
+            entries.push(FastWatchEntry { path: lsr, kind: .SettledFile { real, stat: meta } })
+        } else {
+            let digest = files.texmf_tree_digest(real) ?? observed_digest(real, meta.len, mut scratch)?
+            entries.push(FastWatchEntry { path: lsr, kind: .HashedFile { real, digest } })
+        }
+    }
+    .Some(FastPreambleCheck {
+        clock: files.job_clock(),
+        roots: options.execution.roots.clone(),
+        managed: options.execution.managed.clone(),
+        tree_paths: options.trees.paths.clone(),
+        tree_installed: options.trees.installed.clone(),
+        watched_set, overlay_digests, entries
+    })
+}
+
+priv fn verify_fast_preamble_check(check: FastPreambleCheck, options: SourceOptions,
+    files: latech.host.LocalFiles) -> bool needs { std.sys.Fs } {
+    if files.job_clock() != check.clock { return false }
+    if options.execution.roots != check.roots || options.execution.managed != check.managed { return false }
+    if options.trees.paths != check.tree_paths || options.trees.installed != check.tree_installed { return false }
+    for ov in files.overlay_keys() {
+        if check.watched_set.contains(ov) {
+            let .Some(expected) = check.overlay_digests.get_cloned(ov) else { return false }
+            let .Some(actual) = files.overlay_digest(ov) else { return false }
+            if !actual.eq(expected) { return false }
+        }
+    }
+    for ov in check.overlay_digests.keys_view() {
+        let .Some(expected) = check.overlay_digests.get_cloned(ov) else { return false }
+        let .Some(actual) = files.overlay_digest(ov) else { return false }
+        if !actual.eq(expected) { return false }
+    }
+    let scratch = std.bytes.Bytes.new()
+    let remaining = MAX_STOCK_INPUT_BYTES
+    for entry in check.entries {
+        match entry.kind {
+            .Missing => {
+                let .Some(err) = (try std.sys.Fs.lstat(entry.path)).err() else { return false }
+                if err.kind != .NotFound { return false }
+            }
+            .NotADirectory => {
+                let .Some(err) = (try std.sys.Fs.lstat(entry.path)).err() else { return false }
+                if err.kind != .NotDir { return false }
+            }
+            .Dir { real, stat } => {
+                let meta = if entry.path == real {
+                    std.sys.Fs.lstat(entry.path) ?? return false
+                } else {
+                    if (std.path.resolve(entry.path) ?? return false) != real { return false }
+                    std.sys.Fs.lstat(real) ?? return false
+                }
+                if !stat_matches_fast(meta, stat) { return false }
+            }
+            .SettledFile { real, stat } => {
+                let meta = if entry.path == real {
+                    std.sys.Fs.lstat(entry.path) ?? return false
+                } else {
+                    if (std.path.resolve(entry.path) ?? return false) != real { return false }
+                    std.sys.Fs.lstat(real) ?? return false
+                }
+                if !stat_matches_fast(meta, stat) { return false }
+            }
+            .HashedFile { real, digest } => {
+                if (std.path.resolve(entry.path) ?? return false) != real { return false }
+                let meta = std.sys.Fs.lstat(real) ?? return false
+                if meta.kind != .File || meta.len > remaining { return false }
+                let actual = if files.texmf_tree_digest(real) is .Some(known) {
+                    known
+                } else {
+                    observed_digest(real, meta.len, mut scratch) ?? return false
+                }
+                if !actual.eq(digest) { return false }
+                remaining -= meta.len
+            }
+        }
+    }
+    true
+}
+
+priv fn validate_preamble_inputs(prefix: PassPreamble, options: SourceOptions, mut files: latech.host.LocalFiles) -> bool
+    needs { std.sys.Fs, std.tasks.Tasks } {
+    if prefix.fast_check is .Some(check) && verify_fast_preamble_check(check, options, files) {
+        return true
+    }
+    files.matches_prefix(prefix.inputs)
+}
+
+priv fn load_preamble_format(cache_dir: str, key: [u8; 32], source: latech.core.project.InputSnapshot, offset: u64,
+    trees: TreePaths, files: Option<view latech.host.LocalFiles>)
     -> Option<PreambleFormatHit> needs { std.sys.Fs } {
     let path = std.path.join(cache_dir, "fmt-${key_hex(key)}.cache")
     let limit = latech.core.tex.MAX_NATIVE_FORMAT_BYTES + 8 * 1024 * 1024 + 64
@@ -249,7 +499,7 @@ priv fn load_preamble_format(cache_dir: str, key: [u8; 32], source: latech.core.
     if !data[..7].eq(PREAMBLE_FORMAT_MAGIC) || !data[end..].eq(std.hash.blake3(data[..end])) { return .None }
     if !data[7..39].eq(key) { return .None }
     let reader = std.bytes.Reader.new(data[39..end])
-    let watched = verify_watched_table(mut reader)?
+    let watched = verify_watched_table(mut reader, trees, files)?
     let fmt_len = reader.u64_le()?
     if fmt_len != reader.remaining() { return .None }
     let fmt_bytes = reader.take(fmt_len)?
@@ -259,7 +509,8 @@ priv fn load_preamble_format(cache_dir: str, key: [u8; 32], source: latech.core.
 }
 
 priv fn capture_and_save_preamble_format(cache_dir: str, key: [u8; 32], options: SourceOptions,
-    source: latech.core.project.InputSnapshot, offset: u64, base_files: latech.host.LocalFiles)
+    source: latech.core.project.InputSnapshot, offset: u64, base_files: latech.host.LocalFiles,
+    now: std.time.Timestamp)
     -> Option<PreambleFormatHit> needs { std.sys.Fs, std.tasks.Tasks } {
     let init_path = options.init.clone()?
     let resolved_init = std.path.resolve(init_path) ?? return .None
@@ -308,7 +559,7 @@ priv fn capture_and_save_preamble_format(cache_dir: str, key: [u8; 32], options:
     let out = std.bytes.Bytes.with_capacity(7 + 32 + fmt_bytes.len() + 4096)
     out.push_bytes(PREAMBLE_FORMAT_MAGIC)
     out.push_bytes(key)
-    if !write_watched_table(watched, mut out) { return .None }
+    if !write_watched_table(watched, options.trees, now, .Some(base_files), mut out) { return .None }
     out.push_u64_le(fmt_bytes.len())
     out.push_bytes(fmt_bytes)
     let digest = std.hash.blake3(out)
@@ -319,7 +570,8 @@ priv fn capture_and_save_preamble_format(cache_dir: str, key: [u8; 32], options:
     .Some(PreambleFormatHit { format, body, watched })
 }
 
-priv fn load_aux_seed(cache_dir: str, key: [u8; 32], source_path: str, options: SourceOptions)
+priv fn load_aux_seed(cache_dir: str, key: [u8; 32], source_path: str, options: SourceOptions,
+    files: Option<view latech.host.LocalFiles>)
     -> Option<SeededAux> needs { std.sys.Fs } {
     if !options.build || options.bibtex || options.biber { return .None }
     let path = std.path.join(cache_dir, "aux-${key_hex(key)}.cache")
@@ -330,7 +582,7 @@ priv fn load_aux_seed(cache_dir: str, key: [u8; 32], source_path: str, options: 
     if !data[..7].eq(PREAMBLE_AUX_MAGIC) || !data[end..].eq(std.hash.blake3(data[..end])) { return .None }
     if !data[7..39].eq(key) { return .None }
     let reader = std.bytes.Reader.new(data[39..end])
-    let watched = verify_watched_table(mut reader)?
+    let watched = verify_watched_table(mut reader, options.trees, files)?
     let gen_count = reader.u64_le()?
     if gen_count > MAX_PREAMBLE_GENERATED { return .None }
     let generated: Vec<latech.core.source.GeneratedFile> = Vec.with_capacity(gen_count)
@@ -346,11 +598,9 @@ priv fn load_aux_seed(cache_dir: str, key: [u8; 32], source_path: str, options: 
     }
     let has_bib = reader.u8()?
     let bib: Option<SeededBib> = if has_bib == 0 {
-        // If no bib was cached, ensure a newly dropped disk .bbl isn't ignored (handled naturally by TeX reading disk).
         .None
     } else if has_bib == 1 || has_bib == 2 {
-        let bib_watched = verify_watched_table(mut reader)?
-        // Verify disk .bbl is still absent (if user supplied one, do not use cached in-memory .bbl).
+        let bib_watched = verify_watched_table(mut reader, options.trees, files)?
         let bbl_disk = with_extension(source_path, "bbl")
         if (try std.sys.Fs.exists(bbl_disk)).ok() != .Some(false) { return .None }
         let cp_len = reader.u64_le()?
@@ -374,13 +624,14 @@ priv fn load_aux_seed(cache_dir: str, key: [u8; 32], source_path: str, options: 
 }
 
 priv fn save_aux_seed(cache_dir: str, key: [u8; 32], preamble_watched: latech.host.Watched,
-    generated: [latech.core.source.GeneratedFile], bib: Option<(SeededBib, latech.host.Watched)>) -> bool
+    generated: [latech.core.source.GeneratedFile], bib: Option<(SeededBib, latech.host.Watched)>,
+    trees: TreePaths, now: std.time.Timestamp, files: Option<view latech.host.LocalFiles>) -> bool
     needs { std.sys.Fs } {
     if generated.len() > MAX_PREAMBLE_GENERATED { return false }
     let out = std.bytes.Bytes.new()
     out.push_bytes(PREAMBLE_AUX_MAGIC)
     out.push_bytes(key)
-    if !write_watched_table(preamble_watched, mut out) { return false }
+    if !write_watched_table(preamble_watched, trees, now, files, mut out) { return false }
     out.push_u64_le(generated.len())
     for item in generated {
         out.push_u64_le(item.path.len())
@@ -390,7 +641,7 @@ priv fn save_aux_seed(cache_dir: str, key: [u8; 32], preamble_watched: latech.ho
     }
     if bib is .Some((info, bib_watched)) {
         out.push_byte(if info.biber { 2 } else { 1 })
-        if !write_watched_table(bib_watched, mut out) { return false }
+        if !write_watched_table(bib_watched, trees, now, files, mut out) { return false }
         out.push_u64_le(info.control_path.len())
         out.push_str(info.control_path)
         out.push_bytes(info.control_digest)

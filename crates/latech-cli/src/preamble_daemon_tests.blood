@@ -135,7 +135,7 @@ test "on-disk preamble format cache captures custom init, hits on body edits and
 
 @target(os: "linux")
 test "resident fork daemon serves warm builds, body edits, sty invalidation and stops cleanly" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, PortableStockCache, DaemonPosix, Capture } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, PortableStockCache, DaemonPosix, latech.accel.Accel, NativeSyntax, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-daemon-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let sock_dir = std.r#test.TempDir.new_in("/tmp", "ltd")?
@@ -268,5 +268,86 @@ test "posix fork worker exchanges framed output over Unix socketpair and exits w
         let st = std.sys.SpawnStatus { value: 0 }
         assert DaemonPosix.waitpid(pid, mut st, 0)? == pid
         assert !pid_alive(pid)
+    }
+}
+
+@target(os: "linux")
+test "fast preamble validation detects local edits, shadowing files, clock changes and overlay conflicts" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-fast-val-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let local_sty = tmp.join("defs.sty")?
+        let missing_sty = tmp.join("shadow.sty")?
+        let aux = tmp.join("paper.aux")?
+        std.sys.write_text(local_sty, r"\def\val{1}")?
+
+        let clock = latech.core.project.JobClock.new(2025, 1, 2, 300)?
+        let files = latech.host.LocalFiles.new(tmp.path())
+        files.set_job_clock(clock)
+        let watched = latech.host.Watched {}
+        watched.paths.insert(std.path.resolve(local_sty)?, .Present)
+        watched.paths.insert(missing_sty.clone(), .Missing)
+
+        let options = SourceOptions { input: tmp.join("paper.tex")?, build: true }
+        let now = std.sys.Clock.wall()
+        let .Some(check) = build_fast_preamble_check(watched, options, files, now) else {
+            assert false
+            return
+        }
+        assert verify_fast_preamble_check(check, options, files)
+
+        // Overlay on an unwatched .aux file keeps fast validation valid.
+        let with_aux = files.for_pass([])?
+        with_aux.overlay(aux, "auxdata")?
+        assert verify_fast_preamble_check(check, options, with_aux)
+
+        // Overlay on a watched path invalidates fast validation.
+        let with_watched_ov = files.for_pass([])?
+        with_watched_ov.overlay(missing_sty, "shadow")?
+        assert !verify_fast_preamble_check(check, options, with_watched_ov)
+
+        // Clock change invalidates fast validation.
+        let later = files.for_pass([])?
+        later.set_job_clock(latech.core.project.JobClock.new(2025, 1, 2, 301)?)
+        assert !verify_fast_preamble_check(check, options, later)
+
+        // Same-length rapid edit to local file invalidates via BLAKE3 content hash.
+        std.sys.write_text(local_sty, r"\def\val{2}")?
+        assert !verify_fast_preamble_check(check, options, files)
+        std.sys.write_text(local_sty, r"\def\val{1}")?
+        assert verify_fast_preamble_check(check, options, files)
+
+        // Creating a previously missing file invalidates fast validation.
+        std.sys.write_text(missing_sty, "new")?
+        assert !verify_fast_preamble_check(check, options, files)
+    }
+}
+
+@target(os: "linux")
+test "native AVX2 check and syntax commands match portable output byte-for-byte" {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, DaemonPosix, latech.accel.Accel, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-accel-cli-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let main = tmp.join("doc.tex")?
+        let part = tmp.join("part.tex")?
+        std.sys.write_text(part, "\\section{Part}\\label{ok}\n")?
+        std.sys.write_text(main, "\\documentclass{article}\n\\begin{document}\n\\input{part}\n😀 \\ref{ok} \\ref{missing}\n\\begin{itemize}\\item A\\end{enumerate}\n\\end{document}\n")?
+
+        let portable_check_rc: u8 = provide { PortableSyntax } { run_cli(["check", main.clone(), "--lint", "L0011=error"]) }
+        let portable_check = Recording.take()
+        let native_check_rc: u8 = provide { NativeSyntax } { run_cli(["check", main.clone(), "--lint", "L0011=error"]) }
+        let native_check = Recording.take()
+        assert portable_check_rc == native_check_rc && native_check_rc == 1
+        assert portable_check.stdout == native_check.stdout
+        assert portable_check.stderr == native_check.stderr
+        assert native_check.stdout.contains("L0011") && !native_check.stdout.contains("\"ok\"")
+
+        let portable_syn_rc: u8 = provide { PortableSyntax } { run_cli(["syntax", main.clone()]) }
+        let portable_syn = Recording.take()
+        let native_syn_rc: u8 = provide { NativeSyntax } { run_cli(["syntax", main]) }
+        let native_syn = Recording.take()
+        assert portable_syn_rc == native_syn_rc
+        assert portable_syn.stdout == native_syn.stdout
+        assert portable_syn.stderr == native_syn.stderr
     }
 }

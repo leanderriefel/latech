@@ -109,6 +109,8 @@ priv struct DaemonServer {
     formats: Vec<WarmFormatEntry> = []
     holders: Vec<WarmHolder> = []
     inline_preambles: Vec<WarmInProcessPreamble> = []
+    inline_trees: Vec<CachedTree> = []
+    lsr_cache: Map<str, (std.sys.Stat, [u8; 32])> = []
     jobs_served: u64 = 0
     format_hits: u64 = 0
     preamble_hits: u64 = 0
@@ -652,7 +654,7 @@ priv fn find_or_load_stock_format(mut server: DaemonServer, options: SourceOptio
 /// computes the BLAKE3 preamble holder key without ever touching PoolTasks.
 priv fn inspect_request_keys(mut server: DaemonServer, command: str, values: [str])
     -> (Option<u64>, Option<str>)
-    needs { StockCache, std.sys.Fs, std.sys.Env } {
+    needs { StockCache, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     if !(command is "build" | "source-pdf" | "source-dvi") { return (.None, .None) }
     let parsed_opts: Option<SourceOptions> = try source_options(command, values)
     let .Some(options) = parsed_opts else { return (.None, .None) }
@@ -680,13 +682,14 @@ priv fn inspect_request_keys(mut server: DaemonServer, command: str, values: [st
     let src_opt: Option<latech.core.project.InputSnapshot> = try source_snapshot(path, mode)
     let .Some(source) = src_opt else { return (.Some(fi), .None) }
     let .Some(offset) = preamble_offset(source.text.as_bytes()) else { return (.Some(fi), .None) }
-    let .Some(key_bytes) = preamble_cache_key(options, source, offset, server.formats[fi].identity) else {
+    let now = std.sys.Clock.wall()
+    let .Some(key_bytes) = preamble_cache_key(options, source, offset, server.formats[fi].identity, .None, mut server.lsr_cache, true, now) else {
         return (.Some(fi), .None)
     }
     (.Some(fi), .Some(key_hex(key_bytes)))
 }
 
-priv fn validate_holder_preamble(command: str, values: [str], inputs: latech.core.input_journal.PrefixInputs) -> bool
+priv fn validate_holder_preamble(command: str, values: [str], prefix: PassPreamble, mut cached_trees: Vec<CachedTree>) -> bool
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
     let parsed_opts: Option<SourceOptions> = try source_options(command, values)
     let .Some(options) = parsed_opts else { return false }
@@ -698,15 +701,16 @@ priv fn validate_holder_preamble(command: str, values: [str], inputs: latech.cor
     if prep_ok.is_none() { return false }
     let path = (try std.path.resolve(options.input)).ok() ?? return false
     let files = local_files(path, options.execution)
-    if (try attach_trees(mut files, options)).is_err() { return false }
+    let now = std.sys.Clock.wall()
+    if (try attach_trees_cached(mut files, options, mut cached_trees, true, now)).is_err() { return false }
     let parent = (try std.path.parent(path)).ok() ?? return false
     if (try prepare_outputs(path, parent, options, mut files)).is_err() { return false }
     let probe = (try files.for_pass([])).ok() ?? return false
-    probe.matches_prefix(inputs)
+    validate_preamble_inputs(prefix, options, mut probe)
 }
 
 priv fn execute_daemon_job(job: DaemonJobRequest, move warm: Option<WarmSourceState>, mut retained: Option<PassPreamble>,
-    out_fd: i32) -> u8
+    mut cached_trees: Vec<CachedTree>, keep_trees: bool, out_fd: i32) -> u8
     needs { StockCache, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, DaemonPosix } {
     let env_map = (try std.sys.EnvMap.from(job.env)).ok() ?? std.sys.EnvMap.empty()
     let changed_dir = change_dir(job.cwd)
@@ -717,7 +721,7 @@ priv fn execute_daemon_job(job: DaemonJobRequest, move warm: Option<WarmSourceSt
         }
         if !job.argv.is_empty() && (job.argv[0] is "build" | "source-pdf" | "source-dvi") {
             try {
-                source_job_with_warm(job.argv[0], job.argv[1..], move warm, mut retained)?
+                source_job_with_warm(job.argv[0], job.argv[1..], move warm, mut retained, mut cached_trees, keep_trees)?
             } catch {
                 Error { message } => { std.sys.Stdio.eprintln("latech: $message"); 1u8 }
                 std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("latech: ${io_message(kind)}"); 1u8 }
@@ -736,11 +740,12 @@ priv fn holder_process_loop(sock: i32, first_job: DaemonJobRequest, move warm_fm
     base_cwd: str)
     needs { StockCache, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, DaemonPosix } {
     let retained: Option<PassPreamble> = .None
+    let cached_trees: Vec<CachedTree> = []
     let warm = WarmSourceState {
         format: .Some(move warm_fmt), format_identity: warm_id.clone(),
         format_mode: .Some(warm_mode), format_limits: .Some(warm_limits), preamble: .None
     }
-    let code = execute_daemon_job(first_job, .Some(move warm), mut retained, sock)
+    let code = execute_daemon_job(first_job, .Some(move warm), mut retained, mut cached_trees, true, sock)
     let _ = change_dir(base_cwd)
     let has_pre: u8 = if code == 0 && retained.is_some() { 1u8 } else { 0u8 }
     let _ = (try send_frame_raw(sock, FRAME_EXIT, [code, has_pre])).ok()
@@ -765,7 +770,7 @@ priv fn holder_process_loop(sock: i32, first_job: DaemonJobRequest, move warm_fm
                     format_mode: .Some(warm_mode), format_limits: .Some(warm_limits),
                     preamble: .Some(move pre)
                 }
-                let next_code = execute_daemon_job(job, .Some(move warm_next), mut next_retained, sock)
+                let next_code = execute_daemon_job(job, .Some(move warm_next), mut next_retained, mut cached_trees, true, sock)
                 let _ = change_dir(base_cwd)
                 if next_code == DAEMON_STALE_CODE {
                     let _ = (try send_frame_raw(sock, FRAME_STALE, [])).ok()
@@ -800,7 +805,7 @@ priv fn run_inline_job(mut server: DaemonServer, job: DaemonJobRequest, fi: Opti
                 let changed = change_dir(job.cwd)
                 let valid = if changed && !job.argv.is_empty() {
                     provide { std.sys.Env.Fixed(env_map), SocketStdio(client) } {
-                        validate_holder_preamble(job.argv[0], job.argv[1..], entry.preamble.inputs)
+                        validate_holder_preamble(job.argv[0], job.argv[1..], entry.preamble, mut server.inline_trees)
                     }
                 } else { false }
                 let _ = change_dir(base_cwd)
@@ -817,7 +822,7 @@ priv fn run_inline_job(mut server: DaemonServer, job: DaemonJobRequest, fi: Opti
         format_mode: warm_mode, format_limits: warm_limits,
         preamble: move warm_pre
     }
-    let code = execute_daemon_job(job, .Some(move warm), mut retained, client)
+    let code = execute_daemon_job(job, .Some(move warm), mut retained, mut server.inline_trees, true, client)
     let _ = change_dir(base_cwd)
     if code == 0 && pkey is .Some(key) && move retained is .Some(pre) {
         if server.inline_preambles.len() >= MAX_WARM_HOLDERS {
@@ -1029,7 +1034,8 @@ priv fn daemon_serve_ready(parsed: DaemonArgs, ready: Option<view std.sync.Chann
                         } else { .None }
                     } else { .None }
                     let unused_pre: Option<PassPreamble> = .None
-                    let code = execute_daemon_job(job, move warm, mut unused_pre, client)
+                    let unused_trees: Vec<CachedTree> = []
+                    let code = execute_daemon_job(job, move warm, mut unused_pre, mut unused_trees, false, client)
                     let _ = (try send_frame_raw(client, FRAME_EXIT, [code])).ok()
                     close_fd_quiet(client)
                     DaemonPosix._exit(0)
@@ -1087,7 +1093,7 @@ priv fn try_daemon_dispatch(args: [str]) -> Option<u8>
 }
 
 pub fn run_cli(args: [str]) -> u8
-    needs { StockCache, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, DaemonPosix } {
+    needs { StockCache, SyntaxEngine, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, DaemonPosix } {
     if !args.is_empty() && args[0] == "daemon" {
         if args.len() > 1 && (args[1] == "--help" || args[1] == "-h") {
             let _ = (try std.sys.Stdio.write_out(DAEMON_HELP)).ok()
@@ -1107,5 +1113,5 @@ pub fn run_cli(args: [str]) -> u8
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("latech: ${io_message(kind)}"); return 1 }
     }
     if dispatched is .Some(code) { return code }
-    run(args)
+    run_with_syntax(args)
 }

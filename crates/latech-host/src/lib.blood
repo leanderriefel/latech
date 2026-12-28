@@ -484,3 +484,23 @@ pub fn LocalFiles.overlay_text(files: LocalFiles, path: str) -> Option<view late
 pub fn LocalFiles.is_previous_output(files: LocalFiles, path: str) -> bool {
     contains_path(files.previous, path)
 }
+
+pub fn LocalFiles.texmf_tree_digest(files: LocalFiles, path: str) -> Option<[u8; 32]> {
+    for tree in files.trees {
+        let db = tree.database_path()
+        if !db.is_empty() && same_identity(db, path) { return .Some(tree.database_digest()) }
+    }
+    .None
+}
+
+pub fn LocalFiles.overlay_keys(files: LocalFiles) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(files.overlays.len())
+    for key in files.overlays.keys_view() { out.push(key.clone()) }
+    out
+}
+
+pub fn LocalFiles.overlay_digest(files: LocalFiles, path: str) -> Option<[u8; 32]> {
+    let key = overlay_name(files, path)?
+    let text = files.overlays.get_view(key)?
+    .Some(std.hash.blake3(text.as_bytes()))
+}

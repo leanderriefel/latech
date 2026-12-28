@@ -6,7 +6,12 @@ pub fn main() -> u8 {
             run(std.os.args())
         }
     }
-    provide { std.sys.Host, std.tasks.PoolTasks, PortableStockCache, DaemonPosix } {
+    if std.os.linux() {
+        return provide { std.sys.Host, std.tasks.PoolTasks, PortableStockCache, DaemonPosix, latech.accel.Accel, NativeSyntax } {
+            run_cli(std.os.args())
+        }
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks, PortableStockCache, DaemonPosix, PortableSyntax } {
         run_cli(std.os.args())
     }
 }

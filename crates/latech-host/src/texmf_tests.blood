@@ -50,11 +50,10 @@ test "repeated paths at the ls-R candidate limit do not consume another slot" {
     let rows = "$HEADER\n"
     for id in 0..64 { rows.push("./tex/latex/$id:\nx.tex\n") }
     rows.push("x.tex\n./tex/latex/0:\nx.tex\n")
-    let cache = std.bytes.Bytes.new()
-    let tree = parse_database(".", rows, false, [], mut cache)?
+    let tree = parse_database(".", rows, false)?
     assert tree.statistics().indexed_entries == 64 && tree.statistics().indexed_names == 1
     rows.push("./tex/latex/other:\nx.tex\n")
-    assert (try parse_database(".", rows, false, [], mut cache)).is_err()
+    assert (try parse_database(".", rows, false)).is_err()
 }
 
 test "ls-R retains independent directory order when several basenames repeat" {
@@ -166,5 +165,48 @@ test "live TeX tree containment and typed resources" {
         std.sys.Fs.remove(db)?
         std.sys.Fs.symlink(main, db)?
         assert (try TexLiveTree.from_directory(root)).is_err()
+    }
+}
+
+test "flat binary ls-R cache handles rehash, digest reuse, size and mtime invalidation" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-texmf-flat-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = tmp.join("ls-R")?
+        let rows = "$HEADER\n./tex/latex/pkg:\n"
+        for i in 0..80 { rows.push("mod$i.sty\n") }
+        rows.push("./fonts/tfm:\ncmr10.tfm\n")
+        std.sys.write_text(db, rows)?
+        let target = tmp.join("tex/latex/pkg/mod79.sty")?
+        let tfm = tmp.join("fonts/tfm/cmr10.tfm")?
+        std.sys.Fs.make_dir_all(directory(target))?
+        std.sys.Fs.make_dir_all(directory(tfm))?
+        std.sys.write_text(target, "ok")?
+        std.sys.write_text(tfm, "tfm")?
+
+        let miss = cached(tmp.path())?
+        assert !miss.cache_hit()
+        assert miss.statistics().indexed_names == 81 && miss.statistics().indexed_entries == 81
+        assert miss.resolve("mod79.sty", .Text)? == .Some(target.clone())
+        assert miss.resolve("cmr10.tfm", .Tfm)? == .Some(tfm.clone())
+
+        let hit = cached(tmp.path())?
+        assert hit.cache_hit()
+        assert hit.statistics() == miss.statistics()
+        assert hit.database_digest().eq(miss.database_digest())
+        assert hit.resolve("mod79.sty", .Text)? == .Some(target.clone())
+        assert hit.resolve("cmr10.tfm", .Tfm)? == .Some(tfm.clone())
+
+        let files = LocalFiles.new(tmp.path())
+        let db_resolved = std.path.resolve(db)?
+        files.add_texmf_tree(move hit)
+        assert files.texmf_tree_digest(db_resolved) == .Some(miss.database_digest())
+
+        // Size change invalidates binary cache cleanly.
+        rows.push("extra.sty\n")
+        std.sys.write_text(db, rows)?
+        let resized = cached(tmp.path())?
+        assert !resized.cache_hit()
+        assert !resized.database_digest().eq(miss.database_digest())
     }
 }

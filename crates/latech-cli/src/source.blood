@@ -273,10 +273,12 @@ priv fn source_job(command: str, values: [str]) -> u8
     needs { StockCache, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
     let unused_pre: Option<PassPreamble> = .None
-    source_job_with_warm(command, values, .None, mut unused_pre)?
+    let unused_trees: Vec<CachedTree> = []
+    source_job_with_warm(command, values, .None, mut unused_pre, mut unused_trees, false)?
 }
 
-priv fn source_job_with_warm(command: str, values: [str], move warm: Option<WarmSourceState>, mut retained_preamble: Option<PassPreamble>) -> u8
+priv fn source_job_with_warm(command: str, values: [str], move warm: Option<WarmSourceState>,
+    mut retained_preamble: Option<PassPreamble>, mut cached_trees: Vec<CachedTree>, keep_trees: bool) -> u8
     needs { StockCache, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
     let started: Option<u64> = if command == "build" && std.sys.Env.var("LATECH_TIMINGS") == .Some("1") {
@@ -355,7 +357,7 @@ priv fn source_job_with_warm(command: str, values: [str], move warm: Option<Warm
     let source = source_snapshot(path, resolve_mode(options)?)?
     let eligible = result_enabled(options)
     let files = local_files(path, options.execution)
-    if !eligible { attach_trees(mut files, options)? }
+    if !eligible { attach_trees_cached(mut files, options, mut cached_trees, keep_trees, before)? }
     let parent = std.path.parent(path) ?? fail error("job input has no parent")
     let grants = try prepare_outputs(path, parent, options, mut files)
     let cache: Option<BuildResult> = if eligible && grants.is_ok() {
@@ -364,22 +366,23 @@ priv fn source_job_with_warm(command: str, values: [str], move warm: Option<Warm
     if cache is .Some(candidate) && reuse_result(candidate, output, started)? { return 0 }
     // A hit validates the exact ls-R bytes. Only execution needs a parsed
     // index. On a miss keep index errors ahead of output grant errors.
-    if eligible { attach_trees(mut files, options)? }
+    if eligible { attach_trees_cached(mut files, options, mut cached_trees, keep_trees, before)? }
     grants?
     let pre_enabled = preamble_cache_enabled(options)
     let pre_offset = preamble_offset(source.text.as_bytes())
     let pre_dir: Option<str> = if pre_enabled && pre_offset.is_some() { preamble_cache_dir(options.trees) } else { .None }
+    let empty_lsr: Map<str, (std.sys.Stat, [u8; 32])> = []
     let pre_key: Option<[u8; 32]> = if pre_dir.is_some() && pre_offset is .Some(off) {
-        preamble_cache_key(options, source, off, warm_identity)
+        preamble_cache_key(options, source, off, warm_identity, .Some(files), mut empty_lsr, false, before)
     } else { .None }
     let preamble_fmt_hit = false
     let captured: Option<Captured> = .None
     if warm_preamble.is_none() && saved.is_none() && pre_dir is .Some(dir) && pre_key is .Some(key) && pre_offset is .Some(off) {
-        let loaded = load_preamble_format(dir, key, source, off)
+        let loaded = load_preamble_format(dir, key, source, off, options.trees, .Some(files))
         let chosen: Option<PreambleFormatHit> = if loaded.is_some() {
             loaded
         } else if preamble_format_capture_allowed(options) {
-            capture_and_save_preamble_format(dir, key, options, source, off, files)
+            capture_and_save_preamble_format(dir, key, options, source, off, files, before)
         } else { .None }
         if move chosen is .Some(hit) {
             source = hit.body
@@ -393,7 +396,7 @@ priv fn source_job_with_warm(command: str, values: [str], move warm: Option<Warm
     if warm_identity.is_none() && captured is .Some(init) {
         warm_identity = init.format.stored_identity()
         if pre_dir.is_some() && pre_offset is .Some(off) {
-            pre_key = preamble_cache_key(options, source, off, warm_identity)
+            pre_key = preamble_cache_key(options, source, off, warm_identity, .Some(files), mut empty_lsr, false, before)
         }
     }
     // A freshly captured format did not pass the pre-build identity check.

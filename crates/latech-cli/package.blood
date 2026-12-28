@@ -14,6 +14,7 @@ Package {
         windows: Link { libs: ["kernel32", "advapi32"] }
     }
     deps: [
+        Dep { name: "latech-accel", allow_ffi: true }
         Dep { name: "latech-core" }
         Dep { name: "latech-host" }
         Dep { name: "latech-pdf" }

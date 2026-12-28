@@ -148,23 +148,58 @@ priv fn prepare_files(path: str, options: SourceOptions) -> latech.host.LocalFil
     files
 }
 
-priv fn attach_trees(mut files: latech.host.LocalFiles, options: SourceOptions)
+priv struct CachedTree {
+    ordered: bool
+    tree: latech.host.TexLiveTree
+}
+
+priv fn find_cached_tree(cached: [CachedTree], path: str, ordered: bool, now: std.time.Timestamp)
+    -> Option<latech.host.TexLiveTree> needs { std.sys.Fs } {
+    for item in cached {
+        if item.ordered != ordered || !same_path(item.tree.root(), path) { continue }
+        let db = item.tree.database_path()
+        let .Some(saved_stat) = item.tree.database_stat() else { continue }
+        if db.is_empty() { continue }
+        let live_stat = std.sys.Fs.lstat(db) ?? continue
+        if stat_matches_fast(live_stat, saved_stat) && live_stat.modified.ns < now.ns && stock_settled(live_stat.changed, now) {
+            return .Some(item.tree.clone())
+        }
+    }
+    .None
+}
+
+priv fn attach_trees_cached(mut files: latech.host.LocalFiles, options: SourceOptions,
+    mut cached: Vec<CachedTree>, keep_cache: bool, now: std.time.Timestamp)
     needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let digest = std.hash.Blake3.new()
     digest.update(latech.core.tex.TexFormat.producer_id())
+    let next_cached: Vec<CachedTree> = if keep_cache { Vec.with_capacity(options.trees.paths.len()) } else { [] }
     for i in 0..options.trees.paths.len() {
         let tree = options.trees.paths[i].clone()
-        // Keep the Windows cache grant limited to validated stock format files.
-        let index = if !(std.os.target() is .Windows) && options.trees.cache is .Some(cache) {
+        let ordered = options.trees.installed[i]
+        let reuse: Option<latech.host.TexLiveTree> = if keep_cache { find_cached_tree(cached, tree, ordered, now) } else { .None }
+        let index = if move reuse is .Some(hit) {
             digest.update(std.path.join(tree, "ls-R"))
-            latech.host.TexLiveTree.from_cached_directory(tree, options.trees.installed[i], cache, mut digest)?
-        } else if options.trees.installed[i] {
+            digest.update(hit.database_digest())
+            hit
+        } else if !(std.os.target() is .Windows) && options.trees.cache is .Some(cache) {
+            digest.update(std.path.join(tree, "ls-R"))
+            latech.host.TexLiveTree.from_cached_directory(tree, ordered, cache, mut digest)?
+        } else if ordered {
             latech.host.TexLiveTree.from_installation_tree(tree)?
         } else {
             latech.host.TexLiveTree.from_directory(tree)?
         }
+        if keep_cache { next_cached.push(CachedTree { ordered, tree: index.clone() }) }
         files.add_texmf_tree(move index)
     }
+    if keep_cache { cached = next_cached }
+}
+
+priv fn attach_trees(mut files: latech.host.LocalFiles, options: SourceOptions)
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let empty: Vec<CachedTree> = []
+    attach_trees_cached(mut files, options, mut empty, false, std.time.Timestamp { ns: 0 })?
 }
 
 priv fn initialize_source(options: SourceOptions, mut files: latech.host.LocalFiles)

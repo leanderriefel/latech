@@ -9,10 +9,35 @@ priv struct Pass {
     exact_date: bool
 }
 
+priv enum FastWatchKind {
+    Missing
+    NotADirectory
+    Dir { real: str, stat: std.sys.Stat }
+    SettledFile { real: str, stat: std.sys.Stat }
+    HashedFile { real: str, digest: [u8; 32] }
+}
+
+priv struct FastWatchEntry {
+    path: str
+    kind: FastWatchKind
+}
+
+priv struct FastPreambleCheck {
+    clock: Option<latech.core.project.JobClock>
+    roots: Vec<str>
+    managed: Vec<str>
+    tree_paths: Vec<str>
+    tree_installed: Vec<bool>
+    watched_set: Set<str>
+    overlay_digests: Map<str, [u8; 32]>
+    entries: Vec<FastWatchEntry>
+}
+
 priv struct PassPreamble {
     state: latech.core.tex.TexPreamble
     inputs: latech.core.input_journal.PrefixInputs
     watched: Option<latech.host.Watched> = .None
+    fast_check: Option<FastPreambleCheck> = .None
     prefix_end: u64 = 0
     prefix_hash: [u8; 32] = [0u8; 32]
     main_len: u64 = 0
