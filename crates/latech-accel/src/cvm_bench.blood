@@ -1,0 +1,14 @@
+namespace latech.accel
+
+@target(os: "linux")
+@export("latech_accel_bench")
+pub fn cvm_bench(input: [u8], mut out: [u8], mut image: [u8], load: u64, mut stats: [u64]) -> u32 {
+    provide { Accel } {
+        if stats.len() < 3 { return 1 }
+        let r = run_cvm(input, "", mut out, mut image, load, 1000000000)
+        stats[0] = r.written
+        stats[1] = r.dump_len
+        stats[2] = r.tokens
+        r.status
+    }
+}

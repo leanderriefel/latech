@@ -1,0 +1,32 @@
+namespace latech.accel
+
+@derive(Copy)
+pub struct CvmResult {
+    pub status: u32
+    pub written: u64
+    pub dump_len: u64
+    pub tokens: u64
+}
+
+/// Pass an empty image for a transient run. Resume mutates the image in place.
+pub fn run_cvm(input: [u8], files: [u8], mut out: [u8], mut image: [u8], load: u64, limit: u64) -> CvmResult needs { Accel } {
+    let stats: Vec<u64> = Vec.filled(3, 0)
+    let values = stats.view_of_mut()
+    let status: u32 = if std.os.linux() {
+        Accel.cvm(input, files, mut out, mut image, load, limit, mut values)
+    } else { 9 }
+    CvmResult { status, written: stats[0], dump_len: stats[1], tokens: stats[2] }
+}
+
+/// Check the native linkage without requesting any filesystem or terminal access.
+pub fn main() -> u8 {
+    provide { Accel } {
+        let out: Vec<u8> = Vec.filled(2, 0)
+        let image: Vec<u8> = []
+        let dst = out.view_of_mut()
+        let format = image.view_of_mut()
+        let r = run_cvm(r"\message{\the\numexpr6*7\relax}", "", mut dst, mut format, 0, 1000)
+        if r.status != 0 { return r.status.to_u8() }
+        if r.written == 2 && out[0] == 52 && out[1] == 50 { 0 } else { 1 }
+    }
+}

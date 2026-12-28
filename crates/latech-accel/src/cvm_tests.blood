@@ -1,0 +1,130 @@
+namespace latech.accel
+
+priv fn cvm_case(source: str, expected: str, status: u32) needs { Accel } {
+    let output: Vec<u8> = Vec.filled(4096, 0)
+    let image: Vec<u8> = []
+    let dst = output.view_of_mut()
+    let format = image.view_of_mut()
+    let r = run_cvm(source, "data.tex\x00\\def\\hit{Hello}\x00", mut dst, mut format, 0, 100000)
+    assert r.status == status
+    if status == 0 { assert std.text.from_utf8_lossy(output[..r.written]) == expected }
+}
+
+@target(os: "linux")
+test "CVM prefixes, delimiters, balanced arguments and nested parameters" {
+    provide { Accel } {
+        cvm_case(r"\def\a#1{(#1)}\message{\a{word}}", r"(word)", 0)
+        cvm_case(r"\def\pair pre#1,#2;{#2:#1}\message{\pair pre{a,b},cd;}", r"cd:a,b", 0)
+        cvm_case(r"\def\pair#1aba#2.{#2:#1}\message{\pair aabaB.}", r"B:a", 0)
+        cvm_case(r"\def\readpara#1\par{[(#1)]}\message{\readpara abc\par}", "[(abc)]", 0)
+        cvm_case(r"\def\readpara#1\par;{#1}\message{\readpara abc\par;}", "abc", 0)
+        cvm_case(r"\def\short#1;{#1}\short abc\par;", "", 1)
+        cvm_case(r"\def\id#1{#1}\def\call{\id{123456789012345678901234567890{ok}}}\message{\call}", r"123456789012345678901234567890{ok}", 0)
+        cvm_case(r"\def\outerdef#1{\def\inner##1{##1#1}}\outerdef{!}\message{\inner{hi}}", r"hi!", 0)
+    }
+}
+
+@target(os: "linux")
+test "CVM dynamic categories, superscript escapes and comments" {
+    provide { Accel } {
+        cvm_case(r"\catcode64=11 \def\a@b{A}\catcode126=13 \def~{B}\message{\a@b~}", r"AB", 0)
+        cvm_case(r"\catcode94=7 \message{^^41^^42}", r"AB", 0)
+        cvm_case("\\endlinechar=-1 \\message{ab%\ncd\nef}", r"abcdef", 0)
+    }
+}
+
+@target(os: "linux")
+test "CVM aliases, expanded definitions and delayed expansion" {
+    provide { Accel } {
+        cvm_case(r"\def\a{X}\let\b=\a\def\a{Y}\message{\a\b}", r"YX", 0)
+        cvm_case(r"\def\check{\ifx\next Z\message{yes}\fi}\futurelet\next\check Z", r"yesZ", 0)
+        cvm_case(r"\def\a{X}\edef\b{\a\noexpand\a}\def\a{Y}\message{\b}", r"XY", 0)
+        cvm_case(r"\def\a{A}{\xdef\x{\a}\gdef\g{B}}\message{\x\g}", r"AB", 0)
+        cvm_case(r"\def\a{A}\protected\def\b{B}\edef\x{\b\unexpanded{\a}}\def\a{Z}\def\b{X}\message{\x}", r"XZ", 0)
+        cvm_case(r"\expandafter\def\csname k:3\endcsname{hit}\message{\ifcsname k:3\endcsname\csname k:3\endcsname\fi}", r"hit", 0)
+        cvm_case(r"\def\a{A}\def\b{B}\def\c{C}\message{\expandafter\a\expandafter\b\c}", r"ABC", 0)
+    }
+}
+
+@target(os: "linux")
+test "CVM nested tests and comparisons" {
+    provide { Accel } {
+        cvm_case(r"\def\a#1{#1}\def\b#1{#1}\message{\ifx\a\b T\else F\fi\ifx\a\missing F\else T\fi}", r"TT", 0)
+        cvm_case(r"\message{\iffalse\iftrue A\else B\fi\else\ifcase2 A\or B\or C\else D\fi\fi}", r"C", 0)
+        cvm_case(r"\message{\ifnum3<5 Y\fi\ifodd7 Y\fi\ifcat abY\fi\if aaY\fi\unless\ifdefined\zzz Y\fi}", r"YYYYY", 0)
+    }
+}
+
+@target(os: "linux")
+test "CVM scoped registers, deferred tokens and arithmetic" {
+    provide { Accel } {
+        cvm_case(r"\countdef\c=7 \c=1 {\c=2 {\global\c=3 }\advance\c by 4 \message{\the\c}}\message{\the\c}", r"73", 0)
+        cvm_case(r"\def\a{A}\begingroup\def\a{B}\aftergroup\a\aftergroup\a\endgroup\afterassignment\a\count0=1 ", r"AAA", 0)
+        cvm_case(r"\count0=\numexpr(8+5)*3/2-1\relax \multiply\count0 by3 \divide\count0 by2 \message{\the\count0}", r"28", 0)
+        cvm_case(r"\dimendef\d=3 \d=1.5pt \advance\d by .25pt \ifdim\d>1pt \message{\the\d}\fi", r"1.75pt", 0)
+        cvm_case(r"\toksdef\t=2 \def\a{X}\t={\a}\edef\b{\the\t}\def\a{Y}\message{\b}", r"Y", 0)
+    }
+}
+
+@target(os: "linux")
+test "CVM serialization, writes and virtual files" {
+    provide { Accel } {
+        cvm_case("\\escapechar=33 \\message{\\string\\abc|\\meaning X|\\romannumeral 49|\\number\"FF}", r"!abc|the letter X|xlix|255", 0)
+        cvm_case(r"\def\a#1{(#1)}\message{\meaning\a|\detokenize{\a{OK}}}", r"macro:#1->(#1)|\a {OK}", 0)
+        cvm_case(r"\immediate\write16{hello}\write-1{world}", "hello\nworld\n", 0)
+        cvm_case(r"\input data \message{\hit}", r"Hello", 0)
+        cvm_case(r"\long\def\a#1{long}\message{\a{\par}}", r"long", 0)
+    }
+}
+
+@target(os: "linux")
+test "CVM rejects invalid input and bounds runaway expansion" {
+    provide { Accel } {
+        cvm_case(r"\outer\def\a{A}\def\b{\a}", "", 1)
+        cvm_case(r"\def\a#1{#1}\a{\par}", "", 1)
+        cvm_case(r"\count0=2147483647 \advance\count0 by1 ", "", 6)
+        cvm_case(r"\divide\count0 by0 ", "", 6)
+        cvm_case(r"\iftrue\message{open}", "", 1)
+        cvm_case(r"\def\foo#1{#1}\foo{", "", 1)
+        cvm_case(r"\unknown", "", 5)
+        cvm_case(r"\input missing ", "", 8)
+        cvm_case(r"\def\a{\a}\a", "", 2)
+    }
+}
+
+@target(os: "linux")
+test "CVM resumes a flat image and rejects a corrupt header" {
+    provide { Accel } {
+        let image: Vec<u8> = Vec.filled(2097152, 0)
+        let output: Vec<u8> = Vec.filled(64, 0)
+        let dst = output.view_of_mut()
+        let format = image.view_of_mut()
+        let first = run_cvm(r"\def\hello#1{hi #1}\count3=42 \toks2={yes}\dump", "", mut dst, mut format, 0, 10000)
+        assert first.status == 0 && first.dump_len > 0
+        let second = run_cvm(r"\message{\hello{there}:\the\count3:\the\toks2}", "", mut dst, mut format, first.dump_len, 10000)
+        assert second.status == 0
+        format[0] = 0
+        let bad = run_cvm("", "", mut dst, mut format, first.dump_len, 10000)
+        assert bad.status == 7
+        assert std.text.from_utf8_lossy(output[..second.written]) == "hi there:42:yes"
+    }
+}
+
+@target(os: "linux")
+test "CVM rescans input, inserts a relax inside an unfinished test and preserves hash braces" {
+    provide { Accel } {
+        cvm_case(r"\scantokens{\def\z{reparsed}}\message{\z}", "reparsed", 0)
+        cvm_case(r"\message{[\ifnum1=1\else bad\fi ok][\ifcase1\or b\fi]}", r"[\relax ok][b]", 0)
+        cvm_case(r"\def\x#1x#{#1}\message{\x abx{cd}}", "ab{cd}", 0)
+        cvm_case(r"\count0=1 \def\a{\advance\count0 by1 \ifnum\count0<1000 \expandafter\a\fi}\a\message{\the\count0}", "1000", 0)
+    }
+}
+
+@target(os: "linux")
+test "CVM uses the live letter table across long control names and group restoration" {
+    provide { Accel } {
+        cvm_case(r"{\catcode64=11 \def\abcdefghijklmnopqrstuvwxyz@abcdefghijk{ok}\message{\abcdefghijklmnopqrstuvwxyz@abcdefghijk}}\message{\the\catcode64}", "ok12", 0)
+        cvm_case(r"\def\digits#1#2#3#4#5#6#7#8#9{#9#7#5#3#1}\message{\digits123456789}", "97531", 0)
+        cvm_case(r"\message{\the\numexpr-(3+4)*3/2\relax}", "-11", 0)
+    }
+}

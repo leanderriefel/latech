@@ -3,6 +3,7 @@ namespace latech.accel
 @target(os: "linux")
 pub shareable extern service Accel {
     fn available() -> u32 = "latech_accel_available"
+    fn cvm(input: [u8], files: [u8], mut out: [u8], mut image: [u8], load: u64, limit: u64, mut stats: [u64]) -> u32 = "latech_accel_cvm"
     fn text(input: [u8]) -> u64 = "latech_accel_text"
     fn letters(input: [u8]) -> u64 = "latech_accel_letters"
     fn line(input: [u8]) -> u64 = "latech_accel_line"
