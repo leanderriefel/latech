@@ -178,43 +178,45 @@ The other seven runtime files matched byte for byte.
 
 ## Fast Math comparison
 
-The bra-ket and set fixes passed all 84 native tests and 2,228 feature
-assertions. The rebuilt WASM module matched all 38,972 differential results
-from the frozen package at `9becb5e5`. The 12,468 successful renders had
+Fast Math passed all 85 native tests and 2,228 feature assertions.
+The rebuilt WASM module matched all 38,972 differential results from
+the frozen package at `9becb5e5`. The 12,468 successful renders had
 identical MathML and the 26,504 rejections had identical messages and
-positions. The module measures 811,669 bytes and retains zero imports and
+positions. The module measures 814,284 bytes and retains zero imports and
 the same six exports and signatures.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md#feature-checks)
-stops in inline mode on `1{2}_3^4` (case 6884). Fast Math attaches the
-scripts to `12`. KaTeX attaches them to `2` alone. A full diagnostic run
-against KaTeX and a replay of the saved reference trees agreed on all
-counts.
+stops in inline mode at case 6982. Fast Math omits the corner delimiters
+in `\genfrac{\@ulcorner}{\@urcorner}{}{}{a}{b}`. A diagnostic run continued
+through the full list.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 53,609 | 3,053 | 56,662 |
+| Normalized MathML by expression and display mode | 53,611 | 3,051 | 56,662 |
 | Both engines reject the input | 5,393 | 974 | 6,367 |
 
-Of the 3,053 failures, 1,832 returned different trees and 1,221 failed
+Of the 3,051 failures, 1,830 returned different trees and 1,221 failed
 before a tree comparison. Fast Math rejected the same 5,393 inputs as
 `9becb5e5` with identical messages and positions. It accepted the other
 974 inputs that KaTeX rejected.
 
-The fixes recovered 16 expression and mode pairs with no losses. Each
-range includes both inline and display mode.
+Compared with `ba4b4fa2`, the paired-script fix recovered cases 6884 and
+6885 with no losses. Only those two outputs changed, each growing by 22
+bytes. The cumulative gain over `9becb5e5` was 18 pairs with no losses.
+Each range includes both inline and display mode.
 
 | Cases | New renders | Changed renders | Result |
 | --- | ---: | ---: | --- |
 | 6786–6787 | 0 | 2 | `\braket{\operatorname{a|b}}` places the name and application symbol directly between the fences. |
 | 6796–6799 | 0 | 4 | `\Braket` and `\Set` preserve the middle fence inside an operator name. |
 | 6802–6809, 7470–7471 | 10 | 0 | After the first separator in `\Set` or `\set`, later bars in text stay literal. |
+| 6884–6885 | 0 | 2 | In `1{2}_3^4`, both scripts attach to `2` alone. |
 
-Across the differential, parity and rejection lists, 68,867 of 68,883
-outputs matched `9becb5e5` byte for byte. The six changed renders used 34
-fewer bytes. The ten new renders added 3,930 bytes, a net increase of 3,896
-bytes. An XML parser found the same 66 invalid outputs in both builds and
-no new failures.
+Across the differential, parity and rejection lists, 68,865 of 68,883
+outputs matched `9becb5e5` byte for byte. The eight changed renders added
+10 bytes. The ten new renders added 3,930 bytes, a net increase of 3,940
+bytes. An XML parser found the same 66 invalid outputs in all three
+builds and no new failures.
 
 The prefix fix at `4c3d02af` matched 51,569 expression and mode pairs.
 Grouped operator labels fixed 26 pairs at `902216a9`.

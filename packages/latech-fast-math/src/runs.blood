@@ -1,7 +1,5 @@
 namespace latech.fast_math
 
-// Preserve the original group when there is a single atom. Adjacent runs
-// coalesce before scripts bind to the last atom, including across braces.
 @derive(Copy, Eq)
 priv enum RunKind { Empty, Text, Number, Punctuation }
 
@@ -86,6 +84,17 @@ priv fn add_fragment(mut body: str, mut r: Run, xml: str, expanded: bool, dot: b
         r = next
     }
     true
+}
+
+// The scanner batches bare digits. Paired scripts bind to the final digit,
+// while a braced number or a direct decimal literal stays intact.
+priv fn split_integer(mut body: str, mut pending: Run, mut atom: Atom, expanded: bool) {
+    let n = fragment(atom.xml, false, false)
+    if n.kind != .Number || n.value.len() < 2 || n.decimal { return }
+    let last = n.value.len() - 1
+    let prefix = "${n.open}${n.value[..last]}</mn>"
+    let _ = add_fragment(mut body, mut pending, prefix, expanded, false, false)
+    atom.xml = "${n.open}${n.value[last..]}</mn>"
 }
 
 priv fn text_parts(parts: Vec<str>, wrap: bool) -> str {

@@ -246,13 +246,19 @@ priv fn math_list(mut p: Parser, end: str, depth: u64, font: str, style: u64, de
             continue
         }
         if token == "\\text" && p.expanded && pending.kind == .Text { body.push(finish_run(mut pending)) }
+        let parts = if scripted || atom.limits != .None {
+            read_scripts(mut p, atom.limits, depth, font, style)?
+        } else { Scripts {} }
         if slashes == "" && atom.limits == .None && token != "\\hbox" {
-            if add_fragment(mut body, mut pending, atom.xml, p.expanded, token == ".", scripted) {
+            if paired(parts) {
+                if digit(token) { split_integer(mut body, mut pending, mut atom, p.expanded) }
+                body.push(finish_run(mut pending))
+            } else if add_fragment(mut body, mut pending, atom.xml, p.expanded, token == ".", scripted) {
                 if !scripted { continue }
                 atom.xml = finish_run(mut pending)
             }
         } else { body.push(finish_run(mut pending)) }
-        let xml = scripts(mut p, move atom, depth, font, style)?
+        let xml = attach_scripts(mut p, move atom, parts, style)
         if slashes == "" { body.push(xml) }
         else {
             body.push(overlay(xml, slashes))
@@ -386,11 +392,24 @@ priv fn read_atom(mut p: Parser, depth: u64, font: str, style: u64, in_list: boo
 
 priv fn script_token(s: str) -> bool { s == "^" || s == "_" || s == "'" }
 
+priv struct Scripts {
+    sub: str = ""
+    sup: str = ""
+    place: Limits = .None
+}
+
+priv fn paired(parts: Scripts) -> bool { parts.sub != "" && parts.sup != "" }
+
 priv fn scripts(mut p: Parser, move atom: Atom, depth: u64, font: str, style: u64) -> str fails { ParseError } {
+    let parts = read_scripts(mut p, atom.limits, depth, font, style)?
+    attach_scripts(mut p, move atom, parts, style)
+}
+
+priv fn read_scripts(mut p: Parser, limits: Limits, depth: u64, font: str, style: u64) -> Scripts fails { ParseError } {
     let sub = ""
     let sup = ""
     // AMS display-limit names keep their style-dependent placement after \nolimits.
-    let place = if atom.limits == .Display { Limits.Movable } else { atom.limits }
+    let place = if limits == .Display { Limits.Movable } else { limits }
     let small = script_style(style)
     while true {
         next_math_token(mut p)?
@@ -417,7 +436,7 @@ priv fn scripts(mut p: Parser, move atom: Atom, depth: u64, font: str, style: u6
         } else if place != .None && place != .Over && place != .Under &&
                 (s == "\\limits" || s == "\\nolimits" || s == "\\displaylimits") {
             place = if s == "\\limits" { Limits.Fixed }
-                else if s == "\\nolimits" && atom.limits != .Display { Limits.Side }
+                else if s == "\\nolimits" && limits != .Display { Limits.Side }
                 else { Limits.Movable }
             p.at += 1
         } else if s.len() > 1 && !s.starts_with("\\") {
@@ -440,24 +459,29 @@ priv fn scripts(mut p: Parser, move atom: Atom, depth: u64, font: str, style: u6
             if under { sub = xml } else { sup = xml }
         } else { break }
     }
-    if sub == "" && sup == "" { return atom.xml }
+    Scripts { sub, sup, place }
+}
+
+priv fn attach_scripts(mut p: Parser, move atom: Atom, parts: Scripts, style: u64) -> str {
+    let place = parts.place
+    if parts.sub == "" && parts.sup == "" { return atom.xml }
     if place == .Movable { p.style_sensitive = p.at }
-    let both = sub != "" && sup != ""
+    let both = paired(parts)
     let fixed = (place == .Fixed || (place == .Movable && style == 0) ||
-        (place == .Over && sub == "") || (place == .Under && sup == "")) &&
+        (place == .Over && parts.sub == "") || (place == .Under && parts.sup == "")) &&
         !(both && style != 0 && ((atom.xml.starts_with("<mo>") && atom.xml.ends_with("</mo>")) || atom.custom && atom.limits == .Side))
     let tag = if fixed {
-        if sup == "" { "munder" } else if sub == "" { "mover" } else { "munderover" }
+        if parts.sup == "" { "munder" } else if parts.sub == "" { "mover" } else { "munderover" }
     } else {
-        if sup == "" { "msub" } else if sub == "" { "msup" } else { "msubsup" }
+        if parts.sup == "" { "msub" } else if parts.sub == "" { "msup" } else { "msubsup" }
     }
     let attr = if atom.base != "" { " style=\"margin-inline:0.166667em\"" }
         else if atom.mark != "" && fixed {
-            if sup == "" { " accentunder=\"false\"" } else if sub == "" { " accent=\"false\"" }
+            if parts.sup == "" { " accentunder=\"false\"" } else if parts.sub == "" { " accent=\"false\"" }
             else { " accent=\"false\" accentunder=\"false\"" }
         } else { "" }
     let base = if atom.base != "" { atom.base } else if atom.xml == "" { EMPTY_ROW } else { atom.xml }
-    "<$tag$attr>$base$sub$sup</$tag>"
+    "<$tag$attr>$base${parts.sub}${parts.sup}</$tag>"
 }
 
 priv fn flat(mut p: Parser, depth: u64, font: str, style: u64) -> str fails { ParseError } {

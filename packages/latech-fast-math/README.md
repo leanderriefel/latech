@@ -5,7 +5,7 @@ natively and in WebAssembly. The ES module loads its sibling WASM file once
 during import. Both render functions are synchronous after import. The browser
 handles layout and drawing using its available math fonts.
 
-The 84 native Blood tests compare exact MathML for 144 benchmark expressions
+The 85 native Blood tests compare exact MathML for 144 benchmark expressions
 and cover errors, macro expansion, text, tables and trust decisions. After
 building, run `npm test` in this package to run the Blood tests and 2,228
 WebAssembly feature assertions. The rebuilt module matched the frozen build
@@ -70,7 +70,13 @@ end of the input, so a lone carriage return does not end it, matching KaTeX's
 tokenizer. A decimal literal in a math list is grouped into one
 number. Adjacent digit runs also merge across groups, whitespace, comments,
 `\relax`, and macro-expanded argument boundaries, so `1{2}3`, `1 2`, and
-`\TextOrMath\frac12{3}` each produce one number. Direct trailing-dot groups
+`\TextOrMath\frac12{3}` each produce one number. A single script applies to
+the merged number, as in `1{2}^3`. With both scripts, `12_3^4` and `1{2}_3^4`
+attach them to `2`, while `1{23}_4^5` attaches them to `23`. Direct decimal
+literals such as `1.25_3^4` keep the entire number as the base for frozen
+compatibility.
+
+Direct trailing-dot groups
 such as `1.{2}3`, `1.{.}2`, `1.{\operatorname{.}}2`, and `1.2.{3}4` attach
 the trailing dot to the preceding number and merge following numbers,
 punctuation, scripts, fonts, comments, whitespace, and `\relax` like KaTeX.
@@ -1618,12 +1624,13 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-The first mismatch occurs in inline mode with `1{2}_3^4` (case 6884).
-Fast Math attaches the scripts to `12`. KaTeX attaches them to `2` alone.
+The first mismatch occurs in inline mode at case 6982. Fast Math omits
+the corner delimiters in `\genfrac{\@ulcorner}{\@urcorner}{}{}{a}{b}`.
 A separate [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list. Normalized MathML matched for 53,609 of
-56,662 expression and mode pairs. The bra-ket and set fixes recovered 16
-matches without losing any. KaTeX rejected all 6,367 inputs expected to fail.
+continued through the full list. Normalized MathML matched for 53,611 of
+56,662 expression and mode pairs. Compared with `ba4b4fa2`, the paired-script
+fix recovered both modes of `1{2}_3^4` without losing any matches.
+KaTeX rejected all 6,367 inputs expected to fail.
 Fast Math rejected the same 5,393 inputs as the frozen build at `9becb5e5`,
 with identical messages and positions.
 

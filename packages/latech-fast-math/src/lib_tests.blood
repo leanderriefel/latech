@@ -319,6 +319,20 @@ test "text and number runs span group and script boundaries" {
     assert_body(r"\text{a}{\text{b}}", "<mtext>ab</mtext>")?
 }
 
+test "paired scripts bind to the last numeric atom" {
+    let pair = "<msubsup><mn>2</mn><mn>3</mn><mn>4</mn></msubsup>"
+    assert_body("1{2}_3^4", "<mn>1</mn><msubsup><mrow><mn>2</mn></mrow><mn>3</mn><mn>4</mn></msubsup>")?
+    for source in ["12_3^4", "1 2^4_3", "12₃⁴", r"1\relax2_3^4"] {
+        assert_body(source, "<mn>1</mn>$pair")?
+    }
+    assert_body("1{23}_4^5", "<mn>1</mn><msubsup><mrow><mn>23</mn></mrow><mn>4</mn><mn>5</mn></msubsup>")?
+    assert_body("1{{2}}^4_3", "<mn>1</mn><msubsup><mrow><mrow><mn>2</mn></mrow></mrow><mn>3</mn><mn>4</mn></msubsup>")?
+    assert_body("1{2}34_3^4", "<mn>123</mn><msubsup><mn>4</mn><mn>3</mn><mn>4</mn></msubsup>")?
+    assert_body("1.25_3^4", "<msubsup><mn>1.25</mn><mn>3</mn><mn>4</mn></msubsup>")?
+    assert_body("1{2}_3", "<msub><mn>12</mn><mn>3</mn></msub>")?
+    assert_body("12^4", "<msup><mn>12</mn><mn>4</mn></msup>")?
+}
+
 test "Unicode script runs continue across comments of one or more lines" {
     assert_body("x²%c\n³", "<msup><mi>x</mi><mn>23</mn></msup>")?
     assert_body("x₂%a\r\n%b\n₃", "<msub><mi>x</mi><mn>23</mn></msub>")?
