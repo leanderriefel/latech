@@ -136,14 +136,14 @@ priv fn encode_bindings(mut w: FormatWriter, fmt: TexFormat) fails { FormatError
     for key in lists {
         put_word(mut w, slot_code(key))?
         let tokens = registers.lists.get_view(key) ?? fail bad_format("missing stored token list")
-        put_tokens(mut w, tokens.view_of())?
+        put_tokens(mut w, unpack_tokens(tokens.view_of()))?
     }
 }
 
 priv fn decode_bindings(mut r: FormatReader, map: latech.core.source.SourceMap, mut state: State) fails { FormatError } {
     let count = read_count(mut r, 2_000_000, 128)?
     state.base.bindings = Map.with_capacity(count)
-    for _ in 0..count {
+    for i in 0..count {
         let code = read_word(mut r)?
         let key: Key = if code >= 0x80000000 { .Active(checked_scalar(code - 0x80000000)?) }
             else if code < r.names { .Control(code.to_u32()) }
@@ -176,8 +176,8 @@ priv fn decode_bindings(mut r: FormatReader, map: latech.core.source.SourceMap, 
             9 => .Primitive(.Conditional(.Iffalse))
             _ => fail bad_format("unknown binding in Blood snapshot")
         }
-        if state.base.bindings.contains(key) { fail bad_format("duplicate control sequence") }
-        bind(mut state, key, value, true)
+        if state.base.bindings.put(key, value) != i { fail bad_format("duplicate control sequence") }
+        if value is .Macro(id) { state.definitions[id].references += 1 }
     }
     for id in 0..state.definitions.len() {
         if state.definitions[id].references == 0 { state.free_definitions.push(id) }
@@ -223,7 +223,7 @@ priv fn decode_bindings(mut r: FormatReader, map: latech.core.source.SourceMap, 
         if !(key is .Toks(_) | .EveryJob | .EveryEof | .Output) || state.base.lists.contains(key) {
             fail bad_format("invalid or duplicate token register")
         }
-        state.base.lists.insert(key, read_tokens(mut r)?)
+        state.base.lists.insert(key, pack_tokens(read_tokens(mut r)?))
     }
 }
 
@@ -284,7 +284,7 @@ priv fn decode_definitions(mut r: FormatReader, mut state: State, traced: bool) 
     let count = read_count(mut r, 2_000_000, 256)?
     let total = read_count(mut r, MAX_NATIVE_FORMAT_BYTES / 4, 32)?
     if count * 16 + total * (if traced { 16 } else { 4 }) > r.input.remaining() { fail bad_format("truncated macro bodies") }
-    state.definitions.reserve(count)
+    state.definitions.reserve(count + std.num.min(count / 8, 2048))
     let offset: u64 = 0
     for _ in 0..count {
         let definition = read_origin(mut r)?
@@ -305,6 +305,7 @@ priv fn decode_definitions(mut r: FormatReader, mut state: State, traced: bool) 
         }
         if header & (1 << 27) != 0 {
             read_claim(mut r, args * 64)?
+            m.delimiters.reserve(args)
             for _ in 0..args {
                 let marker = checked_scalar(read_word(mut r)?)?
                 let token_count = read_count(mut r, MAX_WHATSIT_TOKENS, 32)?

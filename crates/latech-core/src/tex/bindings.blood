@@ -34,9 +34,23 @@ priv fn index_new_control<P>(mut e: TexEngine<P>, id: u32, name: str) {
 priv fn index_job_controls<P>(mut e: TexEngine<P>) {
     if e.native_bootstrap { return }
     let count = e.source_map.names.len()
-    let controls: Vec<Meaning> = Vec.with_capacity(count)
-    for i in 0..count {
-        controls.push(lookup_binding(e, .Control(i.to_u32())))
+    let controls: Vec<Meaning> = Vec.with_capacity(count + std.num.min(count / 8, 2048))
+    if e.state.groups.is_empty() {
+        let bound: Vec<bool> = Vec.filled(count, false)
+        for _ in 0..count { controls.push(.Undefined) }
+        let keys = e.state.base.bindings.keys_view()
+        let values = e.state.base.bindings.values_view()
+        for i in 0..keys.len() {
+            if keys[i] is .Control(id) {
+                controls[id] = values[i]
+                bound[id] = true
+            }
+        }
+        for i in 0..count {
+            if !bound[i] { controls[i] = initial_meaning(e, e.name(i.to_u32())) }
+        }
+    } else {
+        for i in 0..count { controls.push(lookup_binding(e, .Control(i.to_u32()))) }
     }
     e.state.controls = move controls
 }

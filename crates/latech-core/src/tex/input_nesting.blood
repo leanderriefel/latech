@@ -142,11 +142,21 @@ priv fn finish_name(move name: NameBuffer) -> str {
     name.text
 }
 
+@overflow(wrap)
 priv fn scan_name<P>(e: TexEngine<P>, mut frame: InputFrame, bytes: [u8], mut name: NameBuffer) {
     let .Some((first, cat)) = decoded(e, frame, bytes) else { return }
     advance(mut frame, first)
     append_name_char(mut name, first.ch)
     if cat == .Letter {
+        while frame.prepared && frame.cursor < frame.end && name.used < name.ascii.len() {
+            let b = bytes[frame.cursor]
+            if b >= 128 { break }
+            let catcode = e.state.byte_categories[b.to_u64()]
+            if catcode != 11 && !(catcode == 16 && std.text.is_ascii_alpha(b)) { break }
+            name.ascii[name.used] = b
+            name.used += 1
+            frame.cursor += 1
+        }
         while decoded(e, frame, bytes) is .Some((item, .Letter)) {
             append_name_char(mut name, item.ch)
             advance(mut frame, item)

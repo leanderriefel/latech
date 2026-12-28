@@ -175,6 +175,7 @@ priv fn argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, delimite
     list
 }
 
+@overflow(wrap)
 priv fn scan_macro_argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, delimiter: [TexTokenKind],
                               long: bool, caller: Option<TexToken>, mut result: Vec<PackedToken>) -> bool fails { latech.core.source.CompileError } {
     let base = result.len()
@@ -184,9 +185,12 @@ priv fn scan_macro_argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origi
     let allow_paragraph = long
     let prefixes: Vec<u64> = []
     let matched: u64 = 0
+    let marker = if delimiter.is_empty() { 0 } else { pack_kind(delimiter[0]) }
     loop {
         if depth > 0 {
             depth = scan_grouped_replay(mut e, mut result, depth, limit, ReplayScan { argument: true, long: allow_paragraph })
+        } else if !delimiter.is_empty() && matched == 0 {
+            scan_delimited_run(mut e, mut result, limit, marker, allow_paragraph)
         }
         let t = read_packed(mut e, .Scan)? ?? fail scanner_eof(e, e.source_map.main_source, .Matching(at))
         if delimiter.is_empty() && result.len() == base && t.code == PACKED_SPACE { continue }
@@ -305,8 +309,9 @@ priv fn scan_arguments<P>(mut e: TexEngine<P>, token: TexToken, id: u64,
     true
 }
 
+@overflow(wrap)
 priv fn substitute_arguments<P>(e: TexEngine<P>, id: u64, at: latech.core.source.Origin,
-                                source_frame: Option<u64>, args: [PackedToken], starts: [u64; 9],
+                                args: [PackedToken], starts: [u64; 9],
                                 lengths: [u32; 9], mut output: Vec<PackedToken>) fails { latech.core.source.CompileError } {
     let m: view Macro = e.state.definitions[id]
     let start: u64 = 0
@@ -323,12 +328,7 @@ priv fn substitute_arguments<P>(e: TexEngine<P>, id: u64, at: latech.core.source
             if output.len() + length > MAX_WHATSIT_TOKENS {
                 fail e.source_map.error(at, "macro replacement token budget exceeded")
             }
-            if source_frame is .Some(source) {
-                let tokens = replay_list(e, source)
-                append_token_run(mut output, tokens, starts[index], starts[index] + length)
-            } else {
-                append_token_run(mut output, args, starts[index], starts[index] + length)
-            }
+            append_token_run(mut output, args, starts[index], starts[index] + length)
         }
         start = offset + 2
     }
@@ -368,6 +368,7 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: PackedToken, id: u64) fails 
     expand_with_arguments(mut e, token, id, at)?
 }
 
+@overflow(wrap)
 @inline(never)
 priv fn expand_with_arguments<P>(mut e: TexEngine<P>, token: PackedToken, id: u64, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     let previous = e.scanner
@@ -403,7 +404,8 @@ priv fn expand_with_arguments<P>(mut e: TexEngine<P>, token: PackedToken, id: u6
         replay_body(mut e, id, at, trace, simple, lengths)?
     } else {
         let output = take_macro_list(mut e.expansion)
-        substitute_arguments(e, id, at, source_frame, args, starts, lengths, mut output)?
+        let items = if source_frame is .Some(source) { replay_list(e, source) } else { args.view_of() }
+        substitute_arguments(e, id, at, items, starts, lengths, mut output)?
         if !output.is_empty() {
             trim_replay(mut e)
             if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
@@ -679,7 +681,7 @@ priv fn expanded_packed<P: latech.core.project.InputProvider>(mut e: TexEngine<P
                     continue
                 }
             } else if (action is .Primitive(_) | .Undefined) && expand_action(mut e, t, action)? { continue }
-            if !collecting_tokens(e) && action is .Token(kind) && (kind is .Space | .Character(_, _)) {
+            if action is .Token(kind) && (kind is .Space | .Character(_, _)) && !collecting_tokens(e) {
                 e.converted_alias = .Some((unpack_token(t), kind))
                 t.code = pack_kind(kind)
             }

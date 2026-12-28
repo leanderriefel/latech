@@ -10,7 +10,15 @@ pub fn TexEngine.group_origin<P>(e: TexEngine<P>) -> Option<latech.core.source.O
 priv fn begin_group<P>(mut e: TexEngine<P>, origin: latech.core.source.Origin, entry: GroupEntry) fails { latech.core.source.CompileError } {
     let line = input_line_number(e)
     trace_group(mut e, entry, line, true, origin)?
-    e.state.groups.push(Group { origin, entry, line })
+    if e.expansion.spare_groups.is_empty() {
+        e.state.groups.push(Group { origin, entry, line })
+    } else {
+        let group = e.expansion.spare_groups.items.pop()
+        group.origin = origin
+        group.entry = entry
+        group.line = line
+        e.state.groups.push(move group)
+    }
 }
 
 priv fn end_group<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, close: GroupEntry) fails { latech.core.source.CompileError } {
@@ -51,14 +59,27 @@ priv fn end_group<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, close: 
     }
     let group = e.state.groups.pop() ?? fail e.source_map.error(at, "missing TeX group")
     for key in group.saved.bindings.keys_view() { restore_control(mut e, key) }
-    if group.changed_categories {
-        for key in group.saved.numbers.keys_view() { restore_category(mut e.state, key) }
-    }
+    for key in group.saved.numbers.keys_view() { restore_number(mut e.state, key) }
     trace_group(mut e, group.entry, group.line, false, at)?
     check_group_scope(mut e, group.entry, group.line, at)?
     for value in group.saved.bindings.values_view() { release_binding(mut e.state, value) }
     if font { sync_font(mut e) }
-    replay_tokens(mut e, group.after, at, false, false)?
+    let after = std.mem.take(mut group.after)
+    // Keep the storage for small, frequently repeated save levels. All
+    // saved bindings have been released and restored before reuse.
+    if e.expansion.spare_groups.len() < 16 && group.save_order.cap() > 0 &&
+        group.save_order.cap() <= 128 && !group.save_overflow {
+        group.saved.bindings.clear()
+        group.saved.numbers.clear()
+        group.saved.glues.clear()
+        group.saved.lists.clear()
+        group.saved.paragraph.clear()
+        group.save_order.clear()
+        group.binding_mask = 0
+        group.detail = .Plain
+        e.expansion.spare_groups.push(move group)
+    }
+    replay_tokens(mut e, move after, at, false, false)?
 }
 
 pub fn TexEngine.begin_frontend_group<P>(mut e: TexEngine<P>, origin: latech.core.source.Origin) {

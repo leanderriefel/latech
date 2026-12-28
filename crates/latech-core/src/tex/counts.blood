@@ -306,16 +306,18 @@ priv fn assign_slot<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, k
     if key is .Toks(_) | .EveryJob | .EveryEof | .Output {
         let t = required(mut e, at)?
         let list = if t.kind is .Character(_, .BeginGroup) {
-            collect_list(mut e, at, false)?
+            collect_packed_list(mut e, at, false)?
         } else {
             if scan_slot(mut e, t)? is .Some(other) && (other is .Toks(_) | .EveryJob | .EveryEof | .Output) {
-                token_list(e.state, other)
+                packed_register(mut e, other)
             } else {
                 insert_left_brace(mut e, t)?
-                collect_list(mut e, at, false)?
+                collect_packed_list(mut e, at, false)?
             }
         }
-        set_list(mut e.state, key, move list, global)
+        if set_list(mut e.state, key, move list, global) is .Some(old) {
+            recycle_macro_list(mut e.expansion, move old)
+        }
         return
     }
     if key is .Skip(_) | .Muskip(_) {

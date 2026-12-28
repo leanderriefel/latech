@@ -28,7 +28,7 @@ priv enum Slot {
 priv struct Registers {
     bindings: Map<Key, Meaning> = []
     numbers: Map<Slot, i64> = []
-    lists: Map<Slot, Vec<TexToken>> = []
+    lists: Map<Slot, Vec<PackedToken>> = []
     glues: Map<Slot, Glue> = []
     paragraph: Map<ParagraphArray, Vec<i64>> = []
 }
@@ -43,7 +43,6 @@ priv struct Group {
     detail: GroupDetail = .Plain
     saved: Registers = Registers {}
     binding_mask: u64 = 0
-    changed_categories: bool = false
     save_order: Vec<RestoreKey> = []
     save_overflow: bool = false
     after: Vec<TexToken> = []
@@ -64,13 +63,48 @@ priv struct State {
     // Values 0..15 are assignments. An unassigned byte still depends on
     // the input mode and bootstrap defaults, so keep a distinct sentinel.
     byte_categories: [u8; 256] = [16; 256]
+    live_numbers: Vec<Option<i64>> = []
     controls: Vec<Meaning> = []
     par_id: u32 = NO_PAR_ID
     groups: Vec<Group> = []
     saved_entries: u64 = 0
 }
 
+// The maps own TeX save levels. Keep only the visible values of byte
+// codes, low registers and primitive parameters in the dense table.
+priv const LIVE_NUMBERS: u64 = 8 * 256 + 5
+
+@inline(always)
+priv fn number_index(key: Slot) -> u64 {
+    match key {
+        .Count(i) if i < 256 => i.to_u64()
+        .Dimen(i) if i < 256 => 256 + i.to_u64()
+        .MathCode(i) if i < 256 => 512 + i.to_u64()
+        .SfCode(i) if i < 256 => 768 + i.to_u64()
+        .LcCode(i) if i < 256 => 1024 + i.to_u64()
+        .UcCode(i) if i < 256 => 1280 + i.to_u64()
+        .DelCode(i) if i < 256 => 1536 + i.to_u64()
+        .Count(i) if i >= 41_000 && i < 41_128 => 1792 + (i - 41_000).to_u64()
+        .Dimen(i) if i >= 42_000 && i < 42_128 => 1920 + (i - 42_000).to_u64()
+        .EndLineChar => 2048
+        .NewLineChar => 2049
+        .EscapeChar => 2050
+        .GlobalDefs => 2051
+        .Font => 2052
+        _ => LIVE_NUMBERS
+    }
+}
+
 priv fn assigned_number(state: State, key: Slot) -> Option<i64> {
+    let index = number_index(key)
+    if index < LIVE_NUMBERS {
+        if state.live_numbers.is_empty() { return .None }
+        return state.live_numbers[index]
+    }
+    scoped_number(state, key)
+}
+
+priv fn scoped_number(state: State, key: Slot) -> Option<i64> {
     for i in 0..state.groups.len() {
         let n = state.groups.len() - 1 - i
         if state.groups[n].saved.numbers.lookup(key) is .Some(v) { return .Some(v) }
@@ -82,16 +116,30 @@ priv fn number(state: State, key: Slot, fallback: i64) -> i64 {
     assigned_number(state, key) ?? fallback
 }
 
-priv fn restore_category(mut state: State, key: Slot) {
+priv fn restore_number(mut state: State, key: Slot) {
     if key is .CatCode(ch) && ch < 256 {
-        let value = number(state, key, 16)
+        let value = scoped_number(state, key) ?? 16
         state.byte_categories[ch.to_u64()] = value.to_u8()
+    } else {
+        let index = number_index(key)
+        if index < LIVE_NUMBERS && !state.live_numbers.is_empty() {
+            let value = scoped_number(state, key)
+            state.live_numbers[index] = value
+        }
     }
+}
+
+priv fn index_number(mut state: State, key: Slot, value: i64) {
+    if key is .CatCode(ch) && ch < 256 { state.byte_categories[ch.to_u64()] = value.to_u8(); return }
+    let index = number_index(key)
+    if index >= LIVE_NUMBERS { return }
+    if state.live_numbers.is_empty() { state.live_numbers = Vec.filled(LIVE_NUMBERS, .None) }
+    state.live_numbers[index] = .Some(value)
 }
 
 // Consumption by a primitive updates the defining level without a new save.
 priv fn replace_live_number(mut state: State, key: Slot, value: i64) {
-    if key is .CatCode(ch) && ch < 256 { state.byte_categories[ch.to_u64()] = value.to_u8() }
+    index_number(mut state, key, value)
     for i in 0..state.groups.len() {
         let n = state.groups.len() - 1 - i
         if state.groups[n].saved.numbers.contains(key) {
@@ -103,13 +151,7 @@ priv fn replace_live_number(mut state: State, key: Slot, value: i64) {
 }
 
 priv fn set_number(mut state: State, key: Slot, value: i64, global: bool) {
-    if key is .CatCode(ch) && ch < 256 {
-        state.byte_categories[ch.to_u64()] = value.to_u8()
-        if !global && !state.groups.is_empty() {
-            let n = state.groups.len() - 1
-            state.groups[n].changed_categories = true
-        }
-    }
+    index_number(mut state, key, value)
     if global || state.groups.is_empty() {
         for g in mut state.groups { let _ = g.saved.numbers.remove(key) }
         state.base.numbers.insert(key, value)

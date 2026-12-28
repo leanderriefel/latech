@@ -151,22 +151,23 @@ pub fn encoded_math_character(code: u16) -> Option<u32> {
 }
 
 priv fn convert_case<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin, upper: bool) fails { latech.core.source.CompileError } {
-    let list = conversion_list(mut e, at, false)?
+    let list = conversion_packed(mut e, at, false)?
     for token in mut list {
-        let c = match token.kind {
+        let kind = unpack_kind(token)
+        let c = match kind {
             .Character(ch, _) | .Active(ch) => ch
             .Space => 32
             _ => continue
         }
         let code = slot_value(e, if upper { .UcCode(c) } else { .LcCode(c) })
         if code == 0 { continue }
-        token.kind = match token.kind {
+        token.code = pack_kind(match kind {
             .Character(_, cat) => .Character(code.to_u32(), cat)
             .Space => .Character(code.to_u32(), .Space)
             _ => .Active(code.to_u32())
-        }
+        })
     }
-    replay_tokens(mut e, move list, at, false, false)?
+    replay_packed(mut e, move list, at, false)?
 }
 
 @derive(Copy)

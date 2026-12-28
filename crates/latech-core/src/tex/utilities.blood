@@ -9,13 +9,15 @@ priv fn utility_string<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
     let first = required(mut e, at)?
     while current_raw_meaning(e, first.kind) is .Primitive(.Relax | .NoexpandRelax) { first = required(mut e, at)? }
     if !(first.kind is .Character(_, .BeginGroup)) { insert_left_brace(mut e, first)? }
-    let tokens = collect_list(mut e, at, true)?
+    let tokens = collect_packed_list(mut e, at, true)?
     let text = ""
     for t in tokens {
-        if t.kind is .Character(ch, .Parameter) { text.push_scalar(ch) }
-        append_token_text(mut text, e, t.kind, true)
+        let kind = unpack_kind(t)
+        if kind is .Character(ch, .Parameter) { text.push_scalar(ch) }
+        append_token_text(mut text, e, kind, true)
         if text.len() > 1024 * 1024 { fail e.source_map.error(at, "utility string exceeds 1 MiB") }
     }
+    recycle_macro_list(mut e.expansion, move tokens)
     text
 }
 

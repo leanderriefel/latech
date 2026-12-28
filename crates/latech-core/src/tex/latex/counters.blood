@@ -36,7 +36,7 @@ priv fn allocate_register<P>(mut e: TexEngine<P>, op: latech.core.tex.latex.Comm
         }
         bind(mut e.state, key, .Register(slot), true)
         match slot {
-            .Toks(_) => set_list(mut e.state, slot, [], true)
+            .Toks(_) => { let _ = set_list(mut e.state, slot, [], true) }
             .Skip(_) | .Muskip(_) => set_glue_register(mut e.state, slot, Glue {}, true)
             _ => set_number(mut e.state, slot, 0, true)
         }

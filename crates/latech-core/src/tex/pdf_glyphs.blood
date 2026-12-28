@@ -43,14 +43,33 @@ priv fn execute_pdf_no_builtin_to_unicode<P: latech.core.project.InputProvider>(
 }
 
 priv fn pdf_c_string<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {
-    let tokens = conversion_list(mut e, at, true)?
-    let bytes = special_bytes(e, tokens, at)?
+    let tokens = conversion_packed(mut e, at, true)?
+    // Ordinary glyph names and hex strings have identical bytes in both
+    // input modes. Control sequences and non-ASCII text use the full writer.
+    if ascii_glyph_string(tokens) is .Some(text) {
+        recycle_macro_list(mut e.expansion, move tokens)
+        return text
+    }
+    let bytes = special_bytes(e, unpack_tokens(tokens), at)?
+    recycle_macro_list(mut e.expansion, move tokens)
     let value = ""
     for byte in bytes {
         if byte == 0 { break }
         value.push_scalar(byte.to_u32())
     }
     value
+}
+
+priv fn ascii_glyph_string(tokens: [PackedToken]) -> Option<str> {
+    let value = ""
+    for t in tokens {
+        match unpack_kind(t) {
+            .Character(ch, .Letter | .Other) if ch > 0 && ch < 128 => value.push_scalar(ch)
+            .Space => value.push(" ")
+            _ => return .None
+        }
+    }
+    .Some(value)
 }
 
 priv enum GlyphValue { Text(str), Invalid, OutOfRange, Malformed }

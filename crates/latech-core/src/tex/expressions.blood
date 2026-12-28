@@ -48,6 +48,7 @@ priv fn expression<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at
         check_glue_range(e, sum, limit, at)?
         if next is .Some(t) && (t.kind == .Character('+', .Other) || t.kind == .Character('-', .Other)) {
             sign = if t.kind == .Character('-', .Other) { -1 } else { 1 }
+            if kind == .Integer { fold_constant_terms(mut e, mut sum.width, sign) }
             term = factor(mut e, at, kind, depth)?
             continue
         }
@@ -62,4 +63,57 @@ priv fn expression<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at
         } else if next is .Some(t) && meaning(e, t.kind) != .Primitive(.Relax) { unread(mut e, t) }
         return sum
     }
+}
+
+// In an integer sum, consecutive calls to the same constant macro can
+// contribute whole terms. Keep the final call live: the next input could
+// extend its digits, multiply it, or end the expression.
+@overflow(wrap)
+priv fn fold_constant_terms<P>(mut e: TexEngine<P>, mut sum: i64, sign: i64) {
+    if e.trace_ids.trace_expansions || e.observed.watch || e.state.outer_definitions != 0 ||
+        !e.alignment.frames.is_empty() || e.replay.len() < replay_floor(e) + 2 ||
+        e.number_depth >= MAX_EXPANSION_DEPTH || e.expansion_depth >= MAX_EXPANSION_DEPTH { return }
+    let top = e.replay.len() - 1
+    if e.replay[top].unread && e.replay[top].pos == e.replay[top].tokens.len() {
+        if top < replay_floor(e) + 2 { return }
+        top -= 1
+    }
+    let caller = top - 1
+    if e.replay[top].pos != 1 || e.replay[caller].frozen || e.replay[caller].unread ||
+        e.replay[caller].noexpand || e.replay[caller].alignment.is_some() { return }
+    let list = replay_list(e, caller)
+    let start = e.replay[caller].pos
+    if start >= list.len() || list[start].code < 0x80000000 { return }
+    let .Macro(id) = packed_meaning(e, list[start].code) else { return }
+    let m: view Macro = e.state.definitions[id]
+    if m.protected || m.default_argument.is_some() || !m.prefix.is_empty() || m.delimited { return }
+    if m.saved_end != 0 {
+        if e.replay[top].saved_start != m.saved_start || e.replay[top].saved_end != m.saved_end { return }
+    } else {
+        let slot = e.replay[top].borrowed ?? return
+        if e.state.borrowed[slot].definition != .Some(id) { return }
+    }
+    let body = macro_body(m, e.state.format_body)
+    if body.len() < 2 || body.len() > 10 || body[0].code != ((12 << 21) | (if sign == 1 { '+' } else { '-' })) { return }
+    let value: i64 = 0
+    for i in 1..body.len() {
+        let digit = packed_digit(body[i].code, 10) ?? return
+        value = value * 10 + digit
+    }
+    let limit = std.num.min(e.next_cancel_check, e.budget)
+    let charged = e.tokens
+    let pos = start
+    let starts: [u64; 9] = [0; 9]
+    let lengths: [u32; 9] = [0; 9]
+    while pos < list.len() && list[pos].code == list[start].code {
+        let end = undelimited_replay_end(e, m, list, pos + 1, list.len(), mut starts, mut lengths) ?? break
+        let next = sum + sign * value
+        let cost = end - pos + body.len()
+        if end == list.len() || charged + cost >= limit || next < -MAX_TEX_INTEGER || next > MAX_TEX_INTEGER { break }
+        sum = next
+        charged += cost
+        pos = end
+    }
+    e.replay[caller].pos = pos
+    e.tokens = charged
 }

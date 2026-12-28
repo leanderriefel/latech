@@ -45,9 +45,15 @@ priv struct Edge {
     child: u32
 }
 
+// A node owns a sorted range in the edge pool. Grow full ranges by
+// doubling. The total space including abandoned ranges is < 4 per edge.
+@derive(Copy)
 priv struct Node {
-    edges: Vec<Edge> = []
-    digits: Vec<u8> = []
+    first: u32 = 0
+    count: u32 = 0
+    capacity: u32 = 0
+    weights: u32 = 0
+    length: u8 = 0
     origin: Option<latech.core.source.Origin> = .None
 }
 
@@ -59,6 +65,8 @@ priv struct Exception {
 
 pub struct State {
     priv nodes: Vec<Node>
+    priv edges: Vec<Edge> = []
+    priv digits: Vec<u8> = []
     priv patterns: u64 = 0
     priv exceptions: Map<str, Exception> = []
     priv saved: Map<u8, Map<u32, u32>> = []
@@ -114,6 +122,41 @@ pub fn State.lowercase(s: State, lang: u8, ch: u32, current: u32 -> u32) -> u32 
     code
 }
 
+priv fn State.children(s: State, index: u64) -> [Edge] {
+    let n = s.nodes[index]
+    s.edges[n.first.to_u64()..(n.first + n.count).to_u64()]
+}
+
+priv fn State.weights(s: State, index: u64) -> [u8] {
+    let n = s.nodes[index]
+    let start = n.weights.to_u64()
+    s.digits[start..start + n.length.to_u64()]
+}
+
+priv fn State.add_edge(mut s: State, index: u64, slot: u64, edge: Edge) {
+    let n = s.nodes[index]
+    let start = n.first.to_u64()
+    let count = n.count.to_u64()
+    if n.count == n.capacity {
+        n.first = s.edges.len().to_u32()
+        n.capacity = std.num.max(1, n.count * 2)
+        for i in 0..count {
+            let item = s.edges[start + i]
+            s.edges.push(item)
+        }
+        for _ in count..n.capacity.to_u64() { s.edges.push(edge) }
+    }
+    let base = n.first.to_u64()
+    let i = count
+    while i > slot {
+        s.edges[base + i] = s.edges[base + i - 1]
+        i -= 1
+    }
+    s.edges[base + slot] = edge
+    n.count += 1
+    s.nodes[index] = n
+}
+
 priv fn edge_slot(edges: [Edge], code: u32) -> u64 {
     let lo: u64 = 0
     let hi = edges.len()
@@ -137,28 +180,28 @@ pub fn State.insert_pattern(mut s: State, lang: u8, letters: [u32], digits: [u8]
     let n = letters.len()
     if n == 0 || n > MAX_WORD || digits.len() != n + 1 { fail .InvalidPattern }
     for ch in letters { if std.text.Char.check(ch).is_none() { fail .InvalidPattern } }
-    let weights: Vec<u8> = []
+    let weights: [u8; 64] = [0; 64]
     let positive = false
     for i in 0..=n {
         if digits[i] > 9 { fail .InvalidPattern }
         let boundary = (i == 0 && letters[0] == 0) || (i == n && letters[n - 1] == 0)
         let weight = if boundary { 0 } else { digits[i] }
         if weight > 0 { positive = true }
-        weights.push(weight)
+        weights[i] = weight
     }
 
     let node: u64 = 0
     for i in 0..=n {
         let code = if i == 0 { lang.to_u32() } else { letters[i - 1] }
-        let slot = edge_slot(s.nodes[node].edges, code)
-        if slot < s.nodes[node].edges.len() && s.nodes[node].edges[slot].code == code {
-            node = s.nodes[node].edges[slot].child.to_u64()
+        let slot = edge_slot(s.children(node), code)
+        if slot < s.children(node).len() && s.children(node)[slot].code == code {
+            node = s.children(node)[slot].child.to_u64()
             continue
         }
         // The entire suffix is new. Reject it before changing the trie.
         if s.nodes.len() + n + 1 - i > s.limits.max_nodes { fail .NodeLimit }
         let index = s.nodes.len()
-        s.nodes[node].edges.insert(slot, Edge { code, child: index.to_u32() }) ?? fail .InvalidPattern
+        s.add_edge(node, slot, Edge { code, child: index.to_u32() })
         s.nodes.push(Node {})
         node = index
     }
@@ -166,10 +209,19 @@ pub fn State.insert_pattern(mut s: State, lang: u8, letters: [u32], digits: [u8]
     if prior.is_some() { s.patterns -= 1 }
     if positive {
         s.patterns += 1
-        s.nodes[node].digits = move weights
+        // Every definition of the same path has the same length.
+        if s.nodes[node].weights == 0 {
+            if s.digits.is_empty() { s.digits.push(0) }
+            s.nodes[node].weights = s.digits.len().to_u32()
+            for i in 0..=n { s.digits.push(weights[i]) }
+        } else {
+            let start = s.nodes[node].weights.to_u64()
+            for i in 0..=n { s.digits[start + i] = weights[i] }
+        }
+        s.nodes[node].length = (n + 1).to_u8()
         s.nodes[node].origin = .Some(origin)
     } else {
-        s.nodes[node].digits.clear()
+        s.nodes[node].length = 0
         s.nodes[node].origin = .None
     }
     prior
@@ -262,7 +314,7 @@ pub fn State.match_letters(s: State, lang: u8, letters: [u32], left: u64,
         return points
     }
 
-    let .Some(root) = child(s.nodes[0].edges, lang.to_u32()) else { return points }
+    let .Some(root) = child(s.children(0), lang.to_u32()) else { return points }
     let padded: [u32; 65] = [0; 65]
     for i in 0..n { padded[i + 1] = letters[i] }
     let scores: [u8; 66] = [0; 66]
@@ -270,9 +322,9 @@ pub fn State.match_letters(s: State, lang: u8, letters: [u32], left: u64,
     for start in 0..=last + 1 {
         let node = root
         for i in start..n + 2 {
-            let .Some(next) = child(s.nodes[node].edges, padded[i]) else { break }
+            let .Some(next) = child(s.children(node), padded[i]) else { break }
             node = next
-            let digits = s.nodes[node].digits
+            let digits = s.weights(node)
             for k in 0..digits.len() {
                 let pos = start + k
                 // Earlier matches retain the origin when two weights tie.
@@ -310,4 +362,12 @@ pub fn State.points(s: State, language_value: i64, word: str, left: u64, right: 
     let result = s.match_letters(lang, letters[0..n], left, right)?
     for point in mut result { point.offset = boundaries[point.offset] }
     result
+}
+
+// Snapshot projections keep node mutation and validation in State.
+pub fn State.snapshot_node(s: State, index: u64) -> Option<(Vec<(u32, u32)>, Vec<u8>, Option<latech.core.source.Origin>)> {
+    let node = s.nodes.get_view(index)?
+    let edges: Vec<(u32, u32)> = Vec.with_capacity(s.children(index).len())
+    for edge in s.children(index) { edges.push((edge.code, edge.child)) }
+    .Some((edges, s.weights(index).to_vec(), node.origin))
 }

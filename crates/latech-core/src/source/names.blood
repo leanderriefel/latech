@@ -19,7 +19,11 @@ pub fn ControlNames.lookup_bytes(names: ControlNames, name: [u8]) -> Option<u32>
 pub fn ControlNames.contains(names: ControlNames, name: str) -> bool { names.names.contains(name) }
 pub fn ControlNames.push(mut names: ControlNames, move name: str) {
     let id = names.len().to_u32()
-    if !names.names.contains(name) { names.names.insert(move name, id) }
+    let index = names.names.put(move name, id)
+    if index != id.to_u64() {
+        let values = names.names.values_view_mut()
+        values[index] = index.to_u32()
+    }
 }
 
 pub fn ControlNames.starts_with(names: ControlNames, prefix: ControlNames) -> bool {

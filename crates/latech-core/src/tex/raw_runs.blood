@@ -10,12 +10,13 @@ priv struct ReplayScan {
 
 // Append a subrange without constructing a temporary Vec for the literal
 // tokens. Like Vec.append_copy, reserve before extending the backing buffer.
+@overflow(wrap)
 @inline
 priv fn append_token_run(mut output: Vec<PackedToken>, tokens: [PackedToken], start: u64, end: u64) {
     if start == end { return }
     if end == start + 1 { output.push(tokens[start]); return }
     let used = output.len()
-    output.reserve(end - start)
+    if end - start > output.cap() - used { output.reserve(end - start) }
     output.items.copy_from_slice(used, tokens, start, end - start)
 }
 
@@ -60,6 +61,7 @@ priv fn scan_name_replay<P>(mut e: TexEngine<P>, mut name: NameBuffer) {
 // An ordinary call can refer directly to the arguments of a single plain
 // replay until its replacement is built. End spent callers before probing,
 // but leave all argument tokens untouched until the entire call matches.
+@overflow(wrap)
 priv fn replay_arguments<P>(mut e: TexEngine<P>, id: u64,
                             mut starts: [u64; 9], mut lengths: [u32; 9]) -> Option<u64> {
     if e.state.outer_definitions != 0 || !e.alignment.frames.is_empty() { return .None }
@@ -171,6 +173,30 @@ priv fn delimited_replay_end<P>(e: TexEngine<P>, m: Macro, tokens: [PackedToken]
     .Some(pos)
 }
 
+// A delimited argument may straddle replay frames. Copy plain runs
+// before the next possible delimiter. Braces and partial matches stay
+// with the scalar scanner, which tracks a single enclosing group.
+@overflow(wrap)
+priv fn scan_delimited_run<P>(mut e: TexEngine<P>, mut output: Vec<PackedToken>,
+                              limit: u64, marker: u32, long: bool) {
+    if e.state.outer_definitions != 0 || output.len() >= limit { return }
+    let (last, start, end) = bounded_replay_range(e, false) ?? return
+    if end - start < 2 || e.replay[last].body_trace.is_some() { return }
+    let tokens = replay_list(e, last)
+    let stop = std.num.min(end, start + limit - output.len())
+    let pos = start
+    while pos < stop {
+        let code = tokens[pos].code
+        if code == marker || code >> 21 == 1 || code >> 21 == 2 ||
+            (!long && code == (0x80000000 | e.state.par_id)) { break }
+        pos += 1
+    }
+    if pos == start { return }
+    append_token_run(mut output, tokens, start, pos)
+    e.replay[last].pos = pos
+    e.tokens += pos - start
+}
+
 // Walk an already tokenized group up to the next scanner action. Leave the
 // closing brace, recovery, cancellation and limit failures to the scalar reader.
 // A span may cross replay frames, but this operation never pops a frame.
@@ -180,7 +206,7 @@ priv fn scan_grouped_replay<P>(mut e: TexEngine<P>, mut output: Vec<PackedToken>
     if scan.expand && e.expansion_depth >= MAX_EXPANSION_DEPTH { return depth }
     if output.len() >= limit { return depth }
     let (last, start, end) = bounded_replay_range(e, scan.expand) ?? return depth
-    if replay_length(e, last) - start < 2 { return depth }
+    if end - start < 2 { return depth }
     let count = std.num.min(end - start, limit - output.len())
     let trace = e.replay[last].body_trace
     let floor: u64 = if scan.argument { 1 } else { 0 }
