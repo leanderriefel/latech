@@ -77,45 +77,90 @@ on error. No pointer survives the call.
 | 5 | Undefined command |
 | 6 | Arithmetic error |
 | 7 | Invalid format |
-| 8 | Missing or malformed virtual file |
+| 8 | Missing file, malformed data or stream error |
 | 9 | Unsupported operation or target |
 
 An empty image selects a transient arena. To save a format, pass a fresh
 four-byte-aligned buffer, set `load` to zero, execute `\dump` and persist the
-first `dump_len` bytes. A 2 MiB buffer fits a small initialization. The image
-contains fixed symbol and register tables followed by an append-only pool
-of up to 4,194,304 words. Names share 256 KiB. There are 16,384 symbol
-slots including active characters and primitives. Repeated definitions
-consume pool space even after their bindings expire.
+first `dump_len` bytes. The CVM2 image includes a header, a compact pool,
+the used fonts and symbols, nonzero register bindings and the name bytes.
+Dumping walks live bindings and preserves shared lists. A format can hold
+65,536 symbols, 2 MiB of names and up to 67,108,864 pool words. The VM
+reserves virtual address space for the pool at entry and touches pages on
+demand. A small project can use a much smaller output buffer.
 
-Resume from a writable private map or an owned copy. Pass the original
-dump length and leave additional capacity for new token lists. Resume
-validates references, then reads and mutates the mapped tables directly.
-A dump is specific to the native ABI and CVM version. It cannot replace a
-Latech or pdfTeX format. Treat it as a local build artifact.
+Resume from a writable private map or an owned copy. Pass the original dump
+length and leave space for definitions made during the job. The VM validates
+the image, rebuilds lookup tables and borrows macro bodies and font metrics
+directly from the mapped pool. It reuses the trailing metadata space for
+new pool entries. Always reload a fresh copy for a second job. A CVM2 dump
+is specific to this native ABI. Rebuild older CVM images from source.
 
 The VM packs each category and byte into a 32-bit word. Interned commands
 index a binding table. Macro frames borrow immutable pool spans and refer
 to arguments by stack offsets. A group trail restores bindings and queues
 deferred tokens. Checked scalar paths handle dynamic scanning and expansion
-when a vector scan or integer fast path cannot proceed. The engine reserves
-scratch storage at entry. It limits frames, groups, conditionals and delayed
-expansions to 16,384 each and nested expression or expansion calls to 96.
+when a vector scan or integer fast path cannot proceed. The engine limits
+frames, groups, conditionals and delayed expansions to 16,384 each and
+nested expression or expansion calls to 96.
 
-The output is a diagnostic byte stream. It concatenates message payloads,
-adds a newline for writes to streams 16 and -1, and emits ordinary nonspace
-characters outside messages. Both writes execute immediately. There is no
-shipout queue, paragraph builder, source provenance or TeX error recovery.
-The initial categories include braces and parameter characters. Dimension
-units cover pt, sp, pc, in, cm, mm and bp. The subset has no font-dependent
-units, glue, code-page conversion or full TeX line and transcript formatting.
+### Run TeX Live initialization
 
-For compiler integration, first compare token traces, bindings and diagnostics
-on identical virtual projects. Add source spans and an event interface for
-unexpandable commands before sending results to the existing layout engine.
-Keep the original input and format available for a whole-job retry when a
-feature is unsupported. Never resume the full compiler from partially
-executed CVM state.
+Build the native launcher from this directory on Linux. Use a fresh scratch
+directory for each job that writes files. The launcher creates new local
+files exclusively and refuses to overwrite an existing AUX file.
+
+```sh
+clang -std=c23 -O3 bench/initex.c native/tex_cvm.c native/tex_scan_avx2.c -o /tmp/cvm-initex
+python3 bench/formats.py /tmp/cvm-initex /path/to/latech
+```
+
+The comparison uses the installed `kpsewhich` and pdfTeX recorder to discover
+input directories before timing. Each engine then reads its own inputs.
+The harness runs one warm-up and five rounds on CPU 2, rotates engine order,
+removes old images and checks every fresh dump in a separate process.
+Plain replay checks the version, a measured glyph and the strut dimensions.
+LaTeX replay runs a 1,000-step expl3 integer sum and a string conversion.
+Times include process startup, file I/O and format writing or mapping.
+The inner CVM timer starts after opening the main source and stops before
+printing the diagnostic stream.
+
+To run the launcher independently, pass each TeX or TFM directory with
+`-I`. Search starts in the working directory. Only basenames and an optional
+leading `./` are accepted. For example, from a fresh directory run
+
+```sh
+printf '%s\n' '\input plain \dump' > plain-init.tex
+/tmp/cvm-initex -I "$(dirname "$(kpsewhich plain.tex)")" \
+  -I "$(dirname "$(kpsewhich hyphen.tex)")" \
+  -I "$(dirname "$(kpsewhich cmr10.tfm)")" \
+  -I "$(dirname "$(kpsewhich manfnt.tfm)")" plain-init.tex save plain.cvm
+printf '%s\n' '\message{\fmtversion: \fontname\tenrm}\end' > job.tex
+/tmp/cvm-initex job.tex load plain.cvm
+```
+
+The launcher supplies file callbacks and starts with INITEX category codes.
+The Blood entry keeps its original brace and parameter categories and
+virtual file table. It cannot open disk files. The NUL-delimited table
+cannot represent binary TFM data. Use the launcher for real TeX Live jobs.
+
+### Execution limits
+
+The diagnostic stream concatenates messages and nonspace text. Writes
+execute immediately. Numbered host streams can create files. No command
+launches a shell. The VM implements initialization-time box dimensions,
+TFM glyph metrics, register arithmetic and expansion. It retains patterns,
+exceptions and glyph mappings for later use. It does not break paragraphs,
+apply hyphenation, typeset math, build pages or serialize a PDF. A successful
+article replay proves only macro execution. Some layout commands can be
+bound in definitions but return status 9 when executed. Regex matching uses
+the system POSIX extended syntax and reports only match status.
+
+For shipout, send glyph, glue, kern, rule, box, penalty and deferred-write
+events to the layout engine. Connect the resulting pages to the existing
+PDF writer. Compare page geometry, text and generated files before enabling
+this path in the compiler. Keep original inputs available for whole-job
+retry when a primitive is unsupported.
 
 ### Compare native execution
 

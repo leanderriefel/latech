@@ -1,6 +1,10 @@
 #define _GNU_SOURCE
 #include "avx2.h"
 #include <limits.h>
+#include <stdio.h>
+#include <regex.h>
+#include <time.h>
+#include "cvm_host.h"
 #include <setjmp.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -18,20 +22,36 @@ enum {
     ARG = 4096,
     SP = 10 * 256 + 32,
     LITERAL = 1u << 30,
-    HASH = 32768,
-    SYMBOLS = 16384,
-    NAMES = 262144,
-    POOL = 4194304,
+    HASH = 131072,
+    SYMBOLS = 65536,
+    NAMES = 2097152,
+    POOL = 67108864,
     CAT = SYMBOLS,
-    EOL = CAT + 256,
+    LC = CAT + 256,
+    UC = LC + 256,
+    SF = UC + 256,
+    MC = SF + 256,
+    DC = MC + 256,
+    EOL = DC + 256,
     ESC = EOL + 1,
-    COUNTS = ESC + 1,
-    DIMENS = COUNTS + 32768,
-    TOKENS = DIMENS + 32768,
+    CURRENT_FONT = ESC + 1,
+    FAMILY,
+    BOXES = FAMILY + 48,
+    SHAPE = BOXES + 32768,
+    PARAM = SHAPE + 1,
+    COUNTS = PARAM + 256,
+    DPARAM = COUNTS + 32768,
+    DIMENS = DPARAM + 128,
+    GPARAM = DIMENS + 32768,
+    SKIPS = GPARAM + 64,
+    MUPARAM = SKIPS + 32768,
+    MUSKIPS = MUPARAM + 8,
+    TPARAM = MUSKIPS + 32768,
+    TOKENS = TPARAM + 64,
     SLOTS = TOKENS + 32768,
     DEPTH = 16384,
     TEMP = 1048576,
-    MAGIC = 0x314d5643,
+    MAGIC = 0x324d5643,
 };
 enum { BAD = 1, LIMIT, DEPTH_ERROR, CAPACITY, UNDEFINED, ARITH, FORMAT, FILE_ERROR, UNSUPPORTED };
 enum { GLOBAL = 1, LONG = 2, OUTER = 4, PROTECTED = 8 };
@@ -47,7 +67,30 @@ enum {
     Register,
     Alias,
     Shorthand,
+    CharDef,
+    Constant,
+    Font,
+    SelectFont,
+    FontParam,
+    Family,
+    BoxDim,
+    Setbox,
+    Read,
+    Parshape,
     Math,
+    ChangeCase,
+    IgnoreSpaces,
+    Paragraph,
+    Internal,
+    Patterns,
+    Interaction,
+    Box,
+    Rule,
+    Kern,
+    Open,
+    Errmessage,
+    Show,
+    Unsupported,
     Begin,
     EndGroup,
     Aftergroup,
@@ -72,6 +115,15 @@ enum {
     Input,
     Scantokens,
     Numexpr,
+    Endinput,
+    Fontname,
+    Revision,
+    Expanded,
+    Compare,
+    FileSize,
+    PdfString,
+    PdfMatch,
+    JobName,
     Unless,
     If,
     Ifcat,
@@ -83,6 +135,11 @@ enum {
     Ifx,
     Ifcase,
     Ifdefined,
+    Ifinc,
+    Ifmode,
+    Ifbox,
+    Ifeof,
+    Iffontchar,
     Ifcsname,
     Else,
     Or,
@@ -99,6 +156,312 @@ static const struct {
     int op, val;
 } prim[] = {{"relax", Relax, 0},
             {"par", Par, 0},
+            {"lastnodetype", Internal, 5},
+            {"parshape", Parshape, 0},
+            {"pdffilemoddate", FileSize, 1},
+            {"pdffiledump", FileSize, 2},
+            {"pdfmdfivesum", FileSize, 3},
+            {"pdfescapestring", PdfString, 0},
+            {"pdfescapename", PdfString, 1},
+            {"pdfmatch", PdfMatch, 0},
+            {"lastpenalty", Internal, 3},
+            {"lastskip", Internal, 4},
+            {"deadcycles", Alias, PARAM + 79},
+            {"pdfcreationdate", Revision, 3},
+            {"pdfrandomseed", Alias, PARAM + 78},
+            {"marks", Unsupported, 1},
+            {"mathaccent", Unsupported, 2},
+            {"mathbin", Unsupported, 3},
+            {"mathchoice", Unsupported, 4},
+            {"mathclose", Unsupported, 5},
+            {"mathinner", Unsupported, 6},
+            {"mathop", Unsupported, 7},
+            {"mathopen", Unsupported, 8},
+            {"mathord", Unsupported, 9},
+            {"mathpunct", Unsupported, 10},
+            {"mathrel", Unsupported, 11},
+            {"mkern", Unsupported, 12},
+            {"mskip", Unsupported, 13},
+            {"delimiter", Unsupported, 14},
+            {"accent", Unsupported, 15},
+            {"eqno", Unsupported, 16},
+            {"leqno", Unsupported, 17},
+            {"above", Unsupported, 18},
+            {"abovewithdelims", Unsupported, 19},
+            {"atop", Unsupported, 20},
+            {"atopwithdelims", Unsupported, 21},
+            {"over", Unsupported, 22},
+            {"overwithdelims", Unsupported, 23},
+            {"radical", Unsupported, 24},
+            {"left", Unsupported, 25},
+            {"right", Unsupported, 26},
+            {"limits", Unsupported, 27},
+            {"nolimits", Unsupported, 28},
+            {"nonscript", Unsupported, 29},
+            {"noboundary", Unsupported, 30},
+            {"displaylimits", Unsupported, 31},
+            {"displaystyle", Unsupported, 32},
+            {"textstyle", Unsupported, 33},
+            {"scriptstyle", Unsupported, 34},
+            {"scriptscriptstyle", Unsupported, 35},
+            {"underline", Unsupported, 36},
+            {"overline", Unsupported, 37},
+            {"vcenter", Unsupported, 38},
+            {"vsplit", Unsupported, 39},
+            {"hfilneg", Kern, 9},
+            {"vfilneg", Kern, 10},
+            {"ignorespaces", IgnoreSpaces, 0},
+            {"setlanguage", Unsupported, 42},
+            {"showbox", Unsupported, 43},
+            {"showlists", Unsupported, 44},
+
+            {"ifincsname", Ifinc, 0},
+            {"currentgrouplevel", Internal, 0},
+            {"inputlineno", Internal, 1},
+            {"currentiflevel", Internal, 2},
+            {"pdfglyphtounicode", Patterns, 2},
+            {"globaldefs", Alias, PARAM + 0},
+            {"mag", Alias, PARAM + 1},
+            {"defaulthyphenchar", Alias, PARAM + 2},
+            {"defaultskewchar", Alias, PARAM + 3},
+            {"newlinechar", Alias, PARAM + 4},
+            {"time", Alias, PARAM + 5},
+            {"day", Alias, PARAM + 6},
+            {"month", Alias, PARAM + 7},
+            {"year", Alias, PARAM + 8},
+            {"tolerance", Alias, PARAM + 9},
+            {"maxdeadcycles", Alias, PARAM + 10},
+            {"hangafter", Alias, PARAM + 11},
+            {"language", Alias, PARAM + 12},
+            {"lefthyphenmin", Alias, PARAM + 13},
+            {"righthyphenmin", Alias, PARAM + 14},
+            {"pretolerance", Alias, PARAM + 15},
+            {"hbadness", Alias, PARAM + 16},
+            {"vbadness", Alias, PARAM + 17},
+            {"linepenalty", Alias, PARAM + 18},
+            {"hyphenpenalty", Alias, PARAM + 19},
+            {"exhyphenpenalty", Alias, PARAM + 20},
+            {"binoppenalty", Alias, PARAM + 21},
+            {"relpenalty", Alias, PARAM + 22},
+            {"clubpenalty", Alias, PARAM + 23},
+            {"widowpenalty", Alias, PARAM + 24},
+            {"displaywidowpenalty", Alias, PARAM + 25},
+            {"brokenpenalty", Alias, PARAM + 26},
+            {"predisplaypenalty", Alias, PARAM + 27},
+            {"postdisplaypenalty", Alias, PARAM + 28},
+            {"interlinepenalty", Alias, PARAM + 29},
+            {"floatingpenalty", Alias, PARAM + 30},
+            {"outputpenalty", Alias, PARAM + 31},
+            {"doublehyphendemerits", Alias, PARAM + 32},
+            {"finalhyphendemerits", Alias, PARAM + 33},
+            {"adjdemerits", Alias, PARAM + 34},
+            {"looseness", Alias, PARAM + 35},
+            {"pausing", Alias, PARAM + 36},
+            {"holdinginserts", Alias, PARAM + 37},
+            {"tracingonline", Alias, PARAM + 38},
+            {"tracingmacros", Alias, PARAM + 39},
+            {"tracingstats", Alias, PARAM + 40},
+            {"tracingparagraphs", Alias, PARAM + 41},
+            {"tracingpages", Alias, PARAM + 42},
+            {"tracingoutput", Alias, PARAM + 43},
+            {"tracinglostchars", Alias, PARAM + 44},
+            {"tracingcommands", Alias, PARAM + 45},
+            {"tracingrestores", Alias, PARAM + 46},
+            {"uchyph", Alias, PARAM + 47},
+            {"fam", Alias, PARAM + 48},
+            {"delimiterfactor", Alias, PARAM + 49},
+            {"showboxbreadth", Alias, PARAM + 50},
+            {"showboxdepth", Alias, PARAM + 51},
+            {"errorcontextlines", Alias, PARAM + 52},
+            {"pdfoutput", Alias, PARAM + 53},
+            {"pdfminorversion", Alias, PARAM + 54},
+            {"pdfobjcompresslevel", Alias, PARAM + 55},
+            {"pdfcompresslevel", Alias, PARAM + 56},
+            {"pdfdecimaldigits", Alias, PARAM + 57},
+            {"pdfpkresolution", Alias, PARAM + 58},
+            {"tracingassigns", Alias, PARAM + 59},
+            {"tracinggroups", Alias, PARAM + 60},
+            {"tracingifs", Alias, PARAM + 61},
+            {"tracingscantokens", Alias, PARAM + 62},
+            {"tracingnesting", Alias, PARAM + 63},
+            {"savingvdiscards", Alias, PARAM + 64},
+            {"savinghyphcodes", Alias, PARAM + 65},
+            {"interactionmode", Alias, PARAM + 66},
+            {"pdfadjustspacing", Alias, PARAM + 67},
+            {"pdfprotrudechars", Alias, PARAM + 68},
+            {"pdftracingfonts", Alias, PARAM + 69},
+            {"pdfgentounicode", Alias, PARAM + 70},
+            {"pdfinclusioncopyfonts", Alias, PARAM + 71},
+            {"pdfsuppresswarningpagegroup", Alias, PARAM + 72},
+            {"pdfimageresolution", Alias, PARAM + 73},
+            {"pdfdraftmode", Alias, PARAM + 74},
+            {"pdfshellescape", Alias, PARAM + 75},
+            {"pdftexversion", Alias, PARAM + 76},
+            {"eTeXversion", Alias, PARAM + 77},
+            {"hfuzz", Alias, DPARAM + 0},
+            {"vfuzz", Alias, DPARAM + 1},
+            {"overfullrule", Alias, DPARAM + 2},
+            {"hsize", Alias, DPARAM + 3},
+            {"vsize", Alias, DPARAM + 4},
+            {"maxdepth", Alias, DPARAM + 5},
+            {"splitmaxdepth", Alias, DPARAM + 6},
+            {"boxmaxdepth", Alias, DPARAM + 7},
+            {"lineskiplimit", Alias, DPARAM + 8},
+            {"delimitershortfall", Alias, DPARAM + 9},
+            {"nulldelimiterspace", Alias, DPARAM + 10},
+            {"scriptspace", Alias, DPARAM + 11},
+            {"mathsurround", Alias, DPARAM + 12},
+            {"predisplaysize", Alias, DPARAM + 13},
+            {"displaywidth", Alias, DPARAM + 14},
+            {"displayindent", Alias, DPARAM + 15},
+            {"parindent", Alias, DPARAM + 16},
+            {"hangindent", Alias, DPARAM + 17},
+            {"hoffset", Alias, DPARAM + 18},
+            {"voffset", Alias, DPARAM + 19},
+            {"pdfpageheight", Alias, DPARAM + 20},
+            {"pdfpagewidth", Alias, DPARAM + 21},
+            {"pdfhorigin", Alias, DPARAM + 22},
+            {"pdfvorigin", Alias, DPARAM + 23},
+            {"prevdepth", Alias, DPARAM + 24},
+            {"emergencystretch", Alias, DPARAM + 25},
+            {"baselineskip", Alias, GPARAM + 0},
+            {"lineskip", Alias, GPARAM + 1},
+            {"parskip", Alias, GPARAM + 2},
+            {"abovedisplayskip", Alias, GPARAM + 3},
+            {"abovedisplayshortskip", Alias, GPARAM + 4},
+            {"belowdisplayskip", Alias, GPARAM + 5},
+            {"belowdisplayshortskip", Alias, GPARAM + 6},
+            {"leftskip", Alias, GPARAM + 7},
+            {"rightskip", Alias, GPARAM + 8},
+            {"topskip", Alias, GPARAM + 9},
+            {"splittopskip", Alias, GPARAM + 10},
+            {"tabskip", Alias, GPARAM + 11},
+            {"spaceskip", Alias, GPARAM + 12},
+            {"xspaceskip", Alias, GPARAM + 13},
+            {"parfillskip", Alias, GPARAM + 14},
+            {"thinmuskip", Alias, MUPARAM + 0},
+            {"medmuskip", Alias, MUPARAM + 1},
+            {"thickmuskip", Alias, MUPARAM + 2},
+            {"everyjob", Alias, TPARAM + 0},
+            {"everyeof", Alias, TPARAM + 1},
+            {"everyhbox", Alias, TPARAM + 2},
+            {"everyvbox", Alias, TPARAM + 3},
+            {"everypar", Alias, TPARAM + 4},
+            {"everymath", Alias, TPARAM + 5},
+            {"everydisplay", Alias, TPARAM + 6},
+            {"everycr", Alias, TPARAM + 7},
+            {"output", Alias, TPARAM + 8},
+            {"errhelp", Alias, TPARAM + 9},
+            {"pdfpageattr", Alias, TPARAM + 10},
+            {"pdfpagesattr", Alias, TPARAM + 11},
+            {"pdfpageresources", Alias, TPARAM + 12},
+            {"lccode", Register, LC},
+            {"uccode", Register, UC},
+            {"sfcode", Register, SF},
+            {"mathcode", Register, MC},
+            {"delcode", Register, DC},
+            {"skip", Register, SKIPS},
+            {"muskip", Register, MUSKIPS},
+            {"skipdef", Shorthand, SKIPS},
+            {"muskipdef", Shorthand, MUSKIPS},
+            {"chardef", CharDef, 0},
+            {"mathchardef", CharDef, 1},
+            {"font", Font, 0},
+            {"nullfont", SelectFont, 0},
+            {"fontdimen", FontParam, 0},
+            {"hyphenchar", FontParam, 1},
+            {"skewchar", FontParam, 2},
+            {"textfont", Family, 0},
+            {"scriptfont", Family, 16},
+            {"scriptscriptfont", Family, 32},
+            {"fontname", Fontname, 0},
+            {"setbox", Setbox, 0},
+            {"hbox", Box, 0},
+            {"vbox", Box, 1},
+            {"vtop", Box, 2},
+            {"box", Box, 3},
+            {"copy", Box, 4},
+            {"unhbox", Box, 5},
+            {"unvbox", Box, 6},
+            {"lastbox", Box, 7},
+            {"unhcopy", Box, 8},
+            {"unvcopy", Box, 9},
+            {"wd", BoxDim, 0},
+            {"ht", BoxDim, 1},
+            {"dp", BoxDim, 2},
+            {"vrule", Rule, 0},
+            {"hrule", Rule, 1},
+            {"kern", Kern, 0},
+            {"hskip", Kern, 1},
+            {"vskip", Kern, 2},
+            {"lowercase", ChangeCase, LC},
+            {"uppercase", ChangeCase, UC},
+            {"patterns", Patterns, 0},
+            {"hyphenation", Patterns, 1},
+            {"batchmode", Interaction, 0},
+            {"nonstopmode", Interaction, 1},
+            {"scrollmode", Interaction, 2},
+            {"errorstopmode", Interaction, 3},
+            {"openin", Open, 0},
+            {"closein", Open, 1},
+            {"openout", Open, 2},
+            {"closeout", Open, 3},
+            {"read", Read, 0},
+            {"readline", Read, 1},
+            {"endinput", Endinput, 0},
+            {"ifeof", Ifeof, 0},
+            {"ifvoid", Ifbox, 0},
+            {"ifhbox", Ifbox, 1},
+            {"ifvbox", Ifbox, 2},
+            {"ifvmode", Ifmode, 0},
+            {"ifhmode", Ifmode, 1},
+            {"ifmmode", Ifmode, 2},
+            {"ifinner", Ifmode, 3},
+            {"iffontchar", Iffontchar, 0},
+            {"eTeXrevision", Revision, 0},
+            {"pdftexrevision", Revision, 1},
+            {"pdftexbanner", Revision, 2},
+            {"jobname", JobName, 0},
+            {"pdfstrcmp", Compare, 0},
+            {"pdffilesize", FileSize, 0},
+            {"expanded", Expanded, 0},
+            {"errmessage", Errmessage, 0},
+            {"show", Show, 0},
+            {"showthe", Show, 1},
+            {"cr", Unsupported, 45},
+            {"crcr", Unsupported, 46},
+            {"insert", Unsupported, 47},
+            {"shipout", Unsupported, 48},
+            {"special", Unsupported, 49},
+            {"mathchar", Unsupported, 50},
+            {"char", Unsupported, 51},
+            {"halign", Unsupported, 52},
+            {"valign", Unsupported, 53},
+            {"noalign", Unsupported, 54},
+            {"omit", Unsupported, 55},
+            {"span", Unsupported, 56},
+            {"penalty", Kern, 11},
+            {"mark", Unsupported, 58},
+            {"vadjust", Unsupported, 59},
+            {"leaders", Unsupported, 60},
+            {"cleaders", Unsupported, 61},
+            {"xleaders", Unsupported, 62},
+            {"hfil", Kern, 3},
+            {"hfill", Kern, 4},
+            {"hss", Kern, 5},
+            {"vfil", Kern, 6},
+            {"vfill", Kern, 7},
+            {"vss", Kern, 8},
+            {"indent", Paragraph, 1},
+            {"noindent", Paragraph, 0},
+            {"raise", Unsupported, 71},
+            {"lower", Unsupported, 72},
+            {"moveleft", Unsupported, 73},
+            {"moveright", Unsupported, 74},
+            {"unskip", Kern, 12},
+            {"unkern", Unsupported, 76},
+            {"unpenalty", Kern, 13},
+
             {"def", Def, 0},
             {"gdef", Def, 1},
             {"edef", Def, 2},
@@ -147,6 +510,9 @@ static const struct {
             {"input", Input, 0},
             {"scantokens", Scantokens, 0},
             {"numexpr", Numexpr, 0},
+            {"dimexpr", Numexpr, 1},
+            {"glueexpr", Numexpr, 2},
+            {"muexpr", Numexpr, 3},
             {"unless", Unless, 0},
             {"if", If, 0},
             {"ifcat", Ifcat, 0},
@@ -163,13 +529,14 @@ static const struct {
             {"or", Or, 0},
             {"fi", Fi, 0}};
 
-// All references inside the image are indices. Resume on a writable private map.
+// Live indexes are rebuilt from the compact image. The token pool stays mapped.
 typedef struct {
     T magic, used, names, count, par;
     T hash[HASH], offset[SYMBOLS], length[SYMBOLS];
     Byte name[NAMES];
     Eq eq[SLOTS];
-    T pool[];
+    T nfonts, patterns;
+    T *pool;
 } Image;
 typedef struct {
     const T *p;
@@ -178,23 +545,56 @@ typedef struct {
     const Byte *src;
     size_t pos, end, next;
     int eol, state;
+    T line, file;
 } Frame;
 typedef struct {
     T key;
     Eq old;
 } Save;
 typedef struct {
+    int32_t width, stretch, shrink, grow, reduce;
+} Glue;
+typedef struct {
+    int32_t dim[3], kind;
+} BoxSize;
+typedef struct {
+    BoxSize box;
+    T level, slot;
+    bool global, exact;
+    int32_t amount;
+} Packing;
+typedef struct {
+    T name, cs, first, last;
+    int32_t size, design, hyphen, skew, param[65];
+    T metrics, pages;
+} Typeface;
+enum { FONTS = 1024 };
+typedef struct {
     jmp_buf quit;
     int error;
     Image *im;
+    T *scratch;
+    T data_start, relocations;
+    char timestamp[40];
     T capacity, top, at, nt, nb, depth, ns, ncond, na, rec, restricted, custom;
     T rescanned, after, delayed[DEPTH];
     uint64_t steps, limit;
-    bool simd, dump, rebuild;
+    bool simd, dump, rebuild, paragraph, math_mode, display;
     Byte letters[16];
     const Byte *files;
     size_t files_len, out_len, out_max;
     Byte *out;
+    const CvmHost *host;
+    CvmFile in[16];
+    size_t cursor[16];
+    bool eof[16], writing[16];
+    T box_depth, last, in_csname;
+    int32_t last_penalty, last_type;
+    Glue last_skip;
+    BoxSize last_box;
+    T forwarding[TEMP];
+    Packing boxes[DEPTH];
+    Typeface font[FONTS];
     Frame stack[DEPTH];
     Save save[TEMP];
     T group[DEPTH], arg[TEMP], tmp[TEMP];
@@ -202,6 +602,19 @@ typedef struct {
 } VM;
 
 [[noreturn]] static void fail(VM *v, int err) {
+    if (v->host && v->host->diagnose) {
+        T id = 0, line = 0;
+        for (T i = v->top; i; i--) {
+            Frame *f = &v->stack[i - 1];
+            if (f->src && (f->file || i == 1)) {
+                id = f->file;
+                line = f->line;
+                break;
+            }
+        }
+        T k = v->last >= CS && v->last < CS + v->im->count ? v->last - CS : 0;
+        v->host->diagnose(v->host->context, id, line, err, v->im->name + v->im->offset[k], v->im->length[k]);
+    }
     v->error = err;
     longjmp(v->quit, 1);
 }
@@ -295,12 +708,37 @@ static void init(VM *v) {
     const Byte codes[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 13, 14, 15};
     for (size_t i = 0; i < sizeof codes; i++)
         m->eq[CAT + (Byte)s[i]].val = codes[i];
+    if (v->host) {
+        const char *other = "{}$&#^_\t~";
+        while (*other)
+            m->eq[CAT + (Byte)*other++].val = 12;
+    }
+    for (int i = 0; i < 256; i++) {
+        m->eq[LC + i].val = letter(i) ? i | 32 : 0;
+        m->eq[UC + i].val = letter(i) ? i & ~32 : 0;
+        m->eq[SF + i].val = i >= 'A' && i <= 'Z' ? 999 : 1000;
+        m->eq[MC + i].val = i + (letter(i) ? 0x7100 : i >= '0' && i <= '9' ? 0x7000 : 0);
+        m->eq[DC + i].val = i == '.' ? 0 : -1;
+    }
+    m->eq[PARAM + 66].val = 3;
+    m->eq[PARAM + 1].val = 1000;
+    m->eq[PARAM + 2].val = 45;
+    m->eq[PARAM + 3].val = m->eq[PARAM + 4].val = -1;
+    m->eq[PARAM + 9].val = 10000;
+    m->eq[PARAM + 10].val = 25;
+    m->eq[PARAM + 11].val = 1;
     m->eq[EOL].val = 13;
     m->eq[ESC].val = 92;
     for (size_t i = 0; i < sizeof prim / sizeof *prim; i++) {
         T t = intern(v, (const Byte *)prim[i].name, strlen(prim[i].name), true);
         m->eq[t - CS] = (Eq){.op = prim[i].op, .val = prim[i].val};
         if (prim[i].op == Par) m->par = t;
+        if (v->host && (!strcmp(prim[i].name, "bgroup") || !strcmp(prim[i].name, "egroup") ||
+                        !strcmp(prim[i].name, "bye")))
+            m->eq[t - CS] = (Eq){};
+        if (prim[i].op == SelectFont) v->font[0].cs = t;
+        if (!strcmp(prim[i].name, "pdftexversion")) m->eq[prim[i].val].val = 140;
+        if (!strcmp(prim[i].name, "eTeXversion")) m->eq[prim[i].val].val = 2;
     }
 }
 
@@ -315,7 +753,7 @@ static void set(VM *v, T key, Eq x, bool global) {
     if (level && e->level != level) save(v, key, *e);
     x.level = level;
     *e = x;
-    if (key >= CAT && key < EOL) {
+    if (key >= CAT && key < LC) {
         v->rebuild = true;
         if ((x.val == 11) != letter(key - CAT)) v->custom = 1;
     }
@@ -324,7 +762,12 @@ static void set(VM *v, T key, Eq x, bool global) {
 static inline Frame *frame(VM *v) {
     if (v->top == DEPTH) fail(v, DEPTH_ERROR);
     Frame *f = &v->stack[v->top++];
-    *f = (Frame){.mark = v->at};
+    // Token frames never consult the file cursor. Initializing only the
+    // common fields keeps a single lookahead from clearing a whole frame.
+    f->mark = v->at;
+    f->params = 0;
+    f->literal = false;
+    f->src = NULL;
     return f;
 }
 
@@ -348,6 +791,9 @@ static inline void trim(VM *v) {
 static void source(VM *v, const Byte *p, size_t n) {
     if (!n) return;
     Frame *f = frame(v);
+    f->n = 0;
+    f->p = NULL;
+    f->line = f->file = 0;
     f->src = p;
     f->next = n;
     f->end = 0;
@@ -409,6 +855,7 @@ static T lex(VM *v, Frame *f) {
             else
                 while (i < n && f->src[start + i] != 10 && f->src[start + i] != 13)
                     i++;
+            f->line++;
             f->pos = start;
             f->end = start + i;
             f->state = 0;
@@ -491,7 +938,8 @@ static T lex(VM *v, Frame *f) {
     }
 }
 
-static inline T raw(VM *v) {
+static void list(VM *v, T id, bool literal);
+static T raw_slow(VM *v) {
     for (;;) {
         if (!v->top) return 0;
         Frame *f = &v->stack[v->top - 1];
@@ -519,13 +967,31 @@ static inline T raw(VM *v) {
             continue;
         }
         if (!t) {
+            bool eof = f->src && f->file;
             pop(v);
+            if (eof) list(v, v->im->eq[TPARAM + 1].val, false);
             continue;
         }
         charge(v, 1);
         if (v->restricted && t >= CS && !(t & LITERAL) && (meaning(v, t).flags & OUTER)) fail(v, BAD);
         return t;
     }
+}
+
+static inline __attribute__((always_inline)) T raw(VM *v) {
+    if (v->top) {
+        Frame *f = &v->stack[v->top - 1];
+        if (f->n && !f->literal) {
+            T t = *f->p;
+            if (t - ARG - 1 >= 9 && (!v->restricted || t < CS)) {
+                charge(v, 1);
+                f->n--;
+                f->p++;
+                return t;
+            }
+        }
+    }
+    return raw_slow(v);
 }
 
 static T need(VM *v) {
@@ -725,11 +1191,14 @@ static T expanded(VM *v) {
     return t & ~LITERAL;
 }
 
+static bool spacer(VM *v, T t) {
+    return t == SP || (t >= CS && meaning(v, t).op == Character && meaning(v, t).val == SP);
+}
 static T skip(VM *v) {
     T t;
     do
         t = expanded(v);
-    while (t == SP);
+    while (spacer(v, t));
     return t;
 }
 
@@ -739,7 +1208,7 @@ static void equals(VM *v) {
 }
 
 static bool keyword(VM *v, const char *s) {
-    T seen[8], n = 0, t = skip(v);
+    T seen[32], n = 0, t = skip(v);
     for (;;) {
         if (t >= CS || ((t & 255) | 32) != (Byte)*s) {
             back(v, t);
@@ -879,13 +1348,14 @@ static inline bool fast_true(VM *v) {
     return true;
 }
 
+static Glue typed_expr(VM *v, int kind);
 static int32_t number(VM *v);
 static int32_t expr(VM *v, int precedence);
 static T reg(VM *v, Eq e) {
     if (e.op == Alias) return e.val;
     if (e.op != Register) fail(v, BAD);
     int i = number(v);
-    if ((unsigned)i >= (e.val == CAT ? 256u : 32768u)) fail(v, BAD);
+    if ((unsigned)i >= (e.val < EOL ? 256u : 32768u)) fail(v, BAD);
     return e.val + i;
 }
 
@@ -909,11 +1379,22 @@ static int64_t digits(VM *v, T t, int base, bool dim) {
         n = checked(v, n * base + d);
         t = next(v, NORMAL) & ~LITERAL;
     }
-    if (t != SP) back(v, t);
+    if (!spacer(v, t)) back(v, t);
     if (!any && !(dim && (t == other('.') || t == other(',')))) fail(v, BAD);
     return n;
 }
 
+#include "cvm_metrics.h"
+static int32_t internal(VM *v, int which) {
+    if (which == 0) return v->depth;
+    if (which == 2) return v->ncond;
+    if (which == 3) return v->last_penalty;
+    if (which == 4) return v->last_skip.width;
+    if (which == 5) return v->last_type - 1;
+    for (T i = v->top; i; i--)
+        if (v->stack[i - 1].src) return v->stack[i - 1].line;
+    return 0;
+}
 static int32_t number(VM *v) {
     if (v->top) {
         Frame *f = &v->stack[v->top - 1];
@@ -931,10 +1412,21 @@ static int32_t number(VM *v) {
     Eq e = meaning(v, t);
     if (e.op == Register || e.op == Alias) {
         T slot = reg(v, e);
-        if (slot >= TOKENS) fail(v, BAD);
+        if (slot >= TPARAM) fail(v, BAD);
         n = v->im->eq[slot].val;
-    } else if (e.op == Numexpr)
-        n = expr(v, 0);
+        if (slot >= GPARAM) n = glue_at(v, slot).width;
+    } else if (e.op == FontParam)
+        n = *font_param(v, e);
+    else if (e.op == BoxDim)
+        n = box_at(v, BOXES + bounded(v, 32768)).dim[e.val];
+    else if (e.op == Parshape)
+        n = v->im->pool[v->im->eq[SHAPE].val];
+    else if (e.op == Internal)
+        n = internal(v, e.val);
+    else if (e.op == Constant)
+        n = e.val;
+    else if (e.op == Numexpr)
+        n = e.val ? typed_expr(v, e.val).width : expr(v, 0);
     else if (t == other(96)) {
         t = need(v);
         if (t < CS + 256)
@@ -944,7 +1436,7 @@ static int32_t number(VM *v) {
             n = v->im->name[v->im->offset[t - CS]];
         }
         t = next(v, NORMAL) & ~LITERAL;
-        if (t != SP) back(v, t);
+        if (!spacer(v, t)) back(v, t);
     } else if (t == other(39) || t == other(34))
         n = digits(v, expanded(v), t == other(39) ? 8 : 16, false);
     else
@@ -992,7 +1484,7 @@ operators:
             }
         }
         t = next(v, NORMAL) & ~LITERAL;
-        if (t == SP) continue;
+        if (spacer(v, t)) continue;
         int p = t == other('*') || t == other('/') ? 2 : t == other('+') || t == other('-') ? 1 : 0;
         if (p <= precedence) {
             if (precedence || meaning(v, t).op != Relax) back(v, t);
@@ -1017,16 +1509,25 @@ operators:
     return n;
 }
 
-static int32_t dimension(VM *v) {
+static int32_t measure(VM *v, bool mu, int32_t *order) {
     T t;
     int sign = signs(v, &t);
     Eq e = meaning(v, t);
     int64_t n;
+    if (e.op == Internal && e.val == 4) return sign * v->last_skip.width;
+    if (e.op == BoxDim) return sign * box_at(v, BOXES + bounded(v, 32768)).dim[e.val];
+    if (e.op == FontParam && !e.val) return checked(v, (int64_t)sign * *font_param(v, e));
     if (e.op == Register || e.op == Alias) {
         T k = reg(v, e);
-        if (k >= TOKENS) fail(v, BAD);
+        if (k >= TPARAM) fail(v, BAD);
+        if (k >= GPARAM) return sign * glue_at(v, k).width;
         n = v->im->eq[k].val;
-        if (k >= DIMENS) return checked(v, sign * n);
+        if (k >= DPARAM) return checked(v, sign * n);
+    } else if (e.op == Constant)
+        n = e.val;
+    else if (e.op == Numexpr) {
+        if (e.val) return sign * typed_expr(v, e.val).width;
+        n = expr(v, 0);
     } else
         n = digits(v, t, 10, true);
     int64_t frac = 0, scale = 1;
@@ -1041,25 +1542,179 @@ static int32_t dimension(VM *v) {
     }
     back(v, t);
     int64_t x = n * 65536 + (frac * 65536 + scale / 2) / scale;
-    if (keyword(v, "sp"))
-        x = n;
-    else if (keyword(v, "pt")) {
-    } else if (keyword(v, "in"))
-        x = x * 7227 / 100;
-    else if (keyword(v, "cm"))
-        x = x * 7227 / 254;
-    else if (keyword(v, "mm"))
-        x = x * 7227 / 2540;
-    else if (keyword(v, "bp"))
-        x = x * 7227 / 7200;
-    else if (keyword(v, "pc"))
-        x *= 12;
-    else
-        fail(v, UNSUPPORTED);
+    if (order && keyword(v, "fil")) {
+        *order = 1;
+        while (*order < 3 && keyword(v, "l"))
+            (*order)++;
+    } else if (mu) {
+        if (!keyword(v, "mu")) fail(v, BAD);
+    } else {
+        if (keyword(v, "true")) {
+            int mag = v->im->eq[PARAM + 1].val;
+            if (mag <= 0 || mag > 32768) fail(v, ARITH);
+            x = x * 1000 / mag;
+            if (x > INT64_MAX / 14856 || x < INT64_MIN / 14856) fail(v, ARITH);
+        }
+        if (keyword(v, "sp"))
+            x = n;
+        else if (keyword(v, "pt")) {
+        } else if (keyword(v, "in"))
+            x = x * 7227 / 100;
+        else if (keyword(v, "cm"))
+            x = x * 7227 / 254;
+        else if (keyword(v, "mm"))
+            x = x * 7227 / 2540;
+        else if (keyword(v, "bp"))
+            x = x * 7227 / 7200;
+        else if (keyword(v, "pc"))
+            x *= 12;
+        else if (keyword(v, "dd"))
+            x = x * 1238 / 1157;
+        else if (keyword(v, "cc"))
+            x = x * 14856 / 1157;
+        else {
+            int32_t unit;
+            if (keyword(v, "em"))
+                unit = v->font[v->im->eq[CURRENT_FONT].val].param[6];
+            else if (keyword(v, "ex"))
+                unit = v->font[v->im->eq[CURRENT_FONT].val].param[5];
+            else {
+                T u = skip(v);
+                Eq a = meaning(v, u);
+                if (a.op == FontParam && !a.val)
+                    unit = *font_param(v, a);
+                else if (a.op == BoxDim)
+                    unit = box_at(v, BOXES + bounded(v, 32768)).dim[a.val];
+                else if (a.op == Register || a.op == Alias) {
+                    T k = reg(v, a);
+                    if (k < DPARAM || k >= TPARAM) fail(v, BAD);
+                    unit = k >= GPARAM ? glue_at(v, k).width : v->im->eq[k].val;
+                } else
+                    fail(v, UNSUPPORTED);
+            }
+            __int128 product = (__int128)x * unit / 65536;
+            if (product > INT_MAX || product < -INT_MAX) fail(v, ARITH);
+            x = (int64_t)product;
+            if (x <= -1073741824 || x >= 1073741824) fail(v, ARITH);
+            return sign * x;
+        }
+    }
     t = next(v, NORMAL) & ~LITERAL;
-    if (t != SP) back(v, t);
+    if (!spacer(v, t)) back(v, t);
     if (x <= -1073741824 || x >= 1073741824) fail(v, ARITH);
     return sign * x;
+}
+static int32_t dimension(VM *v) {
+    enter(v);
+    int32_t d = measure(v, false, NULL);
+    v->rec--;
+    return d;
+}
+static Glue glue(VM *v, bool mu) {
+    Glue g = {};
+    T t;
+    int sign = signs(v, &t);
+    Eq a = meaning(v, t);
+    if (a.op == Internal && a.val == 4) {
+        g = v->last_skip;
+        g.width *= sign;
+        g.stretch *= sign;
+        g.shrink *= sign;
+        return g;
+    }
+    if ((a.op == Numexpr && a.val >= 2) ||
+        ((a.op == Alias || a.op == Register) && a.val >= GPARAM && a.val < TPARAM)) {
+        g = a.op == Numexpr ? typed_expr(v, a.val) : glue_at(v, reg(v, a));
+        g.width *= sign;
+        g.stretch *= sign;
+        g.shrink *= sign;
+        return g;
+    }
+    back(v, t);
+    g.width = sign * measure(v, mu, NULL);
+    if (keyword(v, "plus")) g.stretch = measure(v, mu, &g.grow);
+    if (keyword(v, "minus")) g.shrink = measure(v, mu, &g.reduce);
+    return g;
+}
+static Glue add_glue(VM *v, Glue g, Glue b) {
+    g.width = checked(v, (int64_t)g.width + b.width);
+    if (!g.stretch || b.grow > g.grow) {
+        g.stretch = b.stretch;
+        g.grow = b.grow;
+    } else if (b.grow == g.grow)
+        g.stretch = checked(v, (int64_t)g.stretch + b.stretch);
+    if (!g.shrink || b.reduce > g.reduce) {
+        g.shrink = b.shrink;
+        g.reduce = b.reduce;
+    } else if (b.reduce == g.reduce)
+        g.shrink = checked(v, (int64_t)g.shrink + b.shrink);
+    return g;
+}
+static Glue glue_math(VM *v, Glue g, int op, bool mu) {
+    if (op) {
+        int n = number(v);
+        if (op == 2 && !n) fail(v, ARITH);
+        g.width = checked(v, op == 1 ? (int64_t)g.width * n : g.width / n);
+        g.stretch = checked(v, op == 1 ? (int64_t)g.stretch * n : g.stretch / n);
+        g.shrink = checked(v, op == 1 ? (int64_t)g.shrink * n : g.shrink / n);
+    } else {
+        g = add_glue(v, g, glue(v, mu));
+    }
+    return g;
+}
+static int32_t ratio(VM *v, int32_t x, int32_t a, int32_t b) {
+    if (!b) fail(v, ARITH);
+    int64_t n = (int64_t)x * a;
+    if (b < 0) {
+        n = -n;
+        b = -b;
+    }
+    return checked(v, (n + (n < 0 ? -(b / 2) : b / 2)) / b);
+}
+static Glue typed_expr(VM *v, int kind) {
+    enter(v);
+    Glue total = {};
+    int sign = 1;
+    for (;;) {
+        Glue term = {};
+        T t = skip(v);
+        if (t == other('(')) {
+            term = typed_expr(v, kind);
+            if (skip(v) != other(')')) fail(v, BAD);
+        } else {
+            back(v, t);
+            if (kind == 1)
+                term.width = dimension(v);
+            else
+                term = glue(v, kind == 3);
+        }
+        t = skip(v);
+        while (t == other('*') || t == other('/')) {
+            int a = 1, b = 1;
+            if (t == other('*')) {
+                a = expr(v, 2);
+                t = skip(v);
+            }
+            if (t == other('/')) {
+                b = expr(v, 2);
+                t = skip(v);
+            }
+            term.width = ratio(v, term.width, a, b);
+            term.stretch = ratio(v, term.stretch, a, b);
+            term.shrink = ratio(v, term.shrink, a, b);
+        }
+        term.width *= sign;
+        term.stretch *= sign;
+        term.shrink *= sign;
+        total = add_glue(v, total, term);
+        if (t != other('+') && t != other('-')) {
+            if (meaning(v, t).op != Relax) back(v, t);
+            break;
+        }
+        sign = t == other('+') ? 1 : -1;
+    }
+    v->rec--;
+    return total;
 }
 
 static void decimal(VM *v, int64_t n) {
@@ -1177,9 +1832,31 @@ static void describe(VM *v, Eq e) {
         return;
     }
     escape(v);
-    if (e.op == Alias && e.val >= COUNTS) {
-        int base = e.val >= TOKENS ? TOKENS : e.val >= DIMENS ? DIMENS : COUNTS;
-        text(v, base == COUNTS ? "count" : base == DIMENS ? "dimen" : "toks");
+    if (e.op == Constant) {
+        char hex[16];
+        snprintf(hex, sizeof hex, "%X", e.val);
+        text(v, e.flags ? "mathchar\"" : "char\"");
+        text(v, hex);
+        return;
+    }
+    if (e.op == SelectFont) {
+        text(v, "select font ");
+        font_name(v, e.val);
+        return;
+    }
+    if (e.op == Alias &&
+        ((e.val >= COUNTS && e.val < DPARAM) || (e.val >= DIMENS && e.val < GPARAM) ||
+         (e.val >= SKIPS && e.val < MUPARAM) || (e.val >= MUSKIPS && e.val < TPARAM) || e.val >= TOKENS)) {
+        int base = e.val >= TOKENS    ? TOKENS
+                   : e.val >= MUSKIPS ? MUSKIPS
+                   : e.val >= SKIPS   ? SKIPS
+                   : e.val >= DIMENS  ? DIMENS
+                                      : COUNTS;
+        text(v, base == COUNTS    ? "count"
+                : base == DIMENS  ? "dimen"
+                : base == SKIPS   ? "skip"
+                : base == MUSKIPS ? "muskip"
+                                  : "toks");
         decimal(v, e.val - base);
         return;
     }
@@ -1207,6 +1884,7 @@ static bool render_count(VM *v) {
 }
 
 static T csname(VM *v, bool create) {
+    v->in_csname++;
     T mark = v->nb;
     for (;;) {
         if (v->top) {
@@ -1225,6 +1903,7 @@ static T csname(VM *v, bool create) {
         }
         put(v, t);
     }
+    v->in_csname--;
     T t = intern(v, v->buf + mark, v->nb - mark, create);
     v->nb = mark;
     if (create && meaning(v, t).op == Undefined) set(v, t - CS, (Eq){.op = Relax}, false);
@@ -1256,7 +1935,14 @@ static int skip_branch(VM *v) {
     }
 }
 
-static void branch(VM *v, int op, bool invert) {
+static Eq comparison(VM *v) {
+    T t = raw(v);
+    if (!t) fail(v, BAD);
+    Eq e = meaning(v, t & ~LITERAL);
+    if ((t & LITERAL) && (e.op == Undefined || e.op >= Macro)) return (Eq){.op = Relax, .val = -1};
+    return e;
+}
+static void branch(VM *v, int op, int opval, bool invert) {
     if (op >= Else) {
         if (!v->ncond || (v->cond[v->ncond - 1] == Else && op != Fi)) fail(v, BAD);
         if (op == Or && v->cond[v->ncond - 1] != Ifcase) fail(v, BAD);
@@ -1280,8 +1966,8 @@ static void branch(VM *v, int op, bool invert) {
         break;
     }
     case Ifx: {
-        Eq a = meaning(v, need(v));
-        ok = same(v, a, meaning(v, need(v)));
+        Eq a = comparison(v);
+        ok = same(v, a, comparison(v));
         break;
     }
     case Ifnum:
@@ -1297,6 +1983,28 @@ static void branch(VM *v, int op, bool invert) {
             ok = a == b;
         else
             fail(v, BAD);
+        break;
+    }
+    case Ifinc:
+        ok = v->in_csname != 0;
+        break;
+    case Ifbox:
+        ok = box_at(v, BOXES + bounded(v, 32768)).kind == opval;
+        break;
+    case Ifmode:
+        ok = opval == 3 ? (v->box_depth != 0 || (v->math_mode && !v->display))
+                        : opval == (v->math_mode   ? 2
+                                    : v->box_depth ? v->boxes[v->box_depth - 1].box.kind == 1
+                                                   : v->paragraph);
+        break;
+    case Ifeof: {
+        T i = bounded(v, 16);
+        ok = !v->in[i].data || v->eof[i];
+        break;
+    }
+    case Iffontchar: {
+        T id = font_id(v);
+        ok = glyph(v, id, number(v)) != NULL;
         break;
     }
     case Iftrue:
@@ -1323,40 +2031,54 @@ static void branch(VM *v, int op, bool invert) {
     default:
         fail(v, BAD);
     }
-    if (v->ncond != pending + 1) fail(v, BAD);
-    v->ncond--;
+    if (v->ncond <= pending) fail(v, BAD);
     if (ok != invert) {
-        v->cond[v->ncond++] = op;
+        v->cond[pending] = op;
         return;
     }
     for (;;) {
         int end = skip_branch(v);
+        if (v->ncond > pending + 1) {
+            if (end == Fi) v->ncond--;
+            continue;
+        }
+        v->ncond = pending;
         if (end == Fi) return;
         if (end == Else) {
             v->cond[v->ncond++] = Else;
             return;
         }
         if (op != Ifcase) fail(v, BAD);
+        v->ncond = pending + 1;
         if (index > 0 && !--index) {
-            v->cond[v->ncond++] = op;
+            v->cond[pending] = op;
             return;
         }
     }
 }
 
-static void input(VM *v) {
+static T filename(VM *v) {
     T mark = v->nb, t = skip(v);
     bool braced = cat(t) == 1;
     if (braced) t = expanded(v);
-    while (t && (braced ? cat(t) != 2 : t != SP && t < CS)) {
+    bool quoted = false;
+    while (t && (braced ? cat(t) != 2 : (quoted || t != SP) && t < CS)) {
         if (t >= CS) fail(v, BAD);
-        put(v, t);
+        if ((t & 255) == 34)
+            quoted = !quoted;
+        else
+            put(v, t);
         t = next(v, NORMAL) & ~LITERAL;
     }
     if (braced && !t) fail(v, BAD);
     if (!braced && t != SP) back(v, t);
     T n = v->nb - mark;
     v->nb = mark;
+    if (quoted || !n || n >= 4096 || memchr(v->buf + mark, 0, n)) fail(v, BAD);
+    return n;
+}
+static CvmFile lookup(VM *v, const Byte *name, T n, const char *suffix) {
+    if (v->host) return v->host->lookup(v->host->context, name, n, suffix);
     size_t i = 0;
     while (i < v->files_len) {
         const Byte *p = v->files + i;
@@ -1366,22 +2088,111 @@ static void input(VM *v) {
         i += len + 1;
         const Byte *end = memchr(z + 1, 0, v->files_len - i);
         if (!end) fail(v, FILE_ERROR);
-        if ((len == n || (len == n + 4 && !memcmp(p + n, ".tex", 4))) && !memcmp(v->buf + mark, p, n)) {
-            source(v, z + 1, end - z - 1);
-            return;
+        if ((len == n || (len == n + 4 && !memcmp(p + n, suffix, 4))) && !memcmp(name, p, n)) {
+            return (CvmFile){z + 1, end - z - 1, 1, 0};
         }
         i = end - v->files + 1;
     }
-    fail(v, FILE_ERROR);
+    return (CvmFile){};
+}
+static void input(VM *v) {
+    T n = filename(v);
+    CvmFile file = lookup(v, v->buf + v->nb, n, ".tex");
+    if (!file.data) fail(v, FILE_ERROR);
+    if (file.size) {
+        source(v, file.data, file.size);
+        v->stack[v->top - 1].file = file.id;
+    } else
+        list(v, v->im->eq[TPARAM + 1].val, false);
 }
 
 static void group_start(VM *v) {
-    if (cat(skip(v)) != 1) fail(v, BAD);
+    T t;
+    do
+        t = skip(v);
+    while (meaning(v, t).op == Relax);
+    if (cat(t) != 1 && !(meaning(v, t).op == Character && cat(meaning(v, t).val) == 1)) fail(v, BAD);
 }
 
+static void full_group(VM *v, bool stringify) {
+    group_start(v);
+    T depth = 1;
+    v->restricted++;
+    for (;;) {
+        T t = next(v, FULL);
+        if (!t) fail(v, BAD);
+        if (!(t & LITERAL)) {
+            if (cat(t) == 1) depth++;
+            if (cat(t) == 2 && !--depth) break;
+            if (meaning(v, t).op == Undefined) fail(v, UNDEFINED);
+        }
+        if (stringify)
+            spell(v, t & ~LITERAL, true, true);
+        else
+            tmp(v, t & ~LITERAL);
+    }
+    v->restricted--;
+}
+#include "cvm_pdf.h"
+static void print_glue(VM *v, Glue g, bool mu) {
+    for (int i = 0; i < 3; i++) {
+        int x = i == 0 ? g.width : i == 1 ? g.stretch : g.shrink;
+        if (i && !x) continue;
+        if (i) text(v, i == 1 ? " plus " : " minus ");
+        points(v, x);
+        int order = i == 0 ? 0 : i == 1 ? g.grow : g.reduce;
+        if (order || mu) {
+            v->nb -= 2;
+            text(v, !order ? "mu" : order == 1 ? "fil" : order == 2 ? "fill" : "filll");
+        }
+    }
+}
 static void convert(VM *v, Eq e, int mode) {
     T mark = v->nb;
     switch (e.op) {
+    case Expanded: {
+        T start = v->nt;
+        full_group(v, false);
+        trim(v);
+        Frame *f = frame(v);
+        f->n = v->nt - start;
+        T *p = allocate(v, f->n);
+        f->p = p;
+        memcpy(p, v->tmp + start, f->n * sizeof(T));
+        v->nt = start;
+        return;
+    }
+    case Compare: {
+        full_group(v, true);
+        T mid = v->nb;
+        full_group(v, true);
+        T a = mid - mark, b = v->nb - mid;
+        int cmp = memcmp(v->buf + mark, v->buf + mid, a < b ? a : b);
+        v->nb = mark;
+        decimal(v, cmp ? (cmp > 0 ? 1 : -1) : (a > b) - (a < b));
+        break;
+    }
+    case FileSize:
+        file_info(v, e.val);
+        break;
+    case PdfMatch:
+        pdf_match(v);
+        break;
+    case PdfString:
+        pdf_string(v, e.val);
+        break;
+    case Fontname:
+        font_name(v, font_id(v));
+        break;
+    case JobName:
+        text(v, v->host ? v->host->jobname : "texput");
+        break;
+    case Revision:
+        text(v, e.val == 3   ? v->timestamp
+                : e.val == 0 ? ".6"
+                : e.val == 1 ? "28"
+                             : "This is Latech CVM, Version 3.141592653-2.6-1.40.28");
+        break;
     case String:
         spell(v, need(v), false, false);
         break;
@@ -1405,16 +2216,56 @@ static void convert(VM *v, Eq e, int mode) {
     case The: {
         Eq a = meaning(v, skip(v));
         if (a.op == Numexpr) {
-            decimal(v, expr(v, 0));
+            if (!a.val)
+                decimal(v, expr(v, 0));
+            else if (a.val == 1)
+                points(v, typed_expr(v, 1).width);
+            else
+                print_glue(v, typed_expr(v, a.val), a.val == 3);
             break;
+        }
+        if (a.op == Parshape) {
+            decimal(v, v->im->pool[v->im->eq[SHAPE].val]);
+            break;
+        }
+        if (a.op == Internal) {
+            if (a.val == 4)
+                print_glue(v, v->last_skip, false);
+            else
+                decimal(v, internal(v, a.val));
+            break;
+        }
+        if (a.op == Constant) {
+            decimal(v, a.val);
+            break;
+        }
+        if (a.op == FontParam) {
+            int x = *font_param(v, a);
+            if (a.val)
+                decimal(v, x);
+            else
+                points(v, x);
+            break;
+        }
+        if (a.op == BoxDim) {
+            points(v, box_at(v, BOXES + bounded(v, 32768)).dim[a.val]);
+            break;
+        }
+        if (a.op == Font || a.op == Family) {
+            T id =
+                a.op == Font ? v->im->eq[CURRENT_FONT].val : v->im->eq[FAMILY + a.val + bounded(v, 16)].val;
+            back(v, v->font[id].cs | (mode == FULL ? LITERAL : 0));
+            return;
         }
         T k = reg(v, a);
         int value = v->im->eq[k].val;
-        if (k >= TOKENS) {
+        if (k >= TPARAM) {
             list(v, value, mode == FULL);
             return;
         }
-        if (k >= DIMENS)
+        if (k >= GPARAM) {
+            print_glue(v, glue_at(v, k), k >= MUPARAM);
+        } else if (k >= DPARAM)
             points(v, value);
         else
             decimal(v, value);
@@ -1488,6 +2339,15 @@ static void expand(VM *v, Eq e, int mode) {
     case Csname:
         back(v, csname(v, true));
         break;
+    case Endinput:
+        for (T i = v->top; i; i--)
+            if (v->stack[i - 1].src) {
+                Frame *f = &v->stack[i - 1];
+                if (f->pos > f->end) f->pos = f->end + 1;
+                f->next = f->end;
+                break;
+            }
+        break;
     case Input:
         input(v);
         break;
@@ -1512,12 +2372,12 @@ static void expand(VM *v, Eq e, int mode) {
     case Unless: {
         Eq a = meaning(v, need(v));
         if (a.op < If || a.op > Ifcsname) fail(v, BAD);
-        branch(v, a.op, true);
+        branch(v, a.op, a.val, true);
         break;
     }
     default:
         if (e.op >= If)
-            branch(v, e.op, false);
+            branch(v, e.op, e.val, false);
         else
             convert(v, e, mode);
     }
@@ -1613,6 +2473,12 @@ static void define(VM *v, int kind, T flags) {
 }
 
 static void assign(VM *v, Eq e, T flags) {
+    int defs = v->im->eq[PARAM].val;
+    if (defs > 0) flags |= GLOBAL;
+    if (defs < 0) {
+        flags &= ~GLOBAL;
+        if (e.op == Def) e.val &= ~1;
+    }
     bool global = flags & GLOBAL;
     if ((flags & ~GLOBAL) && e.op != Def) fail(v, BAD);
     switch (e.op) {
@@ -1637,6 +2503,101 @@ static void assign(VM *v, Eq e, T flags) {
         set(v, key, meaning(v, t), global);
         break;
     }
+    case Read: {
+        T i = bounded(v, 16);
+        if (!keyword(v, "to")) fail(v, BAD);
+        T key = target(v), start = v->nt;
+        CvmFile in = v->in[i];
+        if (!in.data || v->eof[i]) fail(v, FILE_ERROR);
+        int level = 0;
+        do {
+            size_t pos = v->cursor[i], end = pos;
+            if (pos >= in.size) {
+                if (level) fail(v, BAD);
+                v->eof[i] = true;
+                if ((unsigned)v->im->eq[EOL].val <= 255) tmp(v, v->im->par);
+                break;
+            }
+            while (end < in.size && in.data[end] != 10 && in.data[end] != 13)
+                end++;
+            size_t j = end;
+            if (j < in.size && in.data[j++] == 13 && j < in.size && in.data[j] == 10) j++;
+            v->cursor[i] = j;
+            if (e.val) {
+                while (end > pos && in.data[end - 1] == ' ')
+                    end--;
+                for (; pos < end; pos++)
+                    tmp(v, other(in.data[pos]));
+                if ((unsigned)v->im->eq[EOL].val <= 255) tmp(v, other(v->im->eq[EOL].val));
+            } else {
+                source(v, in.data + pos, j - pos);
+                Frame *f = &v->stack[v->top - 1];
+                T t;
+                while ((t = lex(v, f))) {
+                    charge(v, 1);
+                    if (cat(t) == 1) level++;
+                    if (cat(t) == 2 && --level < 0) break;
+                    tmp(v, t);
+                }
+                pop(v);
+            }
+        } while (level > 0);
+        set(v, key, (Eq){.op = Macro, .val = store(v, start, 0)}, global);
+        break;
+    }
+    case Font:
+        load_font(v, global);
+        break;
+    case SelectFont:
+        set(v, CURRENT_FONT, (Eq){.val = e.val}, global);
+        break;
+    case Family: {
+        T k = FAMILY + e.val + bounded(v, 16);
+        equals(v);
+        set(v, k, (Eq){.val = font_id(v)}, global);
+        break;
+    }
+    case FontParam: {
+        int32_t *p = font_param(v, e);
+        equals(v);
+        *p = e.val ? number(v) : dimension(v);
+        break;
+    }
+    case Parshape: {
+        equals(v);
+        T count = bounded(v, 32768), id = 0;
+        if (count) {
+            id = reserve_words(v, 1 + 2 * count);
+            v->im->pool[id] = count;
+            for (T i = 1; i <= 2 * count; i++)
+                v->im->pool[id + i] = dimension(v);
+        }
+        set(v, SHAPE, (Eq){.val = id}, global);
+        break;
+    }
+    case Setbox: {
+        T k = BOXES + bounded(v, 32768);
+        equals(v);
+        begin_box(v, meaning(v, skip(v)), k, global);
+        break;
+    }
+    case BoxDim: {
+        T k = BOXES + bounded(v, 32768);
+        BoxSize b = box_at(v, k);
+        equals(v);
+        b.dim[e.val] = dimension(v);
+        if (b.kind) set(v, k, (Eq){.val = record(v, &b, sizeof b)}, global);
+        break;
+    }
+    case CharDef: {
+        T key = target(v);
+        set(v, key, (Eq){.op = Relax}, global);
+        equals(v);
+        T c = number(v);
+        if (c > (e.val ? 32767u : 255u)) fail(v, BAD);
+        set(v, key, (Eq){.op = Constant, .val = c, .flags = e.val}, global);
+        break;
+    }
     case Shorthand: {
         T key = target(v);
         equals(v);
@@ -1651,13 +2612,13 @@ static void assign(VM *v, Eq e, T flags) {
         bool math = e.op == Math;
         T k = reg(v, math ? meaning(v, skip(v)) : e);
         if (math) {
-            if (k >= TOKENS || k < COUNTS) fail(v, BAD);
+            if (k >= TPARAM || k < PARAM) fail(v, BAD);
             keyword(v, "by");
         } else
             equals(v);
-        bool dim = k >= DIMENS && k < TOKENS;
+        bool dim = k >= DPARAM && k < GPARAM;
         int64_t n;
-        if (k >= TOKENS) {
+        if (k >= TPARAM) {
             T t = skip(v);
             if (cat(t) == 1) {
                 T start = v->nt;
@@ -1667,9 +2628,12 @@ static void assign(VM *v, Eq e, T flags) {
                 n = store(v, start, 0);
             } else {
                 T from = reg(v, meaning(v, t));
-                if (from < TOKENS) fail(v, BAD);
+                if (from < TPARAM || from >= SLOTS) fail(v, BAD);
                 n = v->im->eq[from].val;
             }
+        } else if (k >= GPARAM) {
+            Glue g = math ? glue_math(v, glue_at(v, k), e.val, k >= MUPARAM) : glue(v, k >= MUPARAM);
+            n = record(v, &g, sizeof g);
         } else {
             n = dim && (!math || !e.val) ? dimension(v) : number(v);
             if (math) {
@@ -1683,7 +2647,8 @@ static void assign(VM *v, Eq e, T flags) {
                     n = old / n;
                 }
             }
-            if (k < EOL && (uint64_t)n > 15) fail(v, BAD);
+            if (k < LC && (uint64_t)n > 15) fail(v, BAD);
+            if (k >= LC && k < SF && (uint64_t)n > 255) fail(v, BAD);
             if (dim && (n <= -1073741824 || n >= 1073741824)) fail(v, ARITH);
         }
         set(v, k, (Eq){.val = checked(v, n)}, global);
@@ -1710,40 +2675,63 @@ static void close_group(VM *v, bool explicit) {
             v->im->eq[s.key] = s.old;
     }
     v->depth--;
+    if (v->box_depth && v->boxes[v->box_depth - 1].level > v->depth) finish_box(v);
     v->rebuild = true;
 }
 
 static void message(VM *v, bool write) {
-    if (write) {
-        int stream = number(v);
-        if (stream != -1 && stream != 16) fail(v, UNSUPPORTED);
-    }
-    group_start(v);
-    T mark = v->nb, depth = 1;
-    v->restricted++;
-    for (;;) {
-        T t = next(v, FULL);
-        if (!t) fail(v, BAD);
-        if (!(t & LITERAL)) {
-            if (cat(t) == 1) depth++;
-            if (cat(t) == 2 && !--depth) break;
-            if (meaning(v, t).op == Undefined) fail(v, UNDEFINED);
-        }
-        spell(v, t & ~LITERAL, true, true);
-    }
-    v->restricted--;
+    int stream = write ? number(v) : -1;
+    T mark = v->nb;
+    full_group(v, true);
     if (write) put(v, '\n');
-    emit(v, v->buf + mark, v->nb - mark);
+    if ((unsigned)stream < 16 && v->writing[stream]) {
+        if (!v->host->output(v->host->context, stream, 1, v->buf + mark, v->nb - mark)) fail(v, FILE_ERROR);
+    } else
+        emit(v, v->buf + mark, v->nb - mark);
     v->nb = mark;
+}
+
+static inline bool fast_count(VM *v, Eq e) {
+    if (!v->top || v->after || v->restricted) return false;
+    Frame *f = &v->stack[v->top - 1];
+    Cursor c = {f->p, f->n};
+    T k;
+    if (e.op == Register && e.val == COUNTS) {
+        int32_t i;
+        spaces(&c);
+        if (!literal(v, &c, &i) || i >= 32768) return false;
+        k = COUNTS + i;
+    } else if (e.op == Alias && e.val >= COUNTS && e.val < DPARAM)
+        k = e.val;
+    else
+        return false;
+    spaces(&c);
+    if (peek(c) == other('=')) step(&c);
+    spaces(&c);
+    int32_t n;
+    T t = peek(c);
+    if (t >= CS && t < CS + SYMBOLS && meaning(v, t).op == Numexpr && !meaning(v, t).val) {
+        step(&c);
+        commit(v, f, c);
+        n = expr(v, 0);
+    } else {
+        if (!operand(v, &c, &n)) return false;
+        commit(v, f, c);
+    }
+    set(v, k, (Eq){.val = n}, false);
+    return true;
 }
 
 static void execute(VM *v) {
     static void *const jump[Ops] = {[Undefined] = &&unknown,
                                     [Character] = &&character,
                                     [Relax] = &&read,
-                                    [Par] = &&read,
+                                    [Par] = &&paragraph_end,
                                     [Def] = &&assignment,
-                                    [Let... Math] = &&assignment,
+                                    [Let... CharDef] = &&assignment,
+                                    [Constant] = &&constant,
+                                    [Font... Math] = &&assignment,
+                                    [ChangeCase... Unsupported] = &&extra,
                                     [Prefix] = &&prefix,
                                     [Begin] = &&begin,
                                     [EndGroup] = &&endgroup,
@@ -1766,6 +2754,7 @@ read:
         t &= ~LITERAL;
     }
     e = meaning(v, t);
+    v->last = t;
     goto *jump[e.op];
 call:
     macro(v, e);
@@ -1788,22 +2777,241 @@ expansion:
     if (!expandable(e, NORMAL)) fail(v, BAD);
     expand(v, e, NORMAL);
     goto read;
+extra:
+    switch (e.op) {
+    case Open: {
+        T i = bounded(v, 16), n = 0;
+        if (!(e.val & 1)) {
+            equals(v);
+            n = filename(v);
+        }
+        if (e.val < 2) {
+            v->in[i] = e.val ? (CvmFile){} : lookup(v, v->buf + v->nb, n, ".tex");
+            v->cursor[i] = 0;
+            v->eof[i] = false;
+        } else {
+            if (!v->host || !v->host->output ||
+                !v->host->output(v->host->context, i, e.val == 2 ? 2 : 0, v->buf + v->nb, n))
+                fail(v, FILE_ERROR);
+            v->writing[i] = e.val == 2;
+        }
+        break;
+    }
+    case Show: {
+        T mark = v->nb;
+        if (e.val) {
+            T x = skip(v);
+            Eq a = meaning(v, x);
+            if (a.op == Alias || a.op == Register) {
+                T k = reg(v, a);
+                if (k >= TPARAM) {
+                    T id = v->im->eq[k].val;
+                    for (T j = 0; j < v->im->pool[id]; j++)
+                        spell(v, v->im->pool[id + 2 + j], true, true);
+                } else if (k >= GPARAM)
+                    print_glue(v, glue_at(v, k), k >= MUPARAM);
+                else if (k >= DPARAM)
+                    points(v, v->im->eq[k].val);
+                else
+                    decimal(v, v->im->eq[k].val);
+            } else {
+                back(v, x);
+                decimal(v, number(v));
+            }
+        } else {
+            T x = need(v);
+            spell(v, x, false, false);
+            put(v, '=');
+            describe(v, meaning(v, x));
+        }
+        put(v, '\n');
+        emit(v, v->buf + mark, v->nb - mark);
+        v->nb = mark;
+        break;
+    }
+    case Interaction:
+        set(v, PARAM + 66, (Eq){.val = e.val}, true);
+        break;
+    case IgnoreSpaces:
+        back(v, skip(v));
+        break;
+    case Paragraph:
+        if (!v->box_depth && !v->paragraph) {
+            v->paragraph = true;
+            v->last_box = e.val ? (BoxSize){.kind = 1, .dim = {v->im->eq[DPARAM + 16].val}} : (BoxSize){};
+            list(v, v->im->eq[TPARAM + 4].val, false);
+        }
+        break;
+    case ChangeCase: {
+        group_start(v);
+        T mark = v->nt;
+        balanced(v, true);
+        Frame *f = frame(v);
+        f->n = v->nt - mark;
+        T *p = allocate(v, f->n);
+        f->p = p;
+        for (T i = mark; i < v->nt; i++) {
+            T x = v->tmp[i], c = v->im->eq[e.val + (x & 255)].val;
+            *p++ = x < CS + 256 && c && c <= 255 ? (x & ~255u) | c : x;
+        }
+        v->nt = mark;
+        break;
+    }
+    case Patterns: {
+        group_start(v);
+        T start = v->nt;
+        tmp(v, v->im->patterns);
+        tmp(v, e.val);
+        tmp(v, v->im->eq[PARAM + 12].val);
+        T depth = 1;
+        while (depth) {
+            T u = expanded(v);
+            if (cat(u) == 1) depth++;
+            if (cat(u) == 2 && !--depth) break;
+            if (u >= CS) fail(v, UNSUPPORTED);
+            tmp(v, u);
+        }
+        if (e.val == 2) {
+            tmp(v, SP);
+            full_group(v, false);
+        }
+        v->im->patterns = store(v, start, 0);
+        break;
+    }
+    case Box:
+        begin_box(v, e, 0, false);
+        break;
+    case Rule: {
+        BoxSize b = {};
+        b.dim[e.val] = 26214;
+        for (;;) {
+            if (keyword(v, "width"))
+                b.dim[0] = dimension(v);
+            else if (keyword(v, "height"))
+                b.dim[1] = dimension(v);
+            else if (keyword(v, "depth"))
+                b.dim[2] = dimension(v);
+            else
+                break;
+        }
+        add_box(v, b);
+        break;
+    }
+    case Kern: {
+        if (e.val == 12) {
+            if (v->last_type != 12) break;
+            v->last_type = 0;
+            if (v->box_depth && v->last_skip.width) {
+                BoxSize delta = {};
+                delta.dim[v->boxes[v->box_depth - 1].box.kind == 2] = -v->last_skip.width;
+                add_box(v, delta);
+            }
+            v->last_skip = (Glue){};
+            break;
+        }
+        if (e.val == 13) {
+            if (v->last_type == 14) v->last_type = 0;
+            v->last_penalty = 0;
+            break;
+        }
+        if (e.val == 11) {
+            v->last_type = 14;
+            v->last_penalty = number(v);
+            v->last_skip = (Glue){};
+            break;
+        }
+        BoxSize b = {};
+        v->last_penalty = 0;
+        v->last_type = e.val ? 12 : 13;
+        if (e.val >= 3) {
+            v->last_skip =
+                (Glue){.stretch = e.val >= 9 ? -65536 : 65536, .grow = e.val == 4 || e.val == 7 ? 2 : 1};
+            if (e.val == 5 || e.val == 8) {
+                v->last_skip.shrink = 65536;
+                v->last_skip.reduce = 1;
+            }
+        } else if (e.val) {
+            v->last_skip = glue(v, false);
+            b.dim[e.val == 2] = v->last_skip.width;
+        } else
+            b.dim[0] = dimension(v);
+        add_box(v, b);
+        break;
+    }
+    case Errmessage:
+        message(v, false);
+        fail(v, BAD);
+    default:
+        fail(v, UNSUPPORTED);
+    }
+    goto read;
 unknown:
     fail(v, UNDEFINED);
 prefix:
     do {
         flags |= e.val;
-        e = meaning(v, skip(v));
+        do
+            e = meaning(v, skip(v));
+        while (e.op == Relax);
     } while (e.op == Prefix);
 assignment:
-    if (!flags && e.op == Math && fast_math(v, e.val)) goto read;
+    if (!flags && !v->im->eq[PARAM].val) {
+        if (e.op == Math && fast_math(v, e.val)) goto read;
+        if ((e.op == Register || e.op == Alias) && fast_count(v, e)) goto read;
+    }
     assign(v, e, flags);
     flags = 0;
+    goto read;
+constant:
+    if (e.flags) fail(v, UNSUPPORTED);
+    e.val = other(e.val);
+    goto character;
+paragraph_end:
+    if (!v->box_depth) {
+        v->paragraph = false;
+        v->last_type = 0;
+    }
     goto read;
 character:
     if (cat(e.val) == 1) goto begin;
     if (cat(e.val) == 2) goto endgroup;
+    if (cat(e.val) == 3) {
+        if (!v->math_mode) {
+            T u = next(v, NORMAL) & ~LITERAL;
+            v->display = cat(u) == 3;
+            if (!v->display) back(v, u);
+            v->math_mode = true;
+            list(v, v->im->eq[TPARAM + (v->display ? 6 : 5)].val, false);
+        } else {
+            if (v->display && cat(expanded(v)) != 3) fail(v, BAD);
+            v->math_mode = v->display = false;
+        }
+        goto read;
+    }
+    if (!v->math_mode && !v->paragraph && !v->box_depth && e.val != SP) {
+        v->paragraph = true;
+        v->last_box = (BoxSize){.kind = 1, .dim = {v->im->eq[DPARAM + 16].val}};
+        T id = v->im->eq[TPARAM + 4].val;
+        if (id) {
+            back(v, t);
+            list(v, id, false);
+            goto read;
+        }
+    }
+    if (v->box_depth) {
+        T id = v->im->eq[CURRENT_FONT].val;
+        const T *p = glyph(v, id, e.val & 255);
+        if (e.val == SP)
+            add_box(v, (BoxSize){.dim = {v->font[id].param[2]}});
+        else if (p)
+            add_box(v, (BoxSize){.dim = {p[0], p[1], p[2]}});
+        goto read;
+    }
     if (e.val != SP) {
+        v->last_type = 1;
+        v->last_box = (BoxSize){};
+        v->last_skip = (Glue){};
+        v->last_penalty = 0;
         Byte b = e.val;
         emit(v, &b, 1);
     }
@@ -1828,15 +3036,15 @@ print:
 dump:
     v->dump = true;
 end:
-    if (v->depth || v->ncond) fail(v, BAD);
+    if (v->depth || v->ncond || v->math_mode) fail(v, BAD);
 }
 
 static void validate_list(VM *v, T id) {
     Image *m = v->im;
-    if (!id || id >= m->used || m->used - id < 2) fail(v, FORMAT);
+    if (id < v->data_start || id >= m->used || m->used - id < 2) fail(v, FORMAT);
     T bit = 1u << (id & 31);
-    if (v->tmp[id >> 5] & bit) return;
-    v->tmp[id >> 5] |= bit;
+    if (v->scratch[id >> 5] & bit) return;
+    v->scratch[id >> 5] |= bit;
     T *p = m->pool + id, n = *p;
     if (n > m->used - id - 2 || p[1] > n) fail(v, FORMAT);
     for (T i = 0; i < n; i++) {
@@ -1847,31 +3055,31 @@ static void validate_list(VM *v, T id) {
 
 static void validate(VM *v, size_t len) {
     Image *m = v->im;
-    if (m->magic != MAGIC || m->used < 1 || m->used > v->capacity || len != sizeof(Image) + 4ull * m->used ||
+    if (m->magic != MAGIC || m->used < 1 || m->used > v->capacity || len < 4ull * m->used ||
         m->names > NAMES || m->count < 256 + sizeof prim / sizeof *prim || m->count > SYMBOLS ||
         m->par < CS || m->par >= CS + m->count)
         fail(v, FORMAT);
-    for (T i = 0; i < HASH; i++)
-        if (m->hash[i] >= m->count) fail(v, FORMAT);
-    for (T i = 0; i < SLOTS; i++) {
+    for (T id = m->patterns; id;) {
+        if (id < v->data_start || id >= m->used || m->used - id < 5 || m->pool[id] > m->used - id - 2 ||
+            m->pool[id] < 3)
+            fail(v, FORMAT);
+        T next = m->pool[id + 2];
+        if (next && next < id + 2 + m->pool[id]) fail(v, FORMAT);
+        id = next;
+    }
+    for (T i = 0; i < m->count; i++) {
         Eq e = m->eq[i];
         if (e.level || e.val == INT_MIN) fail(v, FORMAT);
-        if (i >= CAT) {
-            if (i < EOL && (T)e.val > 15) fail(v, FORMAT);
-            if (i >= TOKENS && e.val) validate_list(v, e.val);
-            continue;
-        }
-        if (i >= m->count) {
-            if (e.op) fail(v, FORMAT);
-            continue;
-        }
-        if (m->offset[i] > m->names || m->length[i] > m->names - m->offset[i]) fail(v, FORMAT);
         if (e.op == Macro)
             validate_list(v, e.val);
         else if (e.op == Character) {
             if ((T)e.val >= ARG) fail(v, FORMAT);
         } else if (e.op == Alias) {
-            if (e.val < EOL || e.val >= SLOTS) fail(v, FORMAT);
+            if (e.val < EOL || e.val >= SLOTS || (e.val >= CURRENT_FONT && e.val < PARAM)) fail(v, FORMAT);
+        } else if (e.op == Constant) {
+            if ((T)e.val > 32767) fail(v, FORMAT);
+        } else if (e.op == SelectFont) {
+            if ((T)e.val > m->nfonts) fail(v, FORMAT);
         } else if (e.op != Undefined) {
             bool valid = false;
             for (size_t j = 0; j < sizeof prim / sizeof *prim; j++)
@@ -1886,38 +3094,228 @@ static void validate(VM *v, size_t len) {
     v->rebuild = true;
 }
 
-// Stats contain bytes emitted, dump length, and charged raw token reads.
-uint32_t latech_accel_cvm(const Byte *src, size_t n, const Byte *files, size_t files_len, Byte *out,
-                          size_t out_max, Byte *image, size_t size, uint64_t load, uint64_t limit,
-                          uint64_t *stats, size_t count) {
+typedef struct {
+    T magic, used, names, count, par, nfonts, patterns, nregs;
+} Header;
+typedef struct {
+    T length;
+    Eq eq;
+} Symbol;
+
+static size_t image_size(Header h) {
+    return sizeof h + 4ull * h.used + sizeof(Typeface) * (h.nfonts + 1ull) + sizeof(Symbol) * h.count +
+           sizeof(Save) * h.nregs + h.names;
+}
+// Only references reachable at a top-level dump survive. An old pool index
+// identifies a shared list, even when several control sequences alias it.
+static T relocate(VM *v, T *from, T id, T words) {
+    if (!id) return 0;
+    T slot = (id * 2654435761u) & (TEMP - 1);
+    while (v->forwarding[slot] && v->forwarding[slot] != id)
+        slot = (slot + 1) & (TEMP - 1);
+    if (!v->forwarding[slot]) {
+        if (++v->relocations >= TEMP) fail(v, CAPACITY);
+        v->forwarding[slot] = id;
+        v->arg[slot] = record(v, from + id, words * 4);
+    }
+    return v->arg[slot];
+}
+static void compact(VM *v, Byte *dst, size_t cap) {
+    Image *m = v->im;
+    T *from = m->pool;
+    if (!cap) fail(v, CAPACITY);
+    if (from == (T *)(dst + sizeof(Header))) {
+        memcpy(v->scratch, from, m->used * 4ull);
+        from = v->scratch;
+    }
+    m->pool = (T *)(dst + sizeof(Header));
+    v->capacity = cap > sizeof(Header) + POOL * 4ull ? POOL : (cap - sizeof(Header)) / 4;
+    m->used = 1;
+    m->pool[0] = 0;
+
+    for (T i = 0; i < m->nfonts + 1; i++) {
+        Typeface *f = &v->font[i];
+        if (f->name) f->name = relocate(v, from, f->name, 1 + (from[f->name] + 3) / 4);
+        f->metrics = relocate(v, from, f->metrics, 5 * (f->last + 1 - f->first));
+        if (f->pages) {
+            f->pages = relocate(v, from, f->pages, 1024);
+            for (T j = 0; j < 1024; j++) {
+                T *entry = m->pool + f->pages + j;
+                *entry = relocate(v, from, *entry, 256);
+            }
+        }
+    }
+    for (T i = 0; i < SLOTS; i++) {
+        Eq *e = m->eq + i;
+        T id = e->val;
+        if (!id) continue;
+        if ((i < m->count && e->op == Macro) || i >= TPARAM)
+            e->val = relocate(v, from, id, 2 + from[id]);
+        else if (i == SHAPE)
+            e->val = relocate(v, from, id, 1 + 2 * from[id]);
+        else if (i >= BOXES && i < SHAPE)
+            e->val = relocate(v, from, id, sizeof(BoxSize) / 4);
+        else if (i >= GPARAM && i < TPARAM)
+            e->val = relocate(v, from, id, sizeof(Glue) / 4);
+    }
+    T *link = &m->patterns;
+    while (*link) {
+        *link = relocate(v, from, *link, 2 + from[*link]);
+        link = m->pool + *link + 2;
+    }
+}
+static size_t freeze(VM *v, Byte *dst, size_t cap) {
+    compact(v, dst, cap);
+    Image *m = v->im;
+    Header h = {MAGIC, m->used, m->names, m->count, m->par, m->nfonts, m->patterns, 0};
+    for (T i = CAT; i < SLOTS; i++)
+        h.nregs += m->eq[i].val != 0;
+    size_t len = image_size(h);
+    if (len > cap) fail(v, CAPACITY);
+    memcpy(dst, &h, sizeof h);
+    Byte *p = (Byte *)(m->pool + h.used);
+    memcpy(p, v->font, (h.nfonts + 1) * sizeof(Typeface));
+    p += (h.nfonts + 1) * sizeof(Typeface);
+    for (T i = 0; i < h.count; i++) {
+        Symbol sym = {m->length[i], m->eq[i]};
+        memcpy(p, &sym, sizeof sym);
+        p += sizeof sym;
+    }
+    for (T i = CAT; i < SLOTS; i++)
+        if (m->eq[i].val) {
+            Save s = {i, m->eq[i]};
+            memcpy(p, &s, sizeof s);
+            p += sizeof s;
+        }
+    memcpy(p, m->name, h.names);
+    return len;
+}
+static void thaw(VM *v, const Byte *src, size_t len) {
+    Image *m = v->im;
+    Header h;
+    if (len < sizeof h) fail(v, FORMAT);
+    memcpy(&h, src, sizeof h);
+    if (h.magic != MAGIC || !h.used || h.used > v->capacity || h.nfonts >= FONTS || h.count < 256 ||
+        h.count > SYMBOLS || h.names > NAMES || h.nregs > SLOTS - CAT || image_size(h) != len)
+        fail(v, FORMAT);
+    if (m->pool[0]) fail(v, FORMAT);
+    m->magic = h.magic;
+    m->used = h.used;
+    m->par = h.par;
+    m->nfonts = h.nfonts;
+    m->patterns = h.patterns;
+    const Byte *p = (const Byte *)(m->pool + h.used);
+    memcpy(v->font, p, (h.nfonts + 1) * sizeof(Typeface));
+    p += (h.nfonts + 1) * sizeof(Typeface);
+    // Font parameter pages are writable. They must occupy a disjoint
+    // canonical prefix so a malformed page cannot overwrite macro tokens.
+    T cursor = 1;
+    for (T i = 0; i <= h.nfonts; i++) {
+        Typeface *f = &v->font[i];
+        if (f->cs < CS || f->cs >= CS + h.count || f->first > f->last + 1 || f->last > 255) fail(v, FORMAT);
+        if (!i && (f->name || f->metrics)) fail(v, FORMAT);
+        if (i) {
+            if (f->name != cursor || cursor >= h.used || m->pool[cursor] > 4095) fail(v, FORMAT);
+            cursor += 1 + (m->pool[cursor] + 3) / 4;
+            if (f->metrics != cursor) fail(v, FORMAT);
+            cursor += 5 * (f->last + 1 - f->first);
+            if (cursor > h.used) fail(v, FORMAT);
+        }
+        if (f->pages) {
+            if (f->pages != cursor || h.used - cursor < 1024) fail(v, FORMAT);
+            cursor += 1024;
+            for (T j = 0; j < 1024; j++) {
+                T offset = m->pool[f->pages + j];
+                if (offset) {
+                    if (offset != cursor || h.used - cursor < 256) fail(v, FORMAT);
+                    cursor += 256;
+                }
+            }
+        }
+    }
+    v->data_start = cursor;
+    const Byte *names = src + len - h.names;
+    m->count = 256;
+    for (T i = 0; i < h.count; i++) {
+        Symbol s;
+        memcpy(&s, p, sizeof s);
+        p += sizeof s;
+        if (s.length > h.names - m->names ||
+            (i < 256 ? s.length != 0 : intern(v, names + m->names, s.length, true) != CS + i))
+            fail(v, FORMAT);
+        m->eq[i] = s.eq;
+    }
+    if (m->names != h.names) fail(v, FORMAT);
+    for (T i = 0; i < h.nregs; i++) {
+        Save s;
+        memcpy(&s, p, sizeof s);
+        p += sizeof s;
+        T k = s.key, x = s.old.val;
+        if (k < CAT || k >= SLOTS || s.old.op || s.old.level || m->eq[k].val) fail(v, FORMAT);
+        if (x == 0x80000000u || (k < LC && x > 15)) fail(v, FORMAT);
+        if (k >= CURRENT_FONT && k < BOXES && x > h.nfonts) fail(v, FORMAT);
+        if (k >= TPARAM && x) validate_list(v, x);
+        if (k == SHAPE && (x < v->data_start || x >= h.used || m->pool[x] > (h.used - x - 1) / 2))
+            fail(v, FORMAT);
+        if ((k >= BOXES && k < SHAPE) || (k >= GPARAM && k < TPARAM)) {
+            if (x < v->data_start || x >= h.used || h.used - x < (k < PARAM ? 4u : 5u)) fail(v, FORMAT);
+            for (T j = 0; j < (k < PARAM ? 3u : 5u); j++)
+                if (m->pool[x + j] == 0x80000000u) fail(v, FORMAT);
+        }
+        m->eq[k] = s.old;
+    }
+    validate(v, len);
+}
+
+uint32_t latech_accel_cvm_host(const Byte *src, size_t n, const Byte *files, size_t files_len, Byte *out,
+                               size_t out_max, Byte *image, size_t size, uint64_t load, uint64_t limit,
+                               uint64_t *stats, size_t count, const CvmHost *host) {
+    if (host && (!host->lookup || !host->jobname)) return BAD;
     if (count < 3 || load > size || n > UINT32_MAX || files_len > UINT32_MAX) return BAD;
-    if (size && (size < sizeof(Image) + 4 || ((uintptr_t)image % _Alignof(Image)))) return CAPACITY;
-    size_t mapped = sizeof(VM) + (size ? 0 : sizeof(Image) + 4ull * POOL);
+    if (size && (size < sizeof(Header) + 4 || ((uintptr_t)image % 4))) return CAPACITY;
+    size_t mapped = sizeof(VM) + sizeof(Image) + 4ull * POOL;
     VM *v = mmap(NULL, mapped, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (v == MAP_FAILED) return CAPACITY;
-    v->im = size ? (Image *)image : (Image *)(v + 1);
-    v->capacity = !size || size >= sizeof(Image) + 4ull * POOL ? POOL : (size - sizeof(Image)) / 4;
+    v->host = host;
+    v->im = (Image *)(v + 1);
+    v->scratch = (T *)(v->im + 1);
+    v->im->pool = load ? (T *)(image + sizeof(Header)) : v->scratch;
+    v->capacity = !load || size >= sizeof(Header) + 4ull * POOL ? POOL : (size - sizeof(Header)) / 4;
     v->files = files;
     v->files_len = files_len;
     v->out = out;
     v->out_max = out_max;
     v->limit = limit;
     v->simd = latech_accel_available();
+    stats[1] = 0;
     if (setjmp(v->quit) == 0) {
         if (load)
-            validate(v, load);
-        else {
-            if (size) memset(image, 0, sizeof(Image));
+            thaw(v, image, load);
+        else
             init(v);
+        time_t now = time(NULL);
+        struct tm date;
+        if (gmtime_r(&now, &date)) strftime(v->timestamp, sizeof v->timestamp, "D:%Y%m%d%H%M%SZ", &date);
+        if (localtime_r(&now, &date)) {
+            v->im->eq[PARAM + 5].val = date.tm_hour * 60 + date.tm_min;
+            v->im->eq[PARAM + 6].val = date.tm_mday;
+            v->im->eq[PARAM + 7].val = date.tm_mon + 1;
+            v->im->eq[PARAM + 8].val = date.tm_year + 1900;
         }
         source(v, src, n);
+        if (load) list(v, v->im->eq[TPARAM].val, false);
         execute(v);
-        if (v->dump && !size) v->error = CAPACITY;
+        if (v->dump) stats[1] = freeze(v, image, size);
     }
     int err = v->error;
     stats[0] = v->out_len;
-    stats[1] = !err && v->dump ? sizeof(Image) + 4ull * v->im->used : 0;
     stats[2] = v->steps;
     munmap(v, mapped);
     return err;
+}
+uint32_t latech_accel_cvm(const Byte *src, size_t n, const Byte *files, size_t files_len, Byte *out,
+                          size_t out_max, Byte *image, size_t size, uint64_t load, uint64_t limit,
+                          uint64_t *stats, size_t count) {
+    return latech_accel_cvm_host(src, n, files, files_len, out, out_max, image, size, load, limit, stats,
+                                 count, NULL);
 }

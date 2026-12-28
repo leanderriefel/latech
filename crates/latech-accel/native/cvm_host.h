@@ -1,0 +1,22 @@
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct {
+    const uint8_t *data;
+    size_t size;
+    uint32_t id;
+    int64_t modified;
+} CvmFile;
+
+// A successful lookup borrows immutable bytes until the job returns.
+typedef struct {
+    void *context;
+    CvmFile (*lookup)(void *, const uint8_t *, size_t, const char *);
+    void (*diagnose)(void *, uint32_t, uint32_t, int, const uint8_t *, size_t);
+    int (*output)(void *, unsigned, int, const uint8_t *, size_t);
+    const char *jobname;
+} CvmHost;
+
+uint32_t latech_accel_cvm_host(const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *, size_t, uint8_t *,
+                               size_t, uint64_t, uint64_t, uint64_t *, size_t, const CvmHost *);
