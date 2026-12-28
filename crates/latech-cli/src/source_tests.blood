@@ -34,7 +34,11 @@ test "source PDF jobs re-read generated auxiliaries and preserve the previous re
         assert run(["source-pdf", path.clone(), "--init", init.clone(), "--rerun", "--offset-sp", "-10", "0"]) == 0
         let log = Recording.take()
         assert log.stdout.starts_with("Auxiliary files stable after 2 passes.\nCompiled 2 executed source page(s) to $pdf (")
-        assert log.stderr.is_empty()
+        let progress = "$path:4:1: warning: TeX message: [0] [0]\n"
+        progress.push("$init:1:39: note: expanded token originated here\n")
+        progress.push("$init:1:33: note: macro \"page\" defined here\n")
+        progress.push("$path:4:1: note: while expanding macro \"page\"\n")
+        assert log.stderr == progress
         assert std.sys.Fs.read_text(aux)? == "seen\n"
         let data = std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded(pdf, 65536)?)
         let budget = latech.core.pdf_input.Budget.new()
@@ -530,14 +534,15 @@ test "dvips binds staged managed PostScript and explicit EPS without implicit fi
 \shipout")
         std.sys.write_text(path, staged)?
         assert run(argv) == 0
-        assert Recording.take().stderr.is_empty()
+        assert Recording.take().stderr == "$path:5:1: warning: TeX message: [0]\n"
         assert std.sys.Fs.read_text(ps)?.starts_with(".5 setgray")
         let data = std.sys.Fs.read(pdf)?
         std.sys.write_text(tmp.join("shape.eps")?, "%!PS-Adobe-3.0 EPSF-3.0\n.25 setgray newpath 0 0 moveto 1 1 lineto stroke\n")?
         argv.append_cloned(["--eps", "image.ps=shape.eps"])
         std.sys.write_text(path, source)?
         assert run(argv) == 0
-        assert Recording.take().stderr.is_empty() && std.sys.Fs.read(pdf)? != data
+        assert Recording.take().stderr == "$path:2:1: warning: TeX message: [0]\n"
+        assert std.sys.Fs.read(pdf)? != data
         std.sys.write_text(path, source.replace("PSfile=image.ps", "ps: MissingProcedure"))?
         assert run(argv) == 1
         let message = Recording.take().stderr
