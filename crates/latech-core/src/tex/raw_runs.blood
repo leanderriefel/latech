@@ -11,7 +11,7 @@ priv struct ReplayScan {
 // Append a subrange without constructing a temporary Vec for the literal
 // tokens. Like Vec.append_copy, reserve before extending the backing buffer.
 @inline
-priv fn append_token_run(mut output: Vec<TexToken>, tokens: [TexToken], start: u64, end: u64) {
+priv fn append_token_run(mut output: Vec<PackedToken>, tokens: [PackedToken], start: u64, end: u64) {
     if start == end { return }
     let used = output.len()
     output.reserve(end - start)
@@ -29,7 +29,7 @@ priv fn bounded_replay_range<P>(e: TexEngine<P>, allow_frozen: bool) -> Option<(
     let limit = std.num.min(e.next_cancel_check, e.budget)
     if e.tokens == 0 || e.tokens >= limit { return .None }
     let start = e.replay[last].pos
-    let size = e.replay[last].tokens.len()
+    let size = replay_list(e, last).len()
     if start == size { return .None }
     .Some((last, start, start + std.num.min(size - start, limit - e.tokens)))
 }
@@ -39,10 +39,10 @@ priv fn bounded_replay_range<P>(e: TexEngine<P>, allow_frozen: bool) -> Option<(
 priv fn scan_name_replay<P>(mut e: TexEngine<P>, mut name: NameBuffer) {
     if e.expansion_depth >= MAX_EXPANSION_DEPTH { return }
     let (last, start, end) = bounded_replay_range(e, false) ?? return
-    let tokens: [TexToken] = e.replay[last].tokens.view_of()
+    let tokens: [PackedToken] = replay_list(e, last)
     let pos = start
     while pos < end {
-        match tokens[pos].kind {
+        match unpack_kind(tokens[pos]) {
             .Character(ch, _) => append_name_char(mut name, ch)
             .Space => append_name_char(mut name, ' ')
             _ => break
@@ -64,10 +64,10 @@ priv fn replay_arguments<P>(mut e: TexEngine<P>, id: u64,
     if e.state.outer_definitions != 0 || !e.alignment.frames.is_empty() { return .None }
     if !e.replay.is_empty() {
         let n = e.replay.len() - 1
-        if e.replay[n].pos == e.replay[n].tokens.len() { trim_replay(mut e) }
+        if e.replay[n].pos == replay_list(e, n).len() { trim_replay(mut e) }
     }
     let (last, start, end) = bounded_replay_range(e, false) ?? return .None
-    let tokens: [TexToken] = e.replay[last].tokens.view_of()
+    let tokens: [PackedToken] = replay_list(e, last)
     let m: view Macro = e.state.definitions[id]
     let pos = if m.delimited {
         delimited_replay_end(e, m, tokens, start, end, mut starts, mut lengths) ?? return .None
@@ -85,26 +85,25 @@ priv fn replay_arguments<P>(mut e: TexEngine<P>, id: u64,
 // With no delimiters, each argument is exactly one non-space token or one
 // balanced group. The bounds include both braces even though the span we
 // substitute omits them. A failed probe leaves the caller's cursor intact.
-priv fn undelimited_replay_end<P>(e: TexEngine<P>, m: Macro, tokens: [TexToken], start: u64, end: u64,
+priv fn undelimited_replay_end<P>(e: TexEngine<P>, m: Macro, tokens: [PackedToken], start: u64, end: u64,
                                    mut starts: [u64; 9], mut lengths: [u32; 9]) -> Option<u64> {
     let pos = start
     for i in 0..m.delimiters.len() {
-        while pos < end && tokens[pos].kind == .Space { pos += 1 }
+        while pos < end && tokens[pos].code == PACKED_SPACE { pos += 1 }
         let first = pos
         let limit = std.num.min(end, first + MAX_WHATSIT_TOKENS)
         let depth: u64 = 0
         loop {
             if pos == limit { return .None }
-            let kind = tokens[pos].kind
+            let code = tokens[pos].code
             pos += 1
-            match kind {
-                .Character(_, .BeginGroup) => depth += 1
-                .Character(_, .EndGroup) => {
+            match code >> 21 {
+                1 => depth += 1
+                2 => {
                     if depth == 0 { return .None }
                     depth -= 1
                 }
-                .Control(name) => if !m.long && e.name(name) == "par" { return .None }
-                _ => ()
+                _ => if !m.long && code == (0x80000000 | e.state.par_id) { return .None }
             }
             if depth == 0 { break }
         }
@@ -119,44 +118,44 @@ priv fn undelimited_replay_end<P>(e: TexEngine<P>, m: Macro, tokens: [TexToken],
     .Some(pos)
 }
 
-priv fn delimited_replay_end<P>(e: TexEngine<P>, m: Macro, tokens: [TexToken], start: u64, end: u64,
+priv fn delimited_replay_end<P>(e: TexEngine<P>, m: Macro, tokens: [PackedToken], start: u64, end: u64,
                                  mut starts: [u64; 9], mut lengths: [u32; 9]) -> Option<u64> {
     let pos = start
     for i in 0..m.delimiters.len() {
         let delimiter: [TexTokenKind] = m.delimiters[i].tokens.view_of()
         if delimiter.is_empty() {
-            while pos < end && tokens[pos].kind == .Space { pos += 1 }
+            while pos < end && tokens[pos].code == PACKED_SPACE { pos += 1 }
         } else if delimiter[0] is .Character(_, .BeginGroup) { return .None }
         let first = pos
         let depth: u64 = 0
         let grouped = false
+        let marker = if delimiter.is_empty() { 0 } else { pack_kind(delimiter[0]) }
         loop {
             if pos == end || pos - first == MAX_WHATSIT_TOKENS { return .None }
-            let kind = tokens[pos].kind
+            let code = tokens[pos].code
             if depth == 0 {
                 // A matched delimiter, including \par, is not argument text.
-                if !delimiter.is_empty() && kind == delimiter[0] {
+                if !delimiter.is_empty() && code == marker {
                     // Try only the first candidate. A partial match may overlap
                     // the next one or contain \par, so leave it to the scalar
                     // prefix matcher without committing any argument reads.
                     if delimiter.len() > 1 {
                         if delimiter.len() > end - pos || delimiter.len() > MAX_WHATSIT_TOKENS - (pos - first) { return .None }
                         for k in 1..delimiter.len() {
-                            if tokens[pos + k].kind != delimiter[k] { return .None }
+                            if unpack_kind(tokens[pos + k]) != delimiter[k] { return .None }
                         }
                     }
                     break
                 }
-                grouped = pos == first && kind is .Character(_, .BeginGroup)
+                grouped = pos == first && code >> 21 == 1
             }
-            match kind {
-                .Character(_, .BeginGroup) => depth += 1
-                .Character(_, .EndGroup) => {
+            match code >> 21 {
+                1 => depth += 1
+                2 => {
                     if depth == 0 { return .None }
                     depth -= 1
                 }
-                .Control(name) => if !m.long && e.name(name) == "par" { return .None }
-                _ => ()
+                _ => if !m.long && code == (0x80000000 | e.state.par_id) { return .None }
             }
             pos += 1
             if depth == 0 && delimiter.is_empty() { break }
@@ -172,12 +171,12 @@ priv fn delimited_replay_end<P>(e: TexEngine<P>, m: Macro, tokens: [TexToken], s
 // Walk an already tokenized group up to the next scanner action. Leave the
 // closing brace, recovery, cancellation and limit failures to the scalar reader.
 // A span may cross replay frames, but this operation never pops a frame.
-priv fn scan_grouped_replay<P>(mut e: TexEngine<P>, mut output: Vec<TexToken>, depth: u64,
+priv fn scan_grouped_replay<P>(mut e: TexEngine<P>, mut output: Vec<PackedToken>, depth: u64,
                                limit: u64, scan: ReplayScan) -> u64 {
     if scan.expand && e.expansion_depth >= MAX_EXPANSION_DEPTH { return depth }
     if output.len() >= limit { return depth }
     let (last, start, end) = bounded_replay_range(e, scan.expand) ?? return depth
-    if e.replay[last].tokens.len() - start < 2 { return depth }
+    if replay_list(e, last).len() - start < 2 { return depth }
     let count = std.num.min(end - start, limit - output.len())
     let trace = e.replay[last].body_trace
     let floor: u64 = if scan.argument { 1 } else { 0 }
@@ -186,33 +185,34 @@ priv fn scan_grouped_replay<P>(mut e: TexEngine<P>, mut output: Vec<TexToken>, d
     let frozen = e.replay[last].frozen
     let check_expansion = scan.expand && !frozen
     let check_outer = !frozen && e.state.outer_definitions != 0 && e.scanner.is_some()
-    let tokens: [TexToken] = e.replay[last].tokens.view_of()
+    let tokens: [PackedToken] = replay_list(e, last)
     let pos = start
     let nesting = depth
     while pos < start + count {
-        let kind = tokens[pos].kind
-        match kind {
-            .Character(_, .BeginGroup) => nesting += 1
-            .Character(_, .EndGroup) => {
-                if nesting == floor { break }
-                nesting -= 1
+        let code = tokens[pos].code
+        if code >= 0x80000000 {
+            if check_expansion || (!scan.long && code == (0x80000000 | e.state.par_id)) { break }
+            if check_outer && is_outer(e, unpack_kind(tokens[pos])) { break }
+        } else {
+            match code >> 21 {
+                1 => nesting += 1
+                2 => {
+                    if nesting == floor { break }
+                    nesting -= 1
+                }
+                6 => if scan.check_parameters { break }
+                17 => if check_expansion || (check_outer && is_outer(e, unpack_kind(tokens[pos]))) { break }
+                _ => ()
             }
-            .Character(_, .Parameter) => if scan.check_parameters { break }
-            .Control(id) => {
-                if check_expansion || (!scan.long && e.name(id) == "par") { break }
-                if check_outer && is_outer(e, kind) { break }
-            }
-            .Active(_) => if check_expansion || (check_outer && is_outer(e, kind)) { break }
-            _ => ()
         }
         pos += 1
     }
     if pos == start { return depth }
     let used = output.len()
     append_token_run(mut output, tokens, start, pos)
-    if trace.is_some() {
+    if trace is .Some(id) {
         let run = output.slice_mut(used, used + (pos - start))
-        for t in mut run { t.origin.expansion = trace }
+        for t in mut run { t.parent = id + 1 }
     }
     // The next scalar read resets temporary flags. Each literal result from
     // expanded also resets the runaway expansion counter.
@@ -240,16 +240,16 @@ priv fn skip_boundary(op: Primitive, mut depth: u64) -> bool {
 // charged checkpoints to read_raw. A skipped token never expands.
 priv fn scan_skipped_replay<P>(mut e: TexEngine<P>, mut depth: u64) -> Option<(Primitive, latech.core.source.Origin)> {
     let (last, start, end) = bounded_replay_range(e, false) ?? return .None
-    let tokens: [TexToken] = e.replay[last].tokens.view_of()
+    let tokens: [PackedToken] = replay_list(e, last)
     let pos = start
     let result: Option<(Primitive, latech.core.source.Origin)> = .None
     while pos < end {
-        let kind = tokens[pos].kind
+        let kind = unpack_kind(tokens[pos])
         if kind is .Control(_) | .Active(_) {
             match meaning(e, kind) {
                 .Macro(i) => if e.state.outer_definitions != 0 && e.state.definitions[i].outer { break }
                 .Primitive(op) => if skip_boundary(op, mut depth) {
-                    let at = tokens[pos].origin
+                    let at = unpack_origin(tokens[pos])
                     if e.replay[last].body_trace is .Some(id) { at.expansion = .Some(id) }
                     result = .Some((op, at))
                     pos += 1

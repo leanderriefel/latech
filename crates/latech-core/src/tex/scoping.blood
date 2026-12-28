@@ -50,6 +50,7 @@ priv fn end_group<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, close: 
         e.state.saved_entries -= entries
     }
     let group = e.state.groups.pop() ?? fail e.source_map.error(at, "missing TeX group")
+    for key in group.saved.bindings.keys_view() { restore_control(mut e, key) }
     if group.changed_categories {
         for key in group.saved.numbers.keys_view() { restore_category(mut e.state, key) }
     }

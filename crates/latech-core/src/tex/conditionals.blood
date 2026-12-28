@@ -152,7 +152,11 @@ priv fn macros_equal(a: Macro, b: Macro) -> bool {
         let .Some(second) = b.default_argument else { return false }
         if !token_kinds_equal(first.view().view_of(), second.view().view_of()) { return false }
     } else if b.default_argument.is_some() { return false }
-    token_kinds_equal(a.body, b.body)
+    if a.body.len() != b.body.len() { return false }
+    for i in 0..a.body.len() {
+        if a.body[i].code != b.body[i].code { return false }
+    }
+    true
 }
 
 priv fn ifx_equal<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> bool fails { latech.core.source.CompileError } {

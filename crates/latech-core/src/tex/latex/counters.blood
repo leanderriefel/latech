@@ -75,7 +75,7 @@ priv fn new_counter<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, n
         let arabic = intern(mut e, "arabic")
         let body: Vec<TexToken> = [TexToken { kind: .Control(arabic), origin: at }]
         resource_argument(mut body, name, false, at)
-        let m = Macro { definition: at, long: false, protected: false, body }
+        let m = Macro { definition: at, long: false, protected: false, body: pack_tokens(body) }
         let _ = bind_macro(mut e.state, .Control(output), move m, true)
     }
     if optional_tokens(mut e, at)? is .Some(tokens) {
@@ -87,12 +87,12 @@ priv fn new_counter<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, n
         match meaning(e, .Control(reset)) {
             .Macro(index) => for t in e.state.definitions[index].body {
                 if body.len() >= 32767 { fail e.source_map.error(at, "counter reset list exceeds 32767 entries") }
-                body.push(t)
+                body.push(unpack_token(t))
             }
             .Undefined | .Primitive(.Relax) => ()
             _ => fail e.source_map.error(at, "counter reset list for '$parent' is not a macro")
         }
-        let m = Macro { definition: at, long: false, protected: false, body }
+        let m = Macro { definition: at, long: false, protected: false, body: pack_tokens(body) }
         let _ = bind_replacement(mut e, .Control(reset), move m, true)?
     }
 }
@@ -110,7 +110,7 @@ priv fn reset_children<P>(mut e: TexEngine<P>, name: str, at: latech.core.source
         for i in 0..e.state.definitions[index].body.len() {
             work += 1
             if work > MAX_NODE_WORK { fail e.source_map.error(at, "counter reset work limit exceeded") }
-            let .Control(id) = e.state.definitions[index].body[i].kind else { continue }
+            let .Control(id) = unpack_kind(e.state.definitions[index].body[i]) else { continue }
             let child = e.name(id).to_owned()
             let (_, count) = counter_id(mut e, child, at)?
             set_number(mut e.state, .Count(count), 0, true)

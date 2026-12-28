@@ -324,14 +324,15 @@ priv fn input_context<P>(e: TexEngine<P>, frame: InputFrame, at: latech.core.sou
     context
 }
 
-priv fn macro_context<P>(e: TexEngine<P>, frame: Replay, trace: u32, mut contexts: Vec<ShowContext>) -> bool fails { latech.core.source.CompileError } {
+priv fn macro_context<P>(e: TexEngine<P>, frame_index: u64, trace: u32, mut contexts: Vec<ShowContext>) -> bool fails { latech.core.source.CompileError } {
+    let frame: view Replay = e.replay[frame_index]
     let .Some(info) = e.source_map.expansions.get(trace.to_u64()) else { return false }
     if frame.simple_call is .Some(kind) {
         let label = ""
         append_token_text(mut label, e, kind, true)
         let before = "->"
-        before.push(diagnostic_tokens(e, frame.tokens[..frame.pos], info.call)?)
-        let after = diagnostic_tokens(e, frame.tokens[frame.pos..], info.call)?
+        before.push(diagnostic_tokens(e, unpack_tokens(replay_list(e, frame_index)[..frame.pos]), info.call)?)
+        let after = diagnostic_tokens(e, unpack_tokens(replay_list(e, frame_index)[frame.pos..]), info.call)?
         contexts.push(ShowContext { label, before, after })
         return true
     }
@@ -347,16 +348,16 @@ priv fn macro_context<P>(e: TexEngine<P>, frame: Replay, trace: u32, mut context
     while i < m.body.len() && consumed < frame.pos {
         let item = m.body[i]
         i += 1
-        if item.kind is .Character(_, .Parameter) && i < m.body.len() {
+        if unpack_kind(item) is .Character(_, .Parameter) && i < m.body.len() {
             let operand = m.body[i]
             i += 1
-            if digit(operand.kind, 10) is .Some(index) && index >= 1 && index <= 9 {
+            if digit(unpack_kind(operand), 10) is .Some(index) && index >= 1 && index <= 9 {
                 let end = consumed + frame.argument_lengths[index.to_u64() - 1].to_u64()
-                if end > frame.tokens.len() { return false }
+                if end > replay_list(e, frame_index).len() { return false }
                 if frame.pos <= end {
                     contexts.push(ShowContext { label: "<argument> ",
-                        before: diagnostic_tokens(e, frame.tokens[consumed..frame.pos], info.call)?,
-                        after: diagnostic_tokens(e, frame.tokens[frame.pos..end], info.call)? })
+                        before: diagnostic_tokens(e, unpack_tokens(replay_list(e, frame_index)[consumed..frame.pos]), info.call)?,
+                        after: diagnostic_tokens(e, unpack_tokens(replay_list(e, frame_index)[frame.pos..end]), info.call)? })
                 }
                 consumed = end
                 continue
@@ -364,7 +365,7 @@ priv fn macro_context<P>(e: TexEngine<P>, frame: Replay, trace: u32, mut context
         }
         consumed += 1
     }
-    let after = token_text(e, m.body[i..], true)
+    let after = token_text(e, unpack_tokens(m.body[i..]), true)
     let before = pair.after.strip_suffix(after) ?? return false
     contexts.push(ShowContext { label, before, after })
     true
@@ -376,19 +377,20 @@ priv fn append_show_context<P>(e: TexEngine<P>, mut p: ShowPrinter, at: latech.c
     let visible = std.num.max(0, limit).to_u64() + 1
     let omitted = for k in 0..e.replay.len() - replay_floor(e) {
         if contexts.len() >= visible { break true }
-        let frame: view Replay = e.replay[e.replay.len() - 1 - k]
-        if frame.tokens.is_empty() { continue }
-        if frame.body_trace is .Some(trace) && macro_context(e, frame, trace, mut contexts)? { continue }
+        let frame_index = e.replay.len() - 1 - k
+        let frame: view Replay = e.replay[frame_index]
+        if replay_list(e, frame_index).is_empty() { continue }
+        if frame.body_trace is .Some(trace) && macro_context(e, frame_index, trace, mut contexts)? { continue }
         let label = if frame.write { "<write> " } else if frame.unread || frame.noexpand {
             if frame.pos == 0 { "<to be read again> " } else { "<recently read> " }
         } else { "<inserted text> " }
         // The synthetic closing brace belongs to the scanner, outside the write text.
-        let end = if frame.write { frame.tokens.len() - 1 } else { frame.tokens.len() }
+        let end = if frame.write { replay_list(e, frame_index).len() - 1 } else { replay_list(e, frame_index).len() }
         let pos = std.num.min(frame.pos, end)
         let before = ""
         if frame.noexpand { before.push(diagnostic_escape(e)); before.push("notexpanded: ") }
-        before.push(diagnostic_tokens(e, frame.tokens[..pos], at)?)
-        contexts.push(ShowContext { label, before, after: diagnostic_tokens(e, frame.tokens[pos..end], at)? })
+        before.push(diagnostic_tokens(e, unpack_tokens(replay_list(e, frame_index)[..pos]), at)?)
+        contexts.push(ShowContext { label, before, after: diagnostic_tokens(e, unpack_tokens(replay_list(e, frame_index)[pos..end]), at)? })
     } else { contexts.len() > visible }
     for i in 0..std.num.min(visible, contexts.len()) { append_context_lines(mut p, contexts[i], false) }
     if omitted && limit >= 0 { p.write("..."); p.line() }

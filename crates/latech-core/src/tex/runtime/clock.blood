@@ -72,7 +72,7 @@ priv fn startup_timestamp<P>(e: TexEngine<P>, date: str) -> Option<u32> {
     let m = e.state.definitions[index]
     if !m.delimiters.is_empty() || !m.prefix.is_empty() || m.body.len() != date.len() { return .None }
     for i in 0..m.body.len() {
-        if m.body[i].kind != .Character(date.byte(i).to_u32(), .Other) { return .None }
+        if unpack_kind(m.body[i]) != .Character(date.byte(i).to_u32(), .Other) { return .None }
     }
     .Some(id)
 }
@@ -116,6 +116,6 @@ priv fn finish_clock_startup<P>(mut e: TexEngine<P>) {
         e.observed.watch = true
         e.observed.registers ^= TIME_READ
     }
-    for frame in e.replay { if frame.pos < frame.tokens.len() { return } }
+    for i in 0..e.replay.len() { if e.replay[i].pos < replay_list(e, i).len() { return } }
     e.observed.startup = false
 }

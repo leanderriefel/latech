@@ -51,7 +51,6 @@ test "controls first seen after restore match map lookup through nested override
     let indexed = saved.start_job(source, "job.tex")?
     let mapped = saved.start_job(source, "job.tex")?
     mapped.state.controls = []
-    mapped.state.builtins = []
     let text = ""
     loop {
         let token = indexed.next()?
@@ -68,14 +67,14 @@ test "controls first seen after restore match map lookup through nested override
     }
 }
 
-test "sparse restored control IDs leave later names on map lookup" {
+test "sparse restored control IDs and later names share the dense index" {
     let init = TexEngine.new_initialization(r"\dump")
     init.enable_format_capture()?
     init.run_format_initialization()?
     let job = init.capture_format()?.start_job(r"\let\copy\relax\begingroup\let\copy=A\copy\endgroup\copy B\end", "job.tex")?
-    assert job.state.controls.len() < job.source_map.names.len()
+    assert job.state.controls.len() == job.source_map.names.len()
     assert drain(mut job)? == "AB"
-    assert job.state.controls.is_empty()
+    assert job.state.controls.len() == job.source_map.names.len()
 }
 
 test "new job controls preserve the expansion checkpoint for budgets and cancellation" {
@@ -88,7 +87,6 @@ test "new job controls preserve the expansion checkpoint for budgets and cancell
         let indexed = saved.start_job(source, "job.tex")?
         let mapped = saved.start_job(source, "job.tex")?
         mapped.state.controls = []
-        mapped.state.builtins = []
         let first = indexed.next()?
         assert first is .Some(t) && t.kind == .Character('A', .Letter)
         assert first == mapped.next()?

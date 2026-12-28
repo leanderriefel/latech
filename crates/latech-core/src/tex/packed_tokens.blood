@@ -1,0 +1,80 @@
+namespace latech.core.tex
+
+// Only VM storage uses the format's 32-bit offsets. Public tokens retain
+// their full spans. The high bit distinguishes interned names, including
+// the synthetic conditional relax which never occupies a name slot.
+@derive(Copy, Eq)
+priv struct PackedToken {
+    code: u32
+    start: u32
+    end: u32
+    parent: u32
+}
+
+priv const PACKED_SPACE: u32 = 16 << 21
+
+@inline
+priv fn pack_kind(kind: TexTokenKind) -> u32 {
+    match kind {
+        .Control(id) => 0x80000000 | id
+        .Character(ch, cat) => (cat.number().to_u32() << 21) | ch
+        .Space => PACKED_SPACE
+        .Active(ch) => (17 << 21) | ch
+        .Font(id) => (19 << 21) | id.to_u32()
+        .MathCharacter(ch) => (20 << 21) | ch.to_u32()
+    }
+}
+
+@inline
+priv fn unpack_kind(t: PackedToken) -> TexTokenKind {
+    decode_kind(t.code)
+}
+
+@inline
+priv fn decode_kind(code: u32) -> TexTokenKind {
+    if code >= 0x80000000 {
+        return .Control(if code == CONDITIONAL_RELAX { CONDITIONAL_RELAX } else { code & 0x7fffffff })
+    }
+    let ch = code & 0x1fffff
+    let tag = code >> 21
+    if tag < 16 { return .Character(ch, CATEGORIES[tag.to_u64()]) }
+    match tag {
+        16 => .Space
+        17 => .Active(ch)
+        19 => .Font(ch.to_u16())
+        _ => .MathCharacter(ch.to_u16())
+    }
+}
+
+@inline
+priv fn pack_token(t: TexToken) -> PackedToken {
+    PackedToken {
+        code: pack_kind(t.kind), start: t.origin.span.start.to_u32(), end: t.origin.span.end.to_u32()
+        parent: if t.origin.expansion is .Some(id) { id + 1 } else { 0 }
+    }
+}
+
+@inline
+priv fn unpack_origin(t: PackedToken) -> latech.core.source.Origin {
+    latech.core.source.Origin {
+        span: latech.core.source.Span { start: t.start.to_u64(), end: t.end.to_u64() }
+        expansion: if t.parent == 0 { .None } else { .Some(t.parent - 1) }
+    }
+}
+
+@inline
+priv fn unpack_token(t: PackedToken) -> TexToken {
+    TexToken { kind: unpack_kind(t), origin: unpack_origin(t) }
+}
+
+priv fn pack_tokens(tokens: [TexToken]) -> Vec<PackedToken> {
+    let result: Vec<PackedToken> = Vec.with_capacity(tokens.len())
+    for t in tokens { result.push(pack_token(t)) }
+    result
+}
+
+priv fn unpack_tokens(tokens: [PackedToken]) -> Vec<TexToken> {
+    let result: Vec<TexToken> = Vec.with_capacity(tokens.len())
+    for t in tokens { result.push(unpack_token(t)) }
+    result
+}

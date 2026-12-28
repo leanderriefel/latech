@@ -22,59 +22,29 @@ priv fn key_of(kind: TexTokenKind) -> Option<Key> {
     }
 }
 
-// The global map only inserts and replaces. Its dense positions therefore
-// stay in insertion order, including across growth. A local assignment marks
-// just its slot for group lookup. Keeping that mark after the group closes is
-// conservative and lets the index retain the original global position.
-@derive(Copy)
-priv enum ControlSlot {
-    Global(u16), Builtin(u16), Undefined
-    ScopedGlobal(u16), ScopedBuiltin(u16), ScopedUndefined
-    Unindexed
-}
-
-priv const CONTROL_INDEX_LIMIT: u64 = 65_536
-
-priv fn global_slot(pos: u64) -> ControlSlot {
-    if pos < CONTROL_INDEX_LIMIT { .Global(pos.to_u16()) } else { .Unindexed }
-}
-
-// Initialization and restored jobs can extend a contiguous control index.
-// Native bootstrap meanings depend on the current builder and resident font.
-// A sparse format or enabling LaTeX can leave a gap, so never skip an ID.
+// Native bootstrap has builder-dependent primitives. All other engines
+// keep the current meaning in the same slot as the interned name.
 priv fn index_new_control<P>(mut e: TexEngine<P>, id: u32, name: str) {
-    if id.to_u64() >= CONTROL_INDEX_LIMIT || id.to_u64() != e.state.controls.len() { return }
-    if e.initialization && !e.pdftex && e.tokens == 0 {
-        // Initialization can still select pdfTeX before its first token.
-        e.state.controls.push(.Unindexed)
-    } else if initial_meaning(e, name) is .Primitive(op) {
-        e.state.controls.push(.Builtin(e.state.builtins.len().to_u16()))
-        e.state.builtins.push(op)
-    } else {
-        e.state.controls.push(.Undefined)
+    if id.to_u64() == e.state.controls.len() {
+        let value = initial_meaning(e, name)
+        e.state.controls.push(value)
     }
 }
 
-// Bound the initial job index by the number of names and global bindings.
-// Sparse IDs and active characters keep using the map.
 priv fn index_job_controls<P>(mut e: TexEngine<P>) {
-    let count = std.num.min(CONTROL_INDEX_LIMIT, std.num.min(e.source_map.names.len(), 2 * e.state.base.bindings.len()))
-    let controls: Vec<ControlSlot> = Vec.filled(count, .Undefined)
-    let builtins: Vec<Primitive> = []
-    let keys = e.state.base.bindings.keys_view()
-    for i in 0..keys.len() {
-        if keys[i] is .Control(id) && id.to_u64() < count { controls[id] = global_slot(i) }
-    }
+    if e.native_bootstrap { return }
+    let count = e.source_map.names.len()
+    let controls: Vec<Meaning> = Vec.with_capacity(count)
     for i in 0..count {
-        if controls[i] is .Undefined && initial_meaning(e, e.name(i.to_u32())) is .Primitive(op) {
-            // At most one fallback primitive per indexed control.
-            controls[i] = .Builtin(builtins.len().to_u16())
-            builtins.push(op)
-        }
+        controls.push(lookup_binding(e, .Control(i.to_u32())))
     }
     e.state.controls = move controls
-    e.state.builtins = move builtins
-    e.definition_index = latech.core.source.DefinitionIndex.for_format(count, e.source_map.expansions.len())
+}
+
+priv fn restore_control<P>(mut e: TexEngine<P>, key: Key) {
+    if key is .Control(id) && id.to_u64() < e.state.controls.len() {
+        e.state.controls[id] = lookup_binding(e, key)
+    }
 }
 
 // A group can shadow only keys whose bit was set by bind. A collision, or
@@ -84,34 +54,35 @@ priv fn binding_bit(key: Key) -> u64 {
     1 << (code.to_u64() & 63)
 }
 
+@inline
 priv fn meaning<P>(e: TexEngine<P>, kind: TexTokenKind) -> Meaning {
-    if kind == .Control(CONDITIONAL_RELAX) { return .Primitive(.Relax) }
-    let key: Key = match kind {
-        .Control(id) => .Control(id)
-        .Active(ch) => .Active(ch)
-        _ => return .Token(kind)
+    if kind is .Control(id) {
+        if id == CONDITIONAL_RELAX { return .Primitive(.Relax) }
+        if !e.observed.watch && e.alignment.frames.is_empty() && id.to_u64() < e.state.controls.len() {
+            return e.state.controls[id]
+        }
     }
-    if e.observed.watch && key is .Control(id) { observe_startup_control(e.observed, id) }
+    resolve_meaning(e, kind)
+}
+
+@inline(never)
+priv fn resolve_meaning<P>(e: TexEngine<P>, kind: TexTokenKind) -> Meaning {
+    if kind is .Control(id) && e.observed.watch { observe_startup_control(e.observed, id) }
+    let key = key_of(kind) ?? return .Token(kind)
     if !e.alignment.frames.is_empty() {
         let n = e.alignment.frames.len() - 1
         if e.alignment.frames[n].ending && kind == e.alignment.frames[n].terminator { return .Primitive(.Alignment(.EndTemplate)) }
     }
-    let slot = if key is .Control(id) && id.to_u64() < e.state.controls.len() {
-        e.state.controls[id]
-    } else { ControlSlot.Unindexed }
-    if slot is .ScopedGlobal(_) | .ScopedBuiltin(_) | .ScopedUndefined | .Unindexed {
-        let bit = binding_bit(key)
-        for i in 0..e.state.groups.len() {
-            let n = e.state.groups.len() - 1 - i
-            if e.state.groups[n].binding_mask & bit == 0 { continue }
-            if e.state.groups[n].saved.bindings.lookup(key) is .Some(value) { return value }
-        }
-    }
-    match slot {
-        .Global(pos) | .ScopedGlobal(pos) => return e.state.base.bindings.values_view()[pos]
-        .Builtin(pos) | .ScopedBuiltin(pos) => return .Primitive(e.state.builtins[pos])
-        .Undefined | .ScopedUndefined => return .Undefined
-        .Unindexed => ()
+    if key is .Control(id) && id.to_u64() < e.state.controls.len() { return e.state.controls[id] }
+    lookup_binding(e, key)
+}
+
+priv fn lookup_binding<P>(e: TexEngine<P>, key: Key) -> Meaning {
+    let bit = binding_bit(key)
+    for i in 0..e.state.groups.len() {
+        let n = e.state.groups.len() - 1 - i
+        if e.state.groups[n].binding_mask & bit == 0 { continue }
+        if e.state.groups[n].saved.bindings.lookup(key) is .Some(value) { return value }
     }
     if e.state.base.bindings.lookup(key) is .Some(value) { return value }
     if key is .Control(id) { return initial_meaning(e, e.name(id)) }
@@ -145,12 +116,24 @@ priv fn initial_meaning<P>(e: TexEngine<P>, name: str) -> Meaning {
     .Undefined
 }
 
-// Expansion replays own their tokens. Once the last binding is gone,
-// no input frame depends on the definition's slot or replacement list.
+// A running macro can redefine itself. Its oldest reader takes ownership
+// of the previous body and outlives every recursive reader.
+priv fn detach_body(mut state: State, id: u64) {
+    let owner: Option<u64> = .None
+    for i in 0..state.borrowed.len() {
+        if state.borrowed[i].definition != .Some(id) { continue }
+        state.borrowed[i].definition = .None
+        if owner.is_none() { owner = .Some(i) }
+        state.borrowed[i].owner = owner ?? i
+    }
+    if owner is .Some(i) { state.borrowed[i].detached = std.mem.take(mut state.definitions[id].body) }
+}
+
 priv fn release_binding(mut state: State, value: Meaning) {
     let .Macro(id) = value else { return }
     state.definitions[id].references -= 1
     if state.definitions[id].references == 0 {
+        if !state.borrowed.is_empty() { detach_body(mut state, id) }
         let definition = state.definitions[id].definition
         if state.definitions[id].outer { state.outer_definitions -= 1 }
         state.definitions[id] = Macro { definition, long: false, protected: false }
@@ -161,28 +144,18 @@ priv fn release_binding(mut state: State, value: Meaning) {
 priv fn bind(mut state: State, key: Key, value: Meaning, global: bool) {
     // Capture the new meaning first. A global let can copy its own local binding.
     if value is .Macro(id) { state.definitions[id].references += 1 }
+    if key is .Control(id) && id.to_u64() < state.controls.len() { state.controls[id] = value }
     if global || state.groups.is_empty() {
         for i in 0..state.groups.len() {
             if state.groups[i].saved.bindings.remove(key) is .Some(old) { release_binding(mut state, old) }
         }
         if state.base.bindings.lookup(key) is .Some(old) { release_binding(mut state, old) }
-        else if key is .Control(id) && id.to_u64() < state.controls.len() {
-            state.controls[id] = global_slot(state.base.bindings.len())
-        }
         state.base.bindings.insert(key, value)
     } else {
         let n = state.groups.len() - 1
         if state.groups[n].saved.bindings.lookup(key) is .Some(old) { release_binding(mut state, old) }
         else {
             record_save(mut state, n, .Binding(key))
-            if key is .Control(id) && id.to_u64() < state.controls.len() {
-                match state.controls[id] {
-                    .Global(pos) => state.controls[id] = .ScopedGlobal(pos)
-                    .Builtin(pos) => state.controls[id] = .ScopedBuiltin(pos)
-                    .Undefined => state.controls[id] = .ScopedUndefined
-                    _ => ()
-                }
-            }
             state.groups[n].binding_mask |= binding_bit(key)
         }
         state.groups[n].saved.bindings.insert(key, value)

@@ -89,6 +89,10 @@ priv fn read_text(mut r: FormatReader) -> str fails { FormatError } {
 }
 
 priv fn read_origin(mut r: FormatReader) -> latech.core.source.Origin fails { FormatError } {
+    unpack_origin(read_packed_origin(mut r, PACKED_SPACE)?)
+}
+
+priv fn read_packed_origin(mut r: FormatReader, code: u32) -> PackedToken fails { FormatError } {
     let bytes = r.input.take(12) ?? fail bad_format("truncated Blood snapshot")
     let start = bytes.load_u32_le(0).to_u64()
     let end = bytes.load_u32_le(4).to_u64()
@@ -102,8 +106,7 @@ priv fn read_origin(mut r: FormatReader) -> latech.core.source.Origin fails { Fo
         let base = if file == 0 { 0 } else { r.file_ends[file - 1] + 1 }
         r.cached_file = .Some(latech.core.source.Span { start: base, end: r.file_ends[file] })
     }
-    let expansion: Option<u32> = if id == 0 { .None } else { .Some((id - 1).to_u32()) }
-    latech.core.source.Origin { span: latech.core.source.Span { start, end }, expansion }
+    PackedToken { code, start: start.to_u32(), end: end.to_u32(), parent: id.to_u32() }
 }
 
 priv fn checked_scalar(value: u64) -> u32 fails { FormatError } {
@@ -150,17 +153,21 @@ priv fn put_kind(mut w: FormatWriter, kind: TexTokenKind) fails { FormatError } 
 }
 
 priv fn read_kind(mut r: FormatReader) -> TexTokenKind fails { FormatError } {
+    decode_kind(read_kind_code(mut r)?)
+}
+
+priv fn read_kind_code(mut r: FormatReader) -> u32 fails { FormatError } {
     let tag = read_byte(mut r)?
-    if tag < 16 { return .Character(checked_scalar(read_word(mut r)?)?, CATEGORIES[tag.to_u64()]) }
+    if tag < 16 { return (tag.to_u32() << 21) | checked_scalar(read_word(mut r)?)? }
     match tag {
-        16 => .Space
-        17 => .Active(checked_scalar(read_word(mut r)?)?)
-        18 => .Control(read_control(mut r)?)
-        19 => .Font(read_font_id(mut r)?)
+        16 => PACKED_SPACE
+        17 => pack_kind(.Active(checked_scalar(read_word(mut r)?)?))
+        18 => pack_kind(.Control(read_control(mut r)?))
+        19 => pack_kind(.Font(read_font_id(mut r)?))
         20 => {
             let code = read_word(mut r)?
             if code > 32767 { fail bad_format("invalid math character") }
-            .MathCharacter(code.to_u16())
+            pack_kind(.MathCharacter(code.to_u16()))
         }
         _ => fail bad_format("invalid token kind in Blood snapshot")
     }

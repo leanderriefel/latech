@@ -246,12 +246,17 @@ priv fn encode_definitions(mut w: FormatWriter, macros: [Macro]) fails { FormatE
         }
         put_flag(mut w, m.default_argument.is_some())?
         if m.default_argument is .Some(tokens) { put_tokens(mut w, tokens.view().view_of())? }
-        put_tokens(mut w, m.body)?
+        put_word(mut w, m.body.len())?
+        for t in m.body {
+            put_kind(mut w, unpack_kind(t))?
+            put_origin(mut w, unpack_origin(t))?
+        }
     }
 }
 
 priv fn decode_definitions(mut r: FormatReader, mut state: State) fails { FormatError } {
     let count = read_count(mut r, 2_000_000, 256)?
+    state.definitions.reserve(count)
     for _ in 0..count {
         let definition = read_origin(mut r)?
         let flags = read_byte(mut r)?
@@ -276,7 +281,12 @@ priv fn decode_definitions(mut r: FormatReader, mut state: State) fails { Format
             if args == 0 { fail bad_format("default on a parameterless macro") }
             m.default_argument = .Some(Box.new(read_tokens(mut r)?))
         }
-        m.body = read_tokens(mut r)?
+        let length = read_count(mut r, MAX_WHATSIT_TOKENS, 64)?
+        m.body = Vec.with_capacity(length)
+        for _ in 0..length {
+            let code = read_kind_code(mut r)?
+            m.body.push(read_packed_origin(mut r, code)?)
+        }
         if prepare_replacement(mut m) is .Some((_, message)) { fail bad_format(message) }
         state.definitions.push(m)
     }

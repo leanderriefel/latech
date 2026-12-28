@@ -2,9 +2,13 @@ namespace latech.core.tex
 
 @derive(Copy, Eq, Hash)
 priv struct TraceIdentity {
-    call: latech.core.source.Origin
-    definition: latech.core.source.Origin
     name: u32
+    start: u32
+    end: u32
+    parent: u32
+    definition_start: u32
+    definition_end: u32
+    definition_parent: u32
 }
 
 priv const RECENT_TRACES: u64 = 4096
@@ -20,7 +24,7 @@ priv struct TraceIndex {
 priv fn TraceIndex.lookup(mut index: TraceIndex, key: TraceIdentity) -> Option<u32> {
     if index.entries.len() < RECENT_TRACES { return index.entries.lookup(key) }
     if index.recent.is_empty() { index.recent = Vec.filled(RECENT_TRACES, std.u32.MAX) }
-    let site = key.call.span.start ^ key.name.to_u64() ^ (key.call.expansion ?? 0).to_u64()
+    let site = (key.start ^ key.name ^ key.parent).to_u64()
     let slot = site & (RECENT_TRACES - 1)
     let row = index.recent[slot].to_u64()
     if row < index.entries.len() && index.entries.keys_view()[row] == key {
@@ -50,13 +54,14 @@ priv fn pending_trace<P>(e: TexEngine<P>, trace: u32) -> bool {
     for token in e.expansion.deferred {
         if token.origin.expansion == .Some(trace) { return true }
     }
-    for frame in e.replay {
+    for frame_index in 0..e.replay.len() {
+        let frame: view Replay = e.replay[frame_index]
         if frame.body_trace is .Some(id) {
-            if frame.pos < frame.tokens.len() && id == trace { return true }
+            if frame.pos < replay_list(e, frame_index).len() && id == trace { return true }
             continue
         }
         for i in frame.pos..frame.tokens.len() {
-            if frame.tokens[i].origin.expansion == .Some(trace) { return true }
+            if unpack_origin(frame.tokens[i]).expansion == .Some(trace) { return true }
         }
     }
     for frame in e.alignment.frames {
@@ -81,20 +86,31 @@ priv fn trace_call<P>(mut e: TexEngine<P>, t: TexToken, definition: latech.core.
         .Active(ch) => intern(mut e, std.text.from_scalar(ch))
         _ => fail e.source_map.error(t.origin, "invalid macro name")
     }
-    let key = TraceIdentity { call: t.origin, definition, name }
-    if e.initialization {
-        if e.trace_ids.lookup(key) is .Some(id) { return id }
-        if t.origin.expansion is .Some(parent) && e.source_map.expansions.get(parent.to_u64()) is .Some(old) &&
-            old.name == name && old.definition == definition && !pending_trace(e, parent) { return parent }
-        let limit = latech.core.source.MAX_FORMAT_TRACE_ENTRIES
-        if e.source_map.expansions.len() >= limit {
-            fail e.source_map.error(t.origin, "expansion provenance limit exceeded ($limit entries)")
+    let trace = latech.core.source.ExpansionTrace { call: t.origin, definition, name }
+    if !e.initialization {
+        let index = e.source_map.expansions.len()
+        if e.source_map.expansions.append_known_format_call(e.definition_index, t.origin, definition, name) {
+            return index.to_u32()
+        }
+        return e.source_map.expansions.push(trace, mut e.definition_index, latech.core.source.MAX_TRACE_BYTES) catch {
+            latech.core.source.SourceError { message } => fail e.source_map.error(t.origin, message)
         }
     }
-    let trace = latech.core.source.ExpansionTrace { call: t.origin, definition, name }
+    let key = TraceIdentity {
+        name, start: t.origin.span.start.to_u32(), end: t.origin.span.end.to_u32(), parent: t.origin.expansion ?? std.u32.MAX
+        definition_start: definition.span.start.to_u32(), definition_end: definition.span.end.to_u32()
+        definition_parent: definition.expansion ?? std.u32.MAX
+    }
+    if e.trace_ids.lookup(key) is .Some(id) { return id }
+    if t.origin.expansion is .Some(parent) && e.source_map.expansions.get(parent.to_u64()) is .Some(old) &&
+        old.name == name && old.definition == definition && !pending_trace(e, parent) { return parent }
+    let limit = latech.core.source.MAX_FORMAT_TRACE_ENTRIES
+    if e.source_map.expansions.len() >= limit {
+        fail e.source_map.error(t.origin, "expansion provenance limit exceeded ($limit entries)")
+    }
     let id = e.source_map.expansions.push(trace, mut e.definition_index, latech.core.source.MAX_TRACE_BYTES) catch {
         latech.core.source.SourceError { message } => fail e.source_map.error(t.origin, message)
     }
-    if e.initialization { e.trace_ids.entries.insert(key, id) }
+    e.trace_ids.entries.insert(key, id)
     id
 }

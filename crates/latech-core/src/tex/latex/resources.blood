@@ -14,7 +14,7 @@ priv fn optional_lookahead<P>(mut e: TexEngine<P>) -> Option<TexToken> fails { l
 
 priv fn context_macro<P>(mut e: TexEngine<P>, name: str, text: str, at: latech.core.source.Origin) {
     let id = intern(mut e, name)
-    let m = Macro { definition: at, long: false, protected: false, body: string_tokens(text, at) }
+    let m = Macro { definition: at, long: false, protected: false, body: pack_tokens(string_tokens(text, at)) }
     let _ = bind_macro(mut e.state, .Control(id), move m, false)
 }
 

@@ -11,8 +11,12 @@ pub fn CatCode.from_number(value: u32) -> Option<CatCode> {
 }
 
 pub fn CatCode.number(cat: CatCode) -> i64 {
-    for i in 0..16 { if CATEGORIES[i] == cat { return i.to_i64() } }
-    15
+    match cat {
+        .Escape => 0, .BeginGroup => 1, .EndGroup => 2, .MathShift => 3
+        .AlignmentTab => 4, .EndOfLine => 5, .Parameter => 6, .Superscript => 7
+        .Subscript => 8, .Ignored => 9, .Space => 10, .Letter => 11
+        .Other => 12, .Active => 13, .Comment => 14, .Invalid => 15
+    }
 }
 
 priv fn default_cat(ch: u32, native: bool, mode: TexInputMode) -> CatCode {

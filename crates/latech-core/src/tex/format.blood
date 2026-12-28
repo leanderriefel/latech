@@ -66,6 +66,8 @@ pub fn TexEngine.capture_format<P>(e: TexEngine<P>) -> TexFormat fails { latech.
     map.recovered_errors = []
     map.expansions.freeze_format()
     let state = e.state.clone()
+    state.borrowed = []
+    state.controls = []
     // e-TeX retains markers in saved lists but starts each new job with the feature disabled.
     let _ = state.base.numbers.remove(.Count(TEXXET_STATE))
     // pdfTeX keeps font definitions but resets their microtype settings at dump.
@@ -147,7 +149,9 @@ priv fn job_from_format<P: latech.core.project.InputProvider>(move fmt: TexForma
         pdftex: fmt.pdftex, pdf_budget: latech.core.pdf_input.Budget.new(),
         definition_index: latech.core.source.DefinitionIndex.new(), em: fmt.em, ex: fmt.ex
     }
+    e.state.par_id = e.names.lookup("par") ?? NO_PAR_ID
     index_job_controls(mut e)
+    e.definition_index = latech.core.source.DefinitionIndex.for_format(e.state.controls.len(), e.source_map.expansions.len())
     install_clock(mut e)
     let hook = token_list(e.state, .EveryJob)
     replay_tokens(mut e, move hook, fmt.dump, false, false) catch {

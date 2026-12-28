@@ -10,6 +10,8 @@ pub const MAX_INPUT_FILES: u64 = 4_096
 pub const MAX_PSEUDO_INPUTS: u64 = 4_096
 pub const MAX_BINARY_INPUT_FILES: u64 = 256
 pub const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024
+// Outside the token budget and distinct from the synthetic relax.
+priv const NO_PAR_ID: u32 = 0x7ffffffe
 priv const MAX_TEX_INTEGER: i64 = 2_147_483_647
 
 @derive(Copy, Eq, Show)
@@ -171,6 +173,7 @@ priv fn intern<P>(mut e: TexEngine<P>, name: str) -> u32 {
     let id = e.source_map.names.len().to_u32()
     e.source_map.names.push(name)
     e.names.insert(name.clone(), id)
+    if name == "par" { e.state.par_id = id }
     if !e.native_bootstrap { index_new_control(mut e, id, name) }
     id
 }

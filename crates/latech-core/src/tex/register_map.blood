@@ -55,14 +55,15 @@ priv struct State {
     packed: Vec<PackedBox> = []
     fonts: Fonts = Fonts {}
     definitions: Vec<Macro> = []
+    borrowed: Vec<BorrowedBody> = []
     outer_definitions: u64 = 0
     free_definitions: Vec<u64> = []
     base: Registers = Registers {}
     // Values 0..15 are assignments. An unassigned byte still depends on
     // the input mode and bootstrap defaults, so keep a distinct sentinel.
     byte_categories: [u8; 256] = [16; 256]
-    controls: Vec<ControlSlot> = []
-    builtins: Vec<Primitive> = []
+    controls: Vec<Meaning> = []
+    par_id: u32 = NO_PAR_ID
     groups: Vec<Group> = []
     saved_entries: u64 = 0
 }

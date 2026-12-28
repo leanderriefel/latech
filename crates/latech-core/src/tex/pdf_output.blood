@@ -71,6 +71,7 @@ pub fn TexEngine.enable_pdftex_compatibility<P>(mut e: TexEngine<P>) fails { lat
         fail e.source_map.error(e.source_map.main_origin(), "pdfTeX compatibility requires classic-byte input")
     }
     e.pdftex = true
+    index_job_controls(mut e)
     e.locked = true
 }
 

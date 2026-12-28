@@ -5,16 +5,16 @@ priv fn optional_space<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
 }
 
 priv fn keyword<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, word: str) -> bool fails { latech.core.source.CompileError } {
-    let saved: Vec<TexToken> = []
+    let saved: Vec<PackedToken> = []
     for c in word.chars() {
         let next = if saved.is_empty() { next_nonspace(mut e)? } else { expanded(mut e)? }
         if next is .Some(t) {
-            saved.push(restore_alias(mut e, t))
+            saved.push(pack_token(restore_alias(mut e, t)))
             if t.kind is .Character(ch, _) && (ch == c || (ch >= 'A' && ch <= 'Z' && ch + 32 == c)) { continue }
         }
         if !saved.is_empty() {
             trim_replay(mut e)
-            if !e.alignment.frames.is_empty() { for t in saved { alignment_back(mut e, t.kind) } }
+            if !e.alignment.frames.is_empty() { for t in saved { alignment_back(mut e, unpack_kind(t)) } }
             e.replay.push(Replay { tokens: saved, unread: true })
         }
         return false

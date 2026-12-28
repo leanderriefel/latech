@@ -261,8 +261,9 @@ priv fn read_plain_replay<P>(mut e: TexEngine<P>, access: RawAccess, mut t: TexT
         e.alignment.frames.is_empty() && (e.state.outer_definitions == 0 || e.scanner.is_none() || access == .Inspect) {
         let n = e.replay.len() - 1
         let pos = e.replay[n].pos
-        if pos < e.replay[n].tokens.len() && !e.replay[n].noexpand && e.replay[n].alignment.is_none() {
-            t = e.replay[n].tokens[pos]
+        let list = replay_list(e, n)
+        if pos < list.len() && !e.replay[n].noexpand && e.replay[n].alignment.is_none() {
+            t = unpack_token(list[pos])
             if e.replay[n].body_trace is .Some(trace) { t.origin.expansion = .Some(trace) }
             e.replay[n].pos = pos + 1
             if !e.replay[n].unread { e.tokens += 1 }
@@ -291,12 +292,13 @@ priv fn read_raw_slow<P>(mut e: TexEngine<P>, access: RawAccess) -> Option<TexTo
         let token = if e.replay.len() > replay_floor(e) {
             let last = e.replay.len() - 1
             let pos = e.replay[last].pos
-            let end = e.replay[last].tokens.len()
+            let list = replay_list(e, last)
+            let end = list.len()
             if pos == end {
                 if finish_replay(mut e, last)? { return .None }
                 continue
             }
-            let t = e.replay[last].tokens[pos]
+            let t = unpack_token(list[pos])
             if e.replay[last].body_trace is .Some(trace) { t.origin.expansion = .Some(trace) }
             e.replay[last].pos = pos + 1
             if pos + 1 == end && e.replay[last].alignment is .Some(.Suffix(n)) {
