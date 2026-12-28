@@ -265,6 +265,7 @@ priv fn read_stream_tokens<P>(mut e: TexEngine<P>, mut stream: ReadStream, at: l
         }
         stream.cursor = frame.next
         frame.forced_end = true
+        if raw { body.reserve(std.num.min(frame.end - start + 1, MAX_WHATSIT_TOKENS)) }
         loop {
             let item: TexToken = if raw {
                 if !frame.prepared { break }

@@ -1,21 +1,31 @@
 namespace latech.core.source
 
-/// Stable IDs include private frozen controls. Cloning keeps every existing ID.
+/// An insertion-only map keeps IDs stable and owns each spelling once.
 pub struct ControlNames {
-    priv names: Vec<str> = []
+    priv names: Map<str, u32> = []
 }
 
 pub fn ControlNames.new() -> ControlNames { ControlNames {} }
+pub fn ControlNames.with_capacity(size: u64) -> ControlNames { ControlNames { names: Map.with_capacity(size) } }
 pub fn ControlNames.len(names: ControlNames) -> u64 { names.names.len() }
 pub fn ControlNames.is_empty(names: ControlNames) -> bool { names.names.is_empty() }
-pub fn ControlNames.get(names: ControlNames, id: u64) -> Option<view str> { names.names.get_view(id) }
-pub fn ControlNames.iter(names: ControlNames) -> [str] { names.names.view_of() }
-pub fn ControlNames.push(mut names: ControlNames, name: str) { names.names.push(name.clone()) }
+pub fn ControlNames.get(names: ControlNames, id: u64) -> Option<view str> {
+    if id >= names.len() { return .None }
+    .Some(names.names.keys_view()[id])
+}
+pub fn ControlNames.iter(names: ControlNames) -> [str] { names.names.keys_view() }
+pub fn ControlNames.lookup(names: ControlNames, name: str) -> Option<u32> { names.names.lookup_str(name) }
+pub fn ControlNames.lookup_bytes(names: ControlNames, name: [u8]) -> Option<u32> { names.names.lookup_bytes(name) }
+pub fn ControlNames.contains(names: ControlNames, name: str) -> bool { names.names.contains(name) }
+pub fn ControlNames.push(mut names: ControlNames, move name: str) {
+    let id = names.len().to_u32()
+    if !names.names.contains(name) { names.names.insert(move name, id) }
+}
 
 pub fn ControlNames.starts_with(names: ControlNames, prefix: ControlNames) -> bool {
     if prefix.len() > names.len() { return false }
     for i in 0..prefix.len() {
-        if names.names[i] != prefix.names[i] { return false }
+        if names.iter()[i] != prefix.iter()[i] { return false }
     }
     true
 }

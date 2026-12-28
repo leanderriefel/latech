@@ -56,6 +56,7 @@ priv struct State {
     fonts: Fonts = Fonts {}
     definitions: Vec<Macro> = []
     format_body: Vec<PackedToken> = []
+    format_replacements: Vec<Replacement> = []
     borrowed: Vec<BorrowedBody> = []
     outer_definitions: u64 = 0
     free_definitions: Vec<u64> = []

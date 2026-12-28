@@ -23,7 +23,7 @@ test "ifcsname examines a spelling without interning missing names or leaking it
     let source = r"\ifcsname notinterned\endcsname X\else A\fi\ifcsname count\endcsname B\fi\def\inside{C}\csname\ifincsname inside\else wrong\fi\endcsname\ifincsname X\else D\fi"
     let job = TexEngine.new(source)
     assert drain(mut job)? == "ABCD"
-    assert !job.names.contains("notinterned")
+    assert !job.source_map.names.contains("notinterned")
 }
 
 test "false branches skip box, font, dimension and inverted tests without scanning their operands" {

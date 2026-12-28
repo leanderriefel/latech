@@ -67,11 +67,11 @@ pub fn TexEngine.unobserved_startup_date<P>(e: TexEngine<P>) -> Option<str> {
 }
 
 priv fn startup_timestamp<P>(e: TexEngine<P>, date: str) -> Option<u32> {
-    let id = e.names.lookup("c_sys_timestamp_str")?
+    let id = e.source_map.names.lookup("c_sys_timestamp_str")?
     let .Some(.Macro(index)) = e.state.base.bindings.lookup(.Control(id)) else { return .None }
     let m = e.state.definitions[index]
     let replacement = macro_body(m, e.state.format_body)
-    if !m.delimiters.is_empty() || !m.prefix.is_empty() || replacement.len() != date.len() { return .None }
+    if macro_arity(m) != 0 || !m.prefix.is_empty() || replacement.len() != date.len() { return .None }
     for i in 0..replacement.len() {
         if unpack_kind(replacement[i]) != .Character(date.byte(i).to_u32(), .Other) { return .None }
     }
@@ -79,7 +79,7 @@ priv fn startup_timestamp<P>(e: TexEngine<P>, date: str) -> Option<u32> {
 }
 
 priv fn startup_integer<P>(e: TexEngine<P>, name: str, expected: i64) -> Option<u32> {
-    let id = e.names.lookup(name)?
+    let id = e.source_map.names.lookup(name)?
     if e.state.base.bindings.lookup(.Control(id)) != .Some(.Token(.MathCharacter(expected.to_u16()))) { return .None }
     .Some(id)
 }

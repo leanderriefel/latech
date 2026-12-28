@@ -94,7 +94,7 @@ priv fn page_flex(mut page: Page, plus: Flex, minus: Flex) {
 
 priv fn append_node<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, move node: Node) fails { latech.core.source.CompileError } {
     let at = node.origin
-    if e.initialization { retain_deferred_traces(mut e.deferred_traces, node) }
+    if e.initialization && e.trace_ids.trace_expansions { retain_deferred_traces(mut e.deferred_traces, node) }
     e.page.node_work += 1
     if e.page.node_work > MAX_NODE_WORK { fail e.source_map.error(at, "box node work limit exceeded") }
     if in_source_math(e) {

@@ -117,7 +117,7 @@ test "name replay joins Unicode, spaces, active expansions and aliased terminato
     source.push(r"\run\ifincsname BAD\else Z\fi")
     let job = TexEngine.new(source)
     assert drain(mut job)? == "OKYZ"
-    assert job.names.contains("prefixBCΩ suffix")
+    assert job.source_map.names.contains("prefixBCΩ suffix")
     let cross = TexEngine.new(r"\def\start{\csname tiny}\def\tinytail{X}\start tail\endcsname")
     assert drain(mut cross)? == "X"
 }
@@ -132,7 +132,7 @@ test "constructed names span ASCII chunks, non-ASCII scalars and nested expansio
         source.push("\\ifcsname $part~\\middle $part\\endcsname Y\\fi}\\run")
         let job = TexEngine.new(source)
         assert drain(mut job)? == "XY"
-        assert job.names.contains(expected)
+        assert job.source_map.names.contains(expected)
     }
 }
 
@@ -150,7 +150,7 @@ test "name replay stops at exact budget and cancellation positions in both scann
         let .Err(err) = try job.next() else { fail NotFound {} }
         assert err.message == "TeX token budget exceeded" && job.execution_token_count() == count + 273
         assert err.span.start == source.rfind(r"\run")? && err.notes[0].span.start == start + 270
-        assert !job.scanning_csname && !job.names.contains(std.text.repeat("A", 270))
+        assert !job.scanning_csname && !job.source_map.names.contains(std.text.repeat("A", 270))
         let cancelled = TexEngine.new(source)
         assert cancelled.next()?.is_some()
         cancelled.set_cancellation_check(stop_now)

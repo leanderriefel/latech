@@ -188,7 +188,7 @@ pub fn TexEngine.set_measurement_font<P>(mut e: TexEngine<P>, em: i64, ex: i64) 
 }
 
 pub fn TexEngine.named_measurement_width<P>(e: TexEngine<P>, name: str) -> Option<i64> {
-    let id = e.names.lookup(name)?
+    let id = e.source_map.names.lookup(name)?
     let slot: Slot = match meaning(e, .Control(id)) {
         .Register(key) | .Primitive(.Parameter(key)) if key is .Dimen(_) | .Skip(_) => key
         .Primitive(.Page(.Hsize)) => .Dimen(HSIZE)

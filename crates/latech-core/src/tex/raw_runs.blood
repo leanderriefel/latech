@@ -13,6 +13,7 @@ priv struct ReplayScan {
 @inline
 priv fn append_token_run(mut output: Vec<PackedToken>, tokens: [PackedToken], start: u64, end: u64) {
     if start == end { return }
+    if end == start + 1 { output.push(tokens[start]); return }
     let used = output.len()
     output.reserve(end - start)
     output.items.copy_from_slice(used, tokens, start, end - start)
@@ -29,13 +30,14 @@ priv fn bounded_replay_range<P>(e: TexEngine<P>, allow_frozen: bool) -> Option<(
     let limit = std.num.min(e.next_cancel_check, e.budget)
     if e.tokens == 0 || e.tokens >= limit { return .None }
     let start = e.replay[last].pos
-    let size = replay_list(e, last).len()
+    let size = replay_length(e, last)
     if start == size { return .None }
     .Some((last, start, start + std.num.min(size - start, limit - e.tokens)))
 }
 
 // A control or active character may expand, change the name scanner or
 // terminate it. Literal character codes already reflect their TeX catcodes.
+@overflow(wrap)
 priv fn scan_name_replay<P>(mut e: TexEngine<P>, mut name: NameBuffer) {
     if e.expansion_depth >= MAX_EXPANSION_DEPTH { return }
     let (last, start, end) = bounded_replay_range(e, false) ?? return
@@ -63,7 +65,7 @@ priv fn replay_arguments<P>(mut e: TexEngine<P>, id: u64,
     if e.state.outer_definitions != 0 || !e.alignment.frames.is_empty() { return .None }
     if !e.replay.is_empty() {
         let n = e.replay.len() - 1
-        if e.replay[n].pos == replay_list(e, n).len() { trim_replay(mut e) }
+        if e.replay[n].pos == replay_length(e, n) { trim_replay(mut e) }
     }
     let (last, start, end) = bounded_replay_range(e, false) ?? return .None
     let tokens: [PackedToken] = replay_list(e, last)
@@ -84,10 +86,11 @@ priv fn replay_arguments<P>(mut e: TexEngine<P>, id: u64,
 // With no delimiters, each argument is exactly one non-space token or one
 // balanced group. The bounds include both braces even though the span we
 // substitute omits them. A failed probe leaves the caller's cursor intact.
+@overflow(wrap)
 priv fn undelimited_replay_end<P>(e: TexEngine<P>, m: Macro, tokens: [PackedToken], start: u64, end: u64,
                                    mut starts: [u64; 9], mut lengths: [u32; 9]) -> Option<u64> {
     let pos = start
-    for i in 0..m.delimiters.len() {
+    for i in 0..macro_arity(m) {
         while pos < end && tokens[pos].code == PACKED_SPACE { pos += 1 }
         let first = pos
         let limit = std.num.min(end, first + MAX_WHATSIT_TOKENS)
@@ -117,6 +120,7 @@ priv fn undelimited_replay_end<P>(e: TexEngine<P>, m: Macro, tokens: [PackedToke
     .Some(pos)
 }
 
+@overflow(wrap)
 priv fn delimited_replay_end<P>(e: TexEngine<P>, m: Macro, tokens: [PackedToken], start: u64, end: u64,
                                  mut starts: [u64; 9], mut lengths: [u32; 9]) -> Option<u64> {
     let pos = start
@@ -170,12 +174,13 @@ priv fn delimited_replay_end<P>(e: TexEngine<P>, m: Macro, tokens: [PackedToken]
 // Walk an already tokenized group up to the next scanner action. Leave the
 // closing brace, recovery, cancellation and limit failures to the scalar reader.
 // A span may cross replay frames, but this operation never pops a frame.
+@overflow(wrap)
 priv fn scan_grouped_replay<P>(mut e: TexEngine<P>, mut output: Vec<PackedToken>, depth: u64,
                                limit: u64, scan: ReplayScan) -> u64 {
     if scan.expand && e.expansion_depth >= MAX_EXPANSION_DEPTH { return depth }
     if output.len() >= limit { return depth }
     let (last, start, end) = bounded_replay_range(e, scan.expand) ?? return depth
-    if replay_list(e, last).len() - start < 2 { return depth }
+    if replay_length(e, last) - start < 2 { return depth }
     let count = std.num.min(end - start, limit - output.len())
     let trace = e.replay[last].body_trace
     let floor: u64 = if scan.argument { 1 } else { 0 }

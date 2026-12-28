@@ -319,11 +319,17 @@ priv fn SourceMap.raw_text(map: SourceMap, index: u64) -> Option<view SourceText
     .None
 }
 
+/// A live input frame already has the source index and needs the complete file.
+pub fn SourceMap.file_bytes(map: SourceMap, index: u64) -> [u8] {
+    if map.raw_text(index) is .Some(raw) { return raw.as_bytes() }
+    map.sources[index].text
+}
+
 pub fn SourceMap.source_bytes(map: SourceMap, span: Span) -> Option<[u8]> {
     let index = map.source_index(span)?
     let file: view SourceFile = map.sources[index]
     let local = local_span(file, span)
-    let bytes: [u8] = if map.raw_text(index) is .Some(raw) { raw.as_bytes() } else { file.text }
+    let bytes: [u8] = map.file_bytes(index)
     if local.end > bytes.len() { return .None }
     .Some(bytes[local.start..local.end])
 }

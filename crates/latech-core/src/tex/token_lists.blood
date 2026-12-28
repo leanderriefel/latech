@@ -4,10 +4,10 @@ priv const MAX_WHATSIT_TOKENS: u64 = 262_144
 
 // Spare capacity belongs to one job, never to the saved format or to active
 // replays. Discard outliers instead of pinning a large replacement list.
-priv const MAX_SPARE_LISTS: u64 = 16
+priv const MAX_SPARE_LISTS: u64 = 32
 priv const MAX_SPARE_TOKENS: u64 = 32_768
 priv const MAX_UNREAD_CAPACITY: u64 = 4
-priv const MAX_UNREAD_BUFFERS: u64 = 4
+priv const MAX_UNREAD_BUFFERS: u64 = 32
 
 priv struct ExpansionState {
     unproductive: u64 = 0
@@ -38,6 +38,8 @@ priv struct BorrowedBody {
 priv struct Replay {
     tokens: Vec<PackedToken> = []
     borrowed: Option<u64> = .None
+    saved_start: u32 = 0
+    saved_end: u32 = 0
     pos: u64 = 0
     stop: bool = false
     write: bool = false
@@ -56,12 +58,21 @@ priv struct Replay {
 @inline(always)
 priv fn replay_list<P>(e: TexEngine<P>, index: u64) -> [PackedToken] from { e } {
     let frame: view Replay = e.replay[index]
+    if frame.saved_end != 0 { return e.state.format_body[frame.saved_start.to_u64()..frame.saved_end.to_u64()] }
     if frame.borrowed is .Some(slot) {
         let body: view BorrowedBody = e.state.borrowed[slot]
-        if body.definition is .Some(id) { return macro_body(e.state.definitions[id], e.state.format_body) }
+        if body.definition is .Some(id) { return e.state.definitions[id].body.view_of() }
         return e.state.borrowed[body.owner].detached.view_of()
     }
     frame.tokens.view_of()
+}
+
+@inline(always)
+priv fn replay_length<P>(e: TexEngine<P>, index: u64) -> u64 {
+    let frame: view Replay = e.replay[index]
+    if frame.saved_end != 0 { return (frame.saved_end - frame.saved_start).to_u64() }
+    if frame.borrowed.is_none() { return frame.tokens.len() }
+    replay_list(e, index).len()
 }
 
 @inline(always)
@@ -73,7 +84,7 @@ priv fn replay_floor<P>(e: TexEngine<P>) -> u64 {
 priv fn pop_replay<P>(mut e: TexEngine<P>, last: u64) {
     if e.replay[last].borrowed is .Some(slot) {
         e.state.borrowed.truncate(slot)
-    } else if !e.replay[last].unread {
+    } else if e.replay[last].saved_end == 0 && !e.replay[last].unread {
         let tokens = std.mem.take(mut e.replay[last].tokens)
         recycle_macro_list(mut e.expansion, move tokens)
     } else if e.replay[last].tokens.len() == 1 &&
@@ -91,7 +102,7 @@ priv fn trim_replay<P>(mut e: TexEngine<P>) {
     let floor = replay_floor(e)
     while e.replay.len() > floor {
         let n = e.replay.len() - 1
-        if e.replay[n].stop || e.replay[n].close_frontend.is_some() || e.replay[n].pos < replay_list(e, n).len() { break }
+        if e.replay[n].stop || e.replay[n].close_frontend.is_some() || e.replay[n].pos < replay_length(e, n) { break }
         // WEB macro_call and back_input end a spent u-template before
         // pushing more input. Its last macro may start an alignment-safe
         // lookahead that finishes in the cell. Keep v-templates for endv.

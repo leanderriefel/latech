@@ -40,10 +40,11 @@ priv fn abbreviated_macro<P>(e: TexEngine<P>, m: Macro) -> str {
     for kind in m.prefix {
         if !abbreviated_token(e, mut text, mut tally, kind) { return text }
     }
-    for i in 0..m.delimiters.len() {
-        let marker = std.text.from_scalar(m.delimiters[i].marker)
+    for i in 0..macro_arity(m) {
+        let marker = std.text.from_scalar(macro_marker(m, i))
         marker.push_scalar('1' + i.to_u32())
         if !abbreviated_push(e, mut text, mut tally, marker) { return text }
+        if m.delimiters.is_empty() { continue }
         for kind in m.delimiters[i].tokens {
             if !abbreviated_token(e, mut text, mut tally, kind) { return text }
         }

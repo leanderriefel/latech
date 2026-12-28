@@ -2,9 +2,9 @@ namespace latech.core.tex
 
 /// Captures initialization state. Job inputs, messages and output handles never cross this boundary.
 pub struct TexFormat {
+    priv traced: bool
     priv stored: Option<str> = .None
     priv map: latech.core.source.SourceMap
-    priv names: Map<str, u32>
     priv state: State
     priv dump: latech.core.source.Origin
     priv tokens: u64
@@ -21,6 +21,7 @@ pub fn TexEngine.enable_format_capture<P>(mut e: TexEngine<P>) fails { latech.co
     if !e.initialization || e.tokens != 0 || e.finished {
         fail e.source_map.error(e.source_map.main_origin(), "format capture must be enabled before executing initialization source")
     }
+    e.trace_ids.trace_expansions = e.trace_capture
     e.capture_enabled = true
 }
 
@@ -73,7 +74,7 @@ pub fn TexEngine.capture_format<P>(e: TexEngine<P>) -> TexFormat fails { latech.
     // pdfTeX keeps font definitions but resets their microtype settings at dump.
     for params in mut state.fonts.parameters { params.microtype = Microtype {} }
     TexFormat {
-        map, dump, pdftex: e.pdftex, names: e.names.clone(), state, mode: e.mode, limits: e.limits,
+        map, dump, traced: e.trace_ids.trace_expansions, pdftex: e.pdftex, state, mode: e.mode, limits: e.limits,
         interaction: e.interaction, tokens: e.tokens, input_bytes: e.input_bytes, em: e.em, ex: e.ex
     }
 }
@@ -98,7 +99,7 @@ pub fn TexFormat.start_job_with_provider<P: latech.core.project.InputProvider>(f
 
 pub fn TexFormat.start_job_with_source<P: latech.core.project.InputProvider>(fmt: TexFormat, move source: latech.core.project.InputSnapshot, move provider: P) -> TexEngine<P> fails { latech.core.source.CompileError } {
     validate_format_input(fmt, source)?
-    job_from_format(fmt.clone(), move source, move provider) catch {
+    job_from_format(fmt.clone(), move source, move provider, true) catch {
         latech.core.project.ProjectError { error, .. } => fail error
     }
 }
@@ -110,7 +111,8 @@ pub fn TexFormat.into_job_with_source<P: latech.core.project.InputProvider>(move
     validate_format_input(fmt, source) catch {
         error => fail latech.core.project.ProjectError { error, source_map: Box.new(move fmt.map) }
     }
-    job_from_format(move fmt, move source, move provider)?
+    let traced = fmt.traced
+    job_from_format(move fmt, move source, move provider, traced)?
 }
 
 priv fn validate_format_input(fmt: TexFormat, source: latech.core.project.InputSnapshot) fails { latech.core.source.CompileError } {
@@ -126,7 +128,7 @@ priv fn validate_format_input(fmt: TexFormat, source: latech.core.project.InputS
 }
 
 priv fn job_from_format<P: latech.core.project.InputProvider>(move fmt: TexFormat,
-    move source: latech.core.project.InputSnapshot, move provider: P) -> TexEngine<P> fails { latech.core.project.ProjectError } {
+    move source: latech.core.project.InputSnapshot, move provider: P, trace_expansions: bool) -> TexEngine<P> fails { latech.core.project.ProjectError } {
     let source_map = move fmt.map
     let start = source_map.next_base()
     let span = latech.core.source.Span { start, end: start + source.text.len() }
@@ -143,15 +145,17 @@ priv fn job_from_format<P: latech.core.project.InputProvider>(move fmt: TexForma
     }
     let _ = prepare_line(mut frame, bytes, number(fmt.state, .EndLineChar, 13))
     let e = TexEngine {
-        provider: files, clock, source_map, input_bytes, input: [frame], locked: true,
-        native_bootstrap: false, state: fmt.state, names: fmt.names,
+        trace_ids: TraceIndex { trace_expansions }, provider: files, clock, source_map, input_bytes, input: [frame], locked: true,
+        native_bootstrap: false, state: fmt.state,
         mode: fmt.mode, limits: fmt.limits, interaction: fmt.interaction,
         pdftex: fmt.pdftex, pdf_budget: latech.core.pdf_input.Budget.new(),
         definition_index: latech.core.source.DefinitionIndex.new(), em: fmt.em, ex: fmt.ex
     }
-    e.state.par_id = e.names.lookup("par") ?? NO_PAR_ID
+    e.state.par_id = e.source_map.names.lookup("par") ?? NO_PAR_ID
     index_job_controls(mut e)
-    e.definition_index = latech.core.source.DefinitionIndex.for_format(e.state.controls.len(), e.source_map.expansions.len())
+    if trace_expansions {
+        e.definition_index = latech.core.source.DefinitionIndex.for_format(e.state.controls.len(), e.source_map.expansions.len())
+    }
     install_clock(mut e)
     let hook = token_list(e.state, .EveryJob)
     replay_tokens(mut e, move hook, fmt.dump, false, false) catch {

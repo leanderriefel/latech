@@ -40,7 +40,17 @@ priv fn encode_faces(mut w: FormatWriter, fonts: Fonts) fails { FormatError } {
     if parameters {
         for p in fonts.parameters {
             put_word(mut w, p.dimensions.len())?
-            for n in p.dimensions { put_signed(mut w, n)? }
+            let start: u64 = 0
+            while start < p.dimensions.len() {
+                let value = p.dimensions[start]
+                let end = start + 1
+                while end < p.dimensions.len() && p.dimensions[end] == value { end += 1 }
+                // A dimension fits 31 signed bits. The high bit announces a run.
+                let code = value.to_u32() & 0x7fffffff
+                put_word(mut w, (if end > start + 1 { code | 0x80000000 } else { code }).to_u64())?
+                if end > start + 1 { put_word(mut w, end - start)? }
+                start = end
+            }
             put_signed(mut w, p.hyphenchar)?
             put_signed(mut w, p.skewchar)?
         }
@@ -115,17 +125,22 @@ priv fn decode_faces(mut r: FormatReader, map: latech.core.source.SourceMap) -> 
     }
     if parameters {
         for id in 0..(r.fonts + 1) {
-            let count = read_count(mut r, MAX_FONT_PARAMETERS, 8)?
+            let count = read_word(mut r)?
+            if count > MAX_FONT_PARAMETERS { fail bad_format("invalid font parameter count") }
+            read_claim(mut r, count * 8)?
             let original = e.state.fonts.parameters[id].dimensions.len()
             if count < original || count - original > MAX_PARAMETER_SLOTS - e.state.fonts.parameter_slots {
                 fail bad_format("font parameter storage limit exceeded")
             }
             e.state.fonts.parameter_slots += count - original
-            let dimensions: Vec<i64> = []
-            for _ in 0..count {
-                let value = read_signed(mut r)?
+            let dimensions: Vec<i64> = Vec.with_capacity(count)
+            while dimensions.len() < count {
+                let code = read_word(mut r)?
+                let value = ((code & 0x7fffffff) ^ 0x40000000).to_i64() - 0x40000000
                 if value < -MAX_DIMENSION || value > MAX_DIMENSION { fail bad_format("invalid font dimension") }
-                dimensions.push(value)
+                let run = if code >= 0x80000000 { read_word(mut r)? } else { 1 }
+                if run == 0 || run > count - dimensions.len() { fail bad_format("invalid font dimension run") }
+                for _ in 0..run { dimensions.push(value) }
             }
             let hyphenchar = read_signed(mut r)?
             let skewchar = read_signed(mut r)?

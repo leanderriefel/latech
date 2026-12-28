@@ -14,6 +14,7 @@ priv struct TraceIdentity {
 priv const RECENT_TRACES: u64 = 4096
 
 priv struct TraceIndex {
+    trace_expansions: bool = true
     entries: Map<TraceIdentity, u32> = []
     recent: Vec<u32> = []
 }
@@ -86,7 +87,15 @@ priv fn pending_trace<P>(e: TexEngine<P>, trace: u32) -> bool {
     e.deferred_traces.contains(trace)
 }
 
-priv fn trace_call<P>(mut e: TexEngine<P>, t: PackedToken, definition: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
+@inline(always)
+priv fn trace_call<P>(mut e: TexEngine<P>, t: PackedToken, id: u64) -> Option<u32> fails { latech.core.source.CompileError } {
+    if !e.trace_ids.trace_expansions { return .None }
+    let definition = e.state.definitions[id].definition
+    .Some(record_call(mut e, t, definition)?)
+}
+
+@inline(never)
+priv fn record_call<P>(mut e: TexEngine<P>, t: PackedToken, definition: latech.core.source.Origin) -> u32 fails { latech.core.source.CompileError } {
     let origin = unpack_origin(t)
     let name = if t.code >= 0x80000000 { t.code & 0x7fffffff }
         else if t.code >> 21 == 17 { intern(mut e, std.text.from_scalar(t.code & 0x1fffff)) }

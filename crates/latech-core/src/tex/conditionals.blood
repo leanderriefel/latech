@@ -148,7 +148,7 @@ priv fn token_kinds_equal(a: [TexToken], b: [TexToken]) -> bool {
 }
 
 priv fn macros_equal(a: Macro, b: Macro, arena: [PackedToken]) -> bool {
-    if a.long != b.long || a.outer != b.outer || a.protected != b.protected || a.prefix != b.prefix || a.delimiters != b.delimiters { return false }
+    if a.long != b.long || a.outer != b.outer || a.protected != b.protected || a.prefix != b.prefix || a.plain_args != b.plain_args || a.delimiters != b.delimiters { return false }
     if a.default_argument is .Some(first) {
         let .Some(second) = b.default_argument else { return false }
         if !token_kinds_equal(first.view().view_of(), second.view().view_of()) { return false }

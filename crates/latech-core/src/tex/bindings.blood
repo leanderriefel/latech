@@ -127,9 +127,7 @@ priv fn detach_body(mut state: State, id: u64) {
         state.borrowed[i].owner = owner ?? i
     }
     if owner is .Some(i) {
-        state.borrowed[i].detached = if state.definitions[id].saved_end == 0 {
-            std.mem.take(mut state.definitions[id].body)
-        } else { macro_body(state.definitions[id], state.format_body).to_vec() }
+        state.borrowed[i].detached = std.mem.take(mut state.definitions[id].body)
     }
 }
 
@@ -150,7 +148,11 @@ priv fn release_binding(mut state: State, value: Meaning) {
         if body.cap() > MAX_SPARE_TOKENS || state.free_definitions.len() >= MAX_SPARE_LISTS {
             body = []
         } else { body.clear() }
-        state.definitions[id] = Macro { definition, long: false, protected: false, body: move body }
+        let replacements = std.mem.take(mut state.definitions[id].replacements)
+        if replacements.cap() > 128 || state.free_definitions.len() >= MAX_SPARE_LISTS {
+            replacements = []
+        } else { replacements.clear() }
+        state.definitions[id] = Macro { definition, long: false, protected: false, body: move body, replacements: move replacements }
         state.free_definitions.push(id)
     }
 }

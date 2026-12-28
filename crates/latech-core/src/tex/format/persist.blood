@@ -10,16 +10,29 @@ priv fn encode_format(mut w: FormatWriter, fmt: TexFormat) fails { FormatError }
     put_byte(mut w, match fmt.limits { .Native => 0, .Tex82 => 1, .Etex => 2 })?
     put_byte(mut w, match fmt.interaction { .Batch => 0, .Nonstop => 1, .Scroll => 2, .ErrorStop => 3 })?
     put_flag(mut w, fmt.pdftex)?
+    put_flag(mut w, fmt.traced)?
     put_word(mut w, fmt.tokens)?
     put_word(mut w, fmt.input_bytes)?
     put_signed(mut w, fmt.em)?
     put_signed(mut w, fmt.ex ?? -1)?
     put_word(mut w, fmt.map.names.len())?
-    for name in fmt.map.names.iter() { put_blob(mut w, name)? }
+    for name in fmt.map.names.iter() { put_word(mut w, name.len())? }
+    for name in fmt.map.names.iter() {
+        put_reserve(w, name.len())?
+        w.out.push_bytes(name)
+    }
     put_word(mut w, fmt.map.sources.len())?
     for file in fmt.map.sources {
         put_blob(mut w, file.path)?
         let bytes = fmt.map.source_bytes(file.span) ?? fail bad_format("missing source bytes")
+        if !fmt.traced && bytes.len() >= 16384 {
+            let compressed = std.compress.zstd.compress(bytes)
+            if compressed.len() + 4 < bytes.len() {
+                put_word(mut w, bytes.len() | 0x80000000)?
+                put_blob(mut w, compressed)?
+                continue
+            }
+        }
         put_blob(mut w, bytes)?
     }
     let compact = fmt.map.expansions.len() >= 256
@@ -69,7 +82,7 @@ priv fn encode_format(mut w: FormatWriter, fmt: TexFormat) fails { FormatError }
     }
     put_origin(mut w, fmt.dump)?
     encode_faces(mut w, fmt.state.fonts)?
-    encode_definitions(mut w, fmt.state)?
+    encode_definitions(mut w, fmt.state, fmt.traced)?
     encode_boxes(mut w, fmt.state.packed)?
     encode_bindings(mut w, fmt)?
     encode_paragraph(mut w, fmt.state)?
@@ -156,6 +169,7 @@ priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
         _ => fail bad_format("invalid interaction mode")
     }
     let pdftex = read_flag(mut r)?
+    let traced = read_flag(mut r)?
     if pdftex && mode != .ClassicBytes { fail bad_format("invalid pdfTeX input mode") }
     let tokens = read_word(mut r)?
     let input_bytes = read_word(mut r)?
@@ -168,20 +182,34 @@ priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
     }
     let map = latech.core.source.SourceMap.new()
     r.names = read_count(mut r, 2_000_000, 160)?
-    let names: Map<str, u32> = Map.with_capacity(r.names)
+    let lengths = (r.input.take(r.names * 4) ?? fail bad_format("truncated name table")).to_vec()
+    map.names = latech.core.source.ControlNames.with_capacity(r.names)
     for i in 0..r.names {
-        let name = read_text(mut r)?
-        if names.contains(name) { fail bad_format("duplicate control sequence name") }
-        map.names.push(name)
-        names.insert(name, i.to_u32())
+        let size = lengths.view_of().load_u32_le(i * 4).to_u64()
+        if size > MAX_INPUT_BYTES { fail bad_format("invalid control sequence length") }
+        read_claim(mut r, size * 2)?
+        let bytes = r.input.take(size) ?? fail bad_format("truncated control sequence name")
+        map.names.push(bytes.to_str() ?? fail bad_format("invalid UTF-8 in control sequence name"))
+        if map.names.len() != i + 1 { fail bad_format("duplicate control sequence name") }
     }
     let n_sources = read_count(mut r, MAX_INPUT_FILES + MAX_PSEUDO_INPUTS, 512)?
     if n_sources == 0 { fail bad_format("missing initialization source") }
     let total: u64 = 0
     for _ in 0..n_sources {
         let path = read_text(mut r)?
-        let n = read_count(mut r, input_bytes - total, 12)?
-        let bytes = r.input.take(n) ?? fail bad_format("missing source bytes")
+        let header = read_word(mut r)?
+        let n = header & 0x7fffffff
+        if n > input_bytes - total || n > latech.core.source.MAX_SOURCE_TEXT_BYTES { fail bad_format("invalid source length") }
+        read_claim(mut r, n * 12)?
+        let decoded: Vec<u8> = []
+        let bytes = if header >= 0x80000000 {
+            let size = read_word(mut r)?
+            if size >= n { fail bad_format("invalid compressed source length") }
+            let packed = r.input.take(size) ?? fail bad_format("missing compressed source")
+            decoded = std.compress.zstd.decompress(packed, n) catch { _ => fail bad_format("invalid compressed source") }
+            if decoded.len() != n { fail bad_format("truncated compressed source") }
+            decoded.view_of()
+        } else { r.input.take(n) ?? fail bad_format("missing source bytes") }
         let text = latech.core.source.SourceText.from_bytes(bytes) catch { latech.core.source.SourceError { message } => fail bad_format(message) }
         if mode == .Unicode && !text.is_utf8() { fail bad_format("invalid UTF-8 in initialization source") }
         let start = map.next_base()
@@ -191,6 +219,7 @@ priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
         total += n
     }
     map.expansions = decode_traces(mut r)?
+    if !traced && r.traces != 0 { fail bad_format("unexpected batch expansion traces") }
     for i in 0..n_sources {
         let tag = read_byte(mut r)?
         if tag != 0 {
@@ -236,7 +265,7 @@ priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
     map.expansions.freeze_format()
     let state = State {}
     state.fonts = decode_faces(mut r, map)?
-    decode_definitions(mut r, mut state)?
+    decode_definitions(mut r, mut state, traced)?
     decode_boxes(mut r, mut state)?
     decode_bindings(mut r, map, mut state)?
     // Extensions are optional, but each may appear only once and in wire order.
@@ -254,5 +283,5 @@ priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
         decode_glyphs(mut r, mut state.glyphs)?
     }
     state.hyphenation.freeze_patterns()
-    TexFormat { map, names, state, dump, tokens, input_bytes, mode, limits, pdftex, interaction, em, ex }
+    TexFormat { traced, map, state, dump, tokens, input_bytes, mode, limits, pdftex, interaction, em, ex }
 }

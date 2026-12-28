@@ -216,7 +216,7 @@ test "a character alias cannot silently become part of a control sequence name" 
     let .Err(error) = try drain(mut strict) else { fail NotFound {} }
     assert error.span.start == input.rfind(r"\letter")?
     assert error.message == r"\letter cannot form a \csname name"
-    assert !strict.scanning_csname && !strict.names.contains("okX")
+    assert !strict.scanning_csname && !strict.source_map.names.contains("okX")
     let recovered = TexEngine.new(input)
     recovered.enable_error_recovery(.Nonstop)?
     assert drain(mut recovered)? == "OKXY"
@@ -224,7 +224,7 @@ test "a character alias cannot silently become part of a control sequence name" 
     let report = recovered.source_map.recovered_errors[0].diagnostic
     assert report.span == error.span && report.message.contains(r"! Missing \endcsname inserted.")
     assert report.message.contains("<to be read again>") && report.message.contains(r"not appear between \csname and \endcsname.")
-    assert !recovered.scanning_csname && !recovered.names.contains("okX")
+    assert !recovered.scanning_csname && !recovered.source_map.names.contains("okX")
 }
 
 test "missing endcsname recovery respects escapechar and completes the name before replay" {

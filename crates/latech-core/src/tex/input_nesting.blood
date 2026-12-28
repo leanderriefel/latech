@@ -107,7 +107,7 @@ priv fn advance(mut frame: InputFrame, item: InputChar) {
 // Non-ASCII scalars and longer names use the ordinary Unicode encoder.
 priv struct NameBuffer {
     text: str = ""
-    ascii: [u8; 96] = [0; 96]
+    ascii: [u8; 256] = [0; 256]
     used: u64 = 0
 }
 
@@ -131,9 +131,9 @@ priv fn append_name_char(mut name: NameBuffer, ch: u32) {
 }
 
 priv fn lookup_name<P>(e: TexEngine<P>, mut name: NameBuffer) -> Option<u32> {
-    if name.text.is_empty() { return e.names.lookup_bytes(name.ascii[..name.used]) }
+    if name.text.is_empty() { return e.source_map.names.lookup_bytes(name.ascii[..name.used]) }
     flush_name(mut name)
-    e.names.lookup(name.text)
+    e.source_map.names.lookup(name.text)
 }
 
 priv fn finish_name(move name: NameBuffer) -> str {
@@ -142,10 +142,9 @@ priv fn finish_name(move name: NameBuffer) -> str {
     name.text
 }
 
-priv fn scan_name<P>(e: TexEngine<P>, mut frame: InputFrame, bytes: [u8]) -> str {
-    let .Some((first, cat)) = decoded(e, frame, bytes) else { return "" }
+priv fn scan_name<P>(e: TexEngine<P>, mut frame: InputFrame, bytes: [u8], mut name: NameBuffer) {
+    let .Some((first, cat)) = decoded(e, frame, bytes) else { return }
     advance(mut frame, first)
-    let name = NameBuffer {}
     append_name_char(mut name, first.ch)
     if cat == .Letter {
         while decoded(e, frame, bytes) is .Some((item, .Letter)) {
@@ -154,13 +153,12 @@ priv fn scan_name<P>(e: TexEngine<P>, mut frame: InputFrame, bytes: [u8]) -> str
         }
     }
     frame.line = if !frame.prepared { .NewLine } else if cat is .Letter | .Space { .SkipBlanks } else { .MidLine }
-    finish_name(move name)
 }
 
 priv fn scan_file<P>(mut e: TexEngine<P>, mut frame: InputFrame) -> Option<TexToken> fails { latech.core.source.CompileError } {
     let span = e.source_map.sources[frame.index].span
     loop {
-        let bytes = e.source_map.source_bytes(span) ?? fail e.source_map.error(e.source_map.main_origin(), "missing input snapshot")
+        let bytes = e.source_map.file_bytes(frame.index)
         if !frame.prepared && !prepare_line(mut frame, bytes, number(e.state, .EndLineChar, 13)) {
             return .None
         }
@@ -194,9 +192,11 @@ priv fn scan_file<P>(mut e: TexEngine<P>, mut frame: InputFrame) -> Option<TexTo
                 return .Some(TexToken { kind: .Space, origin })
             }
             .Escape => {
-                let name = scan_name(e, mut frame, bytes)
+                let name = NameBuffer {}
+                scan_name(e, mut frame, bytes, mut name)
                 origin.span.end = span.start + frame.cursor
-                return .Some(TexToken { kind: .Control(intern(mut e, name)), origin })
+                let id = lookup_name(e, mut name) ?? intern(mut e, finish_name(move name))
+                return .Some(TexToken { kind: .Control(id), origin })
             }
             _ => {
                 frame.line = .MidLine
@@ -258,6 +258,7 @@ priv fn read_raw<P>(mut e: TexEngine<P>, access: RawAccess) -> Option<TexToken> 
 }
 
 @inline(always)
+@overflow(wrap)
 priv fn read_packed<P>(mut e: TexEngine<P>, access: RawAccess) -> Option<PackedToken> fails { latech.core.source.CompileError } {
     if e.tokens > 0 && e.tokens < e.next_cancel_check && e.tokens < e.budget && e.alignment.frames.is_empty() {
         let floor = replay_floor(e)
