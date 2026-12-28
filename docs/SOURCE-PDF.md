@@ -2276,20 +2276,28 @@ an isolated PostScript VM with the transform and clip produced by the real
 reuses the same cached EPS bytes. `special.pro` suppresses ordinary `showpage`
 calls. The VM rejects direct calls to the underlying page operator.
 
-EPS supports bounded paths, colors, clipping, affine transforms, procedures
-and one-bit `imagemask` stencils. The stencil paints in the current color.
-With `true` polarity it paints bits set to 1. With `false` it paints bits set to 0.
-Each row starts on a byte boundary. Supply all rows in one string or a
-procedure that leaves one string on the stack without changing graphics
-state. The procedure can use `exit` only for loops it starts.
-The VM limits strings to 65,535 bytes and each dimension to 1 through
-16,384 pixels. It rejects masks requiring more than 1 MiB of row data and
-charges one step per pixel against the shared one-million-step budget.
+EPS supports bounded paths, colors, clipping, affine transforms, procedures,
+one-bit `imagemask` stencils, 5-operand grayscale `image` rasters, and
+7-operand single-source `colorimage` rasters (`multiproc = false`, 1, 3, or 4
+components for `/DeviceGray`, `/DeviceRGB`, and `/DeviceCMYK`). `imagemask`
+paints in the current color, painting 1 bits with `true` polarity and 0 bits
+with `false` polarity. `image` and `colorimage` support 1, 2, 4, and 8 bits
+per component and emit native PDF `/Image` XObjects placed with the
+PostScript-to-PDF image matrix transform and active clipping path. Each row
+starts on a byte boundary. Supply all rows in one string or a procedure that
+leaves one string on the stack without changing graphics state. `image` and
+`colorimage` require exact sample byte counts matching the padded row stride
+times height. The procedure can use `exit` only for loops it starts. The VM
+limits strings to 65,535 bytes and each dimension to 1 through 16,384 pixels.
+It rejects masks and images requiring more than 1 MiB of row data, caps dvips
+pages at 4,096 image XObjects per document, and charges one step per pixel
+against the shared one-million-step budget.
 
-Incremental data sources, `image`, `colorimage`, text and font programs,
-binary EPS and DSC data sections are unsupported. Each figure must define the
-PostScript procedures it uses outside the supported language. Unknown
-executed operations fail with the EPS name at the source special.
+Incremental data sources, dictionary-form `image`, multi-source `colorimage`
+(`multiproc = true`), 12-bit sample depth, text and font programs, binary EPS
+and DSC data sections are unsupported. Each figure must define the PostScript
+procedures it uses outside the supported language. Unknown executed operations
+fail with the EPS name at the source special.
 
 A bare dvips `PSfile` can include PostScript written by the current TeX job.
 Grant its path with the CLI's `--managed-output` option or the LSP and browser
