@@ -14,7 +14,7 @@ priv struct InputFrame {
     line_start: u64 = 0
     next: u64 = 0
     endline: i64 = 13
-    replay_depth: u64 = 0
+    previous_floor: u64 = 0
     eof_hook: bool = false
     forced_end: bool = false
     restore_at: Option<CatCode> = .None
@@ -282,7 +282,7 @@ priv fn scan_file<P>(mut e: TexEngine<P>, mut frame: InputFrame) -> Option<TexTo
 
 priv fn finish_replay<P>(mut e: TexEngine<P>, last: u64) -> bool fails { latech.core.source.CompileError } {
     let stop = e.replay[last].stop
-    if e.replay[last].alignment is .Some(.Prefix(n)) && !start_cell_scan(mut e, n) {
+    if e.replay[last].context is .Alignment(.Prefix(n)) && !start_cell_scan(mut e, n) {
         fail e.source_map.error(e.source_map.main_origin(), "interwoven TeX alignment templates")
     }
     let context = e.replay[last].context
@@ -320,6 +320,7 @@ priv fn resume_after_eof<P>(mut e: TexEngine<P>, i: u64, move frame: InputFrame)
         finish_input_scope(mut e, i)?
     }
     trace_input_close(mut e, i, false)?
+    e.expansion.floor = e.input[i].previous_floor
     e.input.truncate(i)
     true
 }
@@ -345,24 +346,26 @@ priv fn read_packed<P>(mut e: TexEngine<P>, access: RawAccess) -> PackedToken fa
 @overflow(wrap)
 priv fn replay_token<P>(mut e: TexEngine<P>, access: RawAccess) -> PackedToken {
     if e.tokens > 0 && e.tokens < e.next_cancel_check && e.tokens < e.budget && e.alignment.frames.is_empty() {
-        let floor = if e.input.is_empty() { 0 } else { e.input[e.input.len() - 1].replay_depth }
+        let floor = e.expansion.floor
         while e.replay.len() > floor {
             let n = e.replay.len() - 1
-            if e.replay[n].alignment is .Some(_) { break }
+            if e.replay[n].context is .Alignment(_) { break }
             let pos = e.replay[n].pos
-            let list = if e.replay[n].saved_end != 0 {
-                e.state.format_body[e.replay[n].saved_start.to_u64()..e.replay[n].saved_end.to_u64()]
-            } else if e.replay[n].single[0].code != NO_TOKEN.code {
-                e.replay[n].single[0..1]
-            } else if e.replay[n].borrowed is .None { e.replay[n].tokens.view_of() }
-            else { replay_list(e, n) }
-            if pos == list.len() {
+            if pos == e.replay[n].length {
                 if e.replay[n].stop || e.replay[n].context is .Close(_, _) { break }
                 pop_replay(mut e, n)
                 continue
             }
             if e.replay[n].noexpand { break }
-            let t: PackedToken = list[pos]
+            let t: PackedToken = if !e.replay[n].tokens.is_empty() {
+                e.replay[n].tokens[pos]
+            } else if e.replay[n].saved_end != 0 {
+                e.state.format_body[e.replay[n].saved_start.to_u64() + pos]
+            } else if e.replay[n].borrowed is .Some(slot) {
+                let body: view BorrowedBody = e.state.borrowed[slot]
+                if body.definition is .Some(id) { e.state.definitions[id].body[pos] }
+                else { e.state.borrowed[body.owner].detached[pos] }
+            } else { e.replay[n].single[0] }
             if access == .Scan && e.state.outer_definitions != 0 && e.scanner is .Some(_) && !e.replay[n].frozen &&
                 command_code(t.code) && packed_meaning(e, t.code) is .Macro(id) && e.state.definitions[id].outer { break }
             if e.replay[n].body_trace is .Some(trace) { t.parent = trace + 1 }
@@ -384,7 +387,7 @@ priv fn read_raw_slow<P>(mut e: TexEngine<P>, access: RawAccess) -> Option<Packe
     e.raw_noexpand = false
     e.converted_alias = .None
     loop {
-        let token = if e.replay.len() > replay_floor(e) {
+        let token = if e.replay.len() > e.expansion.floor {
             let last = e.replay.len() - 1
             let pos = e.replay[last].pos
             let list = replay_list(e, last)
@@ -396,7 +399,7 @@ priv fn read_raw_slow<P>(mut e: TexEngine<P>, access: RawAccess) -> Option<Packe
             let t = list[pos]
             if e.replay[last].body_trace is .Some(trace) { t.parent = trace + 1 }
             e.replay[last].pos = pos + 1
-            if pos + 1 == end && e.replay[last].alignment is .Some(.Suffix(n)) {
+            if pos + 1 == end && e.replay[last].context is .Alignment(.Suffix(n)) {
                 if e.alignment.frames.len() != n + 1 { fail e.source_map.error(unpack_origin(t), "interwoven TeX alignment templates") }
                 e.alignment.frames[n].ending = true
             }
@@ -467,8 +470,9 @@ priv fn input_line_number<P>(e: TexEngine<P>) -> i64 {
 
 priv fn push_input_frame<P>(mut e: TexEngine<P>, index: u64, pseudo: Option<PseudoInput>) {
     e.input.push(InputFrame {
-        index, pseudo, replay_depth: e.replay.len(), groups: e.state.groups.len(), conditionals: e.conditionals.len()
+        index, pseudo, previous_floor: e.expansion.floor, groups: e.state.groups.len(), conditionals: e.conditionals.len()
     })
+    e.expansion.floor = e.replay.len()
 }
 
 priv fn group_label(entry: GroupEntry) -> str {

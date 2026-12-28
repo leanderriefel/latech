@@ -15,7 +15,7 @@ priv fn keyword<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, word:
         if !saved.is_empty() {
             trim_replay(mut e)
             if !e.alignment.frames.is_empty() { for t in saved { alignment_back(mut e, unpack_kind(t)) } }
-            e.replay.push(Replay { tokens: saved, unread: true })
+            e.replay.push(Replay { length: saved.len(), tokens: saved, unread: true })
         }
         return false
     }

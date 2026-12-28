@@ -21,8 +21,8 @@ priv fn fork_preamble<P, Q>(e: TexEngine<P>, move provider: Q) -> TexEngine<Q> {
         expansion_depth: e.expansion_depth, notice_bytes: e.notice_bytes, literal_depth: e.literal_depth,
         defining_tokens: e.defining_tokens, scanner: e.scanner, scanning_csname: e.scanning_csname,
         expanding_output: e.expanding_output, number_depth: e.number_depth, dimension_depth: e.dimension_depth,
-        // Macro buffers are empty scratch space. Only the runaway counter affects execution.
-        expansion: ExpansionState { unproductive: e.expansion.unproductive },
+        // Macro buffers are empty scratch space. Preserve the active input boundary and runaway counter.
+        expansion: ExpansionState { unproductive: e.expansion.unproductive, floor: e.expansion.floor },
         trace_capture: e.trace_capture,
         trace_ids: e.trace_ids.clone(), deferred_traces: e.deferred_traces.clone(),
         definition_index: e.definition_index.clone(), after_assignment: e.after_assignment, conditionals: e.conditionals.clone(),

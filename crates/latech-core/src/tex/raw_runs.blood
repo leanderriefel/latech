@@ -24,17 +24,17 @@ priv fn append_token_run(mut output: Vec<PackedToken>, tokens: [PackedToken], st
 
 // The nonempty prefix which can be charged without crossing an input,
 // alignment, cancellation or token-budget boundary.
-@inline
+@inline(always)
 @overflow(wrap)
 priv fn bounded_replay_range<P>(e: TexEngine<P>, allow_frozen: bool) -> Option<(u64, u64, u64)> {
-    if !e.alignment.frames.is_empty() || e.replay.len() <= replay_floor(e) { return .None }
+    if !e.alignment.frames.is_empty() || e.replay.len() <= e.expansion.floor { return .None }
     let last = e.replay.len() - 1
-    if e.replay[last].alignment.is_some() || e.replay[last].unread || e.replay[last].noexpand ||
+    if e.replay[last].context is .Alignment(_) || e.replay[last].unread || e.replay[last].noexpand ||
         (!allow_frozen && e.replay[last].frozen) { return .None }
     let limit = std.num.min(e.next_cancel_check, e.budget)
     if e.tokens == 0 || e.tokens >= limit { return .None }
     let start = e.replay[last].pos
-    let size = replay_length(e, last)
+    let size = e.replay[last].length
     if start == size { return .None }
     .Some((last, start, start + std.num.min(size - start, limit - e.tokens)))
 }
@@ -70,11 +70,11 @@ priv fn replay_arguments<P>(mut e: TexEngine<P>, id: u64,
     if e.state.outer_definitions != 0 || !e.alignment.frames.is_empty() { return .None }
     if !e.replay.is_empty() {
         let n = e.replay.len() - 1
-        if e.replay[n].pos == replay_length(e, n) { trim_replay(mut e) }
+        if e.replay[n].pos == e.replay[n].length { trim_replay(mut e) }
     }
     // A token put back by expandafter was already charged on first read.
     // It may supply a whole parameter, but cannot open or close a group.
-    if e.state.definitions[id].plain_args == 1 && e.replay.len() > replay_floor(e) {
+    if e.state.definitions[id].plain_args == 1 && e.replay.len() > e.expansion.floor {
         let n = e.replay.len() - 1
         if e.replay[n].unread && e.replay[n].pos == 0 && !e.replay[n].frozen {
             let code = e.replay[n].single[0].code
@@ -114,7 +114,24 @@ priv fn undelimited_replay_end<P>(e: TexEngine<P>, m: Macro, tokens: [PackedToke
                                    mut starts: [u64; 9], mut lengths: [u32; 9]) -> Option<u64> {
     let pos = start
     let forbidden = if m.long { NO_TOKEN.code } else { 0x80000000 | e.state.par_id }
-    for i in 0..macro_arity(m) {
+    // One or two bare operands are common in expansion chains. Probe both
+    // before committing the cursor, including the paragraph restriction.
+    let arity = macro_arity(m)
+    if (arity == 1 || arity == 2) && end - start >= arity {
+        let first = tokens[start].code
+        if first != PACKED_SPACE && first != forbidden && first >> 21 != 1 && first >> 21 != 2 {
+            starts[0] = start
+            lengths[0] = 1
+            if arity == 1 { return .Some(start + 1) }
+            let second = tokens[start + 1].code
+            if second != PACKED_SPACE && second != forbidden && second >> 21 != 1 && second >> 21 != 2 {
+                starts[1] = start + 1
+                lengths[1] = 1
+                return .Some(start + 2)
+            }
+        }
+    }
+    for i in 0..arity {
         while pos < end && tokens[pos].code == PACKED_SPACE { pos += 1 }
         if pos == end { return .None }
         let code = tokens[pos].code
@@ -305,6 +322,13 @@ priv fn scan_skipped_replay<P>(mut e: TexEngine<P>, mut depth: u64) -> Option<(P
     while pos < end {
         let code = tokens[pos].code
         if command_code(code) {
+            // No other binding affects a skipped branch. Retain the full
+            // lookup when observing controls or checking outer macros.
+            let index = (code & 0x7fffffff).to_u64()
+            if code >= 0x80000000 && index < e.state.dispatch.len() && !e.observed.watch && e.state.outer_definitions == 0 {
+                let action = e.state.dispatch[index]
+                if action != DISPATCH_CONDITION && action != DISPATCH_DELIMITER { pos += 1; continue }
+            }
             match packed_meaning(e, code) {
                 .Macro(i) => if e.state.outer_definitions != 0 && e.state.definitions[i].outer { break }
                 .Primitive(op) => if skip_boundary(op, mut depth) {

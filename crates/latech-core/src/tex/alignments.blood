@@ -116,7 +116,7 @@ priv fn alignment_raw<P>(mut e: TexEngine<P>, token: TexToken) -> bool fails { l
     let suffix = std.mem.take(mut e.alignment.frames[n].suffix)
     suffix.push(TexToken { kind: e.alignment.frames[n].terminator, origin: token.origin })
     replay_tokens(mut e, move suffix, token.origin, false, false)?
-    e.replay[e.replay.len() - 1].alignment = .Some(.Suffix(n))
+    e.replay[e.replay.len() - 1].context = .Alignment(.Suffix(n))
     true
 }
 
@@ -204,7 +204,7 @@ priv fn scan_alignment_entry<P: latech.core.project.InputProvider>(mut e: TexEng
     }
     else {
         replay_tokens(mut e, template.prefix.clone(), template.origin, false, false)?
-        e.replay[e.replay.len() - 1].alignment = .Some(.Prefix(n))
+        e.replay[e.replay.len() - 1].context = .Alignment(.Prefix(n))
     }
     loop {
         let t = e.next()? ?? fail e.source_map.error(origin, "unfinished TeX alignment entry")

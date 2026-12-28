@@ -164,11 +164,17 @@ priv fn macros_equal(a: Macro, b: Macro, arena: [PackedToken]) -> bool {
     true
 }
 
-priv fn ifx_equal<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> bool fails { latech.core.source.CompileError } {
-    let a = read_raw(mut e, .Inspect)? ?? fail e.source_map.error(at, "missing first token after \\ifx")
-    let first = current_raw_meaning(e, a.kind)
-    let b = read_raw(mut e, .Inspect)? ?? fail e.source_map.error(at, "missing second token after \\ifx")
-    let second = current_raw_meaning(e, b.kind)
+@inline(always)
+priv fn inspect_meaning<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, missing: str) -> Meaning fails { latech.core.source.CompileError } {
+    let t = read_packed(mut e, .Inspect)?
+    if t.code == NO_TOKEN.code { fail e.source_map.error(at, missing) }
+    if e.raw_noexpand { return .Primitive(.NoexpandRelax) }
+    packed_meaning(e, t.code)
+}
+
+priv fn ifx_equal<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> bool fails { latech.core.source.CompileError } {
+    let first = inspect_meaning(mut e, at, "missing first token after \\ifx")?
+    let second = inspect_meaning(mut e, at, "missing second token after \\ifx")?
     if first == second { return true }
     if first is .Macro(i) && second is .Macro(j) { return macros_equal(e.state.definitions[i], e.state.definitions[j], e.state.format_body) }
     false
@@ -196,15 +202,16 @@ priv fn conditional<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
     let take = match op {
         .Conditional(.Iftrue) => true
         .Conditional(.Iffalse) => false
-        .Conditional(.Ifdefined) => {
-            let item = read_raw(mut e, .Inspect)? ?? fail e.source_map.error(at, "missing token after \\ifdefined")
-            current_raw_meaning(e, item.kind) != .Undefined
-        }
+        .Conditional(.Ifdefined) => inspect_meaning(mut e, at, "missing token after \\ifdefined")? != .Undefined
         .Conditional(.Ifincsname) => e.scanning_csname
         .Conditional(.Ifcsname) => {
             let name = NameBuffer {}
             csname_text(mut e, at, mut name)?
             if lookup_name(e, mut name) is .Some(id) { meaning(e, .Control(id)) != .Undefined }
+            // The longest built-in is latech@RequirePackageWithOptions.
+            // Longer constructed names can only be defined by a binding,
+            // which would have been found by the byte lookup above.
+            else if name.used + name.text.len() > "latech@RequirePackageWithOptions".len() { false }
             else { initial_meaning(e, finish_name(move name)) != .Undefined }
         }
         .Conditional(.Ifcase) => {

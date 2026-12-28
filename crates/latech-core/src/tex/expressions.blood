@@ -71,16 +71,16 @@ priv fn expression<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at
 @overflow(wrap)
 priv fn fold_constant_terms<P>(mut e: TexEngine<P>, mut sum: i64, sign: i64) {
     if e.trace_ids.trace_expansions || e.observed.watch || e.state.outer_definitions != 0 ||
-        !e.alignment.frames.is_empty() || e.replay.len() < replay_floor(e) + 2 ||
+        !e.alignment.frames.is_empty() || e.replay.len() < e.expansion.floor + 2 ||
         e.number_depth >= MAX_EXPANSION_DEPTH || e.expansion_depth >= MAX_EXPANSION_DEPTH { return }
     let top = e.replay.len() - 1
-    if e.replay[top].unread && e.replay[top].pos == replay_length(e, top) {
-        if top < replay_floor(e) + 2 { return }
+    if e.replay[top].unread && e.replay[top].pos == e.replay[top].length {
+        if top < e.expansion.floor + 2 { return }
         top -= 1
     }
     let caller = top - 1
     if e.replay[top].pos != 1 || e.replay[caller].frozen || e.replay[caller].unread ||
-        e.replay[caller].noexpand || e.replay[caller].alignment.is_some() { return }
+        e.replay[caller].noexpand || e.replay[caller].context is .Alignment(_) { return }
     let list = replay_list(e, caller)
     let start = e.replay[caller].pos
     if start >= list.len() || list[start].code < 0x80000000 { return }

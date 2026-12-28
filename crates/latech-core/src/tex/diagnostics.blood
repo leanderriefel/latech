@@ -378,7 +378,7 @@ priv fn append_show_context<P>(e: TexEngine<P>, mut p: ShowPrinter, at: latech.c
     let contexts: Vec<ShowContext> = []
     let limit = slot_value(e, .Count(41_035))
     let visible = std.num.max(0, limit).to_u64() + 1
-    let omitted = for k in 0..e.replay.len() - replay_floor(e) {
+    let omitted = for k in 0..e.replay.len() - e.expansion.floor {
         if contexts.len() >= visible { break true }
         let frame_index = e.replay.len() - 1 - k
         let frame: view Replay = e.replay[frame_index]
@@ -426,7 +426,7 @@ priv fn report_nesting<P>(mut e: TexEngine<P>, message: str, tracing: i64, at: l
     }
     if tracing > 1 {
         p.line()
-        if e.replay.len() > replay_floor(e) && e.replay[e.replay.len() - 1].body_trace.is_some() { p.line() }
+        if e.replay.len() > e.expansion.floor && e.replay[e.replay.len() - 1].body_trace.is_some() { p.line() }
         if eof {
             let frame = e.input[e.input.len() - 1].clone()
             frame.line_number = std.num.max(1, frame.line_number) + 1
