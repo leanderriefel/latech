@@ -18,6 +18,10 @@ priv fn skip_name(key: u32) -> Option<str> {
         40_014 => .Some("spaceskip")
         40_015 => .Some("xspaceskip")
         43_000 => .Some("parskip")
+        43_001 => .Some("abovedisplayskip")
+        43_002 => .Some("belowdisplayskip")
+        43_003 => .Some("abovedisplayshortskip")
+        43_004 => .Some("belowdisplayshortskip")
         43_005 => .Some("leftskip")
         43_006 => .Some("rightskip")
         43_007 => .Some("topskip")
@@ -289,6 +293,7 @@ priv fn display_box<P>(e: TexEngine<P>, mut d: ListDisplay, id: u64, shift: i64,
     box_dimensions(mut d.text, value.height, value.depth, value.width)
     display_glue_set(mut d.text, value.nodes)
     if shift != 0 { d.text.push(", shifted "); d.text.push(print_scaled(shift)) }
+    if value.display { d.text.push(", display") }
     display_child_nodes(e, mut d, value, level)?
 }
 

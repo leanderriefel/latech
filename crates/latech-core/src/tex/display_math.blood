@@ -204,6 +204,7 @@ priv fn finish_display<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
             convert_math_list(mut e, move frame, .Text, false, false, 0, at)?
         } else { [] }
         let id = pack(mut e, Builder { vertical: false, nodes: digits }, .None, MAX_DIMENSION, opening)?
+        e.state.packed[id].display = true
         number = .Some((id, left))
         end_group(mut e, at, .InlineMath)?
         if !outer_display(e) || e.group_depth() != e.builders[e.builders.len() - 1].body_depth {

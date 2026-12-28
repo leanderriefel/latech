@@ -347,7 +347,7 @@ priv fn execute_alignment<P: latech.core.project.InputProvider>(mut e: TexEngine
     }
     let result = e.builders.pop() ?? fail e.source_map.error(at, "TeX alignment lost its outer list")
     let indent = if display { slot_value(e, .Dimen(42_011)) } else { 0 }
-    resolve_alignment(mut e, mut a, mut result, indent)?
+    resolve_alignment(mut e, mut a, mut result, indent, display)?
     e.alignment.frames.truncate(e.alignment.frames.len() - 1)
     if display {
         // Keep the math frame active while assignments after fin_align run.
@@ -394,7 +394,7 @@ priv fn alignment_prototype<P>(mut e: TexEngine<P>, mut a: Alignment) -> u64 fai
     pack(mut e, move list, a.target, MAX_DIMENSION, a.origin)?
 }
 
-priv fn resolve_alignment<P>(mut e: TexEngine<P>, mut a: Alignment, mut result: Builder, indent: i64) fails { latech.core.source.CompileError } {
+priv fn resolve_alignment<P>(mut e: TexEngine<P>, mut a: Alignment, mut result: Builder, indent: i64, display: bool) fails { latech.core.source.CompileError } {
     let model = alignment_prototype(mut e, mut a)?
     let width = e.state.packed[model].width
     let height = e.state.packed[model].height
@@ -437,7 +437,7 @@ priv fn resolve_alignment<P>(mut e: TexEngine<P>, mut a: Alignment, mut result: 
         // Keep arena edges backward for durable format snapshots, including
         // blank cells inserted by a span after the provisional row was built.
         let value = e.state.packed.len()
-        e.state.packed.push(PackedBox { origin, vertical: a.vertical, nodes, width: row_width, height: row_height, depth: row_depth, nesting })
+        e.state.packed.push(PackedBox { origin, vertical: a.vertical, nodes, width: row_width, height: row_height, depth: row_depth, nesting, display })
         result.nodes[row.position] = Node { kind: .Box(value), width: row_width, height: row_height, depth: row_depth, shift: indent, origin }
     }
     for node in mut result.nodes {

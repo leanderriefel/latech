@@ -260,6 +260,7 @@ priv fn require_arg(mut args: Arguments, message: str) -> str fails { Error } {
 }
 
 priv struct Execution {
+    clocks: Option<JobClocks> = .None
     tokens: Option<u64> = .None
     codes: Option<latech.core.tex.TexCodeLimits> = .None
     interaction: Option<latech.core.tex.TexInteractionMode> = .None
@@ -318,7 +319,9 @@ priv fn execution_options(command: str, values: [str]) -> Execution needs { std.
     options
 }
 
-priv fn validate_layout(mut options: Execution) needs { std.sys.Env } fails { Error } {
+priv fn prepare_execution(mut options: Execution) needs { std.sys.Env, std.sys.Clock, std.sys.Stdio }
+    fails { Error, std.sys.IoError, latech.core.project.InputError } {
+    options.clocks = .Some(job_clocks()?)
     if std.sys.Env.var("max_print_line") is .Some(value) {
         let width = natural(value) ?? fail error("max_print_line must be a positive integer")
         if width < 60 || width > 1000000 { fail error("max_print_line must be between 60 and 1000000") }
@@ -375,7 +378,7 @@ priv fn stream<P: latech.core.project.InputProvider>(mut engine: latech.core.tex
 }
 
 priv fn execute(command: str, path: str, rest: [str]) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
     let init = command == "initex"
     let format = command == "run-format"
@@ -384,7 +387,7 @@ priv fn execute(command: str, path: str, rest: [str]) -> u8
     let options = execution_options(command, if format { rest[1..] } else { rest })?
     let source = compiler_input(path, "compiler input exceeds 16 MiB")?
     let absolute = std.path.resolve(path)?
-    validate_layout(mut options)?
+    prepare_execution(mut options)?
     if format { return run_source_format(absolute, source, rest[0], options)? }
     let files = local_files(absolute, options)
     let result = files.with_provider { mut provider =>
@@ -413,6 +416,10 @@ priv struct Job {
 }
 
 priv fn configure<P>(mut engine: latech.core.tex.TexEngine<P>, options: Execution, init: bool) fails { Error } {
+    if options.clocks is .Some(clocks) {
+        engine.set_job_clock(clocks.registers)
+        engine.set_creation_clock(clocks.creation)
+    }
     if options.width is .Some(width) {
         engine.set_max_print_line(width) catch { e => fail error(e.message) }
     }

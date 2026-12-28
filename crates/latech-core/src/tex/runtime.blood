@@ -40,7 +40,24 @@ priv fn install_clock<P>(mut e: TexEngine<P>) {
 pub fn TexEngine.set_job_clock<P>(mut e: TexEngine<P>, clock: latech.core.project.JobClock) {
     e.observed.watch = false
     e.clock = .Some(clock)
+    e.observed.creation_clock = .None
     install_clock(mut e)
+}
+
+/// pdfTeX can pin the PDF timestamp independently of the assignable TeX registers.
+pub fn TexEngine.set_creation_clock<P>(mut e: TexEngine<P>, clock: latech.core.project.JobClock) {
+    e.observed.watch = false
+    e.observed.creation_clock = .Some(clock)
+}
+
+priv fn creation_date<P>(e: TexEngine<P>) -> str {
+    if e.observed.creation_clock is .Some(clock) {
+        let date = clock.pdf_date()
+        // pdfTeX uses the host's unpadded %Y even for years before 1000.
+        if clock.year() < 1000 { return "D:${clock.year()}${date[6..]}" }
+        return date
+    }
+    if e.clock is .Some(clock) { clock.pdf_date() } else { "D:19700101000000Z" }
 }
 
 priv fn jobname<P>(e: TexEngine<P>) -> str {

@@ -1,0 +1,46 @@
+namespace latech.cli
+
+priv struct JobClocks {
+    registers: latech.core.project.JobClock
+    creation: latech.core.project.JobClock
+}
+
+priv fn epoch_clock(value: str) -> latech.core.project.JobClock fails { Error, latech.core.project.InputError } {
+    let seconds = if value.is_empty() { 0 } else {
+        signed(value.trim_start_view()) catch { Error { .. } => fail error("invalid SOURCE_DATE_EPOCH: $value") }
+    }
+    // Split seconds before converting to avoid the narrower nanosecond timestamp range.
+    let days = std.i64.div_floor(seconds, 86400)
+    if days < std.time.CIVIL_MIN_DAY || days > std.time.CIVIL_MAX_DAY {
+        fail error("SOURCE_DATE_EPOCH outside supported calendar range")
+    }
+    let date = std.time.civil_from_days(days)
+    let within = std.i64.rem_floor(seconds, 86400)
+    let clock = latech.core.project.JobClock.new(date.year.to_i64(), date.month.to_i64(), date.day.to_i64(), within / 60)?
+    clock.with_seconds_and_offset(within % 60, 0)?
+}
+
+priv fn wall_clock(now: std.time.Timestamp, offset: i64) -> latech.core.project.JobClock fails { latech.core.project.InputError } {
+    let local = std.time.at_offset(now, offset)
+    let minutes = local.time.hour.to_i64() * 60 + local.time.minute.to_i64()
+    let clock = latech.core.project.JobClock.new(local.date.year.to_i64(), local.date.month.to_i64(), local.date.day.to_i64(), minutes)?
+    clock.with_seconds_and_offset(local.time.second.to_i64(), offset / 60)?
+}
+
+priv fn job_clocks() -> JobClocks needs { std.sys.Env, std.sys.Clock, std.sys.Stdio }
+    fails { Error, std.sys.IoError, latech.core.project.InputError } {
+    let epoch = std.sys.Env.var("SOURCE_DATE_EPOCH")
+    let force = std.sys.Env.var("FORCE_SOURCE_DATE") ?? ""
+    if force != "" && force != "0" && force != "1" {
+        std.sys.Stdio.eprintln("warning: invalid value (expected 0 or 1) for environment variable $$FORCE_SOURCE_DATE: $force.")
+    }
+    let now = std.sys.Clock.wall()
+    if epoch is .Some(value) {
+        let creation = epoch_clock(value)?
+        let registers = if force == "1" { creation } else { wall_clock(now, std.sys.Clock.zone_offset(now)?)? }
+        return JobClocks { registers, creation }
+    }
+    let creation = wall_clock(now, std.sys.Clock.zone_offset(now)?)?
+    let registers = if force == "1" { wall_clock(now, 0)? } else { creation }
+    JobClocks { registers, creation }
+}

@@ -102,3 +102,39 @@ test "nonstop display alignment drops an earlier formula and inserts missing shi
     assert job.source_map.recovered_errors[1].diagnostic.message.contains(r"Missing $$ inserted")
     assert job.shipped_pages()[0].items.len() == 2
 }
+
+test "display tracing identifies the formula and distinguishes short and normal display skips" {
+    let source = r"\hsize=100pt \f\parfillskip=0pt plus1fil \tracingoutput=1 \tracingonline=1 \showboxbreadth=100 \showboxdepth=5 "
+    source.push(r"\shipout\vbox{\noindent A$$A$$\par}\shipout\vbox{\noindent A\hfil A$$A\eqno A$$\par}\end")
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    let short = job.source_map.warnings[0].message.clone()
+    assert short.contains(r".\glue(\abovedisplayshortskip) 0.0")
+    assert short.contains(r".\hbox(0.0+0.0)x5.0, shifted 47.5, display")
+    assert short.contains(r".\glue(\belowdisplayshortskip) 0.0")
+    let normal = job.source_map.warnings[1].message.clone()
+    assert normal.contains(r".\glue(\abovedisplayskip) 0.0")
+    assert normal.split(r"..\hbox(0.0+0.0)x5.0, display").len() == 3
+    assert normal.split(", display").len() == 3
+    assert normal.contains(r".\glue(\belowdisplayskip) 0.0")
+}
+
+test "only alignment rows carry the display annotation through noalign material" {
+    let source = r"\catcode35=6 \f\hsize=50pt \tracingoutput=1 \tracingonline=1 \showboxbreadth=100 \showboxdepth=5 "
+    source.push(r"\shipout\vbox{\noindent$$\halign{#\cr A\cr\noalign{\hbox{A}}A\cr}$$\par}\end")
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    let trace = job.source_map.warnings[0].message.clone()
+    assert trace.split(", display").len() == 3
+    assert trace.split("\n.\\hbox(0.0+0.0)x5.0, display").len() == 3
+}
+
+test "grouped vcenters retain their horizontal wrapper and tag italic corrections are explicit kerns" {
+    let source = r"\f\hsize=100pt \tracingoutput=1 \tracingonline=1 \showboxbreadth=100 \showboxdepth=6 "
+    source.push(r"\shipout\vbox{\noindent$$ {\vcenter{\hbox{A}}}\eqno\hbox{A\/A}$$\par}\end")
+    let job = inline_job(source)?
+    job.run_format_initialization()?
+    let trace = job.source_map.warnings[0].message.clone()
+    assert trace.contains("...\\hbox(1.0+0.0)x5.0\n....\\vbox(1.0+-1.0)x5.0")
+    assert trace.contains(r"....\kern 0.0")
+}

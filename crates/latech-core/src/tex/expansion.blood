@@ -445,7 +445,7 @@ priv fn expand_action<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
         }
         .Runtime(.Creationdate) => {
             observe_creation_date(mut e)
-            let date = if e.clock is .Some(clock) { clock.pdf_date() } else { "D:19700101000000Z" }
+            let date = creation_date(e)
             replay_tokens(mut e, string_tokens(date, at), at, false, false)?
         }
         .Runtime(.Jobname) => {

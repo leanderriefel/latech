@@ -98,3 +98,43 @@ test "source jobs typeset paragraphs before and after restoring a format while r
         }
     }
 }
+
+priv layer ReproducibleDate: std.sys.Env {
+    fn var(name: str) -> Option<str> {
+        match name {
+            "SOURCE_DATE_EPOCH" => .Some("1463734800")
+            "FORCE_SOURCE_DATE" => .Some("1")
+            _ => .None
+        }
+    }
+    fn var_bytes(_name: str) -> Option<std.bytes.Bytes> { .None }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { [] }
+    fn arg(_i: u64) -> Option<str> { .None }
+    fn arg_bytes(_i: u64) -> Option<std.bytes.Bytes> { .None }
+    fn hostname() -> str fails { std.sys.IoError } { "test" }
+}
+
+test "saved format jobs apply the forced source date before everyjob and auxiliary writes" {
+    provide { PortableStockCache, std.sys.SystemFs, ReproducibleDate, std.sys.Clock.Live, std.tasks.PoolTasks, Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("latech-date")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let init = tmp.join("init.tex")?
+        let job = tmp.join("job.tex")?
+        std.sys.write_text(init, r"\catcode123=1 \catcode125=2 \everyjob{\edef\stamp{\the\year/\the\month/\the\day/\the\time}}\dump")?
+        std.sys.write_text(job, r"\immediate\openout1=job.aux \immediate\write1{\stamp/\pdfcreationdate}\end")?
+        assert run(["make-format", init]) == 0
+        assert run(["run-format", "--format", tmp.join("init.ltf")?, job, "--typeset"]) == 0
+        assert std.sys.Fs.read_text(tmp.join("job.aux")?)? == "2016/5/20/540/D:20160520090000Z\n"
+    }
+}
+
+test "epoch conversion crosses midnight, leap day and the nanosecond timestamp boundary" {
+    for (input, date) in [("-1", "D:19691231235959Z"), ("0", "D:19700101000000Z"),
+            ("+951782400", "D:20000229000000Z"), ("253402300799", "D:99991231235959Z")] {
+        assert epoch_clock(input)?.pdf_date() == date
+    }
+    for input in ["0x100", "123.4", "123 ", "9223372036854775807", "253402300800"] {
+        let clock: Option<latech.core.project.JobClock> = try epoch_clock(input)
+        assert clock.is_none()
+    }
+}

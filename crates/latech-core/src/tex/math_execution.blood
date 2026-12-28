@@ -213,7 +213,7 @@ priv fn close_math_frame<P: latech.core.project.InputProvider>(mut e: TexEngine<
         // TeX unwraps one scriptless ordinary atom. All other fields retain
         // their list until conversion, after the brace assignments are gone.
         let field: MathField = if frame.atoms.len() == 1 && frame.atoms[0].decoration.is_none() && frame.atoms[0].class == .Some(.Ord) &&
-            frame.atoms[0].sup is .Empty && frame.atoms[0].sub is .Empty {
+            !(frame.atoms[0].nucleus is .Center(_, _)) && frame.atoms[0].sup is .Empty && frame.atoms[0].sub is .Empty {
             frame.atoms[0].nucleus
         } else {
             let id = e.page.math.lists.len()

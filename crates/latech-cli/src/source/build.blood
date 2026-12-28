@@ -83,10 +83,3 @@ priv fn discover_installation(mut paths: TreePaths) needs { std.sys.Fs, std.sys.
         }
     }
 }
-
-priv fn build_clock() -> latech.core.project.JobClock needs { std.sys.Clock } fails { latech.core.project.InputError } {
-    let now = std.time.utc(std.sys.Clock.wall())
-    let minutes = now.time.hour.to_i64() * 60 + now.time.minute.to_i64()
-    let clock = latech.core.project.JobClock.new(now.date.year.to_i64(), now.date.month.to_i64(), now.date.day.to_i64(), minutes)?
-    clock.with_seconds_and_offset(now.time.second.to_i64(), 0)?
-}

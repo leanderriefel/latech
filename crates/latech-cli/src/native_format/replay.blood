@@ -1,7 +1,7 @@
 namespace latech.cli
 
 priv fn replay_format(values: [str]) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
     if values.is_empty() { fail error(NATIVE_FORMAT_HELP.clone()) }
     if values[0] == "--help" || values[0] == "-h" {
@@ -19,7 +19,7 @@ priv fn replay_format(values: [str]) -> u8
         (saved, bytes) => (saved, bytes.len())
     }
     let source = source_snapshot(path, format.input_mode())?
-    validate_layout(mut options.execution)?
+    prepare_execution(mut options.execution)?
     let result: Result<Option<Replay>, Error> = files.with_provider { mut provider =>
         let client = provider
         let engine = format.start_job_with_source(source.clone(), move client) catch {

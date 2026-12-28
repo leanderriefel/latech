@@ -244,7 +244,7 @@ priv fn source_job(command: str, values: [str]) -> u8
     options.started = started
     if command == "build" { build_options(mut options)? }
     options.dvi = command == "source-dvi"
-    validate_layout(mut options.execution)?
+    prepare_execution(mut options.execution)?
     let output = options.output ?? with_extension(options.input, if options.dvi { "dvi" } else { "pdf" })
     let path = std.path.resolve(options.input)?
     let saved: Option<Captured> = if options.format is .Some(snapshot) {
@@ -280,10 +280,10 @@ priv fn source_job(command: str, values: [str]) -> u8
 }
 
 priv fn prepare_outputs(path: str, parent: str, options: SourceOptions, mut files: latech.host.LocalFiles)
-    needs { std.sys.Fs, std.sys.Clock } fails { latech.core.project.InputError } {
+    needs { std.sys.Fs } fails { latech.core.project.InputError } {
     if options.build {
         files.keep_intermediates_in_memory()
-        files.set_job_clock(build_clock()?)
+        if options.execution.clocks is .Some(clocks) { files.set_job_clock(clocks.registers) }
         for ext in ["aux", "toc", "lof", "lot", "out", "nav", "snm"] {
             files.manage_output(with_extension(path, ext))?
         }

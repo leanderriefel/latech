@@ -7,6 +7,7 @@ priv const TIME_READ: u8 = 8
 priv const DATE_READ: u8 = 16
 
 priv struct ClockReads {
+    creation_clock: Option<latech.core.project.JobClock> = .None
     registers: u8 = 0
     dates: u8 = 0
     startup: bool = false
@@ -19,7 +20,7 @@ priv struct ClockReads {
 
 priv fn fork_clock(r: ClockReads) -> ClockReads {
     ClockReads {
-        registers: r.registers, dates: r.dates, startup: r.startup, watch: r.watch,
+        creation_clock: r.creation_clock, registers: r.registers, dates: r.dates, startup: r.startup, watch: r.watch,
         stamp: r.stamp, minute: r.minute, hour: r.hour, used: std.cell.Cell.new(r.used.get())
     }
 }
@@ -62,7 +63,7 @@ pub fn TexEngine.watch_startup_date<P>(mut e: TexEngine<P>) {
 pub fn TexEngine.unobserved_startup_date<P>(e: TexEngine<P>) -> Option<str> {
     if !e.observed.watch || e.observed.stamp == std.u32.MAX || e.observed.dates != 1 ||
         e.observed.used.get() & DATE_READ != 0 { return .None }
-    .Some(e.clock?.pdf_date())
+    .Some(creation_date(e))
 }
 
 priv fn startup_timestamp<P>(e: TexEngine<P>, date: str) -> Option<u32> {
@@ -93,7 +94,7 @@ priv fn finish_clock_startup<P>(mut e: TexEngine<P>) {
     if e.observed.dates != 0 {
         e.observed.startup = false
         if e.observed.dates != 1 || !e.state.groups.is_empty() { return }
-        let .Some(id) = startup_timestamp(e, clock.pdf_date()) else { return }
+        let .Some(id) = startup_timestamp(e, creation_date(e)) else { return }
         e.observed.stamp = id
         e.observed.watch = true
         return

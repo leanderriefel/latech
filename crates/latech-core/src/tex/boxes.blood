@@ -421,7 +421,7 @@ priv fn execute_box<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, o
             if vertical { fail e.source_map.error(origin, "italic correction requires horizontal mode") }
             if last_node(e) is .Some(node) && node.kind is .Character { font, character } {
                 let metrics = glyph_metrics(mut e, font, character, origin)? ?? [0, 0, 0, 0]
-                append_node(mut e, Node { kind: .FontKern, width: metrics[3], origin })?
+                append_node(mut e, Node { kind: .Kern, width: metrics[3], origin })?
             }
         }
         .Setlanguage => set_source_language(mut e, origin)?

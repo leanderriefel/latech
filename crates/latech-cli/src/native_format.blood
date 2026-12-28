@@ -231,11 +231,11 @@ priv fn protect_indexes(mut map: latech.core.source.SourceMap, trees: TreePaths)
 }
 
 priv fn make_format(values: [str]) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
     let options = source_options("make-format", values)?
     let output = options.output ?? with_extension(options.input, "ltf")
-    validate_layout(mut options.execution)?
+    prepare_execution(mut options.execution)?
     let saved = capture_file(options.input, options, options.execution.interaction)?
     let bytes = saved.format.to_bytes() catch { e => fail error(e.message) }
     let retained: view latech.core.source.SourceMap = saved.format.source_map()
