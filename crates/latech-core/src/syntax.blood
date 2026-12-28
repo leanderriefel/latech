@@ -421,15 +421,21 @@ priv fn build_nodes(mut tree: SyntaxTree, mut scan: Scan) {
 }
 
 pub fn SyntaxTree.reparse(mut tree: SyntaxTree, source: str) {
+    let runs = TextRuns {}
+    reparse_with(mut tree, source) { at => raw_token(mut runs, source, at) }
+}
+
+priv fn reparse_with(mut tree: SyntaxTree, source: str, next: (u64) -> Option<latech.core.lexer.Token>) {
     assert source.len() < ENVIRONMENT_LABEL
-    let scan = lex(source, .None)
+    let scan = lex(source, .None) { at => next(at) }
     prepare(mut scan)
     if verbatim_scan(scan) is .Some(plan) {
-        scan = lex(source, .Some(plan))
+        scan = lex(source, .Some(plan)) { at => next(at) }
         prepare(mut scan)
     }
     if stale(tree.names) { tree.names = Names { generation: tree.names.generation().wrapping_add(1) } }
     tree.nodes.clear()
+    tree.nodes.reserve(scan.tokens.len() + scan.tokens.len() / 8 + 1)
     tree.symbols.clear()
     tree.diagnostics.clear()
     tree.aliases = []

@@ -133,13 +133,27 @@ pub fn validate_compression(level: i64) fails { Error } {
 
 pub fn Pdf.generated_stream(mut doc: Pdf, number: u32, data: [u8], length1: Option<u64>,
     entries: [u8], compression: i64) fails { Error } {
+    doc.generated_with(number, data, length1, entries, compression) { level =>
+        latech.core.deflate.encode_zlib_level(data, level)
+    }?
+}
+
+pub fn Pdf.generated_stream_native(mut doc: Pdf, number: u32, data: [u8], length1: Option<u64>,
+    entries: [u8], compression: i64) needs { latech.accel.Accel } fails { Error } {
+    doc.generated_with(number, data, length1, entries, compression) { level =>
+        latech.accel.encode_zlib(data, level)
+    }?
+}
+
+priv fn Pdf.generated_with(mut doc: Pdf, number: u32, data: [u8], length1: Option<u64>,
+    entries: [u8], compression: i64, encode: (u8) -> Vec<u8>) fails { Error } {
     validate_compression(compression)?
     if compression <= 0 {
         doc.stream_with_entries(number, data, length1, entries)?
         return
     }
     let level = compression.to_u8()
-    let encoded = doc.memo.compress(data, level) { latech.core.deflate.encode_zlib_level(data, level) }
+    let encoded = doc.memo.compress(data, level) { encode(level) }
     doc.write_stream(number, encoded, length1, entries, true)?
 }
 

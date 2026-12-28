@@ -1,0 +1,12 @@
+Package {
+    name: "latech-accel"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: ["latech_accel_*"]
+        linux: Link {
+            c_sources: ["native/tex_scan_avx2.c", "native/token_vm_avx2.c", "native/flate_avx2.c"]
+            c_flags: ["-std=c23", "-O3"]
+        }
+    }
+}

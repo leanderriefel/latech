@@ -207,7 +207,7 @@ priv fn verbatim_end(source: str, start: u64, name: str) -> u64 {
 }
 
 priv fn add_plain(mut scan: Scan, token: latech.core.lexer.Token) {
-    if token.kind != .Text {
+    if token.kind != .Text || token.span.end - token.span.start == 1 {
         scan.tokens.push(token)
         return
     }
@@ -221,12 +221,12 @@ priv fn add_plain(mut scan: Scan, token: latech.core.lexer.Token) {
     }
 }
 
-priv fn lex(source: str, plan: Option<view VerbatimPlan>) -> Scan from { source } {
-    let scan = Scan { source }
+priv fn lex(source: str, plan: Option<view VerbatimPlan>, next: (u64) -> Option<latech.core.lexer.Token>) -> Scan from { source } {
+    let scan = Scan { source, tokens: Vec.with_capacity<latech.core.lexer.Token>(std.num.min(source.len() / 3, 16384)) }
     let at: u64 = 0
     let marks: Vec<(u64, u8)> = []
     let custom: Set<str> = []
-    while latech.core.lexer.token_at(source, at) is .Some(token) {
+    while next(at) is .Some(token) {
         let i = scan.tokens.len()
         add_plain(mut scan, token)
         at = token.span.end
@@ -259,7 +259,7 @@ priv fn lex(source: str, plan: Option<view VerbatimPlan>) -> Scan from { source 
             span(arg.1, verbatim_end(source, arg.1, name))
         } else { continue }
         while at < body.start {
-            let .Some(member) = latech.core.lexer.token_at(source, at) else { break }
+            let .Some(member) = next(at) else { break }
             add_plain(mut scan, member)
             at = member.span.end
         }
@@ -556,4 +556,66 @@ priv fn verbatim_scan(plain: Scan) -> Option<VerbatimPlan> {
         plan.declarations.insert(token.span.start, env)
     }
     if special || !plan.declarations.is_empty() { .Some(plan) } else { .None }
+}
+
+@derive(Copy)
+priv struct TextRuns {
+    base: u64 = 0
+    stops: u32 = 0
+    end: u64 = 0
+}
+
+priv fn raw_token(mut runs: TextRuns, source: str, start: u64) -> Option<latech.core.lexer.Token> {
+    let at = start
+    while at < source.len() {
+        if at < runs.base || at >= runs.end {
+            if source.len() - at < 32 {
+                if at == start { return latech.core.lexer.token_at(source, start) }
+                while at < source.len() && !(source.byte(at) is '\\' | '%' | '{' | '}' | '$' | '&' | '#' |
+                    '^' | '_' | '~' | ' ' | '\t' | '\r' | '\n' | 12) { at += 1 }
+                break
+            }
+            let v = std.simd.u8x32.load(source, at)
+            let lo = std.simd.u8x32.from_array([4,0,0,4,4,4,4,0,0,1,1,128,33,129,160,32,
+                4,0,0,4,4,4,4,0,0,1,1,128,33,129,160,32])
+            let hi = std.simd.u8x32.from_array([1,2,4,8,16,32,64,128,0,0,0,0,0,0,0,0,
+                1,2,4,8,16,32,64,128,0,0,0,0,0,0,0,0])
+            let hit = std.simd.u8x32.swizzle(lo, v & 15) & std.simd.u8x32.swizzle(hi, v >> 4)
+            runs.stops = (hit != std.simd.u8x32.splat(0)).bitmask()
+            runs.base = at
+            runs.end = at + 32
+        }
+        let mask = runs.stops >> (at - runs.base).to_u32()
+        if mask == 0 { at = runs.end; continue }
+        at += mask.trailing_zeros().to_u64()
+        if at == start { return latech.core.lexer.token_at(source, start) }
+        break
+    }
+    if at == start { return .None }
+    .Some(latech.core.lexer.Token { kind: .Text, span: span(start, at) })
+}
+
+pub fn parse_native(source: str) -> SyntaxTree needs { latech.accel.Accel } {
+    if !std.os.linux() || latech.accel.Accel.available() == 0 { return parse(source) }
+    let kinds: [latech.core.lexer.TokenKind; 12] = [.Text, .Whitespace, .Comment, .Command,
+        .OpenBrace, .CloseBrace, .MathShift, .Alignment, .Parameter, .Superscript, .Subscript, .Active]
+    let tree = SyntaxTree {}
+    let batch: [u64; 256] = [0; 256]
+    let cursor: u64 = 0
+    let count: u64 = 0
+    let expected: u64 = 0
+    reparse_with(mut tree, source) { at =>
+        if cursor == count || at != expected {
+            count = latech.accel.Accel.lex(source, at, mut batch)
+            cursor = 0
+        }
+        if count == 0 { .None }
+        else {
+            let item = batch[cursor]
+            cursor += 1
+            expected = item & 0xffffffff
+            .Some(latech.core.lexer.Token { kind: kinds[item >> 32], span: span(at, expected) })
+        }
+    }
+    tree
 }

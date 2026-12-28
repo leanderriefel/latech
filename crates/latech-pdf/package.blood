@@ -3,6 +3,6 @@ Package {
     version: "0.1.0"
     caps: []
     test_caps: [.Fs]
-    deps: [Dep { name: "latech-core" }]
+    deps: [Dep { name: "latech-core" }, Dep { name: "latech-accel", allow_ffi: true }]
     test_deps: [Dep { name: "pdf", source: .Blood }]
 }

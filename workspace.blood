@@ -1,5 +1,6 @@
 Workspace {
     members: [
+        "crates/latech-accel",
         "crates/latech-json",
         "crates/latech-lsp-wire",
         "crates/latech-core",

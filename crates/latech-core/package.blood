@@ -4,6 +4,7 @@ Package {
     caps: []
     test_caps: [.Fs]
     deps: [
+        Dep { name: "latech-accel", allow_ffi: true },
         Dep { name: "xml", source: .Blood },
         Dep { name: "regex", source: .Blood },
     ]
