@@ -196,7 +196,12 @@ priv fn source_snapshot(docs: Documents, root: str, move profile: Option<SourceP
     .Some(result)
 }
 
-priv fn source_files(snapshot: SourceSnapshot) -> (latech.host.LocalFiles, Map<str, u64>)
+priv struct SourceOverlays {
+    priv unique: Map<str, u64> = []
+    priv open: Set<str> = []
+}
+
+priv fn source_files(snapshot: SourceSnapshot) -> (latech.host.LocalFiles, SourceOverlays)
     needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let .Some(profile) = snapshot.profile else { fail latech.core.project.InputError { message: "source profile is absent" } }
     let dir = std.path.parent(profile.root) ?? fail latech.core.project.InputError { message: "source diagnostic root has no parent" }
@@ -208,9 +213,10 @@ priv fn source_files(snapshot: SourceSnapshot) -> (latech.host.LocalFiles, Map<s
         files.add_root(root)
     }
     for tree in profile.trees { files.add_texmf_tree(latech.host.TexLiveTree.from_directory(tree)?) }
-    let aliases: Map<str, u64> = []
+    let overlays = SourceOverlays {}
     let duplicates: Vec<str> = []
     let root = workspace_key(std.path.resolve(profile.root) ?? profile.root.clone())
+    let _ = overlays.open.insert(root.clone())
     files.overlay(profile.root, snapshot.text)?
     for i in 0..snapshot.overlays.len() {
         let path = snapshot.overlays[i].path
@@ -218,7 +224,8 @@ priv fn source_files(snapshot: SourceSnapshot) -> (latech.host.LocalFiles, Map<s
         let folder = std.path.resolve(parent) ?? continue
         let absolute = std.path.resolve(path) ?? std.path.join(folder, std.path.file_name(path) ?? continue)
         let key = workspace_key(absolute)
-        let prior = aliases.lookup(key)
+        let _ = overlays.open.insert(key.clone())
+        let prior = overlays.unique.lookup(key)
         if key == root || prior.is_some() {
             let previous = if prior is .Some(k) { snapshot.overlays[k].text } else { snapshot.text }
             if previous != snapshot.overlays[i].text {
@@ -228,12 +235,12 @@ priv fn source_files(snapshot: SourceSnapshot) -> (latech.host.LocalFiles, Map<s
             continue
         }
         files.overlay(absolute, snapshot.overlays[i].text)?
-        aliases.insert(move key, i)
+        overlays.unique.insert(move key, i)
     }
     for path in profile.managed { files.manage_output(std.path.join(dir, path))? }
     // Identical aliases are valid compilation inputs but have no unique editor URI.
-    for key in duplicates { let _ = aliases.remove(key) }
-    (files, aliases)
+    for key in duplicates { let _ = overlays.unique.remove(key) }
+    (files, overlays)
 }
 
 priv fn run_source(context: SourceContext, snapshot: SourceSnapshot, mut files: latech.host.LocalFiles)
@@ -331,58 +338,152 @@ priv struct ExecutedSite {
 }
 
 @derive(Copy, Eq)
+priv struct ClosedSite {
+    priv file: u32
+    priv span: latech.core.source.Span
+}
+
+@derive(Copy, Eq)
+priv enum TargetSite {
+    Open(ExecutedSite)
+    Closed(ClosedSite)
+}
+
+@derive(Copy, Eq)
 priv enum CallTarget {
-    Bound(u32, ExecutedSite)
+    Bound(u32, TargetSite)
     Unavailable
     Ambiguous
+}
+
+priv struct ClosedTargetFile {
+    priv path: str
+    priv uri: str
+    priv bytes: u64
+    priv digest: [u8; 32]
 }
 
 priv struct Definitions {
     priv root_uri: str
     priv generation: u64
     priv calls: Map<ExecutedSite, CallTarget> = []
+    priv closed: Vec<ClosedTargetFile> = []
 }
 
-priv fn physical_site(map: latech.core.source.SourceMap, revisions: Map<u64, u64>,
-                      span: latech.core.source.Span, name: str) -> Option<ExecutedSite> {
-    let index = map.source_index(span)?
-    let revision = revisions.lookup(index)?
+@derive(Copy, Eq)
+priv enum SourceBinding {
+    Open(u64)
+    Closed(u64)
+}
+
+priv fn physical_span(map: latech.core.source.SourceMap, index: u64,
+                      span: latech.core.source.Span, name: str) -> Option<latech.core.source.Span> {
     let file = map.sources[index]
     let local = latech.core.source.Span { start: span.start - file.span.start, end: span.end - file.span.start }
     let spelling = local.slice(file.text)?
     if spelling != "\\csname" && !(spelling.starts_with("\\") && spelling[1..] == name) { return .None }
-    .Some(ExecutedSite { revision, span: local })
+    .Some(local)
 }
 
-// Compare each read once. Repeated inputs can share a buffer, but generated
-// text and format snapshots must never point into live editor contents.
-priv fn input_revisions(map: latech.core.source.SourceMap, overlays: [SourceOverlay], aliases: Map<str, u64>) -> Map<u64, u64> {
-    let revisions: Map<u64, u64> = []
-    if aliases.is_empty() { return revisions }
-    for i in map.main_source + 1..map.sources.len() {
-        let file = map.sources[i]
-        let input = overlays[aliases.lookup(workspace_key(file.path)) ?? continue]
-        if file.span.end - file.span.start != input.text.len() || file.text != input.text ||
-            map.is_pseudo_input(i) || map.generated_sources.contains(i) || map.stream_sources.contains(i) { continue }
-        revisions.insert(i, input.generation)
+priv fn physical_open_site(map: latech.core.source.SourceMap, bindings: Map<u64, SourceBinding>,
+                           span: latech.core.source.Span, name: str) -> Option<ExecutedSite> {
+    let index = map.source_index(span)?
+    let .Some(.Open(revision)) = bindings.lookup(index) else { return .None }
+    .Some(ExecutedSite { revision, span: physical_span(map, index, span, name)? })
+}
+
+priv fn physical_target_site(map: latech.core.source.SourceMap, bindings: Map<u64, SourceBinding>,
+                             mut closed_ids: Map<u64, u32>, mut closed: Vec<ClosedTargetFile>,
+                             span: latech.core.source.Span, name: str) -> Option<TargetSite> {
+    let index = map.source_index(span)?
+    let binding = bindings.lookup(index)?
+    let local = physical_span(map, index, span, name)?
+    match binding {
+        .Open(revision) => .Some(.Open(ExecutedSite { revision, span: local })),
+        .Closed(canonical) => {
+            if closed_ids.lookup(canonical) is .Some(file) {
+                return .Some(.Closed(ClosedSite { file, span: local }))
+            }
+            if closed.len() >= std.u32.MAX.to_u64() { return .None }
+            let source = map.sources[canonical]
+            let file = closed.len().to_u32()
+            closed.push(ClosedTargetFile {
+                path: source.path.clone(),
+                uri: output_uri(source.path),
+                bytes: source.text.len(),
+                digest: std.hash.blake3(source.text),
+            })
+            closed_ids.insert(canonical, file)
+            .Some(.Closed(ClosedSite { file, span: local }))
+        },
     }
-    revisions
+}
+
+// Compare each read once. Repeated inputs can share a buffer or closed disk snapshot,
+// while generated text, streams, pseudo-inputs and format snapshots never resolve to disk.
+priv fn source_bindings(map: latech.core.source.SourceMap, overlays: [SourceOverlay],
+                        selected: SourceOverlays, root_revision: u64) -> Map<u64, SourceBinding> {
+    let bindings: Map<u64, SourceBinding> = []
+    bindings.insert(map.main_source, .Open(root_revision))
+    let raw_sources: Set<u64> = []
+    for item in map.raw_sources { let _ = raw_sources.insert(item.source) }
+    let closed_by_key: Map<str, u64> = []
+    let conflicted: Set<u64> = []
+    let conflicted_keys: Set<str> = []
+    for i in map.main_source + 1..map.sources.len() {
+        if map.is_pseudo_input(i) || map.generated_sources.contains(i) || map.stream_sources.contains(i) { continue }
+        let file = map.sources[i]
+        let key = workspace_key(file.path)
+        if selected.unique.lookup(key) is .Some(k) {
+            let input = overlays[k]
+            if file.span.end - file.span.start == input.text.len() && file.text == input.text {
+                bindings.insert(i, .Open(input.generation))
+            }
+            continue
+        }
+        if selected.open.contains(key) { continue }
+        if raw_sources.contains(i) || file.span.end - file.span.start != file.text.len() { continue }
+        if file.path.starts_with("latech:") || !std.path.is_abs_in(std.path.host_flavor(), file.path) { continue }
+        if conflicted_keys.contains(key) { continue }
+        if closed_by_key.lookup(key) is .Some(first) {
+            if map.sources[first].text != file.text {
+                let _ = conflicted.insert(first)
+                let _ = conflicted_keys.insert(key.clone())
+                let _ = closed_by_key.remove(key)
+                continue
+            }
+            bindings.insert(i, .Closed(first))
+        } else {
+            let uri = output_uri(file.path)
+            if uri.is_empty() || uri.len() > 8192 || (try Uri.parse(uri)).is_err() { continue }
+            closed_by_key.insert(move key, i)
+            bindings.insert(i, .Closed(i))
+        }
+    }
+    if !conflicted.is_empty() {
+        let drop: Vec<u64> = []
+        for idx in bindings.keys_view() {
+            if bindings.lookup(idx) is .Some(.Closed(first)) && conflicted.contains(first) { drop.push(idx) }
+        }
+        for idx in drop { let _ = bindings.remove(idx) }
+    }
+    bindings
 }
 
 priv fn collect_definitions(map: latech.core.source.SourceMap, first: u64, compiler: Compiler,
-                            job: CompileJob, aliases: Map<str, u64>) -> Option<Definitions> {
+                            job: CompileJob, selected: SourceOverlays) -> Option<Definitions> {
     let root = map.main_source()?
     let generation = job.generation
-    let revisions = input_revisions(map, job.snapshot.overlays, aliases)
-    revisions.insert(map.main_source, job.root_revision)
+    let bindings = source_bindings(map, job.snapshot.overlays, selected, job.root_revision)
     let result = Definitions { root_uri: job.raw.uri.as_str().to_owned(), generation }
+    let closed_ids: Map<u64, u32> = []
     for i in first..map.expansions.len() {
         if (i - first) % 1024 == 0 && !compile_current(compiler, job.raw.uri.as_str(), generation) { return .None }
         let trace = map.expansions.get(i)?
         if trace.call.span.start < root.span.start { continue }
         let name = map.names.get(trace.name.to_u64())?
-        let call = physical_site(map, revisions, trace.call.span, name) ?? continue
-        let target: CallTarget = if physical_site(map, revisions, trace.definition.span, name) is .Some(site) {
+        let call = physical_open_site(map, bindings, trace.call.span, name) ?? continue
+        let target: CallTarget = if physical_target_site(map, bindings, mut closed_ids, mut result.closed, trace.definition.span, name) is .Some(site) {
             .Bound(trace.name, site)
         } else { .Unavailable }
         if result.calls.lookup(call) is .Some(old) {
@@ -423,26 +524,73 @@ priv fn prefer_literal_binding(doc: Document, raw: latech.core.source.Span, targ
     token.kind == .Command && token.span.slice(doc.text) == .Some("\\let")
 }
 
-priv fn source_definition(compiler: Compiler, docs: Documents, uri: str, at: u64) -> Option<latech.json.Value> {
+priv enum ResolvedTarget {
+    Ambiguous
+    Open(ExecutedSite)
+    Closed(ClosedTargetFile, latech.core.source.Span)
+}
+
+priv fn is_open_file(docs: Documents, target_path: str) -> bool needs { std.sys.Fs } {
+    for uri in docs.uris() {
+        if (try file_uri_path(uri)) is .Ok(path) && same_path(path, target_path) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn read_closed_target(target: ClosedTargetFile) -> Option<str> needs { std.sys.Fs } {
+    let meta = std.sys.Fs.lstat(target.path) ?? return .None
+    if !(meta.kind is .File) || meta.len != target.bytes { return .None }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(target.path, target.bytes) ?? return .None
+    if bytes.len() != target.bytes { return .None }
+    if std.hash.blake3(bytes.view_of()) != target.digest { return .None }
+    (try bytes.into_str()).ok()
+}
+
+priv fn source_definition(compiler: Compiler, docs: Documents, uri: str, at: u64) -> Option<latech.json.Value> needs { std.sys.Fs } {
     let doc = docs.get(uri)?
     let index = doc.symbol_at(at)?
     let symbol = doc.syntax.symbols[index]
     if symbol.kind != .MacroReference { return .None }
-    let selected: Option<CallTarget> = compiler.state.with { state =>
+    let resolved: Option<ResolvedTarget> = compiler.state.with { state =>
         if state.definitions is .Some(defs) && state.latest.lookup(defs.root_uri) == .Some(defs.generation) {
-            defs.calls.lookup(ExecutedSite { revision: doc.generation, span: symbol.span })
+            match defs.calls.lookup(ExecutedSite { revision: doc.generation, span: symbol.span }) {
+                .Some(.Ambiguous) => .Some(.Ambiguous),
+                .Some(.Bound(_, .Open(site))) => .Some(.Open(site)),
+                .Some(.Bound(_, .Closed(site))) => {
+                    if defs.closed.get_cloned(site.file.to_u64()) is .Some(file) {
+                        .Some(.Closed(move file, site.span))
+                    } else { .None }
+                },
+                _ => .None,
+            }
         } else { .None }
     }
-    let target = selected?
+    let target = resolved?
     if target is .Ambiguous { return .Some(.Null) }
-    let .Bound(_, site) = target else { return .None }
-    let local: Option<latech.core.source.Span> = if site.revision == doc.generation { .Some(site.span) } else { .None }
-    if symbol.target is .Some(id) && prefer_literal_binding(doc, doc.syntax.symbols[id].span, local) { return .None }
-    if local is .Some(span) { return .Some(location_json(uri, doc.range(span)?)) }
-    for key in docs.uris() {
-        if docs.get(key) is .Some(input) && input.generation == site.revision {
-            return .Some(location_json(key, input.range(site.span)?))
-        }
+    let local: Option<latech.core.source.Span> = match target {
+        .Open(site) if site.revision == doc.generation => .Some(site.span),
+        _ => .None,
     }
-    .None
+    if symbol.target is .Some(id) && prefer_literal_binding(doc, doc.syntax.symbols[id].span, local) { return .None }
+    match move target {
+        .Ambiguous => .Some(.Null),
+        .Open(site) => {
+            if local is .Some(span) { return .Some(location_json(uri, doc.range(span)?)) }
+            for key in docs.uris() {
+                if docs.get(key) is .Some(input) && input.generation == site.revision {
+                    return .Some(location_json(key, input.range(site.span)?))
+                }
+            }
+            .None
+        },
+        .Closed(file, span) => {
+            if is_open_file(docs, file.path) { return .None }
+            let text = read_closed_target(file)?
+            let lines = latech.core.source.LineIndex.new(text)
+            let range = Range { start: lines.position(span.start)?, end: lines.position(span.end)? }
+            .Some(location_json(file.uri, range))
+        },
+    }
 }

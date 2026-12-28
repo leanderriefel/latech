@@ -385,7 +385,7 @@ test "editing an input moves the root jump only after the new execution" {
     }
 }
 
-test "root macro calls follow a single executed definition in an open input only" {
+test "root macro calls follow a single executed definition in an open or closed input" {
     provide { std.sys.MemFs, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/ws")?
         let compiler = new_compiler()
@@ -416,9 +416,120 @@ test "root macro calls follow a single executed definition in an open input only
                 let _ = docs.open(open_item(part, text)?)?
                 assert source_definition(compiler, docs, uri, 10).is_none()
             } else if i == 1 || i == 2 { assert result is .Some(.Null) }
-            else { assert result.is_none() }
+            else if i == 3 { assert result.is_none() }
+            else {
+                assert result == .Some(location_json(part, Range { start: pos(0, 4), end: pos(0, 12) }))
+            }
             invalidate_compile(compiler, uri)
             assert source_definition(compiler, docs, uri, 10).is_none()
         }
+    }
+}
+
+test "open root and input calls resolve dynamic definitions in closed disk inputs with UTF-16 ranges" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/ws")?
+        let compiler = new_compiler()
+        defer release_compiler(move compiler)
+        let root = "file:///ws/main.tex"
+        let chapter = "file:///ws/chapter.tex"
+        let defs = "file:///ws/defs.tex"
+        let disk = "\\def\\suffix{ice}\r\n\\def\\tag{😀é}\\expandafter\\def\\csname serv\\suffix\\endcsname{}"
+        std.sys.write_text("/ws/defs.tex", disk)?
+        let docs = Documents {}
+        let root_text = r"\catcode35=6 \def\include#1{\input #1 }\include{defs}\input chapter \service\end"
+        let root_call = root_text.rfind("\\service")?
+        let _ = docs.open(open_item(root, root_text)?)?
+        let _ = docs.open(open_item(chapter, r"\service")?)?
+        publish_navigation_job(compiler, docs, root)?
+        let expected = Option.Some(location_json(defs, Range { start: pos(1, 29), end: pos(1, 36) }))
+        assert source_definition(compiler, docs, root, root_call) == expected
+        assert source_definition(compiler, docs, chapter, 1) == expected
+    }
+}
+
+test "opening, editing, closing, or modifying a closed target invalidates until re-execution" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/ws")?
+        let compiler = new_compiler()
+        defer release_compiler(move compiler)
+        let root = "file:///ws/main.tex"
+        let defs = "file:///ws/defs.tex"
+        let alias = "file://localhost/ws/defs.tex"
+        let disk = "%a\n\\def\\suffix{ice}\n\\expandafter\\def\\csname serv\\suffix\\endcsname{}"
+        std.sys.write_text("/ws/defs.tex", disk)?
+        let docs = Documents {}
+        let _ = docs.open(open_item(root, r"\input defs \service\end")?)?
+        publish_navigation_job(compiler, docs, root)?
+        assert source_definition(compiler, docs, root, 13) ==
+            .Some(location_json(defs, Range { start: pos(2, 16), end: pos(2, 23) }))
+
+        std.sys.write_text("/ws/defs.tex", "%b\n\\def\\suffix{ice}\n\\expandafter\\def\\csname serv\\suffix\\endcsname{}")?
+        assert source_definition(compiler, docs, root, 13).is_none()
+
+        std.sys.write_text("/ws/defs.tex", "\n$disk")?
+        assert source_definition(compiler, docs, root, 13).is_none()
+        publish_navigation_job(compiler, docs, root)?
+        assert source_definition(compiler, docs, root, 13) ==
+            .Some(location_json(defs, Range { start: pos(3, 16), end: pos(3, 23) }))
+
+        std.sys.write_text("/ws/defs.tex", disk)?
+        publish_navigation_job(compiler, docs, root)?
+        assert source_definition(compiler, docs, root, 13) ==
+            .Some(location_json(defs, Range { start: pos(2, 16), end: pos(2, 23) }))
+
+        let _ = docs.open(open_item(alias, disk)?)?
+        assert source_definition(compiler, docs, root, 13).is_none()
+        publish_navigation_job(compiler, docs, root)?
+        assert source_definition(compiler, docs, root, 13) ==
+            .Some(location_json(alias, Range { start: pos(2, 16), end: pos(2, 23) }))
+
+        let start = Range { start: pos(0, 0), end: pos(0, 0) }
+        let edit = DidChangeTextDocumentParams { uri: Uri.parse(alias)?, version: 2,
+            content_changes: [TextDocumentContentChangeEvent { range: .Some(start), text: "\r\n" }] }
+        assert docs.change(edit)?.is_some()
+        assert source_definition(compiler, docs, root, 13).is_none()
+        publish_navigation_job(compiler, docs, root)?
+        assert source_definition(compiler, docs, root, 13) ==
+            .Some(location_json(alias, Range { start: pos(3, 16), end: pos(3, 23) }))
+
+        docs.close(alias)
+        assert source_definition(compiler, docs, root, 13).is_none()
+        publish_navigation_job(compiler, docs, root)?
+        assert source_definition(compiler, docs, root, 13) ==
+            .Some(location_json(defs, Range { start: pos(2, 16), end: pos(2, 23) }))
+
+        std.sys.Fs.remove("/ws/defs.tex")?
+        assert source_definition(compiler, docs, root, 13).is_none()
+    }
+}
+
+test "conflicting closed and mixed definitions return null and ignore pseudo inputs" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/ws")?
+        std.sys.write_text("/ws/a.tex", r"\def\service{}")?
+        std.sys.write_text("/ws/b.tex", r"\def\service{\relax}")?
+        let compiler = new_compiler()
+        defer release_compiler(move compiler)
+        let root = "file:///ws/main.tex"
+        let a_uri = "file:///ws/a.tex"
+        let docs = Documents {}
+
+        let _ = docs.open(open_item(root, r"\def\go{\service}\input a \go\input a \go\end")?)?
+        publish_navigation_job(compiler, docs, root)?
+        assert source_definition(compiler, docs, root, 10) ==
+            .Some(location_json(a_uri, Range { start: pos(0, 4), end: pos(0, 12) }))
+
+        let _ = docs.open(open_item(root, r"\def\go{\service}\input a \go\input b \go\end")?)?
+        publish_navigation_job(compiler, docs, root)?
+        assert source_definition(compiler, docs, root, 10) is .Some(.Null)
+
+        let _ = docs.open(open_item(root, r"\def\go{\service}\input a \go\def\service{}\go\end")?)?
+        publish_navigation_job(compiler, docs, root)?
+        assert source_definition(compiler, docs, root, 10) is .Some(.Null)
+
+        let _ = docs.open(open_item(root, r"\scantokens{\def\ephemeral{}}\ephemeral\end")?)?
+        publish_navigation_job(compiler, docs, root)?
+        assert source_definition(compiler, docs, root, 31).is_none()
     }
 }

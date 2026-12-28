@@ -656,23 +656,29 @@ Go to Definition on the opening `\csname` can find `\service`. All recorded
 uses of that token must agree on the name and definition. If the same body
 also creates `\server`, that token has no single destination.
 
-Calls in the root and its open inputs can jump to definitions in any of
-those buffers. For example, put the definitions of `\suffix` and `\service`
-above in `defs.tex` and a call to `\service` in `chapter.tex`. After the root
-executes `\input defs \input chapter`, Go to Definition in `chapter.tex`
-selects the defining `\csname` in `defs.tex`. The server uses unsaved edits
-in both files.
+Calls in the root and its open inputs can jump to definitions in those open
+buffers or in closed UTF-8 disk inputs read during that execution. For example,
+put the definitions of `\suffix` and `\service` above in `defs.tex` and a call
+to `\service` in `chapter.tex`. After the root executes
+`\input defs \input chapter`, Go to Definition in `chapter.tex` selects the
+defining `\csname` in `defs.tex`, whether `defs.tex` is open with unsaved edits
+or closed on disk.
 
-Each input at either end of the jump must match exactly one current open
-buffer. If the root reads `chapter.tex` twice, both executions of the same
-call must agree on the name and definition. Otherwise the server returns
-no destination. Opening, editing or closing a buffer invalidates the
-execution index.
+Each open input at either end of the jump must match exactly one current open
+buffer. A closed target must remain unopened and match the exact size and
+content hash read during execution; opening, editing, closing, or modifying
+that file on disk invalidates the jump until the next execution. If the root
+reads an input more than once or binds a call to definitions in different
+locations, all executions of the same call must agree on the name and
+definition. Otherwise the server returns `null`. Opening, editing or closing
+any buffer invalidates the execution index.
 
 Navigation requests do not start a build. Failed runs and runs with more
 than 32,768 distinct call sites across the open buffers fall back to source
-analysis. Calls and targets in closed inputs, untraced commands and dynamic
-rename remain outside execution-based navigation.
+analysis. Calls originating in closed inputs, non-UTF-8 closed inputs,
+generated/pseudo/stream inputs, frozen initialization-snapshot sources,
+untraced commands, and dynamic references/hover/rename remain outside
+execution-based navigation.
 
 Scoped/conditional inputs, macro-generated filenames, uncertain category changes,
 `\let` and constructed names are not treated as proven cross-file bindings.
