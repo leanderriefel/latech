@@ -1,0 +1,254 @@
+namespace latech.pdf.cff
+
+// CFF1 INDEX offsets are one-based. Reserve the offset array so even large
+// CharStrings can be written directly into the final font buffer.
+@derive(Copy)
+priv struct Index { base: u64, next: u64 }
+
+priv fn begin_index(mut out: Vec<u8>, count: u16) -> Index {
+    out.push_u16_be(count)
+    out.push(4)
+    out.push_u32_be(1)
+    let next = out.len()
+    out.resize_u8(next + 4 * count.to_u64(), 0)
+    Index { base: out.len(), next }
+}
+
+priv fn finish_entry(mut out: Vec<u8>, mut index: Index) {
+    let offset = out.len() - index.base + 1
+    out.put_u32_be(index.next, offset.to_u32())
+    index.next += 4
+}
+
+priv fn dict_slot(mut out: Vec<u8>) -> u64 {
+    out.push(29)
+    out.push_u32_be(0)
+    out.len() - 4
+}
+
+priv fn set_offset(mut out: Vec<u8>, at: u64) {
+    let offset = out.len().to_u32()
+    out.put_u32_be(at, offset)
+}
+
+priv fn matrix_scale(mut out: Vec<u8>, units: u16) {
+    let decimal = std.text.fmt_f64_fixed_ties_even(1.0 / units.to_f64(), 16)
+    out.push(30)
+    let high: u8 = 0
+    for i in 0..decimal.len() {
+        let c = decimal.byte(i)
+        let digit: u8 = if c == '.' { 10 } else { c - '0' }
+        if i % 2 == 0 { high = digit << 4 } else { out.push(high | digit) }
+    }
+    out.push(if decimal.len() % 2 == 0 { 255 } else { high | 15 })
+}
+
+priv fn header(mut out: Vec<u8>, name: str, units: u16, count: u16, nominal: i32) -> u64 {
+    out.push_bytes([1, 0, 4, 4])
+    let names = begin_index(mut out, 1)
+    out.push_bytes(name)
+    finish_entry(mut out, mut names)
+    let top = begin_index(mut out, 1)
+    // ROS must be first. SIDs 391, 392 and 393 refer to the String INDEX below.
+    out.push_bytes([248, 27, 248, 28, 139, 12, 30])
+    out.push(29)
+    out.push_u32_be(count.to_u32())
+    out.push_bytes([12, 34])
+    if units != 1000 {
+        matrix_scale(mut out, units)
+        out.push_bytes([139, 139])
+        matrix_scale(mut out, units)
+        out.push_bytes([139, 139, 12, 7])
+    }
+    let bbox = out.len()
+    for _ in 0..4 {
+        out.push(28)
+        out.push_u16_be(0)
+    }
+    out.push(5)
+    let charset = dict_slot(mut out)
+    out.push(15)
+    let strings = dict_slot(mut out)
+    out.push(17)
+    let array = dict_slot(mut out)
+    out.push_bytes([12, 36])
+    let select = dict_slot(mut out)
+    out.push_bytes([12, 37])
+    finish_entry(mut out, mut top)
+
+    let labels = begin_index(mut out, 3)
+    for label in ["Adobe", "Identity", name.clone()] {
+        out.push_bytes(label)
+        finish_entry(mut out, mut labels)
+    }
+    out.push_u16_be(0)
+    set_offset(mut out, charset)
+    if count == 1 { out.push(0) } else {
+        out.push(2)
+        out.push_u16_be(1)
+        out.push_u16_be(count - 2)
+    }
+    set_offset(mut out, select)
+    out.push_bytes([3, 0, 1, 0, 0, 0])
+    out.push_u16_be(count)
+    set_offset(mut out, array)
+    let fd = begin_index(mut out, 1)
+    out.push_bytes([248, 29, 12, 38])
+    out.push(145)
+    let private_dict = dict_slot(mut out)
+    out.push(18)
+    finish_entry(mut out, mut fd)
+    set_offset(mut out, private_dict)
+    out.push(29)
+    out.push_u32_be(nominal.to_u32())
+    out.push(21)
+    set_offset(mut out, strings)
+    bbox
+}
+
+priv fn integer(mut out: Vec<u8>, n: i32) {
+    if n >= -107 && n <= 107 { out.push((n + 139).to_u8()) }
+    else if n >= -1131 && n <= 1131 {
+        let value = if n < 0 { -n - 108 } else { n - 108 }
+        let base: u8 = if n < 0 { 251 } else { 247 }
+        out.push(base + (value / 256).to_u8())
+        out.push(value.to_u8())
+    } else {
+        out.push(28)
+        out.push_u16_be(n.to_u16())
+    }
+}
+
+priv fn relative(mut out: Vec<u8>, mut pen: [f64; 2], point: [f64; 2]) fails { latech.pdf.Error } {
+    for axis in 0..2 {
+        // Quantize absolute points so rounding cannot accumulate along a contour.
+        let target = (point[axis] * 65536.0).round() / 65536.0
+        let delta = target - pen[axis]
+        if !(delta >= -32768.0 && delta < 32768.0 && target >= -32768.0 && target <= 32767.0) {
+            fail latech.pdf.Error { message: "CFF2 instance coordinate exceeds Type 2 range" }
+        }
+        if delta == delta.round() { integer(mut out, delta.to_i32()) }
+        else {
+            out.push(255)
+            out.push_u32_be((delta * 65536.0).to_i32().to_u32())
+        }
+        pen[axis] = target
+    }
+}
+
+priv fn include(mut bounds: [f64; 4], axis: u64, value: f64) {
+    if value < bounds[axis] { bounds[axis] = value }
+    if value > bounds[axis + 2] { bounds[axis + 2] = value }
+}
+
+// The control polygon can extend well outside the ink. Include the interior
+// extrema of each encoded cubic by solving its derivative on each axis.
+priv fn cubic_bounds(mut bounds: [f64; 4], start: [f64; 2], a: [f64; 2], b: [f64; 2], end: [f64; 2]) {
+    for i in 0..2 {
+        let x = a[i] - start[i]
+        let y = b[i] - a[i]
+        let z = end[i] - b[i]
+        let p = x - 2.0 * y + z
+        let q = y - x
+        let discriminant = q * q - p * x
+        if discriminant <= 0.0 { continue }
+        let root = discriminant.sqrt()
+        for sign in [-1.0f64, 1.0] {
+            let t = if p == 0.0 { -x / (2.0 * q) } else { (-q + sign * root) / p }
+            if t > 0.0 && t < 1.0 {
+                include(mut bounds, i, start[i] + t * (3.0 * x + t * (3.0 * q + t * p)))
+            }
+            if p == 0.0 { break }
+        }
+    }
+}
+
+priv fn charstring(mut out: Vec<u8>, mut bounds: [f64; 4], outline: latech.core.font_outline.GlyphOutline,
+    nominal: i32) fails { latech.pdf.Error } {
+    let start = out.len()
+    integer(mut out, outline.advance_width.to_i32() - nominal)
+    let pen: [f64; 2] = [0.0; 2]
+    if outline.cubic_commands() is .Some(commands) {
+        for command in commands {
+            match command {
+                .Move(p) | .Line(p) => {
+                    relative(mut out, mut pen, p)?
+                    out.push(if command is .Move(_) { 21 } else { 5 })
+                },
+                .Curve(a, b, c) => {
+                    let origin = pen
+                    relative(mut out, mut pen, a)?
+                    let first = pen
+                    relative(mut out, mut pen, b)?
+                    let second = pen
+                    relative(mut out, mut pen, c)?
+                    cubic_bounds(mut bounds, origin, first, second, pen)
+                    out.push(8)
+                },
+                // Type 2 closes implicitly without changing the current point.
+                .Close => continue
+            }
+            for i in 0..2 { include(mut bounds, i, pen[i]) }
+            if out.len() - start >= 65535 { fail latech.pdf.Error { message: "CFF2 instance charstring exceeds 65535 bytes" } }
+        }
+    }
+    out.push(14)
+}
+
+priv fn instance_name(font: latech.core.font.Font, retained: [u16]) -> str {
+    let seed: Vec<u8> = []
+    seed.push_bytes(font.postscript_name())
+    if font.table_bytes("head") is .Some(head) { seed.push_bytes(head[..12]) }
+    for value in font.variation_coordinates() { seed.push_u32_be(value.to_bits()) }
+    for id in retained { seed.push_u16_be(id) }
+    let hash = latech.pdf.file_identifier(seed)
+    let name: str = ""
+    for i in 0..6 { name.push_char(std.text.Char('A' + (hash[i] % 26).to_u32())) }
+    name.push("+")
+    let original = font.postscript_name()
+    name.push(original[..std.num.min(56, original.len())])
+    name
+}
+
+priv fn write_instance(mut doc: latech.pdf.Pdf, font: latech.core.font.Font, codes: [latech.pdf.CodedGlyph],
+    first: u32) fails { latech.pdf.Error } {
+    let os = font.table_bytes("OS/2") ?? fail latech.pdf.Error { message: "missing OS/2 metrics" }
+    if os.load_u16_be(8) & 0x100 != 0 {
+        fail latech.pdf.Error { message: "CFF2 font forbids subsetting required for static PDF embedding" }
+    }
+    let used: Set<u16> = [0]
+    for code in codes { let _ = used.insert(code.glyph_id) }
+    let ids = used.items()
+    ids.sort()
+    let name = instance_name(font, ids)
+    let data: Vec<u8> = []
+    let count = ids.len().to_u16()
+    let nominal: i32 = 0
+    for id in ids {
+        let glyph = font.glyph_by_id(id) ?? fail latech.pdf.Error { message: "invalid CFF2 glyph ID" }
+        if glyph.advance > 32767 { nominal = 32768 }
+    }
+    let box_at = header(mut data, name, font.units_per_em(), count, nominal)
+    let bounds: [f64; 4] = [32767.0, 32767.0, -32768.0, -32768.0]
+    let mapping = Vec.filled<u16>(font.glyph_count().to_u64(), 0)
+    let strings = begin_index(mut data, count)
+    for i in 0..ids.len() {
+        let id = ids[i]
+        mapping[id] = i.to_u16()
+        let outline = font.outline(id) catch { e => fail latech.pdf.Error { message: "CFF2 glyph $id: ${e.message}" } }
+        charstring(mut data, mut bounds, outline, nominal)?
+        if data.len() > 67108864 { fail latech.pdf.Error { message: "CFF2 instance exceeds 64 MiB" } }
+        finish_entry(mut data, mut strings)
+    }
+    let bbox: [i16; 4] = [0; 4]
+    if bounds[0] <= bounds[2] {
+        for i in 0..4 {
+            bbox[i] = (if i < 2 { bounds[i].floor() } else { bounds[i].ceil() }).to_i16()
+            data.put_u16_be(box_at + 3 * i + 1, bbox[i].to_u16())
+        }
+    }
+    let cids: Vec<u16> = []
+    for code in codes { cids.push(mapping[code.glyph_id]) }
+    let collection = system("Adobe", "Identity", 0)?
+    write_embedding(mut doc, font, codes, first, Embedding { name, collection, cids, bbox, data: data.view_of() })?
+}

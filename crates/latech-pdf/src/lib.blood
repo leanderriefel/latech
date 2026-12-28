@@ -363,7 +363,8 @@ pub fn GlyphCodes.collect(font: latech.core.font.Font, keys: [GlyphKey]) -> Glyp
         let id = key.glyph_id
         let .Some(glyph) = font.glyph_by_id(id) else { fail Error { message: "invalid PDF glyph identifier $id" } }
         if id == 0 { fail Error { message: "invalid PDF glyph identifier 0" } }
-        if !seen.contains(id) {
+        // CFF2 validates each retained outline while converting it to Type 2.
+        if font.outline_format() != .Cff2 && !seen.contains(id) {
             let _ = font.outline(id) catch { e => fail Error { message: "font outline for glyph $id: ${e.message}" } }
             seen.insert(id)
         }
@@ -442,7 +443,7 @@ pub fn font_descriptor(font: latech.core.font.Font, name: str, file_id: u32, cff
     font_descriptor_at(font, name, file_id, cff, font.bbox())?
 }
 
-priv fn font_descriptor_at(font: latech.core.font.Font, name: str, file_id: u32, cff: bool, bbox: [i16; 4]) -> str fails { Error } {
+pub fn font_descriptor_at(font: latech.core.font.Font, name: str, file_id: u32, cff: bool, bbox: [i16; 4]) -> str fails { Error } {
     let italic = font.italic_angle().to_f64()
     if !italic.is_finite() { fail Error { message: "font has a nonfinite italic angle" } }
     let flags: u32 = if cff { 4 } else { 32 }
@@ -454,8 +455,22 @@ priv fn font_descriptor_at(font: latech.core.font.Font, name: str, file_id: u32,
         body.push(std.text.fmt_f64_fixed_ties_even(bbox[i].to_f64() * 1000.0 / units, 5))
     }
     body.push("] /ItalicAngle ${std.text.fmt_f64_fixed_ties_even(italic, 5)}")
-    body.push(" /Ascent ${std.text.fmt_f64_fixed_ties_even(font.ascender().to_f64() * 1000.0 / units, 5)}")
-    body.push(" /Descent ${std.text.fmt_f64_fixed_ties_even(font.descender().to_f64() * 1000.0 / units, 5)}")
+    let ascent = font.ascender().to_i32()
+    let descent = font.descender().to_i32()
+    if font.outline_format() == .Cff2 {
+        let os = font.table_bytes("OS/2") ?? fail Error { message: "missing OS/2 metrics" }
+        let hhea = font.table_bytes("hhea") ?? fail Error { message: "missing hhea metrics" }
+        let top = os.load_u16_be(68).to_i16()
+        let bottom = os.load_u16_be(70).to_i16()
+        if top > bottom {
+            // Apply the same MVAR hasc/hdsc deltas to the typographic metrics.
+            ascent += top.to_i32() - hhea.load_u16_be(4).to_i16().to_i32()
+            descent += bottom.to_i32() - hhea.load_u16_be(6).to_i16().to_i32()
+        }
+        if ascent <= descent { fail Error { message: "invalid CFF2 instance metrics" } }
+    }
+    body.push(" /Ascent ${std.text.fmt_f64_fixed_ties_even(ascent.to_f64() * 1000.0 / units, 5)}")
+    body.push(" /Descent ${std.text.fmt_f64_fixed_ties_even(descent.to_f64() * 1000.0 / units, 5)}")
     body.push(" /CapHeight ${std.text.fmt_f64_fixed_ties_even(font.cap_height().to_f64() * 1000.0 / units, 5)}")
     let kind = if cff { "FontFile3" } else { "FontFile2" }
     body.push(" /StemV 80 /$kind $file_id 0 R >>\n")
@@ -474,7 +489,7 @@ pub fn Pdf.embed_font(mut doc: Pdf, font: latech.core.font.Font, codes: GlyphCod
     }
     let first = doc.next_id()?
     if first > std.u32.MAX - EMBEDDED_FONT_OBJECTS { fail Error { message: "too many PDF objects" } }
-    if font.outline_format() is .Cff1 {
+    if font.outline_format() is .Cff1 | .Cff2 {
         latech.pdf.cff.write_font(mut doc, font, codes.entries(), first)?
     } else {
         let roots: Vec<u16> = []

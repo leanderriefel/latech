@@ -1,9 +1,9 @@
-# Native OpenType CFF outlines and CFF1 PDF fonts
+# Native OpenType CFF outlines and PDF fonts
 
 Latech reads [TrueType `glyf` faces](SOURCE-PDF.md#variable-truetype-fonts), static OpenType CFF1 faces and
 [variable CFF2 outlines](#variable-cff2-outlines). All three use the same
 Blood APIs for Unicode lookup, glyph advances, SVG paths and unhinted RGBA
-rendering. PDF embedding supports TrueType and static CFF1.
+rendering. The article compiler embeds all three formats in PDFs.
 
 ```sh
 mkdir -p target
@@ -23,11 +23,14 @@ Publication is atomic and follows successful decoding and painting.
 
 For an OpenType font with a `CFF2` version 2.0 table, `Font.parse` returns a
 face with `outline_format() == .Cff2`. Select axes with `with_variation` or
-use `with_named_instance`. The glyph command accepts the same coordinates.
+use `with_named_instance`. The `glyph` and `compile` commands accept the same coordinates.
 This example uses a local copy of Adobe Source Serif 4 Variable.
 
 ```sh
 ./target/latech glyph A --font SourceSerif4Variable-Roman.otf --variation wght=650 --variation opsz=40 -o target/serif-A.svg
+./target/latech compile examples/hello.tex --font SourceSerif4Variable-Roman.otf -o target/regular.pdf
+./target/latech compile examples/hello.tex --font SourceSerif4Variable-Roman.otf --instance Bold -o target/bold.pdf
+./target/latech compile examples/hello.tex --font SourceSerif4Variable-Roman.otf --variation wght=650 --variation opsz=40 -o target/display.pdf
 ```
 
 Latech uses the normalized `fvar` and `avar` coordinates to evaluate the
@@ -42,14 +45,14 @@ The reader accepts up to 256 font dictionaries, FDSelect formats 0 and 3,
 513 operands and 4,096 region lists. It rejects FDSelect format 4, HVAR
 right side-bearing maps, VVAR bottom side-bearing and vertical-origin maps,
 and mixed CFF2 and TrueType outline data. Hints are consumed without grid
-fitting. CFF2 PDF embedding and math layout remain unsupported.
+fitting. CFF2 math layout remains unsupported.
 
 Run the CFF2 examples without installing a font. At normalized weight 0.75
 the two example lines end at 159 and 177 design units, matching the one-
 and two-region examples in the OpenType specification.
 
 ```sh
-blood test crates/latech-core/src/variation_tests.blood crates/latech-core/src/cff -k CFF2 --engine native
+blood test crates/latech-core/src/variation_tests.blood crates/latech-core/src/cff crates/latech-pdf/src/lib_tests.blood -k CFF2 --engine native
 ```
 
 ## Shared Blood API
@@ -156,9 +159,37 @@ ignores marks for that lookup. See [article text](ARTICLE.md#documents-and-text)
 
 ## PDF embedding
 
-`latech_pdf::render(&document, &font)` embeds supported mapped static CFF1 faces
-as PDF 1.7 CIDFontType0 fonts. `compile --font` uses the supplied face for both
-layout metrics and PDF output. Source-page Type1 bindings are separate.
+`latech.pdf.render(document, font)` embeds supported CFF1 faces and CFF2
+instances as PDF 1.7 CIDFontType0 fonts. `compile --font` uses the supplied
+face and coordinates for both layout and PDF output. Source-page Type 1
+bindings are separate.
+
+### CFF2 instances
+
+The writer retains `.notdef` and the distinct glyphs used after shaping, in
+glyph ID order. It evaluates their cubic outlines at the selected coordinates
+and writes a static, CID-keyed CFF1 subset in a `FontFile3` stream with subtype
+`CIDFontType0C`. The subset has one font dictionary and uses Adobe-Identity
+CIDs. Each Type 2 charstring starts with an explicit width delta. It contains
+only moves, lines, cubic curves and `endchar`. The writer rounds absolute points
+to 16.16 precision before encoding relative operands. It omits hints,
+subroutines and variation tables.
+
+The charstrings and PDF `/W` array use the same `hmtx` advances adjusted by
+`HVAR`. Both bounding boxes enclose the encoded outlines, including interior
+curve extrema. The PDF descriptor uses OS/2 typographic ascent and descent
+when available, otherwise `hhea`, with the instance's `MVAR` adjustments.
+The Encoding CMap maps each text code to its subset CID. Unicode aliases
+and ligatures retain their own `ToUnicode` entries and share the article
+writer's `/ActualText` handling.
+
+The writer rejects an OS/2 no-subsetting flag (`0x0100`), points outside
+−32,768 to 32,767 design units, relative operands outside signed 16.16,
+charstrings over 65,535 bytes and subsets over 64 MiB. A malformed retained
+outline fails compilation before the CLI publishes the PDF. Unused glyph
+programs are not executed.
+
+### Static CFF1 faces
 
 - Name-keyed CFF1 embeds the complete unchanged OpenType sfnt as
   `FontFile3 /Subtype /OpenType`; its PDF CIDs equal OpenType glyph indices.
@@ -175,11 +206,11 @@ layout metrics and PDF output. Source-page Type1 bindings are separate.
   readers cache ToUnicode by CID. No CIDToGIDMap is attached to CIDFontType0.
 
 `Font.cff1_info()` exposes borrowed original table bytes, CFF name, FontMatrix,
-and the parsed charset/character collection. The writer does not subset, rewrite,
+and the parsed charset/character collection. For static CFF1 the writer does not subset, rewrite,
 rename or replace outlines with drawing paths. The original licensed fixture is
 unchanged. No external font library or runtime process is used.
 
-PDF embedding currently requires the canonical FontMatrix
+Static CFF1 embedding requires the canonical FontMatrix
 `[1/unitsPerEm, 0, 0, 1/unitsPerEm, 0, 0]`, allowing numerical roundoff.
 Shear, translation and a scale inconsistent with `head.unitsPerEm` are explicit
 PDF errors; the native outline API retains its wider matrix support. The same

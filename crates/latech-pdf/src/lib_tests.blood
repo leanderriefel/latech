@@ -205,3 +205,142 @@ test "CLI demo has one readable Helvetica page and a valid classic xref" {
     pdf.extract_all_text(data, mut doc, pages.view_of(), mut text)?
     assert text.to_str()?.contains("Latech PDF backend") && text.to_str()?.contains("in Blood.")
 }
+
+namespace latech.pdf.truetype
+
+// Reuse the four-glyph variable sfnt, including its HVAR store and Bold instance.
+// A has a blended line, a cubic with an interior maximum and a second contour.
+priv fn variable_cff2_fixture(restricted: bool, move program: Vec<u8>) -> Vec<u8> fails { NotFound } {
+    let source = variable_fixture(restricted)?
+    let tables: Vec<Table> = []
+    for tag in ["head", "hhea", "OS/2", "post", "name", "fvar", "hmtx", "HVAR", "cmap"] {
+        let bytes = latech.core.font.table(source, tag) catch { latech.core.font.Error { .. } => fail NotFound {} }
+        let data = bytes.to_vec()
+        if tag == "OS/2" {
+            data.put_u16_be(68, 850)
+            data.put_u16_be(70, 65311)
+        }
+        tables.push(.{ tag: tag.clone(), bytes: data })
+    }
+    let mvar = word_bytes([1, 0, 0, 8, 2, 28])
+    mvar.push_bytes("hasc")
+    mvar.push_bytes(word_bytes([0, 1]))
+    mvar.push_bytes("hdsc")
+    mvar.push_bytes(word_bytes([0, 2]))
+    let hvar = latech.core.font.table(source, "HVAR") catch { latech.core.font.Error { .. } => fail NotFound {} }
+    mvar.push_bytes(hvar[20..])
+    tables.push(.{ tag: "MVAR", bytes: mvar })
+    let cff: Vec<u8> = [
+        2, 0, 5, 0, 7, 155, 12, 36, 197, 17, 165, 24, 0, 0, 0, 0,
+        0, 0, 0, 1, 1, 1, 4, 139, 139, 18
+    ]
+    cff.push_bytes(word_bytes([30, 1, 0, 12, 1, 0, 22, 1, 1, 0, 16384, 16384, 0, 0, 1, 0]))
+    cff.push_bytes([0, 0, 0, 4, 1, 1, 1])
+    if program.is_empty() {
+        program = [139, 139, 21, 247, 12, 191, 140, 16, 6, 139, 239, 239, 139, 139, 39, 8,
+            119, 119, 21, 149, 139, 5]
+    }
+    for _ in 0..3 { cff.push((program.len() + 1).to_u8()) }
+    cff.append_move(move program)
+    tables.push(.{ tag: "CFF2", bytes: cff })
+    tables.push(.{ tag: "maxp", bytes: word_bytes([0, 0x5000, 4]) })
+    let data = sfnt(move tables, std.u64.MAX) ?? fail NotFound {}
+    data.put_u32_be(0, 0x4f54544f)
+    data
+}
+
+priv fn variable_page(font: latech.core.font.Font, text: str) -> Vec<u8> fails { latech.pdf.Error } {
+    let doc = latech.core.article.Document.new(font, 12.0, 300.0, 100.0, latech.core.source.SourceMap.new())
+    doc.pages[0].lines.push(.{ text: text.clone(), x: 10.0, y: 30.0 })
+    latech.pdf.render(doc, font)?
+}
+
+priv fn embedded_cff(data: [u8]) -> [u8] from { data } fails { NotFound } {
+    let prefix = "/Subtype /CIDFontType0C >>\nstream\n"
+    let offset = data.find(0, data.len(), prefix)
+    if offset == data.len() { fail NotFound {} }
+    let start = offset + prefix.len()
+    let end = data.find(start, data.len(), "\nendstream")
+    if end == data.len() { fail NotFound {} }
+    data[start..end]
+}
+
+test "CFF2 PDF instances round trip cubic geometry, HVAR widths and MVAR typographic metrics" {
+    let f = latech.core.font.Font.from_bytes(variable_cff2_fixture(false, [])?)?
+    let defaults = variable_page(f, "A")?
+    let bold = f.with_named_instance("Bold")?
+    let named = variable_page(bold, "A")?
+    assert named.view_of().eq(variable_page(f.with_variation([("wght", 700.0)])?, "A")?)
+    assert !defaults.view_of().eq(named)
+    let cases: [(f32, u16, u16, i16, u16); 4] = [
+        (200.0, 600, 850, -225, 220), (400.0, 600, 850, -225, 220),
+        (650.0, 550, 800, -250, 246), (900.0, 500, 750, -275, 272)
+    ]
+    for (weight, width, ascent, descent, right) in cases {
+        let face = f.with_variation([("wght", weight)])?
+        let bytes = variable_page(face, "A")?
+        let d = bytes.view_of()
+        if weight == 400.0 { assert defaults.view_of().eq(d) }
+        let parsed = pdf.parse_doc(d)?
+        assert pdf.check_doc(d, mut parsed)?.pages == 1
+        assert d.find(0, d.len(), "/Subtype /CIDFontType0 /BaseFont") < d.len()
+        assert d.find(0, d.len(), "/CIDToGIDMap") == d.len()
+        assert d.find(0, d.len(), "/W [ 1 [ ${width}.00000000 ] ]") < d.len()
+        assert d.find(0, d.len(), "/Ascent ${ascent}.00000 /Descent ${descent}.00000") < d.len()
+        assert d.find(0, d.len(), "/FontBBox [0.00000 -20.00000 ${right}.00000 75.00000]") < d.len()
+        let cff = latech.core.cff.Cff.parse(embedded_cff(d)?, 2)?
+        assert cff.charset.view_of().eq([0, 1])
+        assert cff.outline(0, 500, 1000)?.is_empty()
+        assert cff.outline(1, width, 1000)?.svg_path() == face.outline(1)?.svg_path()
+    }
+    let cff = latech.core.cff.Cff.parse(embedded_cff(named)?, 2)?
+    let glyph = cff.outline(1, 540, 1000)?
+    let original = bold.outline(1)?
+    let .Some(source) = original.cubic_commands() else { fail NotFound {} }
+    let .Line(expected) = source[1] else { fail NotFound {} }
+    let .Some(commands) = glyph.cubic_commands() else { fail NotFound {} }
+    assert commands[1] is .Line(point) && (point[0] - expected[0]).abs() <= 0.5 / 65536.0
+}
+
+test "CFF2 repeated glyphs share a CID while retaining separate Unicode and ligature text" {
+    let font = latech.core.font.Font.from_bytes(variable_cff2_fixture(false, [])?)?
+    let doc = latech.core.article.Document.new(font, 12.0, 300.0, 100.0, latech.core.source.SourceMap.new())
+    doc.pages[0].lines.push(.{ text: "é𝑥fi", x: 10.0, y: 30.0, runs: [
+        .{ range: .{ start: 0, end: 2 }, size: 12.0, glyph_id: .Some(2) },
+        .{ range: .{ start: 2, end: 6 }, size: 12.0, glyph_id: .Some(2), x: 10.0 },
+        .{ range: .{ start: 6, end: 8 }, size: 12.0, glyph_id: .Some(2), x: 20.0 }
+    ] })
+    assert (try latech.pdf.render(doc, font.with_named_instance("Bold")?)) is .Err(e) && e.message.contains("differs")
+    let bytes = latech.pdf.render(doc, font)?
+    let d = bytes.view_of()
+    let cff = latech.core.cff.Cff.parse(embedded_cff(d)?, 2)?
+    assert cff.outline(1, 600, 1000)?.is_empty()
+    assert d.find(0, d.len(), "/W [ 1 [ 600.00000000 ] ]") < d.len()
+    assert d.find(0, d.len(), "3 begincidchar\n<0001> 1\n<0002> 1\n<0003> 1\n") < d.len()
+    assert d.find(0, d.len(), "3 beginbfchar\n<0001> <00E9>\n<0002> <D835DC65>\n<0003> <00660069>\n") < d.len()
+    assert d.find(0, d.len(), "/ActualText <FEFF00660069>") < d.len()
+}
+
+test "CFF2 failures leave the PDF writer untouched for restricted, malformed and out-of-range glyphs" {
+    let cases: Vec<(bool, Vec<u8>, str)> = [
+        (true, [], "forbids subsetting"), (false, [14], "glyph 1"),
+        (false, [28, 127, 255, 139, 21, 140, 139, 5], "Type 2 range")
+    ]
+    for (restricted, program, reason) in cases {
+        let f = latech.core.font.Font.from_bytes(variable_cff2_fixture(restricted, program.clone())?)?
+        let doc = latech.pdf.Pdf.new(.{})?
+        let codes = latech.pdf.GlyphCodes.collect(f, latech.pdf.text_keys(f, "A")?)?
+        assert (try doc.embed_font(f, codes)) is .Err(e) && e.message.contains(reason)
+        assert doc.next_id()? == 1
+    }
+}
+
+test "variable TrueType PDF instances retain CIDFontType2 and the TrueType subset" {
+    let f = latech.core.font.Font.from_bytes(variable_fixture(false)?)?
+    let bold = f.with_named_instance("Bold")?
+    let bytes = variable_page(bold, "A")?
+    let d = bytes.view_of()
+    assert d.find(0, d.len(), "/Subtype /CIDFontType2") < d.len()
+    assert d.find(0, d.len(), "/CIDToGIDMap 7 0 R /W [ 1 [ 540.00000000 ] ]") < d.len()
+    assert d.find(0, d.len(), Program.for_document(bold, [1])?.data) < d.len()
+}

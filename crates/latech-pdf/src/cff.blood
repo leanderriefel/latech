@@ -7,8 +7,16 @@ priv fn system(registry: [u8], ordering: [u8], supplement: u32) -> str fails { l
     "<< /Registry <${std.enc.hex_str_in(registry, .Upper)}> /Ordering <${std.enc.hex_str_in(ordering, .Upper)}> /Supplement $supplement >>"
 }
 
+priv struct Embedding {
+    name: str, collection: str, cids: Vec<u16>, bbox: [i16; 4], data: [u8], open_type: bool = false
+}
+
 pub fn write_font(mut doc: latech.pdf.Pdf, font: latech.core.font.Font, codes: [latech.pdf.CodedGlyph],
     first: u32) fails { latech.pdf.Error } {
+    if font.outline_format() == .Cff2 {
+        write_instance(mut doc, font, codes, first)?
+        return
+    }
     let .Some(info) = font.cff1_info() else { fail latech.pdf.Error { message: "font has no CFF1 embedding metadata" } }
     let m = info.font_matrix
     let units = font.units_per_em().to_f64()
@@ -21,16 +29,26 @@ pub fn write_font(mut doc: latech.pdf.Pdf, font: latech.core.font.Font, codes: [
         .CidKeyed { registry, ordering, supplement, .. } => system(registry, ordering, supplement)?
     }
     let name = if info.charset is .NameKeyed { latech.pdf.pdf_name(font.postscript_name()) } else { latech.pdf.pdf_name(info.postscript_name) }
-    let widths: Map<u16, u16> = []
     let cids: Vec<u16> = []
     for glyph in codes {
         let cid = if info.charset is .CidKeyed { glyph_cids, .. } {
             if glyph.glyph_id.to_u64() >= glyph_cids.len() { fail latech.pdf.Error { message: "invalid CFF glyph ID" } }
             glyph_cids[glyph.glyph_id]
         } else { glyph.glyph_id }
-        widths.insert(cid, glyph.advance)
         cids.push(cid)
     }
+    let open_type = info.charset is .NameKeyed
+    write_embedding(mut doc, font, codes, first, Embedding { name, collection, cids, bbox: font.bbox(), data: info.data, open_type })?
+}
+
+priv fn write_embedding(mut doc: latech.pdf.Pdf, font: latech.core.font.Font, codes: [latech.pdf.CodedGlyph],
+    first: u32, program: Embedding) fails { latech.pdf.Error } {
+    let name = program.name
+    let collection = program.collection
+    let units = font.units_per_em().to_f64()
+    let descriptor = latech.pdf.font_descriptor_at(font, name, first + 3, true, program.bbox)?
+    let widths: Map<u16, u16> = []
+    for i in 0..codes.len() { widths.insert(program.cids[i], codes[i].advance) }
     doc.object(first, "<< /Type /Font /Subtype /Type0 /BaseFont /$name-LatechCff-H /Encoding ${first+4} 0 R /DescendantFonts [${first+1} 0 R] /ToUnicode ${first+5} 0 R >>\n")?
     let body = "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /$name /CIDSystemInfo $collection /FontDescriptor ${first+2} 0 R /DW 1000 /W ["
     let ordered = widths.keys_view().to_vec()
@@ -47,12 +65,12 @@ pub fn write_font(mut doc: latech.pdf.Pdf, font: latech.core.font.Font, codes: [
     if !ordered.is_empty() { body.push(" ]") }
     body.push(" ] >>\n")
     doc.object(first + 1, body)?
-    doc.object(first + 2, latech.pdf.font_descriptor(font, name, first + 3, true)?)?
-    if info.charset is .NameKeyed {
+    doc.object(first + 2, descriptor)?
+    if program.open_type {
         doc.require_version(.V1_6, "embedding OpenType fonts")?
         doc.stream_with_entries(first + 3, font.data(), .None, " /Subtype /OpenType")?
     } else {
-        doc.stream_with_entries(first + 3, info.data, .None, " /Subtype /CIDFontType0C")?
+        doc.stream_with_entries(first + 3, program.data, .None, " /Subtype /CIDFontType0C")?
     }
     let cmap = std.bytes.Bytes.new()
     cmap.push_str("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo $collection def\n/CMapName /LatechCff-H def\n/CMapType 1 def\n/WMode 0 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n")
@@ -63,7 +81,7 @@ pub fn write_font(mut doc: latech.pdf.Pdf, font: latech.core.font.Font, codes: [
         for i in at..(at + count) {
             cmap.push_byte('<')
             latech.pdf.hex_u16(mut cmap, codes[i].code)
-            cmap.push_str("> ${cids[i]}\n")
+            cmap.push_str("> ${program.cids[i]}\n")
         }
         cmap.push_str("endcidchar\n")
         at += count
