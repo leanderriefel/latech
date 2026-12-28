@@ -910,7 +910,7 @@ priv fn expand_braket(mut env: Expansion, mut stack: Vec<Token>, one: bool, pos:
             }
             used = one
         } else if bar || pair {
-            out.push(Token { text: if pair { "\\Vert" } else { "\\vert" }, pos: t.pos })
+            out.push(Token { substituted: true, ..t.clone() })
         } else { out.push(t.clone()) }
         i += 1
     }

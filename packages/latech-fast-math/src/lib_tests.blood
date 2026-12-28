@@ -371,6 +371,32 @@ test "operator names flatten single grouped tokens and preserve multi-token rows
     assert spaced.contains("<mrow><mo>:</mo></mrow>")
 }
 
+test "bra and ket groups keep a single named operator beside the fences" {
+    for source in [r"\braket{\operatorname{a|b}}", r"\bra{\operatorname{a|b}}", r"\ket{\operatorname{a|b}}"] {
+        let xml = render_to_string(source)?
+        assert xml.contains(">a∣b</mi>$APPLY")
+        assert !xml.contains("<mrow>")
+    }
+    assert render_to_string(r"\braket{\sin\cos}")?.contains("$APPLY</mrow>")
+    assert render_to_string(r"\bra{x\operatorname{a}}")?.contains("<mrow><mi>x</mi>")
+}
+
+test "operator names distinguish middle fences from ordinary bars" {
+    assert render_to_string(r"\Braket{\operatorname{a|b}}")?.contains(">a | b</mi>")
+    assert render_to_string(r"\Set{\operatorname{a|b}}")?.contains(">a  |  b</mi>")
+    assert render_to_string(r"\left(\operatorname{a\middle|b|c}\right)")?.contains(">a|b∣c</mi>")
+    assert render_to_string(r"\set{\operatorname{a|b}}")?.contains(">a∣b</mi>")
+}
+
+test "set bars after the separator follow the surrounding math or text mode" {
+    for source in [r"\Set{a|b|\text{c|d}}", r"\set{a|b|\text{c|d}}"] {
+        let xml = render_to_string(source)?
+        assert xml.contains(r#"<mi>b</mi><mi mathvariant="normal">∣</mi><mtext>c|d</mtext>"#)
+    }
+    assert render_to_string(r"\Set{a||\text{b|c}}")?.contains("<mtext>b|c</mtext>")
+    assert_error(r"\Set{\text{a|b}}", r"Unsupported text command \middle", 0)
+}
+
 test "operator groups distinguish a nested label from multiple operators" {
     for display in [false, true] {
         let options = Options { display_mode: display }

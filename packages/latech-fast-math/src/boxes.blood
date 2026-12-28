@@ -67,5 +67,5 @@ priv fn braket(mut p: Parser, name: str, depth: u64, font: str, style: u64) -> s
     if name == "Ket" { return fenced("∣", value, "⟩") }
     let left = if name == "ket" { ordinary.clone() } else { lookup(SYMBOLS, "langle") }
     let right = if name == "bra" { ordinary } else { lookup(SYMBOLS, "rangle") }
-    "<mpadded>$left<mrow>$value</mrow>$right</mpadded>"
+    "<mpadded>$left${group(value)}$right</mpadded>"
 }

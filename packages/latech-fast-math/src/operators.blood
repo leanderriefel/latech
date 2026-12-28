@@ -22,7 +22,8 @@ priv fn operator_label(body: str) -> str {
             label_text.push(inner)
         } else if tag == "<mo" || tag.starts_with("<mo ") {
             if inner.is_empty() { return body.clone() }
-            label_text.push(inner.replace("−", "-").replace("∗", "*").replace("|", "∣"))
+            if inner == "|" && !tag.contains("fence=") { inner = "∣" }
+            label_text.push(inner.replace("−", "-").replace("∗", "*"))
         } else if tag.starts_with("<mspace") {
             if tag.contains("0.333333em") { label_text.push(" ") }
             else if tag.contains("width=") && !tag.contains("width=\"-") { label_text.push(" ") }

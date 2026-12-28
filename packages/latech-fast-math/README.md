@@ -5,11 +5,11 @@ natively and in WebAssembly. The ES module loads its sibling WASM file once
 during import. Both render functions are synchronous after import. The browser
 handles layout and drawing using its available math fonts.
 
-The 67 native Blood tests compare exact MathML for 144 benchmark expressions
+The 84 native Blood tests compare exact MathML for 144 benchmark expressions
 and cover errors, macro expansion, text, tables and trust decisions. After
 building, run `npm test` in this package to run the Blood tests and 2,228
 WebAssembly feature assertions. The rebuilt module matched the frozen build
-at `3e84a7f2` on all 38,972 inline and display cases, including 12,468 exact
+at `9becb5e5` on all 38,972 inline and display cases, including 12,468 exact
 MathML strings and 26,504 errors with matching messages and positions.
 
 ## Installation and packaging
@@ -1129,7 +1129,14 @@ The braket macros expand like their KaTeX definitions. `\bra{x}` and
 `\ket{x}` wrap the body in math inner padding with an angle bracket and a
 single bar; `\braket{x}` adds both angle brackets. `\Bra`, `\Ket`, `\Braket`,
 and `\Set` use stretchy fences and middle bars, while `\set` uses compact
-braces and thin spacing. Bars and double bars inside the body are handled as
+braces and thin spacing.
+
+In `\bra`, `\ket` and `\braket`, a single named operator and its application
+symbol sit directly between the fences. A body with multiple atoms, such
+as `\braket{\sin\cos}`, keeps its `mrow`. In `\operatorname{a|b}`, an ordinary
+bar becomes `∣`. A middle fence supplied by `\Braket` or `\Set` stays `|`.
+
+Bars and double bars inside the body are handled as
 in KaTeX: `\braket{a|b}`, `\Braket{x|y}`, `\Set{a||b}`, and `\set{a|b}` all
 preserve the expected inner bar or double-bar symbols, with `\Braket` and
 `\Set` replacing `|` or `||` by their middle-bar forms. Inside text arguments
@@ -1611,15 +1618,14 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-The first mismatch occurs in inline mode with
-`\braket{\operatorname{a|b}}` (case 6786). Fast Math wraps the operator
-name and its function application symbol in an extra `mrow`. A separate
-[diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list. Normalized MathML matched for 53,593 of
-56,662 expression and mode pairs. Preserving argument boundaries in
-`\genfrac`, `\hphantom`, `\smash` and indexed roots recovered 118 matches
-without losing any. KaTeX rejected all 6,367 inputs expected to fail.
-Fast Math rejected the same 5,393 inputs as the frozen build at `52c140c3`.
+The first mismatch occurs in inline mode with `1{2}_3^4` (case 6884).
+Fast Math attaches the scripts to `12`. KaTeX attaches them to `2` alone.
+A separate [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
+continued through the full list. Normalized MathML matched for 53,609 of
+56,662 expression and mode pairs. The bra-ket and set fixes recovered 16
+matches without losing any. KaTeX rejected all 6,367 inputs expected to fail.
+Fast Math rejected the same 5,393 inputs as the frozen build at `9becb5e5`,
+with identical messages and positions.
 
 ## Build the local benchmark controller
 

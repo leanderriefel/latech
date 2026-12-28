@@ -178,27 +178,43 @@ The other seven runtime files matched byte for byte.
 
 ## Fast Math comparison
 
-The math argument fix passed all 81 native tests and 2,228 feature assertions.
-The rebuilt WASM module matched all 38,972 differential results from the
-frozen package at `52c140c3`. The 12,468 successful renders had identical
-MathML and the 26,504 rejections had identical error messages and positions.
+The bra-ket and set fixes passed all 84 native tests and 2,228 feature
+assertions. The rebuilt WASM module matched all 38,972 differential results
+from the frozen package at `9becb5e5`. The 12,468 successful renders had
+identical MathML and the 26,504 rejections had identical messages and
+positions. The module measures 811,669 bytes and retains zero imports and
+the same six exports and signatures.
 
-The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md)
-checks a larger corpus. It stops in inline mode on
-`\braket{\operatorname{a|b}}` (case 6786). Fast Math adds an extra `mrow`
-around the operator name and its function application symbol. A separate
-local diagnostic run continued through all cases and reported the remaining
-failures.
+The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md#feature-checks)
+stops in inline mode on `1{2}_3^4` (case 6884). Fast Math attaches the
+scripts to `12`. KaTeX attaches them to `2` alone. A full diagnostic run
+against KaTeX and a replay of the saved reference trees agreed on all
+counts.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 53,593 | 3,069 | 56,662 |
+| Normalized MathML by expression and display mode | 53,609 | 3,053 | 56,662 |
 | Both engines reject the input | 5,393 | 974 | 6,367 |
 
-Of the 3,069 failures, 1,838 returned different trees and 1,231 failed
-before a tree comparison. In the 974 rejection differences, Fast Math
-accepted an input KaTeX rejected. These results cover more cases than the
-160 expression and mode pairs used for browser timing.
+Of the 3,053 failures, 1,832 returned different trees and 1,221 failed
+before a tree comparison. Fast Math rejected the same 5,393 inputs as
+`9becb5e5` with identical messages and positions. It accepted the other
+974 inputs that KaTeX rejected.
+
+The fixes recovered 16 expression and mode pairs with no losses. Each
+range includes both inline and display mode.
+
+| Cases | New renders | Changed renders | Result |
+| --- | ---: | ---: | --- |
+| 6786–6787 | 0 | 2 | `\braket{\operatorname{a|b}}` places the name and application symbol directly between the fences. |
+| 6796–6799 | 0 | 4 | `\Braket` and `\Set` preserve the middle fence inside an operator name. |
+| 6802–6809, 7470–7471 | 10 | 0 | After the first separator in `\Set` or `\set`, later bars in text stay literal. |
+
+Across the differential, parity and rejection lists, 68,867 of 68,883
+outputs matched `9becb5e5` byte for byte. The six changed renders used 34
+fewer bytes. The ten new renders added 3,930 bytes, a net increase of 3,896
+bytes. An XML parser found the same 66 invalid outputs in both builds and
+no new failures.
 
 The prefix fix at `4c3d02af` matched 51,569 expression and mode pairs.
 Grouped operator labels fixed 26 pairs at `902216a9`.
@@ -234,16 +250,15 @@ mode at `3e84a7f2`. Collapsing whitespace after text accents and using an
 empty row for an empty base recovered six more pairs at `2e5cde85`.
 At `52c140c3`, scanning the text argument after a braced `\raisebox` size
 recovered 38 pairs. Skipping spaces after a `\let` target recovered four
-more. Scanning math arguments before expansion recovered another 118 pairs
-without losing any previous matches. Both Fast Math builds rejected the
-same 5,393 inputs on the rejection list with identical messages and positions.
+more. At `e24cd9ab`, scanning math arguments before expansion recovered
+another 118 pairs without losing any previous matches, reaching 53,593.
 
 An independent XML check found no duplicate attributes in 10,340 generated
 cases covering nested classes, delimiters and numeric separators. The
 previous build at `979588a6` emitted duplicate spacing attributes in 2,220
-of those cases. An XML parser checked 68,873 rendered outputs across the
+of those cases. At `e24cd9ab`, an XML parser checked 68,873 outputs across the
 comparison corpora. Of these, 68,755 matched `52c140c3` byte for byte.
-All 88 new renders and 30 changed outputs now match KaTeX's normalized
+All 88 new renders and 30 changed outputs matched KaTeX's normalized
 MathML. Each range includes inline and display mode.
 
 | Cases | New | Changed | Result |
