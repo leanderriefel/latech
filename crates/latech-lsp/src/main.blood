@@ -382,10 +382,10 @@ priv fn request(out: latech.lsp.wire.Outbound, compiler: Compiler, worker: Worke
         respond(out, latech.lsp.wire.Response.new_ok(req.id.clone(), .Null))?
         return
     }
-    if req.method == "textDocument/definition" && settings.profile.is_some() &&
+    if settings.profile.is_some() &&
         req.params.get("position") is .Some(value) && decode_position(value) is .Some(position) && doc.offset(position) is .Some(at) &&
-        source_definition(compiler, docs, key, at) is .Some(location) {
-        respond(out, latech.lsp.wire.Response.new_ok(req.id.clone(), move location))?
+        source_navigation(compiler, project, docs, key, at, req) is .Some(result) {
+        respond(out, latech.lsp.wire.Response.new_ok(req.id.clone(), move result))?
         return
     }
     if req.method == "textDocument/codeAction" {

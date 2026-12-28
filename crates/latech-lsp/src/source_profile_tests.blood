@@ -533,3 +533,287 @@ test "conflicting closed and mixed definitions return null and ignore pseudo inp
         assert source_definition(compiler, docs, root, 31).is_none()
     }
 }
+
+priv fn test_source_settings(root: str) -> SourceSettings fails { PathError } {
+    let source = object([("rootUri", .String(root.clone())), ("format", .String("/ws/base.fmt"))])
+    SourceSettings { revision: 1, profile: .Some(SourceProfile.decode(source, 1)?) }
+}
+
+priv fn query_with_source(compiler: Compiler, settings: SourceSettings, project: Project, docs: Documents,
+                          uri: str, method: str, line: u32, character: u32, include_declaration: bool = true)
+    -> latech.json.Value needs { std.sys.Fs } {
+    let doc = project.document(docs, uri) ?? return latech.json.Value.Null
+    let params = object([
+        ("position", position_json(pos(line, character))),
+        ("context", object([("includeDeclaration", .Bool(include_declaration))])),
+    ])
+    let req = latech.lsp.wire.Request { id: .Number(1), method: "textDocument/$method", params }
+    if settings.profile.is_some() && doc.offset(pos(line, character)) is .Some(at) &&
+        source_navigation(compiler, project, docs, uri, at, req) is .Some(value) {
+        return value
+    }
+    let response = project_request(project, docs, uri, doc, req)
+    match move response.result { .Ok(value) => value, .Err(_) => .Null }
+}
+
+priv fn hover_markdown(value: latech.json.Value) -> Option<str> {
+    let contents = value.get("contents")?
+    if string(contents, "kind") != .Some("markdown") { return .None }
+    .Some(string(contents, "value")?.to_owned())
+}
+
+priv fn hover_range(value: latech.json.Value) -> Option<Range> {
+    Range.decode(value.get("range")?)
+}
+
+test "dynamic hover resolves open and closed UTF-8 targets with UTF-16 ranges, bounded snippets, and invalidation" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/ws")?
+        let compiler = new_compiler()
+        defer release_compiler(move compiler)
+        let root = "file:///ws/main.tex"
+        let chapter = "file:///ws/chapter.tex"
+        let open_defs = "file:///ws/open_defs.tex"
+        let closed_disk = "%a\n\\def\\suffix{ice}\r\n\\def\\tag{😀é}\\expandafter\\def\\csname serv\\suffix\\endcsname{}% closed-body"
+        std.sys.write_text("/ws/defs.tex", closed_disk)?
+        let padding = "x".repeat(320)
+        let long_line = "\\def\\pad{$padding}\\def\\longmac{}% long-target-body"
+        std.sys.write_text("/ws/long_defs.tex", long_line)?
+        let docs = Documents {}
+        let root_text = "\\catcode35=6 \\def\\load#1{\\input #1 }\\load{defs}\\load{open_defs}\\load{long_defs}\\input chapter \\def\\tag{😀}\\service \\longmac\\end"
+        let _ = docs.open(open_item(root, root_text)?)?
+        let _ = docs.open(open_item(open_defs, "\\def\\ending{ple}\n\\expandafter\\def\\csname exam\\ending\\endcsname{}% open-body")?)?
+        let _ = docs.open(open_item(chapter, "\\def\\tag{😀}\\service\n\\def\\tag{😀}\\csname exam\\ending\\endcsname")?)?
+        let settings = test_source_settings(root)?
+        let project = Project.refresh(docs)
+        publish_navigation_job(compiler, docs, root)?
+
+        let root_call = root_text.rfind("\\service")?
+        let root_doc = docs.get(root) ?? fail NotFound {}
+        let root_pos = root_doc.position(root_call) ?? fail NotFound {}
+        let root_hover = query_with_source(compiler, settings, project, docs, root, "hover", root_pos.line, root_pos.character)
+        let root_md = hover_markdown(root_hover) ?? fail NotFound {}
+        assert root_md.contains("`\\service`")
+        assert root_md.contains("defs.tex")
+        assert root_md.contains("line 3")
+        assert root_md.contains("closed-body")
+        assert hover_range(root_hover) == .Some(Range { start: root_pos, end: pos(root_pos.line, root_pos.character + 8) })
+
+        let chap_hover = query_with_source(compiler, settings, project, docs, chapter, "hover", 0, 13)
+        let chap_md = hover_markdown(chap_hover) ?? fail NotFound {}
+        assert chap_md.contains("`\\service`")
+        assert chap_md.contains("defs.tex")
+        assert chap_md.contains("line 3")
+        assert chap_md.contains("closed-body")
+        assert hover_range(chap_hover) == .Some(Range { start: pos(0, 12), end: pos(0, 20) })
+
+        let csname_hover = query_with_source(compiler, settings, project, docs, chapter, "hover", 1, 13)
+        let csname_md = hover_markdown(csname_hover) ?? fail NotFound {}
+        assert csname_md.contains("`\\example`")
+        assert csname_md.contains("open_defs.tex")
+        assert csname_md.contains("line 2")
+        assert csname_md.contains("open-body")
+        assert hover_range(csname_hover) == .Some(Range { start: pos(1, 12), end: pos(1, 19) })
+
+        let long_call = root_text.rfind("\\longmac")?
+        let long_pos = root_doc.position(long_call) ?? fail NotFound {}
+        let long_hover = query_with_source(compiler, settings, project, docs, root, "hover", long_pos.line, long_pos.character)
+        let long_md = hover_markdown(long_hover) ?? fail NotFound {}
+        assert long_md.contains("`\\longmac`")
+        assert long_md.contains("long_defs.tex")
+        assert long_md.contains("line 1")
+        assert long_md.contains("long-target-body")
+        assert long_md.contains("…")
+        assert long_md.len() < 420
+
+        let chap_doc = docs.get(chapter) ?? fail NotFound {}
+        let chap_service_off = chap_doc.offset(pos(0, 13)) ?? fail NotFound {}
+        let chap_csname_off = chap_doc.offset(pos(1, 13)) ?? fail NotFound {}
+
+        std.sys.write_text("/ws/defs.tex", "%b\n\\def\\suffix{ice}\r\n\\def\\tag{😀é}\\expandafter\\def\\csname serv\\suffix\\endcsname{}% closed-body")?
+        assert source_hover(compiler, docs, chapter, chap_service_off).is_none()
+        let fallback = query_with_source(compiler, settings, project, docs, chapter, "hover", 0, 13)
+        let fallback_md = hover_markdown(fallback) ?? fail NotFound {}
+        assert !fallback_md.contains("closed-body") && !fallback_md.contains("defs.tex")
+
+        let _ = docs.open(open_item(open_defs, "\\def\\ending{ple}\n\\expandafter\\def\\csname exam\\ending\\endcsname{}% edited")?)?
+        assert source_hover(compiler, docs, chapter, chap_csname_off).is_none()
+    }
+}
+
+test "ambiguous dynamic bindings suppress static hover and references while failed or invalidated runs fall back" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/ws")?
+        let init = latech.core.tex.TexEngine.new_initialization(r"\catcode123=1 \catcode125=2 \dump")
+        init.enable_format_capture()?
+        init.run_format_initialization()?
+        let ctx = SourceContext { format: init.capture_format()?, path: "/ws/base.fmt", bytes: 0, revision: 1 }
+        let compiler = new_compiler()
+        defer release_compiler(move compiler)
+        let root = "file:///ws/main.tex"
+        let settings = test_source_settings(root)?
+
+        let docs = Documents {}
+        let unambiguous = "\\def\\a{}% first\n\\def\\go{\\a}\n\\def\\a{}% second\n\\go\\end"
+        let _ = docs.open(open_item(root, unambiguous)?)?
+        let project = Project.refresh(docs)
+        publish_navigation_job(compiler, docs, root)?
+        let h_ok = query_with_source(compiler, settings, project, docs, root, "hover", 1, 9)
+        let md_ok = hover_markdown(h_ok) ?? fail NotFound {}
+        assert md_ok.contains("`\\a`") && md_ok.contains("main.tex") && md_ok.contains("line 3") && md_ok.contains("second")
+        let refs_ok = query_with_source(compiler, settings, project, docs, root, "references", 1, 9, true)
+        assert refs_ok == .Array([
+            location_json(root, Range { start: pos(1, 8), end: pos(1, 10) }),
+            location_json(root, Range { start: pos(2, 4), end: pos(2, 6) }),
+        ])
+
+        let ambiguous = "\\def\\a{}% first\n\\def\\go{\\a}\n\\go\n{\\def\\a{}% second\n\\go}\\end"
+        let _ = docs.open(open_item(root, ambiguous)?)?
+        let amb_project = Project.refresh(docs)
+        publish_navigation_job(compiler, docs, root)?
+        assert query_with_source(compiler, settings, amb_project, docs, root, "hover", 1, 9).is_null()
+        assert query_with_source(compiler, settings, amb_project, docs, root, "references", 1, 9, true) == .Array([])
+        assert query_with_source(compiler, settings, amb_project, docs, root, "references", 1, 9, false) == .Array([])
+        assert query_with_source(compiler, settings, amb_project, docs, root, "references", 0, 5, true) ==
+            .Array([location_json(root, Range { start: pos(0, 4), end: pos(0, 6) })])
+
+        let c = latech.lsp.wire.Connection.new(transport_options())?
+        defer latech.lsp.wire.Connection.release(move c)
+        let failed = "\\def\\a{}% first\n\\def\\go{\\a}\n\\go\\bad\\end"
+        let _ = docs.open(open_item(root, failed)?)?
+        let fail_project = Project.refresh(docs)
+        let job = test_compile_job(root, failed)?
+        job.generation = 99
+        compiler.state.with { mut queue => queue.latest.insert(root.clone(), job.generation) }
+        let report = diagnose_source(job, ctx, compiler)
+        assert !report.succeeded
+        publish_report(c.outgoing, compiler, move job.raw, job.generation, .Some(1), move report)
+        let h_fail = query_with_source(compiler, settings, fail_project, docs, root, "hover", 1, 9)
+        let md_fail = hover_markdown(h_fail) ?? fail NotFound {}
+        assert md_fail.contains("Defined at line 1")
+        let refs_fail = query_with_source(compiler, settings, fail_project, docs, root, "references", 1, 9, true)
+        assert refs_fail == .Array([
+            location_json(root, Range { start: pos(0, 4), end: pos(0, 6) }),
+            location_json(root, Range { start: pos(1, 8), end: pos(1, 10) }),
+        ])
+    }
+}
+
+test "dynamic references work from call and definition sites across open and closed targets with dedup and invalidation" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/ws")?
+        let compiler = new_compiler()
+        defer release_compiler(move compiler)
+        let root = "file:///ws/main.tex"
+        let chapter = "file:///ws/chapter.tex"
+        let defs = "file:///ws/defs.tex"
+        let closed = "file:///ws/closed.tex"
+        let settings = test_source_settings(root)?
+        let docs = Documents {}
+
+        let defs_text = "\\def\\suffix{ice}\r\n\\def\\tag{😀}\\expandafter\\def\\csname serv\\suffix\\endcsname{}% body"
+        let chapter_text = "\\def\\tag{😀}\\service\n\\csname serv\\suffix\\endcsname\n\\remote"
+        let root_text = "\\catcode35=6 \\def\\load#1{\\input #1 }\\load{defs}\\load{closed}\\input chapter \\def\\tag{😀}\\service \\remote\\end"
+        std.sys.write_text("/ws/closed.tex", "%a\n\\def\\remote{}% disk")?
+        let _ = docs.open(open_item(root, root_text)?)?
+        let _ = docs.open(open_item(defs, defs_text)?)?
+        let _ = docs.open(open_item(chapter, chapter_text)?)?
+        let project = Project.refresh(docs)
+        publish_navigation_job(compiler, docs, root)?
+
+        let root_doc = docs.get(root) ?? fail NotFound {}
+        let root_service = root_doc.position(root_text.rfind("\\service")?) ?? fail NotFound {}
+        let root_remote = root_doc.position(root_text.rfind("\\remote")?) ?? fail NotFound {}
+
+        let expected_with_decl = latech.json.Value.Array([
+            location_json(chapter, Range { start: pos(0, 12), end: pos(0, 20) }),
+            location_json(chapter, Range { start: pos(1, 0), end: pos(1, 7) }),
+            location_json(defs, Range { start: pos(1, 28), end: pos(1, 35) }),
+            location_json(root, Range { start: root_service, end: pos(root_service.line, root_service.character + 8) }),
+        ])
+        let expected_no_decl = latech.json.Value.Array([
+            location_json(chapter, Range { start: pos(0, 12), end: pos(0, 20) }),
+            location_json(chapter, Range { start: pos(1, 0), end: pos(1, 7) }),
+            location_json(root, Range { start: root_service, end: pos(root_service.line, root_service.character + 8) }),
+        ])
+
+        assert query_with_source(compiler, settings, project, docs, root, "references", root_service.line, root_service.character, true) == expected_with_decl
+        assert query_with_source(compiler, settings, project, docs, root, "references", root_service.line, root_service.character, false) == expected_no_decl
+        assert query_with_source(compiler, settings, project, docs, defs, "references", 1, 29, true) == expected_with_decl
+        assert query_with_source(compiler, settings, project, docs, defs, "references", 1, 29, false) == expected_no_decl
+        assert query_with_source(compiler, settings, project, docs, chapter, "references", 1, 2, true) == expected_with_decl
+
+        let closed_with_decl = latech.json.Value.Array([
+            location_json(chapter, Range { start: pos(2, 0), end: pos(2, 7) }),
+            location_json(closed, Range { start: pos(1, 4), end: pos(1, 11) }),
+            location_json(root, Range { start: root_remote, end: pos(root_remote.line, root_remote.character + 7) }),
+        ])
+        let closed_no_decl = latech.json.Value.Array([
+            location_json(chapter, Range { start: pos(2, 0), end: pos(2, 7) }),
+            location_json(root, Range { start: root_remote, end: pos(root_remote.line, root_remote.character + 7) }),
+        ])
+        assert query_with_source(compiler, settings, project, docs, chapter, "references", 2, 1, true) == closed_with_decl
+        assert query_with_source(compiler, settings, project, docs, chapter, "references", 2, 1, false) == closed_no_decl
+
+        std.sys.write_text("/ws/closed.tex", "%b\n\\def\\remote{}% disk")?
+        assert query_with_source(compiler, settings, project, docs, chapter, "references", 2, 1, true) == .Array([])
+        assert query_with_source(compiler, settings, project, docs, chapter, "references", 2, 1, false) == .Array([])
+
+        let start = Range { start: pos(0, 0), end: pos(0, 0) }
+        let edit = DidChangeTextDocumentParams { uri: Uri.parse(defs)?, version: 2,
+            content_changes: [TextDocumentContentChangeEvent { range: .Some(start), text: "\n" }] }
+        assert docs.change(edit)?.is_some()
+        assert query_with_source(compiler, settings, project, docs, root, "references", root_service.line, root_service.character, true) == .Array([])
+    }
+}
+
+test "dynamic references deduplicate static matches and separate distinct macros from one factory csname" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/ws")?
+        let compiler = new_compiler()
+        defer release_compiler(move compiler)
+        let root = "file:///ws/main.tex"
+        let defs = "file:///ws/defs.tex"
+        let settings = test_source_settings(root)?
+        let docs = Documents {}
+
+        let _ = docs.open(open_item(defs, "\\def\\shared{}% ok")?)?
+        let _ = docs.open(open_item(root, "\\input{defs}\n\\shared\n\\iffalse\\shared\\fi\n\\end")?)?
+        let project = Project.refresh(docs)
+        publish_navigation_job(compiler, docs, root)?
+
+        let shared_with_decl = latech.json.Value.Array([
+            location_json(defs, Range { start: pos(0, 4), end: pos(0, 11) }),
+            location_json(root, Range { start: pos(1, 0), end: pos(1, 7) }),
+            location_json(root, Range { start: pos(2, 8), end: pos(2, 15) }),
+        ])
+        let shared_no_decl = latech.json.Value.Array([
+            location_json(root, Range { start: pos(1, 0), end: pos(1, 7) }),
+            location_json(root, Range { start: pos(2, 8), end: pos(2, 15) }),
+        ])
+        assert query_with_source(compiler, settings, project, docs, root, "references", 1, 2, true) == shared_with_decl
+        assert query_with_source(compiler, settings, project, docs, root, "references", 2, 10, true) == shared_with_decl
+        assert query_with_source(compiler, settings, project, docs, defs, "references", 0, 5, true) == shared_with_decl
+        assert query_with_source(compiler, settings, project, docs, defs, "references", 0, 5, false) == shared_no_decl
+
+        let _ = docs.open(open_item(root, "\\catcode35=6 \\def\\mk#1{\\expandafter\\def\\csname item#1\\endcsname{}}\n\\mk{A}\\mk{B}\\itemA\\itemB\\end")?)?
+        let factory_project = Project.refresh(docs)
+        publish_navigation_job(compiler, docs, root)?
+        let root_doc = docs.get(root) ?? fail NotFound {}
+        let item_a = root_doc.position(root_doc.text.rfind("\\itemA")?) ?? fail NotFound {}
+        let item_b = root_doc.position(root_doc.text.rfind("\\itemB")?) ?? fail NotFound {}
+        let factory_cs = root_doc.position(root_doc.text.rfind("\\csname")?) ?? fail NotFound {}
+        assert query_with_source(compiler, settings, factory_project, docs, root, "references", item_a.line, item_a.character, false) ==
+            .Array([location_json(root, Range { start: item_a, end: pos(item_a.line, item_a.character + 6) })])
+        assert query_with_source(compiler, settings, factory_project, docs, root, "references", item_b.line, item_b.character, true) ==
+            .Array([
+                location_json(root, Range { start: factory_cs, end: pos(factory_cs.line, factory_cs.character + 7) }),
+                location_json(root, Range { start: item_b, end: pos(item_b.line, item_b.character + 6) }),
+            ])
+        assert query_with_source(compiler, settings, factory_project, docs, root, "references", factory_cs.line, factory_cs.character, false) ==
+            .Array([
+                location_json(root, Range { start: item_a, end: pos(item_a.line, item_a.character + 6) }),
+                location_json(root, Range { start: item_b, end: pos(item_b.line, item_b.character + 6) }),
+            ])
+    }
+}

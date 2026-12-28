@@ -642,43 +642,51 @@ delimiters. A name containing only ordinary letters can also be used
 directly as a control word. Computed or whitespace-sensitive names,
 character operands and ambiguous renames remain outside this raw analysis.
 
-With a [source diagnostics profile](LSP-SOURCE.md), Go to Definition
-can also use the last successful execution of the current root document.
-For example, after `\def\suffix{ice}` and
+With a [source diagnostics profile](LSP-SOURCE.md), Go to Definition, hover,
+and Find References can also use the last successful execution of the current
+root document. For example, after `\def\suffix{ice}` and
 `\expandafter\def\csname serv\suffix\endcsname{}`, a direct call to
-`\service` jumps to the defining `\csname` token. An execution can settle
-which of several definitions was active at the call site.
+`\service` jumps to the defining `\csname` token, hovers with the resolved
+`\service` name, file basename, 1-based line, and a bounded definition-line
+snippet, and reports executed call sites. An execution can settle which of
+several definitions was active at the call site.
 
 The same lookup works for a macro inside a replacement body, a forwarded
 argument, or a computed name. For example, in
 `\def\dispatch#1{\csname serv#1\endcsname}` followed by `\dispatch{ice}`,
-Go to Definition on the opening `\csname` can find `\service`. All recorded
-uses of that token must agree on the name and definition. If the same body
-also creates `\server`, that token has no single destination.
+Go to Definition, hover, and Find References on the opening `\csname` can
+resolve `\service`. All recorded uses of that token must agree on the name
+and definition. If the same body also creates `\server`, that token has no
+single destination.
 
-Calls in the root and its open inputs can jump to definitions in those open
+Calls in the root and its open inputs can resolve to definitions in those open
 buffers or in closed UTF-8 disk inputs read during that execution. For example,
 put the definitions of `\suffix` and `\service` above in `defs.tex` and a call
 to `\service` in `chapter.tex`. After the root executes
-`\input defs \input chapter`, Go to Definition in `chapter.tex` selects the
-defining `\csname` in `defs.tex`, whether `defs.tex` is open with unsaved edits
-or closed on disk.
+`\input defs \input chapter`, Go to Definition and hover in `chapter.tex`
+resolve to the defining `\csname` in `defs.tex`, whether `defs.tex` is open
+with unsaved edits or closed on disk. Find References from either an executed
+call site or an open definition site returns all unambiguous executed call
+sites across open buffers that resolved to that definition (plus the
+declaration site when `includeDeclaration` is true), deduplicated with
+compatible raw-source matches and sorted deterministically.
 
-Each open input at either end of the jump must match exactly one current open
-buffer. A closed target must remain unopened and match the exact size and
-content hash read during execution; opening, editing, closing, or modifying
-that file on disk invalidates the jump until the next execution. If the root
-reads an input more than once or binds a call to definitions in different
-locations, all executions of the same call must agree on the name and
-definition. Otherwise the server returns `null`. Opening, editing or closing
-any buffer invalidates the execution index.
+Each open input at either end must match exactly one current open buffer. A
+closed target must remain unopened and match the exact size and content hash
+read during execution; opening, editing, closing, or modifying that file on
+disk invalidates execution-based definition, hover, and references until the
+next execution. If the root reads an input more than once or binds a call to
+definitions in different locations, all executions of the same call must agree
+on the name and definition. Otherwise the server suppresses misleading static
+results by returning `null` for definition and hover and `[]` for references.
+Opening, editing or closing any buffer invalidates the execution index.
 
 Navigation requests do not start a build. Failed runs and runs with more
 than 32,768 distinct call sites across the open buffers fall back to source
 analysis. Calls originating in closed inputs, non-UTF-8 closed inputs,
 generated/pseudo/stream inputs, frozen initialization-snapshot sources,
-untraced commands, and dynamic references/hover/rename remain outside
-execution-based navigation.
+untraced commands, and dynamic rename remain outside execution-based
+navigation.
 
 Scoped/conditional inputs, macro-generated filenames, uncertain category changes,
 `\let` and constructed names are not treated as proven cross-file bindings.

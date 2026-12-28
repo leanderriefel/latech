@@ -337,13 +337,13 @@ priv struct ExecutedSite {
     priv span: latech.core.source.Span
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Hash)
 priv struct ClosedSite {
     priv file: u32
     priv span: latech.core.source.Span
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Hash)
 priv enum TargetSite {
     Open(ExecutedSite)
     Closed(ClosedSite)
@@ -368,6 +368,7 @@ priv struct Definitions {
     priv generation: u64
     priv calls: Map<ExecutedSite, CallTarget> = []
     priv closed: Vec<ClosedTargetFile> = []
+    priv names: Vec<str> = []
 }
 
 @derive(Copy, Eq)
@@ -477,6 +478,7 @@ priv fn collect_definitions(map: latech.core.source.SourceMap, first: u64, compi
     let bindings = source_bindings(map, job.snapshot.overlays, selected, job.root_revision)
     let result = Definitions { root_uri: job.raw.uri.as_str().to_owned(), generation }
     let closed_ids: Map<u64, u32> = []
+    let name_ids: Map<u32, u32> = []
     for i in first..map.expansions.len() {
         if (i - first) % 1024 == 0 && !compile_current(compiler, job.raw.uri.as_str(), generation) { return .None }
         let trace = map.expansions.get(i)?
@@ -484,7 +486,16 @@ priv fn collect_definitions(map: latech.core.source.SourceMap, first: u64, compi
         let name = map.names.get(trace.name.to_u64())?
         let call = physical_open_site(map, bindings, trace.call.span, name) ?? continue
         let target: CallTarget = if physical_target_site(map, bindings, mut closed_ids, mut result.closed, trace.definition.span, name) is .Some(site) {
-            .Bound(trace.name, site)
+            let name_id: u32 = if name_ids.lookup(trace.name) is .Some(id) {
+                id
+            } else {
+                if result.names.len() >= std.u32.MAX.to_u64() { return .None }
+                let id = result.names.len().to_u32()
+                result.names.push(name.to_owned())
+                name_ids.insert(trace.name, id)
+                id
+            }
+            .Bound(name_id, site)
         } else { .Unavailable }
         if result.calls.lookup(call) is .Some(old) {
             if old != target { result.calls.insert(call, .Ambiguous) }
@@ -526,9 +537,25 @@ priv fn prefer_literal_binding(doc: Document, raw: latech.core.source.Span, targ
 
 priv enum ResolvedTarget {
     Ambiguous
-    Open(ExecutedSite)
-    Closed(ClosedTargetFile, latech.core.source.Span)
+    Open(str, ExecutedSite)
+    Closed(str, ClosedTargetFile, latech.core.source.Span)
 }
+
+priv struct ResolvedCall {
+    priv call_range: Range
+    priv name: str
+    priv target_uri: str
+    priv target_path: Option<str>
+    priv target_range: Range
+    priv snippet: str
+}
+
+priv enum CallResolution {
+    Ambiguous
+    Resolved(ResolvedCall)
+}
+
+priv const MAX_HOVER_SNIPPET_BYTES: u64 = 240
 
 priv fn is_open_file(docs: Documents, target_path: str) -> bool needs { std.sys.Fs } {
     for uri in docs.uris() {
@@ -548,7 +575,100 @@ priv fn read_closed_target(target: ClosedTargetFile) -> Option<str> needs { std.
     (try bytes.into_str()).ok()
 }
 
-priv fn source_definition(compiler: Compiler, docs: Documents, uri: str, at: u64) -> Option<latech.json.Value> needs { std.sys.Fs } {
+priv fn floor_boundary(text: str, at: u64) -> u64 {
+    let i = if at > text.len() { text.len() } else { at }
+    while i > 0 && !text.is_char_boundary(i) { i -= 1 }
+    i
+}
+
+priv fn ceil_boundary(text: str, at: u64) -> u64 {
+    if at >= text.len() { return text.len() }
+    let i = at
+    while i < text.len() && !text.is_char_boundary(i) { i += 1 }
+    i
+}
+
+priv fn definition_snippet(text: str, span: latech.core.source.Span) -> str {
+    if text.is_empty() || span.start > text.len() { return "" }
+    let line_start = span.start
+    while line_start > 0 {
+        let b = text.byte(line_start - 1)
+        if b is '\n' | '\r' { break }
+        line_start -= 1
+    }
+    let line_end = span.start
+    while line_end < text.len() {
+        let b = text.byte(line_end)
+        if b is '\n' | '\r' { break }
+        line_end += 1
+    }
+    while line_start < line_end && text.byte(line_start) is ' ' | '\t' { line_start += 1 }
+    while line_end > line_start && text.byte(line_end - 1) is ' ' | '\t' { line_end -= 1 }
+    if line_end <= line_start { return "" }
+    if line_end - line_start <= MAX_HOVER_SNIPPET_BYTES {
+        return text[line_start..line_end].clone()
+    }
+    let window_start = if span.start <= line_start + MAX_HOVER_SNIPPET_BYTES / 2 {
+        line_start
+    } else {
+        ceil_boundary(text, span.start.saturating_sub(32))
+    }
+    if window_start < line_start { window_start = line_start }
+    let prefix_ellipsis = window_start > line_start
+    let window_end = floor_boundary(text, std.num.min(line_end, window_start + MAX_HOVER_SNIPPET_BYTES))
+    if window_end <= window_start { window_end = ceil_boundary(text, std.num.min(line_end, window_start + 1)) }
+    let suffix_ellipsis = window_end < line_end
+    let out = ""
+    if prefix_ellipsis { out.push("…") }
+    out.push(text[window_start..window_end])
+    if suffix_ellipsis { out.push("…") }
+    out
+}
+
+priv fn longest_backtick_run(text: str) -> u64 {
+    let best: u64 = 0
+    let run: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '`' {
+            run += 1
+            if run > best { best = run }
+        } else {
+            run = 0
+        }
+    }
+    best
+}
+
+priv fn markdown_code_span(text: str) -> str {
+    let clean = text.replace("\r", " ").replace("\n", " ")
+    let ticks = longest_backtick_run(clean) + 1
+    let fence = "`".repeat(ticks)
+    if clean.starts_with("`") || clean.ends_with("`") || (clean.starts_with(" ") && clean.ends_with(" ") && !clean.trim().is_empty()) {
+        "$fence $clean $fence"
+    } else {
+        "$fence$clean$fence"
+    }
+}
+
+priv fn markdown_tex_block(snippet: str) -> str {
+    let longest = longest_backtick_run(snippet)
+    let fence = "`".repeat(if longest >= 3 { longest + 1 } else { 3 })
+    "${fence}tex\n$snippet\n$fence"
+}
+
+priv fn display_basename(uri: str, path: Option<str>) -> str {
+    let candidate = if path is .Some(p) { p } else { file_uri_path(uri) ?? uri.clone() }
+    if (try std.path.file_name_in(std.path.host_flavor(), candidate)) is .Ok(name) && !name.is_empty() {
+        return name
+    }
+    if (try std.path.file_name(candidate)) is .Ok(name) && !name.is_empty() {
+        return name
+    }
+    uri.clone()
+}
+
+priv fn resolve_executed_call(compiler: Compiler, docs: Documents, uri: str, at: u64, with_snippet: bool)
+    -> Option<CallResolution> needs { std.sys.Fs } {
     let doc = docs.get(uri)?
     let index = doc.symbol_at(at)?
     let symbol = doc.syntax.symbols[index]
@@ -557,10 +677,15 @@ priv fn source_definition(compiler: Compiler, docs: Documents, uri: str, at: u64
         if state.definitions is .Some(defs) && state.latest.lookup(defs.root_uri) == .Some(defs.generation) {
             match defs.calls.lookup(ExecutedSite { revision: doc.generation, span: symbol.span }) {
                 .Some(.Ambiguous) => .Some(.Ambiguous),
-                .Some(.Bound(_, .Open(site))) => .Some(.Open(site)),
-                .Some(.Bound(_, .Closed(site))) => {
-                    if defs.closed.get_cloned(site.file.to_u64()) is .Some(file) {
-                        .Some(.Closed(move file, site.span))
+                .Some(.Bound(name_id, .Open(site))) => {
+                    if defs.names.get_cloned(name_id.to_u64()) is .Some(name) {
+                        .Some(.Open(move name, site))
+                    } else { .None }
+                },
+                .Some(.Bound(name_id, .Closed(site))) => {
+                    if defs.names.get_cloned(name_id.to_u64()) is .Some(name) &&
+                        defs.closed.get_cloned(site.file.to_u64()) is .Some(file) {
+                        .Some(.Closed(move name, move file, site.span))
                     } else { .None }
                 },
                 _ => .None,
@@ -568,29 +693,313 @@ priv fn source_definition(compiler: Compiler, docs: Documents, uri: str, at: u64
         } else { .None }
     }
     let target = resolved?
-    if target is .Ambiguous { return .Some(.Null) }
+    if target is .Ambiguous { return .Some(.Ambiguous) }
     let local: Option<latech.core.source.Span> = match target {
-        .Open(site) if site.revision == doc.generation => .Some(site.span),
+        .Open(_, site) if site.revision == doc.generation => .Some(site.span),
         _ => .None,
     }
     if symbol.target is .Some(id) && prefer_literal_binding(doc, doc.syntax.symbols[id].span, local) { return .None }
+    let call_range = doc.range(symbol.span)?
     match move target {
-        .Ambiguous => .Some(.Null),
-        .Open(site) => {
-            if local is .Some(span) { return .Some(location_json(uri, doc.range(span)?)) }
+        .Ambiguous => .Some(.Ambiguous),
+        .Open(name, site) => {
+            if local is .Some(span) {
+                let target_range = doc.range(span)?
+                let snippet = if with_snippet { definition_snippet(doc.text, span) } else { "" }
+                return .Some(.Resolved(ResolvedCall {
+                    call_range, name, target_uri: uri.clone(), target_path: .None, target_range, snippet,
+                }))
+            }
             for key in docs.uris() {
                 if docs.get(key) is .Some(input) && input.generation == site.revision {
-                    return .Some(location_json(key, input.range(site.span)?))
+                    let target_range = input.range(site.span)?
+                    let snippet = if with_snippet { definition_snippet(input.text, site.span) } else { "" }
+                    return .Some(.Resolved(ResolvedCall {
+                        call_range, name, target_uri: key.clone(), target_path: .None, target_range, snippet,
+                    }))
                 }
             }
             .None
         },
-        .Closed(file, span) => {
+        .Closed(name, file, span) => {
             if is_open_file(docs, file.path) { return .None }
             let text = read_closed_target(file)?
             let lines = latech.core.source.LineIndex.new(text)
-            let range = Range { start: lines.position(span.start)?, end: lines.position(span.end)? }
-            .Some(location_json(file.uri, range))
+            let target_range = Range { start: lines.position(span.start)?, end: lines.position(span.end)? }
+            let snippet = if with_snippet { definition_snippet(text, span) } else { "" }
+            .Some(.Resolved(ResolvedCall {
+                call_range, name, target_uri: file.uri, target_path: .Some(file.path), target_range, snippet,
+            }))
         },
+    }
+}
+
+priv fn source_definition(compiler: Compiler, docs: Documents, uri: str, at: u64) -> Option<latech.json.Value> needs { std.sys.Fs } {
+    match resolve_executed_call(compiler, docs, uri, at, false)? {
+        .Ambiguous => .Some(.Null),
+        .Resolved(call) => .Some(location_json(call.target_uri, call.target_range)),
+    }
+}
+
+priv fn source_hover(compiler: Compiler, docs: Documents, uri: str, at: u64) -> Option<latech.json.Value> needs { std.sys.Fs } {
+    match resolve_executed_call(compiler, docs, uri, at, true)? {
+        .Ambiguous => .Some(.Null),
+        .Resolved(call) => {
+            let basename = display_basename(call.target_uri, call.target_path)
+            let line = call.target_range.start.line + 1
+            let command = markdown_code_span("\\${clipped_message(call.name, 256)}")
+            let file = markdown_code_span(basename)
+            let markdown = "Control sequence $command\n\nDefined in $file at line $line"
+            if !call.snippet.is_empty() {
+                markdown.push("\n\n")
+                markdown.push(markdown_tex_block(call.snippet))
+            }
+            .Some(hover_text(move markdown, call.call_range, "markdown"))
+        },
+    }
+}
+
+@derive(Eq)
+priv struct RefLocation {
+    priv uri: str
+    priv range: Range
+}
+
+priv struct StaticRefCandidate {
+    priv uri: str
+    priv range: Range
+    priv open_call: Option<ExecutedSite>
+}
+
+priv enum DynamicRefLookup {
+    Ambiguous
+    Matched(TargetSite, Option<u32>, Option<ClosedTargetFile>, Vec<ExecutedSite>)
+    NoDynamic
+}
+
+priv fn find_macro_definition_index(doc: Document, span: latech.core.source.Span) -> Option<u64> {
+    for i in 0..doc.syntax.symbols.len() {
+        let s = doc.syntax.symbols[i]
+        if s.kind == .MacroDefinition && s.span == span { return .Some(i) }
+    }
+    .None
+}
+
+priv fn collect_static_macro_refs(p: Project, docs: Documents, uri: str, index: u64, include_declaration: bool)
+    -> Option<(Site, Vec<StaticRefCandidate>)> {
+    let members = component_files(p, uri)
+    let site = resolve_site(p, docs, members, uri, index)?
+    let target = p.document(docs, site.uri)?
+    let def = target.syntax.symbols[site.symbol]
+    if def.kind != .MacroDefinition { return .None }
+    let rows: Vec<StaticRefCandidate> = []
+    for file in members {
+        let other = p.document(docs, file)?
+        let open_rev: Option<u64> = if docs.get(file) is .Some(open_doc) { .Some(open_doc.generation) } else { .None }
+        for i in 0..other.syntax.symbols.len() {
+            let s = other.syntax.symbols[i]
+            if definition_kind(s.kind) != .Some(.MacroDefinition) { continue }
+            if s.name != def.name || (!include_declaration && s.kind == .MacroDefinition) { continue }
+            let .Some(bound) = resolve_site(p, docs, members, file, i) else { continue }
+            if bound != site { continue }
+            let range = other.range(s.span)?
+            let open_call: Option<ExecutedSite> = if s.kind == .MacroReference && open_rev is .Some(rev) {
+                .Some(ExecutedSite { revision: rev, span: s.span })
+            } else { .None }
+            rows.push(StaticRefCandidate { uri: file.clone(), range, open_call })
+        }
+    }
+    .Some((site, rows))
+}
+
+priv fn append_open_call_locations(docs: Documents, calls: [ExecutedSite], mut out: Vec<RefLocation>) {
+    let open_by_revision: Map<u64, str> = []
+    for key in docs.uris() {
+        if docs.get(key) is .Some(d) { open_by_revision.insert(d.generation, key.clone()) }
+    }
+    for call in calls {
+        if open_by_revision.get_view(call.revision) is .Some(call_uri) &&
+            docs.get(call_uri) is .Some(call_doc) &&
+            call_doc.range(call.span) is .Some(call_range) {
+            out.push(RefLocation { uri: call_uri.to_owned(), range: call_range })
+        }
+    }
+}
+
+priv fn filter_contradicted_static(compiler: Compiler, target_site: TargetSite, name_filter: Option<u32>,
+                                   move candidates: Vec<StaticRefCandidate>) -> (Vec<RefLocation>, bool) {
+    compiler.state.with { state =>
+        let .Some(defs) = state.definitions else {
+            return ([RefLocation { uri: c.uri, range: c.range } for c in move candidates], false)
+        }
+        if state.latest.lookup(defs.root_uri) != .Some(defs.generation) {
+            return ([RefLocation { uri: c.uri, range: c.range } for c in move candidates], false)
+        }
+        let kept: Vec<RefLocation> = []
+        let removed = false
+        for c in move candidates {
+            let contradicted = false
+            if c.open_call is .Some(call_site) {
+                match defs.calls.lookup(call_site) {
+                    .Some(.Ambiguous) => contradicted = true,
+                    .Some(.Bound(n, site)) => {
+                        if site != target_site || (name_filter is .Some(expected) && n != expected) {
+                            contradicted = true
+                        }
+                    },
+                    _ => (),
+                }
+            }
+            if contradicted { removed = true }
+            else { kept.push(RefLocation { uri: c.uri, range: c.range }) }
+        }
+        (kept, removed)
+    }
+}
+
+priv fn sort_and_dedup_refs(move rows: Vec<RefLocation>) -> latech.json.Value {
+    rows.sort_by { a, b =>
+        if a.uri != b.uri { std.text.cmp(a.uri, b.uri) }
+        else if a.range.start != b.range.start { if earlier(a.range.start, b.range.start) { .Less } else { .Greater } }
+        else if a.range.end != b.range.end { if earlier(a.range.end, b.range.end) { .Less } else { .Greater } }
+        else { .Equal }
+    }
+    let out: Vec<latech.json.Value> = []
+    let prev: Option<RefLocation> = .None
+    for row in move rows {
+        if prev is .Some(last) && last == row { continue }
+        out.push(location_json(row.uri, row.range))
+        prev = .Some(move row)
+    }
+    .Array(out)
+}
+
+priv fn source_references(compiler: Compiler, project: Project, docs: Documents, uri: str, at: u64,
+                          include_declaration: bool) -> Option<latech.json.Value> needs { std.sys.Fs } {
+    let doc = docs.get(uri)?
+    let index = doc.symbol_at(at)?
+    let symbol = doc.syntax.symbols[index]
+    if !(symbol.kind is .MacroReference | .MacroDefinition) { return .None }
+    let here = ExecutedSite { revision: doc.generation, span: symbol.span }
+    let lookup: Option<DynamicRefLookup> = compiler.state.with { state =>
+        let .Some(defs) = state.definitions else { return .None }
+        if state.latest.lookup(defs.root_uri) != .Some(defs.generation) { return .None }
+        if symbol.kind == .MacroReference && defs.calls.lookup(here) is .Some(call_target) {
+            match call_target {
+                .Ambiguous => return .Some(.Ambiguous),
+                .Bound(name_id, target_site) => {
+                    let local: Option<latech.core.source.Span> = match target_site {
+                        .Open(site) if site.revision == doc.generation => .Some(site.span),
+                        _ => .None,
+                    }
+                    if symbol.target is .Some(id) && prefer_literal_binding(doc, doc.syntax.symbols[id].span, local) {
+                        return .Some(.NoDynamic)
+                    }
+                    let closed_file: Option<ClosedTargetFile> = match target_site {
+                        .Closed(closed_site) => {
+                            let .Some(file) = defs.closed.get_cloned(closed_site.file.to_u64()) else { return .Some(.NoDynamic) }
+                            .Some(move file)
+                        },
+                        .Open(_) => .None,
+                    }
+                    let matched: Vec<ExecutedSite> = []
+                    for call in defs.calls.keys_view() {
+                        if defs.calls.lookup(call) == .Some(.Bound(name_id, target_site)) {
+                            matched.push(call)
+                        }
+                    }
+                    return .Some(.Matched(target_site, .Some(name_id), move closed_file, move matched))
+                },
+                .Unavailable => return .Some(.NoDynamic),
+            }
+        }
+        let def_target = TargetSite.Open(here)
+        let matched: Vec<ExecutedSite> = []
+        for call in defs.calls.keys_view() {
+            if defs.calls.lookup(call) is .Some(.Bound(_, site)) && site == def_target {
+                matched.push(call)
+            }
+        }
+        if !matched.is_empty() {
+            return .Some(.Matched(def_target, .None, .None, move matched))
+        }
+        .Some(.NoDynamic)
+    }
+    match move lookup? {
+        .Ambiguous => .Some(.Array([])),
+        .Matched(target_site, name_filter, closed_file, matched_calls) => {
+            let (target_uri, target_span, target_range): (str, latech.core.source.Span, Range) = match target_site {
+                .Open(exec) => {
+                    if exec.revision == doc.generation {
+                        (uri.clone(), exec.span, doc.range(exec.span)?)
+                    } else {
+                        let found: Option<(str, Range)> = .None
+                        for key in docs.uris() {
+                            if docs.get(key) is .Some(input) && input.generation == exec.revision {
+                                found = .Some((key.clone(), input.range(exec.span)?))
+                                break
+                            }
+                        }
+                        let (found_uri, found_range) = found?
+                        (found_uri, exec.span, found_range)
+                    }
+                },
+                .Closed(closed_site) => {
+                    let file = closed_file?
+                    if is_open_file(docs, file.path) { return .None }
+                    let text = read_closed_target(file)?
+                    let lines = latech.core.source.LineIndex.new(text)
+                    let range = Range { start: lines.position(closed_site.span.start)?, end: lines.position(closed_site.span.end)? }
+                    (file.uri, closed_site.span, range)
+                },
+            }
+            let rows: Vec<RefLocation> = []
+            append_open_call_locations(docs, matched_calls.view_of(), mut rows)
+            if include_declaration {
+                rows.push(RefLocation { uri: target_uri.clone(), range: target_range })
+            }
+            if project.document(docs, target_uri) is .Some(target_doc) &&
+                find_macro_definition_index(target_doc, target_span) is .Some(def_idx) &&
+                collect_static_macro_refs(project, docs, target_uri, def_idx, include_declaration) is .Some((_, static_candidates)) {
+                let (filtered, _) = filter_contradicted_static(compiler, target_site, name_filter, move static_candidates)
+                rows.append_move(move filtered)
+            }
+            .Some(sort_and_dedup_refs(move rows))
+        },
+        .NoDynamic => {
+            let (site, static_candidates) = collect_static_macro_refs(project, docs, uri, index, include_declaration)?
+            let target_doc = docs.get(site.uri)?
+            let def_span = target_doc.syntax.symbols[site.symbol].span
+            let def_target = TargetSite.Open(ExecutedSite { revision: target_doc.generation, span: def_span })
+            let extra_calls: Vec<ExecutedSite> = compiler.state.with { state =>
+                let found: Vec<ExecutedSite> = []
+                if state.definitions is .Some(defs) && state.latest.lookup(defs.root_uri) == .Some(defs.generation) {
+                    for call in defs.calls.keys_view() {
+                        if defs.calls.lookup(call) is .Some(.Bound(_, bound_site)) && bound_site == def_target {
+                            found.push(call)
+                        }
+                    }
+                }
+                found
+            }
+            let (filtered, removed) = filter_contradicted_static(compiler, def_target, .None, move static_candidates)
+            if extra_calls.is_empty() && !removed { return .None }
+            let rows: Vec<RefLocation> = move filtered
+            append_open_call_locations(docs, extra_calls.view_of(), mut rows)
+            .Some(sort_and_dedup_refs(move rows))
+        },
+    }
+}
+
+priv fn source_navigation(compiler: Compiler, project: Project, docs: Documents, uri: str, at: u64,
+                          req: latech.lsp.wire.Request) -> Option<latech.json.Value> needs { std.sys.Fs } {
+    match req.method {
+        "textDocument/definition" => source_definition(compiler, docs, uri, at),
+        "textDocument/hover" => source_hover(compiler, docs, uri, at),
+        "textDocument/references" => {
+            let include = req.params.get("context") is .Some(ctx) && ctx.get("includeDeclaration") is .Some(.Bool(true))
+            source_references(compiler, project, docs, uri, at, include)
+        },
+        _ => .None,
     }
 }
