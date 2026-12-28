@@ -48,13 +48,15 @@ priv fn extra_delimiter<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, n
     report_error(mut e, at, "Extra \\$name")?
 }
 
+@overflow(wrap)
 priv fn skipping<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, saved: u64, accept_else: bool, branches: i64) fails { latech.core.source.CompileError } {
     let depth: u64 = 0
     let left = branches
     let start = input_line_number(e)
     loop {
         let (op, at) = if scan_skipped_replay(mut e, mut depth) is .Some(found) { found } else {
-            let t = read_packed(mut e, .Inspect)? ?? fail e.source_map.error(e.conditionals[saved].origin, "unclosed TeX conditional")
+            let t = read_packed(mut e, .Inspect)?
+            if t.code == NO_TOKEN.code { fail e.source_map.error(e.conditionals[saved].origin, "unclosed TeX conditional") }
             if !command_code(t.code) || e.raw_noexpand { continue }
             let value = packed_meaning(e, t.code)
             if !e.frozen && e.state.outer_definitions != 0 && value is .Macro(i) && e.state.definitions[i].outer {

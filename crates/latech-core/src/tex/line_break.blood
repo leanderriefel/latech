@@ -271,6 +271,7 @@ priv fn validate(nodes: [Widths], breaks: [Breakpoint], p: Parameters) fails { E
 
 // TeX's integer approximation to 100 * (t/s)^3. The branches preserve its
 // rounding thresholds while keeping the product and cube in range.
+@overflow(wrap)
 pub fn badness(t: i64, s: i64) -> i64 fails { Error } {
     if t < 0 { fail .InvalidInput(.NegativeExcess) }
     if t == 0 { return 0 }

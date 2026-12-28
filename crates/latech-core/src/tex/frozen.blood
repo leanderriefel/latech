@@ -3,7 +3,11 @@ namespace latech.core.tex
 // TeX's one-token dont_expand marker applies to the command at read time.
 // An unexpandable register or character still has its ordinary meaning.
 priv fn token_command_expandable<P>(e: TexEngine<P>, kind: TexTokenKind) -> bool {
-    match meaning(e, kind) {
+    expandable_meaning(meaning(e, kind))
+}
+
+priv fn expandable_meaning(value: Meaning) -> bool {
+    match value {
         .Undefined | .Macro(_) => true
         .Primitive(op) => match op {
             .Noexpand | .Expandafter | .Csname | .The | .Number | .Input | .Scantokens | .Endinput |

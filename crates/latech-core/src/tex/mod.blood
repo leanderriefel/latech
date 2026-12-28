@@ -180,10 +180,14 @@ pub fn TexEngine.name<P>(e: TexEngine<P>, id: u32) -> view str {
 
 priv fn intern<P>(mut e: TexEngine<P>, name: str) -> u32 {
     if e.source_map.names.lookup(name) is .Some(id) { return id }
+    insert_control(mut e, name.clone())
+}
+
+priv fn insert_control<P>(mut e: TexEngine<P>, move name: str) -> u32 {
     let id = e.source_map.names.len().to_u32()
-    e.source_map.names.push(name.clone())
     if name == "par" { e.state.par_id = id }
     if !e.native_bootstrap { index_new_control(mut e, id, name) }
+    e.source_map.names.push(move name)
     id
 }
 
@@ -428,7 +432,8 @@ pub fn TexEngine.next_until<P: latech.core.project.InputProvider>(mut e: TexEngi
     while !e.finished {
         if e.observed.startup { finish_clock_startup(mut e) }
         if stop is .Some(offset) && e.input.len() == 1 && e.input[0].cursor >= offset { break }
-        let .Some(item) = expanded_packed(mut e)? else {
+        let item = expanded_packed(mut e)?
+        if item.code == NO_TOKEN.code {
             finish(mut e)?
             break
         }
@@ -752,6 +757,6 @@ pub fn TexEngine.end_frontend_environment_at<P>(mut e: TexEngine<P>, name: str, 
     if !(meaning(e, .Control(id)) is .Macro(_)) { fail e.source_map.error(origin, "environment end macro \\$end_name is not a macro") }
     trim_replay(mut e)
     if e.replay.len() + 2 > MAX_EXPANSION_DEPTH { fail e.source_map.error(origin, "macro expansion depth exceeded") }
-    e.replay.push(Replay { tokens: [], close_frontend: .Some((origin, expected_depth)) })
+    e.replay.push(Replay { tokens: [], context: .Close(origin, expected_depth) })
     replay_tokens(mut e, [TexToken { kind: .Control(id), origin }], origin, false, false)?
 }

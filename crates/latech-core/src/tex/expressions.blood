@@ -74,7 +74,7 @@ priv fn fold_constant_terms<P>(mut e: TexEngine<P>, mut sum: i64, sign: i64) {
         !e.alignment.frames.is_empty() || e.replay.len() < replay_floor(e) + 2 ||
         e.number_depth >= MAX_EXPANSION_DEPTH || e.expansion_depth >= MAX_EXPANSION_DEPTH { return }
     let top = e.replay.len() - 1
-    if e.replay[top].unread && e.replay[top].pos == e.replay[top].tokens.len() {
+    if e.replay[top].unread && e.replay[top].pos == replay_length(e, top) {
         if top < replay_floor(e) + 2 { return }
         top -= 1
     }

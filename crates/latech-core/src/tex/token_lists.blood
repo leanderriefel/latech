@@ -11,10 +11,12 @@ priv const MAX_UNREAD_BUFFERS: u64 = 32
 
 priv struct ExpansionState {
     unproductive: u64 = 0
-    deferred: Vec<TexToken> = []
+    deferred: Vec<PackedToken> = []
     spare_groups: Vec<Group> = []
     lists: Vec<Vec<PackedToken>> = []
     arguments: Vec<PackedToken> = []
+    definition: Vec<PackedToken> = []
+    large_bodies: Vec<Vec<PackedToken>> = []
     unread_buffers: Vec<Vec<PackedToken>> = []
 }
 
@@ -36,6 +38,16 @@ priv struct BorrowedBody {
     owner: u64 = 0
 }
 
+// Diagnostic metadata and frontend continuations never coexist. Most
+// frames carry neither, including all untraced macro expansions.
+@derive(Copy)
+priv enum ReplayContext {
+    Plain
+    Simple(TexTokenKind)
+    Arguments([u32; 9])
+    Close(latech.core.source.Origin, u64)
+}
+
 priv struct Replay {
     tokens: Vec<PackedToken> = []
     borrowed: Option<u64> = .None
@@ -47,13 +59,10 @@ priv struct Replay {
     frozen: bool = false
     noexpand: bool = false
     body_trace: Option<u32> = .None
-    // A group can release the macro after expandafter but before its body
-    // runs. Parameterless bodies can still be displayed from this replay.
-    simple_call: Option<TexTokenKind> = .None
-    argument_lengths: [u32; 9] = [0; 9]
+    context: ReplayContext = .Plain
+    single: [PackedToken; 1] = [NO_TOKEN]
     alignment: Option<AlignmentReplay> = .None
     unread: bool = false
-    close_frontend: Option<(latech.core.source.Origin, u64)> = .None
 }
 
 @inline(always)
@@ -65,6 +74,7 @@ priv fn replay_list<P>(e: TexEngine<P>, index: u64) -> [PackedToken] from { e } 
         if body.definition is .Some(id) { return e.state.definitions[id].body.view_of() }
         return e.state.borrowed[body.owner].detached.view_of()
     }
+    if frame.single[0].code != NO_TOKEN.code { return frame.single[0..1] }
     frame.tokens.view_of()
 }
 
@@ -72,7 +82,8 @@ priv fn replay_list<P>(e: TexEngine<P>, index: u64) -> [PackedToken] from { e } 
 priv fn replay_length<P>(e: TexEngine<P>, index: u64) -> u64 {
     let frame: view Replay = e.replay[index]
     if frame.saved_end != 0 { return (frame.saved_end - frame.saved_start).to_u64() }
-    if frame.borrowed.is_none() { return frame.tokens.len() }
+    if frame.single[0].code != NO_TOKEN.code { return 1 }
+    if frame.borrowed is .None { return frame.tokens.len() }
     replay_list(e, index).len()
 }
 
@@ -86,13 +97,12 @@ priv fn replay_floor<P>(e: TexEngine<P>) -> u64 {
 priv fn pop_replay<P>(mut e: TexEngine<P>, last: u64) {
     if e.replay[last].borrowed is .Some(slot) {
         e.state.borrowed.truncate(slot)
-    } else if e.replay[last].saved_end == 0 && !e.replay[last].unread {
+    } else if !e.replay[last].tokens.is_empty() && !e.replay[last].unread {
         let tokens = std.mem.take(mut e.replay[last].tokens)
         recycle_macro_list(mut e.expansion, move tokens)
-    } else if e.replay[last].tokens.len() == 1 &&
+    } else if e.replay[last].unread && e.replay[last].tokens.cap() > 0 &&
         e.replay[last].tokens.cap() <= MAX_UNREAD_CAPACITY && e.expansion.unread_buffers.len() < MAX_UNREAD_BUFFERS {
-        // Lookahead often nests. Reuse only spent single-token buffers,
-        // keeping multi-token keyword rollbacks out of the pool.
+        // Reuse short keyword rollbacks. Single-token lookahead lives inline.
         let tokens = std.mem.replace(mut e.replay[last].tokens, [])
         tokens.clear()
         e.expansion.unread_buffers.push(move tokens)
@@ -105,7 +115,7 @@ priv fn trim_replay<P>(mut e: TexEngine<P>) {
     let floor = replay_floor(e)
     while e.replay.len() > floor {
         let n = e.replay.len() - 1
-        if e.replay[n].stop || e.replay[n].close_frontend.is_some() || e.replay[n].pos < replay_length(e, n) { break }
+        if e.replay[n].stop || e.replay[n].context is .Close(_, _) || e.replay[n].pos < replay_length(e, n) { break }
         // WEB macro_call and back_input end a spent u-template before
         // pushing more input. Its last macro may start an alignment-safe
         // lookahead that finishes in the cell. Keep v-templates for endv.
@@ -162,10 +172,17 @@ priv fn unread<P>(mut e: TexEngine<P>, token: TexToken) {
     trim_replay(mut e)
     let original = restore_alias(mut e, token)
     if !e.alignment.frames.is_empty() { alignment_back(mut e, original.kind) }
-    let tokens: Vec<PackedToken> = if e.expansion.unread_buffers.is_empty() { [] }
-        else { e.expansion.unread_buffers.items.pop() }
-    tokens.push(pack_token(original))
-    e.replay.push(Replay { tokens, unread: true, frozen: e.frozen })
+    e.replay.push(Replay { single: [pack_token(original)], unread: true, frozen: e.frozen })
+}
+
+@inline(always)
+priv fn unread_packed<P>(mut e: TexEngine<P>, token: PackedToken) {
+    if !e.alignment.frames.is_empty() || e.converted_alias is .Some(_) {
+        unread(mut e, unpack_token(token))
+        return
+    }
+    trim_replay(mut e)
+    e.replay.push(Replay { single: [token], unread: true, frozen: e.frozen })
 }
 
 priv fn charge<P>(mut e: TexEngine<P>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
@@ -301,15 +318,20 @@ priv fn collect_packed<P: latech.core.project.InputProvider>(mut e: TexEngine<P>
         e.literal_depth = previous
         e.defining_tokens = defining
     }
-    let tokens = take_macro_list(mut e.expansion)
+    // A definition can outlive every replay surrounding its scanner.
+    // Keep its growing buffer separate from borrowed replacement storage.
+    let tokens = if definition.is_some() { std.mem.take(mut e.expansion.definition) }
+        else { take_macro_list(mut e.expansion) }
     let depth: u64 = 0
     loop {
-        if expand || context.is_empty() {
+        if e.replay.len() == replay_floor(e) {
+            scan_file_run(mut e, mut tokens, limit, expand)
+        } else if expand || context.is_empty() {
             let scan = ReplayScan { expand, check_parameters: definition.is_some() && recovery_active(e) }
             depth = scan_grouped_replay(mut e, mut tokens, depth, limit, scan)
         }
-        let next = if expand { expanded_packed(mut e)? } else { read_packed(mut e, .Scan)? }
-        let .Some(t) = next else { fail e.source_map.error(at, "unclosed token list") }
+        let t = if expand { expanded_packed(mut e)? } else { read_packed(mut e, .Scan)? }
+        if t.code == NO_TOKEN.code { fail e.source_map.error(at, "unclosed token list") }
         if !context.is_empty() && !e.frozen && !e.raw_noexpand && command_code(t.code) && packed_meaning(e, t.code) == .Undefined {
             let name = ""
             append_token_text(mut name, e, unpack_kind(t), false)

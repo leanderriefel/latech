@@ -3,7 +3,26 @@ namespace latech.core.tex
 @derive(Eq)
 priv struct MacroDelimiter {
     marker: u32
-    tokens: Vec<TexTokenKind> = []
+    short: [u32; 4] = [0; 4]
+    used: u32 = 0
+    spill: Vec<u32> = []
+}
+
+// Most parameters end at one punctuation mark or control sequence.
+// Spill only longer delimiters, keeping one contiguous comparison slice.
+priv fn push_delimiter(mut d: MacroDelimiter, code: u32) {
+    if d.used < 4 {
+        d.short[d.used.to_u64()] = code
+        d.used += 1
+        return
+    }
+    if d.spill.is_empty() { for item in d.short { d.spill.push(item) } }
+    d.spill.push(code)
+}
+
+@inline(always)
+priv fn delimiter_codes(d: MacroDelimiter) -> [u32] from { d } {
+    if d.spill.is_empty() { d.short[0..d.used.to_u64()] } else { d.spill.view_of() }
 }
 
 @derive(Copy)
@@ -47,7 +66,7 @@ priv fn macro_marker(m: Macro, i: u64) -> u32 {
 priv fn Macro.add_delimiter_token(mut m: Macro, kind: TexTokenKind) {
     if macro_arity(m) == 0 { m.prefix.push(kind); return }
     m.materialize_parameters()
-    m.delimiters[m.delimiters.len() - 1].tokens.push(kind)
+    push_delimiter(mut m.delimiters[m.delimiters.len() - 1], pack_kind(kind))
 }
 
 priv fn Macro.materialize_parameters(mut m: Macro) {
@@ -108,22 +127,31 @@ priv fn define<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: la
         m.replacements = std.mem.take(mut e.state.definitions[slot].replacements)
     }
     m.body = take_free_body(mut e.state)
-    let keep = std.num.max(512, body.len() * 2)
-    if m.body.cap() >= body.len() && m.body.cap() <= keep {
-        append_token_run(mut m.body, body, 0, body.len())
-        recycle_macro_list(mut e.expansion, move body)
-    } else if body.cap() <= std.num.max(8, body.len() * 2) {
-        recycle_macro_list(mut e.expansion, std.mem.replace(mut m.body, move body))
-    } else {
-        if m.body.cap() > keep { recycle_macro_list(mut e.expansion, std.mem.take(mut m.body)) }
-        append_token_run(mut m.body, body, 0, body.len())
-        recycle_macro_list(mut e.expansion, move body)
+    // A growing xdef often alternates with tiny temporary definitions.
+    // Save a few large released bodies so a small definition cannot pin one.
+    if m.body.cap() > std.num.max(512, body.len() * 2) {
+        if e.expansion.large_bodies.len() < 4 { e.expansion.large_bodies.push(std.mem.take(mut m.body)) }
+        else { m.body = [] }
+    }
+    if body.len() > 512 && m.body.cap() < body.len() {
+        for i in 0..e.expansion.large_bodies.len() {
+            let cap = e.expansion.large_bodies[i].cap()
+            if cap <= body.len() * 2 && cap >= body.len() / 2 {
+                m.body = e.expansion.large_bodies.swap_remove(i) ?? []
+                break
+            }
+        }
+    }
+    append_token_run(mut m.body, body, 0, body.len())
+    if body.cap() <= MAX_SPARE_TOKENS {
+        body.clear()
+        e.expansion.definition = move body
     }
     bind_replacement(mut e, key, move m, global)?
 }
 
 priv fn bind_replacement<P>(mut e: TexEngine<P>, key: Key, move m: Macro, global: bool) -> u64 fails { latech.core.source.CompileError } {
-    m.delimited = m.delimiters.any { d => !d.tokens.is_empty() }
+    m.delimited = m.delimiters.any { d => d.used != 0 }
     if prepare_replacement(m.body, macro_arity(m), mut m.replacements) is .Some((origin, message)) {
         fail e.source_map.error(origin, message)
     }
@@ -140,10 +168,10 @@ priv fn prepare_replacement(body: [PackedToken], arity: u64, mut replacements: V
         if packed.code >> 21 != 6 { continue }
         let t = unpack_token(packed)
         if i >= body.len() { return .Some((t.origin, "missing macro parameter number")) }
-        let kind = unpack_kind(body[i])
+        let code = body[i].code
         let n: i64 = 0
-        if !(kind is .Character(_, .Parameter)) {
-            n = digit(kind, 10) ?? 0
+        if code >> 21 != 6 {
+            n = packed_digit(code, 10) ?? 0
             if n < 1 || n.to_u64() > arity {
                 return .Some((t.origin, "illegal parameter number in macro definition"))
             }
@@ -154,7 +182,7 @@ priv fn prepare_replacement(body: [PackedToken], arity: u64, mut replacements: V
     .None
 }
 
-priv fn delimiter_prefixes(delimiter: [TexTokenKind]) -> Vec<u64> {
+priv fn delimiter_prefixes(delimiter: [u32]) -> Vec<u64> {
     let prefixes: Vec<u64> = []
     if delimiter.len() < 2 { return prefixes }
     prefixes.push(0)
@@ -167,7 +195,7 @@ priv fn delimiter_prefixes(delimiter: [TexTokenKind]) -> Vec<u64> {
     prefixes
 }
 
-priv fn argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, delimiter: [TexTokenKind], long: bool) -> Vec<TexToken> fails { latech.core.source.CompileError } {
+priv fn argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, delimiter: [u32], long: bool) -> Vec<TexToken> fails { latech.core.source.CompileError } {
     let result = take_macro_list(mut e.expansion)
     let _ = scan_macro_argument(mut e, at, delimiter, long, .None, mut result)?
     let list = unpack_tokens(result)
@@ -176,7 +204,7 @@ priv fn argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, delimite
 }
 
 @overflow(wrap)
-priv fn scan_macro_argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, delimiter: [TexTokenKind],
+priv fn scan_macro_argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, delimiter: [u32],
                               long: bool, caller: Option<TexToken>, mut result: Vec<PackedToken>) -> bool fails { latech.core.source.CompileError } {
     let base = result.len()
     let limit = base + MAX_WHATSIT_TOKENS
@@ -185,21 +213,22 @@ priv fn scan_macro_argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origi
     let allow_paragraph = long
     let prefixes: Vec<u64> = []
     let matched: u64 = 0
-    let marker = if delimiter.is_empty() { 0 } else { pack_kind(delimiter[0]) }
+    let marker = if delimiter.is_empty() { 0 } else { delimiter[0] }
     loop {
         if depth > 0 {
             depth = scan_grouped_replay(mut e, mut result, depth, limit, ReplayScan { argument: true, long: allow_paragraph })
         } else if !delimiter.is_empty() && matched == 0 {
             scan_delimited_run(mut e, mut result, limit, marker, allow_paragraph)
         }
-        let t = read_packed(mut e, .Scan)? ?? fail scanner_eof(e, e.source_map.main_source, .Matching(at))
+        let t = replay_token(mut e, .Scan)
+        if t.code == NO_TOKEN.code { t = read_raw_slow(mut e, .Scan)? ?? fail scanner_eof(e, e.source_map.main_source, .Matching(at)) }
         if delimiter.is_empty() && result.len() == base && t.code == PACKED_SPACE { continue }
         // Only unmatched input is subject to runaway checks. TeX permits
         // \par even in an abandoned prefix of a non-long macro's delimiter.
         if depth == 0 && !delimiter.is_empty() {
             // The only proper prefix of a one-token match is empty.
             // Longer overlapping matches need the failure table.
-            while matched > 0 && t.code != pack_kind(delimiter[matched]) {
+            while matched > 0 && t.code != delimiter[matched] {
                 if matched == 1 { matched = 0; break }
                 if matched == 2 {
                     matched = if delimiter[0] == delimiter[1] { 1 } else { 0 }
@@ -208,7 +237,7 @@ priv fn scan_macro_argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origi
                 if prefixes.is_empty() { prefixes = delimiter_prefixes(delimiter) }
                 matched = prefixes[matched - 1]
             }
-            if t.code == pack_kind(delimiter[matched]) {
+            if t.code == delimiter[matched] {
                 if matched + 1 == delimiter.len() {
                     // A macro ending in #{ replays the opening brace at the end of its body.
                     if !e.alignment.frames.is_empty() && t.code >> 21 == 1 { alignment_back(mut e, unpack_kind(t)) }
@@ -263,10 +292,10 @@ priv fn scan_macro_argument<P>(mut e: TexEngine<P>, at: latech.core.source.Origi
 
 // Raw argument scans may end input frames and change the engine. Snapshot
 // the delimiters before reading, keeping ordinary signatures on the stack.
-priv fn inline_delimiters(m: Macro, mut tokens: [TexTokenKind; 16], mut ends: [u64; 9]) -> bool {
+priv fn inline_delimiters(m: Macro, mut tokens: [u32; 16], mut ends: [u64; 9]) -> bool {
     let used: u64 = 0
     for i in 0..m.delimiters.len() {
-        let kinds: [TexTokenKind] = m.delimiters[i].tokens.view_of()
+        let kinds = delimiter_codes(m.delimiters[i])
         if kinds.len() > tokens.len() - used { return false }
         for kind in kinds {
             tokens[used] = kind
@@ -278,17 +307,23 @@ priv fn inline_delimiters(m: Macro, mut tokens: [TexTokenKind; 16], mut ends: [u
 }
 
 @inline(never)
+@overflow(wrap)
 priv fn scan_arguments<P>(mut e: TexEngine<P>, token: TexToken, id: u64,
                           mut args: Vec<PackedToken>, mut starts: [u64; 9], mut lengths: [u32; 9]) -> bool fails { latech.core.source.CompileError } {
     let at = token.origin
+    let previous = e.scanner
+    e.scanner = .Some(.Matching(at))
+    defer { e.scanner = previous }
     let long = e.state.definitions[id].long
-    if e.state.definitions[id].plain_args == 1 && e.state.definitions[id].default_argument.is_none() {
-        starts[0] = 0
-        if !scan_macro_argument(mut e, at, [], long, .Some(token), mut args)? { return false }
-        lengths[0] = args.len().to_u32()
+    if !e.state.definitions[id].delimited && e.state.definitions[id].default_argument is .None {
+        for i in 0..macro_arity(e.state.definitions[id]) {
+            starts[i] = args.len()
+            if !scan_macro_argument(mut e, at, [], long, .Some(token), mut args)? { return false }
+            lengths[i] = (args.len() - starts[i]).to_u32()
+        }
         return true
     }
-    let tokens: [TexTokenKind; 16] = [.Space; 16]
+    let tokens: [u32; 16] = [0; 16]
     let ends: [u64; 9] = [0; 9]
     let inline = !e.state.definitions[id].delimited || inline_delimiters(e.state.definitions[id], mut tokens, mut ends)
     let start: u64 = 0
@@ -300,7 +335,7 @@ priv fn scan_arguments<P>(mut e: TexEngine<P>, token: TexToken, id: u64,
         } else if inline {
             if !scan_macro_argument(mut e, at, tokens[start..ends[i]], long, .Some(token), mut args)? { return false }
         } else {
-            let delimiter = e.state.definitions[id].delimiters[i].tokens.clone()
+            let delimiter = delimiter_codes(e.state.definitions[id].delimiters[i]).to_vec()
             if !scan_macro_argument(mut e, at, delimiter, long, .Some(token), mut args)? { return false }
         }
         start = ends[i]
@@ -320,7 +355,7 @@ priv fn substitute_arguments<P>(e: TexEngine<P>, id: u64, at: latech.core.source
         else { e.state.format_replacements[m.pairs_start.to_u64()..m.pairs_end.to_u64()] }
     for pair in pairs {
         let offset = pair.offset.to_u64()
-        append_token_run(mut output, body, start, offset)
+        if start != offset { append_token_run(mut output, body, start, offset) }
         if pair.argument == 0 { output.push(body[offset]) }
         else {
             let index = pair.argument.to_u64() - 1
@@ -328,11 +363,12 @@ priv fn substitute_arguments<P>(e: TexEngine<P>, id: u64, at: latech.core.source
             if output.len() + length > MAX_WHATSIT_TOKENS {
                 fail e.source_map.error(at, "macro replacement token budget exceeded")
             }
-            append_token_run(mut output, args, starts[index], starts[index] + length)
+            if length == 1 { output.push(args[starts[index]]) }
+            else if length != 0 { append_token_run(mut output, args, starts[index], starts[index] + length) }
         }
         start = offset + 2
     }
-    append_token_run(mut output, body, start, body.len())
+    if start < body.len() { append_token_run(mut output, body, start, body.len()) }
 }
 
 // Saved bodies are immutable even if a control is rebound. Only live
@@ -345,21 +381,36 @@ priv fn replay_body<P>(mut e: TexEngine<P>, id: u64, at: latech.core.source.Orig
     if start == end && e.state.definitions[id].body.is_empty() { return }
     trim_replay(mut e)
     if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
-    let frame = Replay { saved_start: start, saved_end: end, body_trace: trace, simple_call: simple, argument_lengths: lengths }
+    let context: ReplayContext = if simple is .Some(kind) { .Simple(kind) }
+        else if trace is .Some(_) { .Arguments(lengths) } else { .Plain }
+    let frame = Replay { saved_start: start, saved_end: end, body_trace: trace, context }
     if end == 0 {
-        frame.borrowed = .Some(e.state.borrowed.len())
-        e.state.borrowed.push(BorrowedBody { definition: .Some(id) })
+        if e.state.definitions[id].body.len() == 1 {
+            frame.single[0] = e.state.definitions[id].body[0]
+        } else {
+            frame.borrowed = .Some(e.state.borrowed.len())
+            e.state.borrowed.push(BorrowedBody { definition: .Some(id) })
+        }
     }
     e.replay.push(move frame)
 }
 
-@overflow(wrap)
+@inline(always)
+priv fn simple_macro(m: Macro) -> bool {
+    macro_arity(m) == 0 && m.prefix.is_empty() && m.pairs_end == 0 && m.replacements.is_empty()
+}
+
 priv fn expand_macro<P>(mut e: TexEngine<P>, token: PackedToken, id: u64) fails { latech.core.source.CompileError } {
+    let simple = simple_macro(e.state.definitions[id])
+    expand_known_macro(mut e, token, id, simple)?
+}
+
+@overflow(wrap)
+priv fn expand_known_macro<P>(mut e: TexEngine<P>, token: PackedToken, id: u64, plain: bool) fails { latech.core.source.CompileError } {
     let at = unpack_origin(token)
     e.expansion.unproductive += 1
     if e.expansion.unproductive > MAX_UNPRODUCTIVE_EXPANSIONS { fail e.source_map.error(at, "macro expansion did not produce output") }
-    if macro_arity(e.state.definitions[id]) == 0 && e.state.definitions[id].prefix.is_empty() &&
-        e.state.definitions[id].pairs_end == 0 && e.state.definitions[id].replacements.is_empty() {
+    if plain {
         let trace = trace_call(mut e, token, id)?
         let simple: Option<TexTokenKind> = if trace.is_some() { .Some(unpack_kind(token)) } else { .None }
         replay_body(mut e, id, at, trace, simple, [0; 9])?
@@ -368,9 +419,7 @@ priv fn expand_macro<P>(mut e: TexEngine<P>, token: PackedToken, id: u64) fails 
     expand_with_arguments(mut e, token, id, at)?
 }
 
-@overflow(wrap)
-@inline(never)
-priv fn expand_with_arguments<P>(mut e: TexEngine<P>, token: PackedToken, id: u64, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+priv fn match_prefix<P>(mut e: TexEngine<P>, token: PackedToken, id: u64, at: latech.core.source.Origin) -> bool fails { latech.core.source.CompileError } {
     let previous = e.scanner
     e.scanner = .Some(.Matching(at))
     defer { e.scanner = previous }
@@ -383,33 +432,71 @@ priv fn expand_with_arguments<P>(mut e: TexEngine<P>, token: PackedToken, id: u6
             let name = token_text(e, [unpack_token(token)], false)
             report_diagnostic(mut e, t.origin, "Use of $name doesn't match its definition", .None, false,
                 "If you say, e.g., `\\def\\a1{...}', then you must always\nput `1' after `\\a', since control sequence names are\nmade up of letters only. The macro here has not been\nfollowed by the required stuff, so I'm ignoring it.")?
-            return
+            return false
         }
         if !e.alignment.frames.is_empty() && t.kind is .Character(_, .BeginGroup) { alignment_back(mut e, t.kind) }
     }
+    true
+}
+
+@overflow(wrap)
+@inline(never)
+priv fn expand_with_arguments<P>(mut e: TexEngine<P>, token: PackedToken, id: u64, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
+    let prefix = e.state.definitions[id].prefix.len()
+    if prefix != 0 && !match_prefix(mut e, token, id, at)? { return }
     let count = macro_arity(e.state.definitions[id])
     let starts: [u64; 9] = [0; 9]
     let lengths: [u32; 9] = [0; 9]
-    let source_frame: Option<u64> = if count > 0 && e.state.definitions[id].default_argument.is_none() {
+    let source_frame: Option<u64> = if count > 0 && e.state.definitions[id].default_argument is .None {
         replay_arguments(mut e, id, mut starts, mut lengths)
     } else { .None }
     let args: Vec<PackedToken> = []
-    if count > 0 && source_frame.is_none() {
+    if count > 0 && source_frame is .None {
         args = std.mem.take(mut e.expansion.arguments)
         if !scan_arguments(mut e, unpack_token(token), id, mut args, mut starts, mut lengths)? { return }
     }
     let trace = trace_call(mut e, token, id)?
-    let simple: Option<TexTokenKind> = if trace.is_some() && count == 0 && prefix == 0 { .Some(unpack_kind(token)) } else { .None }
+    let simple: Option<TexTokenKind> = if count == 0 && prefix == 0 && trace is .Some(_) { .Some(unpack_kind(token)) } else { .None }
     if e.state.definitions[id].pairs_end == 0 && e.state.definitions[id].replacements.is_empty() {
         replay_body(mut e, id, at, trace, simple, lengths)?
     } else {
+        let context: ReplayContext = if simple is .Some(kind) { .Simple(kind) }
+            else if trace is .Some(_) { .Arguments(lengths) } else { .Plain }
+        // A replacement consisting of just #n can forward an immutable
+        // format span or one token. Take the snapshot before trimming:
+        // the argument may be the very last thing in the caller's frame.
+        let body = macro_body(e.state.definitions[id], e.state.format_body)
+        if body.len() == 2 && body[1].code >> 21 == 12 {
+            let index = ((body[1].code & 0x1fffff) - '1').to_u64()
+            let length = lengths[index]
+            let start = starts[index]
+            if length == 0 {
+                if args.cap() > 0 { args.clear(); e.expansion.arguments = move args }
+                return
+            }
+            if length == 1 {
+                let t: PackedToken = if source_frame is .Some(source) { replay_list(e, source)[start] } else { args[start] }
+                trim_replay(mut e)
+                if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
+                e.replay.push(Replay { single: [t], body_trace: trace, context })
+                if args.cap() > 0 { args.clear(); e.expansion.arguments = move args }
+                return
+            }
+            if source_frame is .Some(source) && e.replay[source].saved_end != 0 {
+                let first = e.replay[source].saved_start + start.to_u32()
+                trim_replay(mut e)
+                if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
+                e.replay.push(Replay { saved_start: first, saved_end: first + length, body_trace: trace, context })
+                return
+            }
+        }
         let output = take_macro_list(mut e.expansion)
         let items = if source_frame is .Some(source) { replay_list(e, source) } else { args.view_of() }
         substitute_arguments(e, id, at, items, starts, lengths, mut output)?
         if !output.is_empty() {
             trim_replay(mut e)
             if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
-            e.replay.push(Replay { tokens: move output, body_trace: trace, simple_call: simple, argument_lengths: lengths })
+            e.replay.push(Replay { tokens: move output, body_trace: trace, context })
         } else { recycle_macro_list(mut e.expansion, move output) }
     }
     if args.cap() > 0 && args.cap() <= MAX_WHATSIT_TOKENS {
@@ -444,7 +531,8 @@ priv fn csname_text<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, a
     defer { e.scanning_csname = previous }
     loop {
         scan_name_replay(mut e, mut name)
-        let t = expanded_packed(mut e)? ?? fail e.source_map.error(at, "missing \\endcsname")
+        let t = expanded_packed(mut e)?
+        if t.code == NO_TOKEN.code { fail e.source_map.error(at, "missing \\endcsname") }
         if e.converted_alias.is_none() && t.code < PACKED_SPACE {
             append_name_char(mut name, t.code & 0x1fffff)
             continue
@@ -468,6 +556,7 @@ priv fn expand_once<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t
     expand_action(mut e, pack_token(t), action)?
 }
 
+@overflow(wrap)
 priv fn expand_after<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, origin: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     // A numeric scan can start its own chain while the outer tokens wait.
     // Bound each chain here and the recursive scans in expanded.
@@ -476,28 +565,30 @@ priv fn expand_after<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, 
     let at = origin
     loop {
         if e.expansion.deferred.len() - base >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
-        let first = raw_required(mut e, at)?
+        let first = read_packed(mut e, .Scan)?
+        if first.code == NO_TOKEN.code { fail e.source_map.error(at, "unexpected end of TeX input") }
         e.expansion.deferred.push(first)
-        let second = raw_required(mut e, at)?
-        if e.raw_noexpand { unread(mut e, second); break }
-        let action = meaning(e, second.kind)
-        if action == .Primitive(.Expandafter) {
-            at = second.origin
+        let second = read_packed(mut e, .Scan)?
+        if second.code == NO_TOKEN.code { fail e.source_map.error(at, "unexpected end of TeX input") }
+        if e.raw_noexpand { unread_packed(mut e, second); break }
+        let action = packed_meaning(e, second.code)
+        if action is .Primitive(.Expandafter) {
+            at = unpack_origin(second)
             continue
         }
-        if !expand_action(mut e, pack_token(second), action)? { unread(mut e, second) }
+        if !expand_action(mut e, second, action)? { unread_packed(mut e, second) }
         break
     }
     let end = e.expansion.deferred.len()
     for i in 0..(end - base) {
         let first = e.expansion.deferred[end - 1 - i]
-        unread(mut e, first)
+        unread_packed(mut e, first)
     }
 }
 
 priv fn expand_action<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, t: PackedToken, action: Meaning) -> bool fails { latech.core.source.CompileError } {
     let at = unpack_origin(t)
-    if action == .Undefined && !e.native_bootstrap && recovery_active(e) {
+    if action is .Undefined && !e.native_bootstrap && recovery_active(e) {
         report_error(mut e, at, "Undefined control sequence")?
         return true
     }
@@ -601,18 +692,17 @@ priv fn expand_action<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
         }
         .Noexpand => {
             let item = read_raw(mut e, .Inspect)? ?? fail e.source_map.error(at, "missing token after \\noexpand")
-            let tokens = take_macro_list(mut e.expansion)
-            tokens.push(pack_token(item))
-            replay_packed(mut e, move tokens, at, false)?
+            trim_replay(mut e)
+            if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
             if !e.alignment.frames.is_empty() { alignment_back(mut e, item.kind) }
-            e.replay[e.replay.len() - 1].noexpand = true
+            e.replay.push(Replay { single: [pack_token(item)], noexpand: true })
             return true
         }
         .Expandafter => expand_after(mut e, at)?
         .Csname => {
             let name = NameBuffer {}
             csname_text(mut e, at, mut name)?
-            let id = lookup_name(e, mut name) ?? intern(mut e, finish_name(move name))
+            let id = lookup_name(e, mut name) ?? insert_control(mut e, finish_name(move name))
             if meaning(e, .Control(id)) == .Undefined { bind(mut e.state, .Control(id), .Primitive(.Relax), false) }
             unread(mut e, TexToken { kind: .Control(id), origin: at })
             return true
@@ -660,21 +750,38 @@ priv fn expand_action<P: latech.core.project.InputProvider>(mut e: TexEngine<P>,
 
 @inline(always)
 priv fn expanded<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) -> Option<TexToken> fails { latech.core.source.CompileError } {
-    let t = expanded_packed(mut e)? ?? return .None
+    let t = expanded_packed(mut e)?
+    if t.code == NO_TOKEN.code { return .None }
     .Some(unpack_token(t))
 }
 
 @overflow(wrap)
-priv fn expanded_packed<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) -> Option<PackedToken> fails { latech.core.source.CompileError } {
+priv fn expanded_packed<P: latech.core.project.InputProvider>(mut e: TexEngine<P>) -> PackedToken fails { latech.core.source.CompileError } {
     if e.expansion_depth >= MAX_EXPANSION_DEPTH {
         fail e.source_map.error(e.source_map.main_origin(), "macro expansion depth exceeded")
     }
     e.expansion_depth += 1
     defer { e.expansion_depth -= 1 }
     loop {
-        let t = read_packed(mut e, .Scan)? ?? return .None
+        let t = replay_token(mut e, .Scan)
+        if t.code == NO_TOKEN.code { t = read_raw_slow(mut e, .Scan)? ?? return NO_TOKEN }
         if !e.frozen && !e.raw_noexpand && command_code(t.code) {
-            let action = packed_meaning(e, t.code)
+            let index = (t.code & 0x7fffffff).to_u64()
+            let action = if t.code >= 0x80000000 && index < e.state.controls.len() && e.alignment.frames.is_empty() {
+                if e.observed.watch { observe_startup_control(e.observed, index.to_u32()) }
+                let code = e.state.dispatch[index]
+                if code >= DISPATCH_MACRO {
+                    if code & DISPATCH_PROTECTED != 0 && (collecting_tokens(e) || e.alignment.peek == .Some(expansion_level(e))) {
+                        e.expansion.unproductive = 0
+                        return t
+                    }
+                    expand_known_macro(mut e, t, (code & DISPATCH_INDEX).to_u64(), code & DISPATCH_SIMPLE != 0)?
+                    continue
+                }
+                if code == DISPATCH_LITERAL { e.expansion.unproductive = 0; return t }
+                if code == DISPATCH_AFTER { expand_after(mut e, unpack_origin(t))?; continue }
+                e.state.controls[index]
+            } else { packed_meaning(e, t.code) }
             if action is .Macro(id) {
                 if !e.state.definitions[id].protected || !(collecting_tokens(e) || e.alignment.peek == .Some(expansion_level(e))) {
                     expand_macro(mut e, t, id)?
@@ -687,7 +794,7 @@ priv fn expanded_packed<P: latech.core.project.InputProvider>(mut e: TexEngine<P
             }
         }
         e.expansion.unproductive = 0
-        return .Some(t)
+        return t
     }
 }
 
@@ -711,8 +818,8 @@ priv fn macro_meaning<P>(e: TexEngine<P>, m: Macro, escape: str) -> str fails { 
         text.push_scalar(macro_marker(m, i))
         text.push_scalar('1' + i.to_u32())
         if m.delimiters.is_empty() { continue }
-        for kind in m.delimiters[i].tokens {
-            append_token_text(mut text, e, kind, true)
+        for code in delimiter_codes(m.delimiters[i]) {
+            append_token_text(mut text, e, decode_kind(code), true)
             if text.len() > 1024 * 1024 { fail e.source_map.error(m.definition, "macro meaning exceeds 1 MiB") }
         }
     }

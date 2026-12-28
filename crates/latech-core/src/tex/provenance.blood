@@ -59,7 +59,7 @@ priv fn retain_deferred_traces(mut captured: Set<u32>, node: Node) {
 
 priv fn pending_trace<P>(e: TexEngine<P>, trace: u32) -> bool {
     for token in e.expansion.deferred {
-        if token.origin.expansion == .Some(trace) { return true }
+        if token.parent == trace + 1 { return true }
     }
     for frame_index in 0..e.replay.len() {
         let frame: view Replay = e.replay[frame_index]
@@ -67,8 +67,9 @@ priv fn pending_trace<P>(e: TexEngine<P>, trace: u32) -> bool {
             if frame.pos < replay_list(e, frame_index).len() && id == trace { return true }
             continue
         }
-        for i in frame.pos..frame.tokens.len() {
-            if unpack_origin(frame.tokens[i]).expansion == .Some(trace) { return true }
+        let items = replay_list(e, frame_index)
+        for i in frame.pos..items.len() {
+            if unpack_origin(items[i]).expansion == .Some(trace) { return true }
         }
     }
     for frame in e.alignment.frames {

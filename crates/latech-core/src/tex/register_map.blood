@@ -65,6 +65,7 @@ priv struct State {
     byte_categories: [u8; 256] = [16; 256]
     live_numbers: Vec<Option<i64>> = []
     controls: Vec<Meaning> = []
+    dispatch: Vec<u32> = []
     par_id: u32 = NO_PAR_ID
     groups: Vec<Group> = []
     saved_entries: u64 = 0

@@ -31,6 +31,7 @@ priv fn print_explanation(mut p: ShowPrinter, explanation: str) {
     p.line()
 }
 
+@cold
 priv fn report_diagnostic<P>(mut e: TexEngine<P>, at: latech.core.source.Origin, message: str, help: Option<(latech.core.source.Origin, str)>, explicit: bool, explanation: str) fails { latech.core.source.CompileError } {
     let label = if e.interaction == .Batch { "TeX diagnostic (log)" } else { "TeX diagnostic" }
     let p = ShowPrinter { newline: number(e.state, .NewLineChar, -1), bytes: !e.native_bootstrap || e.mode == .ClassicBytes, width: e.max_print_line }
@@ -327,7 +328,7 @@ priv fn input_context<P>(e: TexEngine<P>, frame: InputFrame, at: latech.core.sou
 priv fn macro_context<P>(e: TexEngine<P>, frame_index: u64, trace: u32, mut contexts: Vec<ShowContext>) -> bool fails { latech.core.source.CompileError } {
     let frame: view Replay = e.replay[frame_index]
     let .Some(info) = e.source_map.expansions.get(trace.to_u64()) else { return false }
-    if frame.simple_call is .Some(kind) {
+    if frame.context is .Simple(kind) {
         let label = ""
         append_token_text(mut label, e, kind, true)
         let before = "->"
@@ -336,6 +337,7 @@ priv fn macro_context<P>(e: TexEngine<P>, frame_index: u64, trace: u32, mut cont
         contexts.push(ShowContext { label, before, after })
         return true
     }
+    let .Arguments(lengths) = frame.context else { return false }
     let .Macro(id) = meaning(e, .Control(info.name)) else { return false }
     let m: view Macro = e.state.definitions[id]
     if m.definition != info.definition { return false }
@@ -353,7 +355,7 @@ priv fn macro_context<P>(e: TexEngine<P>, frame_index: u64, trace: u32, mut cont
             let operand = replacement[i]
             i += 1
             if digit(unpack_kind(operand), 10) is .Some(index) && index >= 1 && index <= 9 {
-                let end = consumed + frame.argument_lengths[index.to_u64() - 1].to_u64()
+                let end = consumed + lengths[index.to_u64() - 1].to_u64()
                 if end > replay_list(e, frame_index).len() { return false }
                 if frame.pos <= end {
                     contexts.push(ShowContext { label: "<argument> ",
@@ -491,6 +493,7 @@ priv fn queue_box_report<P>(mut e: TexEngine<P>, body: str, at: latech.core.sour
     e.diagnostic_reports += 1
 }
 
+@cold
 priv fn runaway_argument<P>(mut e: TexEngine<P>, call: TexToken, tokens: [TexToken], at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     let p = ShowPrinter { newline: number(e.state, .NewLineChar, -1), bytes: !e.native_bootstrap || e.mode == .ClassicBytes, width: e.max_print_line }
     p.write("Runaway argument?")

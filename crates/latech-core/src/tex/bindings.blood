@@ -22,12 +22,43 @@ priv fn key_of(kind: TexTokenKind) -> Option<Key> {
     }
 }
 
+// Cache only decisions that stay valid for the lifetime of a binding.
+// Active characters, aliases needing conversion, and uncommon commands
+// retain full meaning dispatch. A rebinding updates both tables together.
+priv const DISPATCH_LITERAL: u32 = 1
+priv const DISPATCH_AFTER: u32 = 2
+priv const DISPATCH_MACRO: u32 = 0x80000000
+priv const DISPATCH_PROTECTED: u32 = 0x40000000
+priv const DISPATCH_SIMPLE: u32 = 0x20000000
+priv const DISPATCH_INDEX: u32 = 0x1fffffff
+
+priv fn control_dispatch(state: State, value: Meaning) -> u32 {
+    if value is .Macro(id) && id <= DISPATCH_INDEX.to_u64() {
+        let m: view Macro = state.definitions[id]
+        let code = DISPATCH_MACRO | id.to_u32()
+        if m.protected { code |= DISPATCH_PROTECTED }
+        if simple_macro(m) { code |= DISPATCH_SIMPLE }
+        return code
+    }
+    if value is .Primitive(.Expandafter) { return DISPATCH_AFTER }
+    if !(value is .Token(_)) && !expandable_meaning(value) { return DISPATCH_LITERAL }
+    0
+}
+
+priv fn set_control(mut state: State, id: u32, value: Meaning) {
+    let code = control_dispatch(state, value)
+    state.controls[id] = value
+    state.dispatch[id] = code
+}
+
 // Native bootstrap has builder-dependent primitives. All other engines
 // keep the current meaning in the same slot as the interned name.
 priv fn index_new_control<P>(mut e: TexEngine<P>, id: u32, name: str) {
     if id.to_u64() == e.state.controls.len() {
         let value = initial_meaning(e, name)
+        let code = control_dispatch(e.state, value)
         e.state.controls.push(value)
+        e.state.dispatch.push(code)
     }
 }
 
@@ -52,12 +83,16 @@ priv fn index_job_controls<P>(mut e: TexEngine<P>) {
     } else {
         for i in 0..count { controls.push(lookup_binding(e, .Control(i.to_u32()))) }
     }
+    let dispatch: Vec<u32> = Vec.with_capacity(controls.cap())
+    for value in controls { dispatch.push(control_dispatch(e.state, value)) }
     e.state.controls = move controls
+    e.state.dispatch = move dispatch
 }
 
 priv fn restore_control<P>(mut e: TexEngine<P>, key: Key) {
     if key is .Control(id) && id.to_u64() < e.state.controls.len() {
-        e.state.controls[id] = lookup_binding(e, key)
+        let value = lookup_binding(e, key)
+        set_control(mut e.state, id, value)
     }
 }
 
@@ -174,7 +209,7 @@ priv fn release_binding(mut state: State, value: Meaning) {
 priv fn bind(mut state: State, key: Key, value: Meaning, global: bool) {
     // Capture the new meaning first. A global let can copy its own local binding.
     if value is .Macro(id) { state.definitions[id].references += 1 }
-    if key is .Control(id) && id.to_u64() < state.controls.len() { state.controls[id] = value }
+    if key is .Control(id) && id.to_u64() < state.controls.len() { set_control(mut state, id, value) }
     if global || state.groups.is_empty() {
         for i in 0..state.groups.len() {
             if state.groups[i].saved.bindings.remove(key) is .Some(old) { release_binding(mut state, old) }

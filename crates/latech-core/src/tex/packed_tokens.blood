@@ -13,6 +13,11 @@ priv struct PackedToken {
 
 priv const PACKED_SPACE: u32 = 16 << 21
 
+// Tag 1023 is outside every character, font and math tag, with the
+// control bit clear. Keep the hot return value to a single 16-byte token.
+// This sentinel is confined to the reader and never enters a token list.
+priv const NO_TOKEN: PackedToken = PackedToken { code: 0x7fffffff, start: 0, end: 0, parent: 0 }
+
 @inline(always)
 priv fn pack_kind(kind: TexTokenKind) -> u32 {
     match kind {
@@ -86,9 +91,12 @@ priv fn command_code(code: u32) -> bool {
 
 @inline(always)
 priv fn packed_meaning<P>(e: TexEngine<P>, code: u32) -> Meaning {
-    if code >= 0x80000000 && !e.observed.watch && e.alignment.frames.is_empty() {
+    if code >= 0x80000000 && e.alignment.frames.is_empty() {
         let id = (code & 0x7fffffff).to_u64()
-        if id < e.state.controls.len() { return e.state.controls[id] }
+        if id < e.state.controls.len() {
+            if e.observed.watch { observe_startup_control(e.observed, id.to_u32()) }
+            return e.state.controls[id]
+        }
     }
     meaning(e, decode_kind(code))
 }

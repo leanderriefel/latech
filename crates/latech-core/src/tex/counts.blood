@@ -255,6 +255,7 @@ priv fn packed_digit(code: u32, radix: i64) -> Option<i64> {
     .None
 }
 
+@overflow(wrap)
 priv fn integer<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: latech.core.source.Origin) -> i64 fails { latech.core.source.CompileError } {
     if e.number_depth >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "integer scanning depth exceeded") }
     e.number_depth += 1
@@ -291,7 +292,8 @@ priv fn integer<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: l
         let d = packed_digit(token.code, radix) ?? fail e.source_map.error(unpack_origin(token), "missing integer digits")
         value = value * radix + d
         if value > MAX_TEX_INTEGER { fail e.source_map.error(unpack_origin(token), "Number too big") }
-        let .Some(next) = expanded_packed(mut e)? else { break }
+        let next = expanded_packed(mut e)?
+        if next.code == NO_TOKEN.code { break }
         if packed_digit(next.code, radix).is_none() {
             if next.code != PACKED_SPACE { unread(mut e, unpack_token(next)) }
             break

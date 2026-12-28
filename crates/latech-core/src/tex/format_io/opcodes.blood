@@ -250,8 +250,9 @@ priv fn encode_definitions(mut w: FormatWriter, state: State, traced: bool) fail
         }
         for delimiter in m.delimiters {
             put_word(mut w, delimiter.marker.to_u64())?
-            put_word(mut w, delimiter.tokens.len())?
-            for kind in delimiter.tokens { put_kind(mut w, kind)? }
+            let codes = delimiter_codes(delimiter)
+            put_word(mut w, codes.len())?
+            for code in codes { put_kind(mut w, decode_kind(code))? }
         }
         if m.default_argument is .Some(tokens) { put_tokens(mut w, tokens.view().view_of())? }
     }
@@ -309,10 +310,11 @@ priv fn decode_definitions(mut r: FormatReader, mut state: State, traced: bool) 
             for _ in 0..args {
                 let marker = checked_scalar(read_word(mut r)?)?
                 let token_count = read_count(mut r, MAX_WHATSIT_TOKENS, 32)?
-                let tokens: Vec<TexTokenKind> = Vec.with_capacity(token_count)
-                for _ in 0..token_count { tokens.push(read_kind(mut r)?) }
+                let delimiter = MacroDelimiter { marker }
+                if token_count > 4 { delimiter.spill.reserve(token_count) }
+                for _ in 0..token_count { push_delimiter(mut delimiter, read_kind_code(mut r)?) }
                 if token_count != 0 { m.delimited = true }
-                m.delimiters.push(MacroDelimiter { marker, tokens: move tokens })
+                m.delimiters.push(move delimiter)
             }
         } else { m.plain_args = args.to_u8() }
         if header & (1 << 28) != 0 {

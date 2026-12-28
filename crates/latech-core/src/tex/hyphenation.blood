@@ -174,6 +174,7 @@ priv fn child(edges: [Edge], code: u32) -> Option<u64> {
 
 // Zero denotes a word boundary. Replacement returns the previous definition
 // so the scanner can report TeX's duplicate-pattern diagnostic at its delimiter.
+@overflow(wrap)
 pub fn State.insert_pattern(mut s: State, lang: u8, letters: [u32], digits: [u8],
                             origin: latech.core.source.Origin) -> Option<latech.core.source.Origin> fails { Error } {
     if s.frozen { fail .Frozen }
