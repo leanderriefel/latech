@@ -128,11 +128,18 @@ priv fn rule(mut p: Parser, style: u64) -> str fails { ParseError } {
 }
 
 priv fn gen_delimiter(value: str, left: bool) -> str {
-    if value == "\\{" && left { return "{" }
-    if value == "\\}" && !left { return "}" }
-    if value.starts_with("\\") && lookup(DELIMITERS, value) != "" { return value[1..].clone() }
-    let allowed = if left { "([⟨⌊⌈⟮⎰┌└" } else { ")]⟩⌋⌉⟯⎱┐┘?!" }
-    if value != "" && allowed.contains(value) { value.clone() } else { "" }
+    // Unlike \left and \right, \genfrac selects by atom class and keeps the command name.
+    let allowed = match value {
+        "(" | "[" | "⟨" | "⌊" | "⌈" | "⟮" | "⎰" | "┌" | "└" |
+        "\\{" | "\\langle" | "\\lbrace" | "\\lbrack" | "\\lceil" | "\\lfloor" | "\\lgroup" |
+        "\\lmoustache" | "\\lparen" | "\\lvert" | "\\lVert" | "\\@ulcorner" | "\\@llcorner" => left
+        ")" | "]" | "⟩" | "⌋" | "⌉" | "⟯" | "⎱" | "┐" | "┘" | "?" | "!" |
+        "\\}" | "\\rangle" | "\\rbrace" | "\\rbrack" | "\\rceil" | "\\rfloor" | "\\rgroup" |
+        "\\rmoustache" | "\\rparen" | "\\rvert" | "\\rVert" | "\\@urcorner" | "\\@lrcorner" => !left
+        _ => false
+    }
+    if !allowed { return "" }
+    if value.starts_with("\\") { value[1..].clone() } else { value.clone() }
 }
 
 priv fn genfrac(mut p: Parser, depth: u64, font: str, style: u64) -> str fails { ParseError } {
@@ -159,7 +166,22 @@ priv fn genfrac(mut p: Parser, depth: u64, font: str, style: u64) -> str fails {
 }
 
 priv fn genfrac_fence(mut p: Parser, left: bool) -> str fails { ParseError } {
-    let value = raw_argument(mut p)?.replace("\\relax", "").trim()
+    skip(mut p)
+    let value = if eat(mut p, "{") {
+        let token = ""
+        let count: u64 = 0
+        while true {
+            skip(mut p)
+            if eat(mut p, "}") { break }
+            if peek(p) == "" { fail error(p, "Expected }") }
+            if eat(mut p, "\\relax") { continue }
+            if count == 0 { token = peek(p).to_owned() }
+            count += 1
+            scan_branch(mut p, false)?
+        }
+        if count != 1 { return "" }
+        token
+    } else { raw_argument(mut p)? }
     if value == "\\sqrt" || value == "\\frac" {
         let end = position(p)
         fail ParseError { message: "Expected a math argument", position: if end == 0 { 0 } else { end-1 } }

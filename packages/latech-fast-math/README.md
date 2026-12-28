@@ -5,7 +5,7 @@ natively and in WebAssembly. The ES module loads its sibling WASM file once
 during import. Both render functions are synchronous after import. The browser
 handles layout and drawing using its available math fonts.
 
-The 85 native Blood tests compare exact MathML for 144 benchmark expressions
+The 88 native Blood tests compare exact MathML for 144 benchmark expressions
 and cover errors, macro expansion, text, tables and trust decisions. After
 building, run `npm test` in this package to run the Blood tests and 2,228
 WebAssembly feature assertions. The rebuilt module matched the frozen build
@@ -203,13 +203,17 @@ tokens around the matched number and unit, while an empty braced value is
 treated as zero.
 
 `\genfrac{left}{right}{thickness}{style}{numerator}{denominator}` sets the
-delimiters, bar, and style for one fraction. Each delimiter argument is parsed
-as math. A single matching opening or closing delimiter selects that side, such
-as `(` and `)`, `\langle` and `\rangle`, or `\lvert` and `\rvert`. Other
+delimiters, bar, and style for one fraction. Fast Math skips comments,
+whitespace and `\relax` inside grouped delimiter arguments. The left side
+accepts one opening atom and the right side accepts one closing atom.
+Examples include `(` and `)`, `\langle` and `\rangle`, or `\lvert` and `\rvert`. Other
 valid math arguments are ignored as in KaTeX, so `\genfrac{x}{y}{}{}{a}{b}`
 omits both delimiters. Use `{}` or `.` on either side to omit that delimiter.
 Command delimiters use KaTeX's MathML spelling, for example `\langle` becomes
-the fence text `langle`.
+the fence text `langle`. The internal corner commands in
+`\genfrac{\@ulcorner}{\@urcorner}{}{}{a}{b}` produce the fence text
+`@ulcorner` and `@urcorner`. These commands remain invalid after
+`\left` and `\right`.
 
 The thickness uses KaTeX's size parser. An empty braced thickness keeps the
 default bar. Use `{0pt}` to remove it. Braced values follow KaTeX's looser size
@@ -1624,12 +1628,12 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-The first mismatch occurs in inline mode at case 6982. Fast Math omits
-the corner delimiters in `\genfrac{\@ulcorner}{\@urcorner}{}{}{a}{b}`.
+The first mismatch occurs in inline mode at case 7422. For
+`\text{a}\space\text{b}`, Fast Math emits three `mtext` nodes and KaTeX emits one.
 A separate [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list. Normalized MathML matched for 53,611 of
-56,662 expression and mode pairs. Compared with `ba4b4fa2`, the paired-script
-fix recovered both modes of `1{2}_3^4` without losing any matches.
+continued through the full list. Normalized MathML matched for 53,629 of
+56,662 expression and mode pairs. Compared with `91247928`, the
+`\genfrac` delimiter fix recovered 18 pairs without losing any matches.
 KaTeX rejected all 6,367 inputs expected to fail.
 Fast Math rejected the same 5,393 inputs as the frozen build at `9becb5e5`,
 with identical messages and positions.

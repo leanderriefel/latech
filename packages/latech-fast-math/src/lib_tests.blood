@@ -102,6 +102,33 @@ test "box assignments preserve definition scope and reject missing names and bod
     assert_error(r"\raisebox{2pt}{\let x", "Expected }", 21)
 }
 
+test "generalized fractions keep internal corner names as fences" {
+    let open = r#"<mo fence="true" stretchy="true" symmetric="true" form="prefix" lspace="0" rspace="0">"#
+    let close = r#"<mo fence="true" stretchy="true" symmetric="true" form="postfix" lspace="0" rspace="0">"#
+    let args = "<mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow>"
+    assert_body(r"\genfrac{\@ulcorner}{\@urcorner}{}{}{a}{b}",
+        "<mrow>$open@ulcorner</mo><mfrac>$args</mfrac>$close@urcorner</mo></mrow>")?
+    assert_body(r"\genfrac{\@llcorner}{\@lrcorner}{1pt}{0}{a}{b}",
+        "<mstyle scriptlevel=\"0\" displaystyle=\"true\"><mrow>$open@llcorner</mo><mfrac linethickness=\"0.1em\">$args</mfrac>$close@lrcorner</mo></mrow></mstyle>")?
+    assert_error(r"\left\@ulcorner x\right.", r"Invalid delimiter \@ulcorner", 5)
+    assert_error(r"\left.x\right\@urcorner", r"Invalid delimiter \@urcorner", 13)
+}
+
+test "generalized fractions accept only opening atoms on the left and closing atoms on the right" {
+    let bare = render_to_string(r"\genfrac{}{}{}{0}{a}{b}")?
+    for pair in [r"{\rangle}{\langle}", r"{\}}{\{}", r"{\@urcorner}{\@llcorner}", r"{\vert}{\Vert}",
+        r"{\ulcorner}{\urcorner}", r"{([}{?!}"] {
+        assert render_to_string("\\genfrac$pair{}{0}{a}{b}")? == bare
+    }
+    assert render_to_string(r"\genfrac{\langle}{\lvert}{}{}{a}{b}")? == render_to_string(r"\genfrac{\langle}{}{}{}{a}{b}")?
+}
+
+test "comments and relax do not count as generalized fraction delimiters" {
+    let expected = render_to_string(r"\genfrac{(}{)}{}{0}{a}{b}")?
+    assert render_to_string("\\genfrac{%c\n(}{)}{}{0}{a}{b}")? == expected
+    assert render_to_string("\\genfrac{\\relax %}\n ( \\relax}{\\relax %{\n ) \\relax}{}{0}{a}{b}")? == expected
+}
+
 test "a generalized fraction scans its denominator after the delimiters, thickness and style" {
     let prefix = r"\genfrac{[}{]}{1pt}{0}{1}"
     let empty = render_to_string("$prefix{}")?
