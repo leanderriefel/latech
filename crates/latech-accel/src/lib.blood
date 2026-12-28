@@ -1,9 +1,15 @@
 namespace latech.accel
 
+@repr(transparent)
+priv linear struct NativePages { priv raw: u64 }
+
 @target(os: "linux")
 pub shareable extern service Accel {
     fn available() -> u32 = "latech_accel_available"
     fn cvm(input: [u8], files: [u8], mut out: [u8], mut image: [u8], load: u64, limit: u64, mut stats: [u64]) -> u32 = "latech_accel_cvm"
+    priv fn cvm_pages(input: [u8], files: [u8], mut out: [u8], mut image: [u8], load: u64, limit: u64,
+                      mut stats: [u64], mut status: u32) -> Option<NativePages> = "latech_accel_cvm_pages_run"
+    priv fn cvm_pages_take(pages: NativePages, mut out: [u8]) -> u32 = "latech_accel_cvm_pages_take"
     fn text(input: [u8]) -> u64 = "latech_accel_text"
     fn letters(input: [u8]) -> u64 = "latech_accel_letters"
     fn line(input: [u8]) -> u64 = "latech_accel_line"

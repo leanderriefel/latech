@@ -145,7 +145,9 @@ static const T *glyph(VM *v, T id, T c) {
     T *p = v->im->pool + f->metrics + (c - f->first) * 5;
     return p[0] ? p + 1 : NULL;
 }
+static BoxSize layout_size(VM *, T);
 static BoxSize box_at(VM *v, T slot) {
+    if (v->layout && v->im->eq[slot].val < 0) return layout_size(v, slot);
     T id = v->im->eq[slot].val;
     BoxSize box = {};
     if (id) memcpy(&box, v->im->pool + id, sizeof box);

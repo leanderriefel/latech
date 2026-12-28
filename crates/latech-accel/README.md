@@ -52,20 +52,24 @@ Blood 0.0.23 accepts `-std=c23` and `-O3` in the manifest. It sets
 `-march`, `-mavx2`, `-mbmi` and `-funroll-loops`. The C functions declare
 their ISA requirements with Clang's target attribute.
 
-## Experimental execution VM
+## Experimental TeX VM
 
-Use `run_cvm` for byte-oriented macro and register jobs on Linux. It has its own
-execution tokenizer and never reads the filesystem. The compiler, editor,
-layout and PDF paths still use their existing engines. On other targets the
-wrapper returns status 9 so callers can select the existing Blood engine.
+The Linux VM has two Blood entry points. Both use the execution tokenizer
+and read only the files supplied by the caller.
 
-The native entry takes source bytes, a virtual file table, writable output
-and image slices, the length of a previous dump and a raw-token budget.
-Use disjoint slices. Each virtual file consists of a name, a zero byte, its
-contents and another zero byte. A lookup can omit the `.tex` suffix.
-The returned fields describe the status, output length, dump length and
-charged token reads. Read output only up to `written`. Discard partial state
-on error. No pointer survives the call.
+- `run_cvm` runs macros, measures boxes and saves formats. It executes writes
+  immediately and sends messages and nonspace text to the output buffer.
+- `run_cvm_shipped` runs layout and returns `(CvmResult, PageStream)`.
+  It keeps diagnostics separate from the pages. A box carries its deferred
+  writes until shipout. Each shipped copy runs the writes again, except
+  inside leaders. Prefix a write with `\immediate` to execute it during input.
+
+Pass the source bytes, a virtual file table, disjoint writable output and
+image slices, the previous dump length and a token budget. Read only the
+first `written` output bytes. Check `status` even when the page list is empty.
+A failed job discards its pages. Both wrappers return 9 outside Linux.
+Callers must arrange any retry with the ordinary Blood engine using the
+original inputs and a fresh image.
 
 | Status | Meaning |
 | --- | --- |
@@ -81,9 +85,10 @@ on error. No pointer survives the call.
 | 9 | Unsupported operation or target |
 
 An empty image selects a transient arena. To save a format, pass a fresh
-four-byte-aligned buffer, set `load` to zero, execute `\dump` and persist the
-first `dump_len` bytes. The CVM2 image includes a header, a compact pool,
-the used fonts and symbols, nonzero register bindings and the name bytes.
+four-byte-aligned buffer and set `load` to zero. Execute `\dump` with
+`run_cvm` and save the first `dump_len` bytes. The CVM2 image includes a
+header, a compact pool, the used fonts and symbols, nonzero register bindings
+and the name bytes.
 Dumping walks live bindings and preserves shared lists. A format can hold
 65,536 symbols, 2 MiB of names and up to 67,108,864 pool words. The VM
 reserves virtual address space for the pool at entry and touches pages on
@@ -104,80 +109,118 @@ when a vector scan or integer fast path cannot proceed. The engine limits
 frames, groups, conditionals and delayed expansions to 16,384 each and
 nested expression or expansion calls to 96.
 
-### Run TeX Live initialization
+### Supply files and read pages
 
-Build the native launcher from this directory on Linux. Use a fresh scratch
-directory for each job that writes files. The launcher creates new local
-files exclusively and refuses to overwrite an existing AUX file.
+For text files, repeat `name NUL contents NUL`. To include binary files,
+start the [file table](native/cvm_files.h) with `LCVF` and a `u32` version of 1.
+All integers are little-endian. Repeat this record for each file without
+padding or terminators. Lengths count bytes.
 
-```sh
-clang -std=c23 -O3 bench/initex.c native/tex_cvm.c native/tex_scan_avx2.c -o /tmp/cvm-initex
-python3 bench/formats.py /tmp/cvm-initex /path/to/latech
+```text
+u32 name_length | u32 data_length | name bytes | data bytes
 ```
 
-The comparison uses the installed `kpsewhich` and pdfTeX recorder to discover
-input directories before timing. Each engine then reads its own inputs.
-The harness runs one warm-up and five rounds on CPU 2, rotates engine order,
-removes old images and checks every fresh dump in a separate process.
-Plain replay checks the version, a measured glyph and the strut dimensions.
-LaTeX replay runs a 1,000-step expl3 integer sum and a string conversion.
-Times include process startup, file I/O and format writing or mapping.
-The inner CVM timer starts after opening the main source and stops before
-printing the diagnostic stream.
+Names must be nonempty and contain no NUL bytes. Include the TFM files
+used for ligatures and kerning, even when the format has glyph dimensions.
+If shaping needs a missing TFM file, the VM returns status 8. The C launchers
+use host file callbacks. Only the host can create output files.
 
-To run the launcher independently, pass each TeX or TFM directory with
-`-I`. Search starts in the working directory. Only basenames and an optional
-leading `./` are accepted. For example, from a fresh directory run
+`PageStream.parse` decodes the [LCVP stream](native/cvm_pages.h) and reports
+a `PageError` with a byte offset on malformed records. If the VM ships no
+pages, the stream is empty. Otherwise it starts with `LCVP` and a `u32`
+version of 1. Each record starts with a one-byte tag. All multibyte
+integers are little-endian. Lengths count bytes.
 
-```sh
-printf '%s\n' '\input plain \dump' > plain-init.tex
-/tmp/cvm-initex -I "$(dirname "$(kpsewhich plain.tex)")" \
-  -I "$(dirname "$(kpsewhich hyphen.tex)")" \
-  -I "$(dirname "$(kpsewhich cmr10.tfm)")" \
-  -I "$(dirname "$(kpsewhich manfnt.tfm)")" plain-init.tex save plain.cvm
-printf '%s\n' '\message{\fmtversion: \fontname\tenrm}\end' > job.tex
-/tmp/cvm-initex job.tex load plain.cvm
+| Tag | Record | Fields in order |
+| --- | --- | --- |
+| 1 | Begin page | `i32 width`, `i32 height` |
+| 2 | Glyph | `u16 name_length`, TFM name bytes, `i32 font_size`, `u8 slot`, `i32 x`, `i32 y` |
+| 3 | Rule | `i32 x`, `i32 y`, `i32 width`, `i32 height` |
+| 4 | End page | None |
+| 5 | Special or PDF literal | `u8 kind`, `i32 x`, `i32 y`, `u32 length`, raw bytes |
+
+Dimensions and coordinates use TeX scaled points. Coordinates include the
+page offsets and start at the page's top left. Glyphs use the baseline.
+Rules use the top left corner. Tag 5 uses kind 0 for `\special`, 1 for
+`\pdfliteral`, 2 for `\pdfliteral direct` and 3 for `\pdfliteral page`.
+
+In C, pass a zero-initialized `CvmPageStream` to
+[`latech_accel_cvm_pages_host`](native/cvm_host.h). Read the stream only
+on success. Call `cvm_pages_free` after each job, including failed jobs.
+
+### Build a two-pass article PDF
+
+Run this example in Bash from `crates/latech-accel` on Linux with Clang 21,
+TeX Live, Computer Modern Type 1 fonts and Poppler. Use a fresh directory
+because initialization creates `texsys.aux`. The pdfTeX recorder supplies
+search directories. The native launchers build the CVM format and PDF.
+
+```bash
+work=$(mktemp -d)
+clang -std=c23 -O3 bench/initex.c native/tex_cvm.c native/tex_scan_avx2.c -o "$work/initex"
+clang -std=c23 -O3 bench/compile.c native/tex_cvm.c native/tex_scan_avx2.c \
+	native/flate_avx2.c -o "$work/compile"
+(
+	set -e
+	cd "$work"
+	mkdir recorder
+	cp "$(kpsewhich pdflatex.ini)" .
+	pdftex -ini -etex -interaction=nonstopmode -halt-on-error -no-shell-escape \
+		-recorder -output-directory=recorder pdflatex.ini > recorder/stdout
+	awk '/^INPUT \// && !/^INPUT \/dev\// {
+		sub(/^INPUT /, ""); sub(/\/[^/]*$/, ""); if (!seen[$0]++) print
+	}' recorder/pdflatex.fls > paths.txt
+	includes=()
+	while IFS= read -r dir; do includes+=(-I "$dir"); done < paths.txt
+	./initex "${includes[@]}" pdflatex.ini save pdflatex.cvm > initex.log
+	printf '%s\n' '\documentclass{article}' '\begin{document}' \
+		'\section{Example}\label{sec:example}See Section~\ref{sec:example}.' '\end{document}' > sample.tex
+	for pass in 1 2; do
+		./compile "${includes[@]}" pdflatex.cvm sample.tex sample.pdf > "pass-$pass.log"
+	done
+	pdftotext sample.pdf -
+)
 ```
 
-The launcher supplies file callbacks and starts with INITEX category codes.
-The Blood entry keeps its original brace and parameter categories and
-virtual file table. It cannot open disk files. The NUL-delimited table
-cannot represent binary TFM data. Use the launcher for real TeX Live jobs.
+The second pass reads `sample.aux`. The text extracted from `$work/sample.pdf`
+includes "See Section 1." The launcher looks for project inputs relative to
+the main source. Use repeated `-I` options for extra directories. The launcher
+accepts one AUX and one TOC output per job in the working directory.
+For macro replay alone, use `./initex job.tex load pdflatex.cvm` in
+the scratch directory. Supply the same `-I` options before `job.tex`
+when the source needs other files.
 
-### Execution limits
+The launcher supports text articles with paragraph breaking, hyphenation,
+basic alignments, boxes, rules and page breaks. The PDF writer needs matching
+TFM and PFB files and embeds full Type 1 fonts. Use the default magnification.
+General math, graphics, custom PDF page attributes and arbitrary package
+outputs remain unsupported. Formats store only box dimensions. Define
+boxes with visible contents in the document source.
 
-The diagnostic stream concatenates messages and nonspace text. Writes
-execute immediately. Numbered host streams can create files. No command
-launches a shell. The VM implements initialization-time box dimensions,
-TFM glyph metrics, register arithmetic and expansion. It retains patterns,
-exceptions and glyph mappings for later use. It does not break paragraphs,
-apply hyphenation, typeset math, build pages or serialize a PDF. A successful
-article replay proves only macro execution. Some layout commands can be
-bound in definitions but return status 9 when executed. Regex matching uses
-the system POSIX extended syntax and reports only match status.
+The launcher has no automatic fallback. Check the rendered pages and
+generated files before relying on a successful run.
 
-For shipout, send glyph, glue, kern, rule, box, penalty and deferred-write
-events to the layout engine. Connect the resulting pages to the existing
-PDF writer. Compare page geometry, text and generated files before enabling
-this path in the compiler. Keep original inputs available for whole-job
-retry when a primitive is unsupported.
+### Compare two-pass builds
 
-### Compare native execution
+Set `LATECH` to a release CLI, `LTF` to a matching
+[Latech pdflatex format](../../docs/NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format)
+and `TEXLIVE_ROOT` to its TeX Live installation. Run from the same shell
+with Python 3.9 or newer, libpng 1.6 and the Poppler tools on PATH.
 
-Build the `latech-accel` release cdylib and the `latech.cli.main` release
-executable. Run `python3 bench/compare.py /path/to/libcvm.so /path/to/latech`
-from this directory. The script compiles a file launcher with Clang. Each
-native call crosses the exported Blood benchmark entry and the same Blood
-wrapper used in tests. It starts all engines on Linux CPU 2, rotates their
-order and reports the median of six process wall times after one warm-up.
-The timed interval includes startup and file I/O. It excludes compilation.
+```bash
+python3 bench/compile.py "$LATECH" "$work/pdflatex.cvm" \
+	--cvm-cli "$work/compile" --ltf "$LTF" --texlive-root "$TEXLIVE_ROOT" \
+	--paths-file "$work/paths.txt" --rounds 1
+```
 
-The comparison requires the complete marked message bytes to match an
-independent expected value on every run. The hash covers that payload,
-including its marker. Logs, engine banners and binary formats differ.
-Throughput uses the same CVM token count divided by each engine's elapsed
-time. These are normalized rates. An engine's own token accounting can
-differ, especially for lookahead and expansion. The final column times just
-the CVM call and any format mapping or saving inside the launcher. The seed
-has an empty message stream. Its replay checks a restored parameterized macro,
-count and token list. These workloads measure macro execution only.
+This runs one warm-up and one measured trial per document and engine.
+Omit `--rounds 1` for five trials. If CPU 2 is unavailable, select an
+allowed CPU with `--cpu`. The script rotates CVM, Latech and pdfLaTeX,
+times each process and retains the AUX between passes. It compares page
+counts, font reports, extracted text, AUX bytes and rendered pixels at
+144 dpi. Any failed trial or difference returns exit code 1, even if only
+the `pdffonts` reports differ.
+
+[formats.py](bench/formats.py) measures format creation and replay.
+[compare.py](bench/compare.py) checks marked macro output through the Blood
+benchmark export. Neither measures PDF compilation.

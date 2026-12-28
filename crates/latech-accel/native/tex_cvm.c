@@ -54,6 +54,7 @@ enum {
     MAGIC = 0x324d5643,
 };
 enum { BAD = 1, LIMIT, DEPTH_ERROR, CAPACITY, UNDEFINED, ARITH, FORMAT, FILE_ERROR, UNSUPPORTED };
+enum { PDF_LITERAL_CODE = 79 };
 enum { GLOBAL = 1, LONG = 2, OUTER = 4, PROTECTED = 8 };
 enum {
     Undefined,
@@ -144,6 +145,7 @@ enum {
     Else,
     Or,
     Fi,
+    MarkValue,
     Ops
 };
 typedef struct {
@@ -578,13 +580,16 @@ typedef struct {
     char timestamp[40];
     T capacity, top, at, nt, nb, depth, ns, ncond, na, rec, restricted, custom;
     T rescanned, after, delayed[DEPTH];
-    uint64_t steps, limit;
+    uint64_t remaining;
     bool simd, dump, rebuild, paragraph, math_mode, display;
     Byte letters[16];
     const Byte *files;
     size_t files_len, out_len, out_max;
     Byte *out;
     const CvmHost *host;
+    CvmPageStream *pages;
+    void *shaping;
+    struct Layout *layout;
     CvmFile in[16];
     size_t cursor[16];
     bool eof[16], writing[16];
@@ -624,8 +629,8 @@ static inline void enter(VM *v) {
 }
 
 static inline void charge(VM *v, T n) {
-    if (n > v->limit - v->steps) fail(v, LIMIT);
-    v->steps += n;
+    if (n > v->remaining) fail(v, LIMIT);
+    v->remaining -= n;
 }
 
 static inline Eq meaning(VM *v, T t) {
@@ -1074,8 +1079,9 @@ static void copy_plain_run(VM *v, T delim) {
 #if defined(__x86_64__)
     if (!v->top || !v->simd) return;
     Frame *f = v->stack + v->top - 1;
-    if (f->n < 8 || f->literal) return;
+    if (f->n < 8 || f->literal || *f->p >= ARG) return;
     T n = plain_run(f->p, f->n, delim);
+    if (!n) return;
     if (n > TEMP - v->nt) fail(v, CAPACITY);
     charge(v, n);
     memcpy(v->tmp + v->nt, f->p, n * sizeof(T));
@@ -1139,22 +1145,11 @@ static void argument(VM *v, const T *d, T n, bool long_ok) {
 }
 // Scan into tmp before retiring exhausted callers. A caller may own the very
 // arguments we are reading. The borrowed replacement text always lives in pool.
-static inline void macro(VM *v, Eq e) {
-    const T *p = v->im->pool + e.val;
-    T len = p[0], prefix = p[1];
-    p += 2;
-    if (!prefix) {
-        if (!len) return;
-        trim(v);
-        Frame *f = frame(v);
-        f->p = p;
-        f->n = len;
-        return;
-    }
+static __attribute__((noinline)) void macro_args(VM *v, const T *p, T len, T prefix, bool long_ok) {
     T mark = v->nt, index[10] = {0}, args = 0;
     v->restricted++;
     if (prefix == 1 && *p == ARG + 1) {
-        argument(v, NULL, 0, e.flags & LONG);
+        argument(v, NULL, 0, long_ok);
         index[++args] = v->nt - mark;
     } else {
         T i = 0;
@@ -1166,7 +1161,7 @@ static inline void macro(VM *v, Eq e) {
             T a = ++i;
             while (i < prefix && (p[i] <= ARG || p[i] > ARG + 9))
                 i++;
-            argument(v, p + a, i - a, e.flags & LONG);
+            argument(v, p + a, i - a, long_ok);
             index[++args] = v->nt - mark;
         }
     }
@@ -1181,6 +1176,20 @@ static inline void macro(VM *v, Eq e) {
         idx[i] = base + index[i];
     memcpy(allocate(v, v->nt - mark), v->tmp + mark, (v->nt - mark) * sizeof(T));
     v->nt = mark;
+}
+
+static inline void macro(VM *v, Eq e) {
+    const T *p = v->im->pool + e.val;
+    T len = p[0], prefix = p[1];
+    if (prefix) {
+        macro_args(v, p + 2, len, prefix, e.flags & LONG);
+        return;
+    }
+    if (!len) return;
+    trim(v);
+    Frame *f = frame(v);
+    f->p = p + 2;
+    f->n = len;
 }
 
 enum { NORMAL, FULL };
@@ -1385,12 +1394,26 @@ static int64_t digits(VM *v, T t, int base, bool dim) {
 }
 
 #include "cvm_metrics.h"
+#include "cvm_files.h"
+#include "cvm_shaping.h"
+#include "cvm_break.h"
+static int32_t layout_lastkern(VM *);
+static int layout_group_type(VM *);
+static bool layout_mode(VM *, int);
+static void expand_mark(VM *, int);
+static Glue glue(VM *, bool);
 static int32_t internal(VM *v, int which) {
     if (which == 0) return v->depth;
     if (which == 2) return v->ncond;
     if (which == 3) return v->last_penalty;
     if (which == 4) return v->last_skip.width;
     if (which == 5) return v->last_type - 1;
+    if (which == 6) return layout_lastkern(v);
+    if (which == 11) return layout_group_type(v);
+    if (which >= 7) {
+        Glue g = glue(v, false);
+        return which == 7 ? g.grow : which == 8 ? g.reduce : which == 9 ? g.stretch : g.shrink;
+    }
     for (T i = v->top; i; i--)
         if (v->stack[i - 1].src) return v->stack[i - 1].line;
     return 0;
@@ -1445,6 +1468,10 @@ static int32_t number(VM *v) {
     return checked(v, n * sign);
 }
 
+static inline int operator_precedence(T t) {
+    return t == other('*') || t == other('/') ? 2 : t == other('+') || t == other('-') ? 1 : 0;
+}
+
 static int32_t expr(VM *v, int precedence) {
     enter(v);
     T t;
@@ -1475,20 +1502,25 @@ static int32_t expr(VM *v, int precedence) {
     n *= sign;
 operators:
     for (;;) {
-        if (v->top && v->stack[v->top - 1].n) {
-            Frame *f = &v->stack[v->top - 1];
-            t = *f->p;
-            if (t < ARG || (t >= CS && t < CS + SYMBOLS && meaning(v, t).op == Relax)) {
-                int p = t == other('*') || t == other('/') ? 2 : t == other('+') || t == other('-') ? 1 : 0;
-                if (t != SP && p <= precedence && (precedence || meaning(v, t).op != Relax)) break;
+        int p;
+        Frame *f = v->top ? &v->stack[v->top - 1] : NULL;
+        t = f && f->n ? *f->p : 0;
+        if (t && t < ARG) {
+            p = operator_precedence(t);
+            if (t != SP && p <= precedence) break;
+            charge(v, 1);
+            f->p++;
+            f->n--;
+            if (t == SP) continue;
+        } else {
+            if (precedence && t >= CS && t < CS + SYMBOLS && meaning(v, t).op == Relax) break;
+            t = next(v, NORMAL) & ~LITERAL;
+            if (spacer(v, t)) continue;
+            p = operator_precedence(t);
+            if (p <= precedence) {
+                if (precedence || meaning(v, t).op != Relax) back(v, t);
+                break;
             }
-        }
-        t = next(v, NORMAL) & ~LITERAL;
-        if (spacer(v, t)) continue;
-        int p = t == other('*') || t == other('/') ? 2 : t == other('+') || t == other('-') ? 1 : 0;
-        if (p <= precedence) {
-            if (precedence || meaning(v, t).op != Relax) back(v, t);
-            break;
         }
         int64_t b = expr(v, p);
         if (t == other('+'))
@@ -1514,7 +1546,7 @@ static int32_t measure(VM *v, bool mu, int32_t *order) {
     int sign = signs(v, &t);
     Eq e = meaning(v, t);
     int64_t n;
-    if (e.op == Internal && e.val == 4) return sign * v->last_skip.width;
+    if (e.op == Internal && (e.val == 4 || e.val == 6 || e.val == 9 || e.val == 10)) return sign * internal(v, e.val);
     if (e.op == BoxDim) return sign * box_at(v, BOXES + bounded(v, 32768)).dim[e.val];
     if (e.op == FontParam && !e.val) return checked(v, (int64_t)sign * *font_param(v, e));
     if (e.op == Register || e.op == Alias) {
@@ -1865,6 +1897,10 @@ static void describe(VM *v, Eq e) {
             text(v, prim[i].name);
             return;
         }
+    if (e.op == Unsupported && e.val == PDF_LITERAL_CODE) {
+        text(v, "pdfliteral");
+        return;
+    }
     fail(v, FORMAT);
 }
 
@@ -1935,6 +1971,14 @@ static int skip_branch(VM *v) {
     }
 }
 
+static T comparison_char(VM *v) {
+    T t = next(v, NORMAL);
+    if (!t) fail(v, BAD);
+    // A protected active character still compares as a character in \if and \ifcat.
+    if (t >= LITERAL + CS && t < LITERAL + CS + 256) return ch(13, (Byte)t);
+    Eq e = meaning(v, t & ~LITERAL);
+    return e.op == Character ? e.val : CS;
+}
 static Eq comparison(VM *v) {
     T t = raw(v);
     if (!t) fail(v, BAD);
@@ -1959,9 +2003,7 @@ static void branch(VM *v, int op, int opval, bool invert) {
     switch (op) {
     case If:
     case Ifcat: {
-        T a = expanded(v), b = expanded(v);
-        Eq x = meaning(v, a), y = meaning(v, b);
-        int c = x.op == Character ? x.val : CS, d = y.op == Character ? y.val : CS;
+        T c = comparison_char(v), d = comparison_char(v);
         ok = op == If ? (c == CS || d == CS ? c == d : (c & 255) == (d & 255)) : cat(c) == cat(d);
         break;
     }
@@ -1992,6 +2034,10 @@ static void branch(VM *v, int op, int opval, bool invert) {
         ok = box_at(v, BOXES + bounded(v, 32768)).kind == opval;
         break;
     case Ifmode:
+        if (v->layout) {
+            ok = layout_mode(v, opval);
+            break;
+        }
         ok = opval == 3 ? (v->box_depth != 0 || (v->math_mode && !v->display))
                         : opval == (v->math_mode   ? 2
                                     : v->box_depth ? v->boxes[v->box_depth - 1].box.kind == 1
@@ -2079,6 +2125,7 @@ static T filename(VM *v) {
 }
 static CvmFile lookup(VM *v, const Byte *name, T n, const char *suffix) {
     if (v->host) return v->host->lookup(v->host->context, name, n, suffix);
+    if (v->files_len >= 4 && !memcmp(v->files, "LCVF", 4)) return cvm_binary_lookup(v, name, n, suffix);
     size_t i = 0;
     while (i < v->files_len) {
         const Byte *p = v->files + i;
@@ -2231,6 +2278,8 @@ static void convert(VM *v, Eq e, int mode) {
         if (a.op == Internal) {
             if (a.val == 4)
                 print_glue(v, v->last_skip, false);
+            else if (a.val == 6 || a.val == 9 || a.val == 10)
+                points(v, internal(v, a.val));
             else
                 decimal(v, internal(v, a.val));
             break;
@@ -2327,6 +2376,9 @@ static void expand(VM *v, Eq e, int mode) {
         }
     }
     switch (e.op) {
+    case MarkValue:
+        expand_mark(v, e.val);
+        break;
     case Macro:
         macro(v, e);
         break;
@@ -2404,7 +2456,7 @@ static T next(VM *v, int mode) {
         T t = raw(v);
         if (t < CS || (t & LITERAL)) return t;
         Eq e = meaning(v, t);
-        if (e.op >= Else && v->ncond && !v->cond[v->ncond - 1]) {
+        if (e.op >= Else && e.op <= Fi && v->ncond && !v->cond[v->ncond - 1]) {
             // TeX inserts a frozen relax before a delimiter still being scanned as a number.
             back(v, t);
             return CS + 256;
@@ -2471,6 +2523,8 @@ static void define(VM *v, int kind, T flags) {
     T id = store(v, start, prefix);
     set(v, key, (Eq){.op = Macro, .val = id, .flags = flags & ~GLOBAL}, (flags | kind) & GLOBAL);
 }
+
+#include "cvm_layout.h"
 
 static void assign(VM *v, Eq e, T flags) {
     int defs = v->im->eq[PARAM].val;
@@ -2578,7 +2632,8 @@ static void assign(VM *v, Eq e, T flags) {
     case Setbox: {
         T k = BOXES + bounded(v, 32768);
         equals(v);
-        begin_box(v, meaning(v, skip(v)), k, global);
+        if (v->layout) layout_box(v, scan_box(v), k, global, 0);
+        else begin_box(v, meaning(v, skip(v)), k, global);
         break;
     }
     case BoxDim: {
@@ -2586,7 +2641,13 @@ static void assign(VM *v, Eq e, T flags) {
         BoxSize b = box_at(v, k);
         equals(v);
         b.dim[e.val] = dimension(v);
-        if (b.kind) set(v, k, (Eq){.val = record(v, &b, sizeof b)}, global);
+        if (v->layout && b.kind) {
+            CvmNode *p = duplicate(v, stored_box(v, k));
+            p->w = b.dim[0];
+            p->h = b.dim[1];
+            p->d = b.dim[2];
+            store_box(v, k, p, global);
+        } else if (b.kind) set(v, k, (Eq){.val = record(v, &b, sizeof b)}, global);
         break;
     }
     case CharDef: {
@@ -2651,7 +2712,8 @@ static void assign(VM *v, Eq e, T flags) {
             if (k >= LC && k < SF && (uint64_t)n > 255) fail(v, BAD);
             if (dim && (n <= -1073741824 || n >= 1073741824)) fail(v, ARITH);
         }
-        set(v, k, (Eq){.val = checked(v, n)}, global);
+        if (v->layout && (k == L_PREV || k == L_SPACE || k == L_GRAF || k == PARAM + 79)) v->im->eq[k].val = checked(v, n);
+        else set(v, k, (Eq){.val = checked(v, n)}, global);
         break;
     }
     default:
@@ -2667,6 +2729,7 @@ static void close_group(VM *v, bool explicit) {
     if (!v->depth) fail(v, BAD);
     T mark = v->group[v->depth - 1];
     if ((mark & 1) != explicit) fail(v, BAD);
+    if (v->layout) layout_close(v);
     while (v->ns > (mark >> 1)) {
         Save s = v->save[--v->ns];
         if (s.key == SLOTS)
@@ -2675,19 +2738,19 @@ static void close_group(VM *v, bool explicit) {
             v->im->eq[s.key] = s.old;
     }
     v->depth--;
-    if (v->box_depth && v->boxes[v->box_depth - 1].level > v->depth) finish_box(v);
+    if (v->layout) layout_closed(v);
+    else if (v->box_depth && v->boxes[v->box_depth - 1].level > v->depth) finish_box(v);
     v->rebuild = true;
 }
 
 static void message(VM *v, bool write) {
-    int stream = write ? number(v) : -1;
+    if (write) {
+        write_group(v, number(v));
+        return;
+    }
     T mark = v->nb;
     full_group(v, true);
-    if (write) put(v, '\n');
-    if ((unsigned)stream < 16 && v->writing[stream]) {
-        if (!v->host->output(v->host->context, stream, 1, v->buf + mark, v->nb - mark)) fail(v, FILE_ERROR);
-    } else
-        emit(v, v->buf + mark, v->nb - mark);
+    emit(v, v->buf + mark, v->nb - mark);
     v->nb = mark;
 }
 
@@ -2739,16 +2802,19 @@ static void execute(VM *v) {
                                     [Afterassignment] = &&afterassignment,
                                     [Message] = &&print,
                                     [Write] = &&print,
-                                    [Immediate] = &&read,
+                                    [Immediate] = &&immediate,
                                     [End] = &&end,
                                     [Dump] = &&dump,
                                     [Macro] = &&call,
-                                    [Expandafter... Fi] = &&expansion};
+                                    [Expandafter... MarkValue] = &&expansion};
     T flags = 0, t;
     Eq e;
 read:
     t = raw(v);
-    if (!t) goto end;
+    if (!t) {
+        if (v->layout) fail(v, BAD);
+        goto end;
+    }
     if (t & LITERAL) {
         if (t >= LITERAL + CS) goto read;
         t &= ~LITERAL;
@@ -2777,7 +2843,21 @@ expansion:
     if (!expandable(e, NORMAL)) fail(v, BAD);
     expand(v, e, NORMAL);
     goto read;
+immediate:
+    if (!v->layout) goto read;
+    t = expanded(v);
+    e = meaning(v, t);
+    if (e.op == Write) {
+        message(v, true);
+        goto read;
+    }
+    if (e.op != Open || e.val < 2) {
+        back(v, t);
+        goto read;
+    }
+    v->layout->immediate = true;
 extra:
+    if (v->layout && layout_switch(v, t, e)) goto read;
     switch (e.op) {
     case Open: {
         T i = bounded(v, 16), n = 0;
@@ -2789,11 +2869,16 @@ extra:
             v->in[i] = e.val ? (CvmFile){} : lookup(v, v->buf + v->nb, n, ".tex");
             v->cursor[i] = 0;
             v->eof[i] = false;
+        } else if (v->layout && !v->layout->immediate) {
+            CvmNode *p = node(v, L_WHATSIT);
+            p->io.stream = i;
+            p->io.action = e.val == 2 ? L_OPEN : L_CLOSE;
+            p->io.data = record(v, v->buf + v->nb, n);
+            p->io.size = n;
+            append_current(v, p);
         } else {
-            if (!v->host || !v->host->output ||
-                !v->host->output(v->host->context, i, e.val == 2 ? 2 : 0, v->buf + v->nb, n))
-                fail(v, FILE_ERROR);
-            v->writing[i] = e.val == 2;
+            if (v->layout) v->layout->immediate = false;
+            output_stream(v, i, e.val == 2 ? 2 : 0, v->buf + v->nb, n);
         }
         break;
     }
@@ -2836,6 +2921,10 @@ extra:
         back(v, skip(v));
         break;
     case Paragraph:
+        if (v->layout) {
+            start_paragraph(v, e.val);
+            break;
+        }
         if (!v->box_depth && !v->paragraph) {
             v->paragraph = true;
             v->last_box = e.val ? (BoxSize){.kind = 1, .dim = {v->im->eq[DPARAM + 16].val}} : (BoxSize){};
@@ -2878,10 +2967,19 @@ extra:
         v->im->patterns = store(v, start, 0);
         break;
     }
+    case Unsupported:
+        if (!v->layout) fail(v, UNSUPPORTED);
+        layout_extra(v, e.val);
+        break;
     case Box:
-        begin_box(v, e, 0, false);
+        if (v->layout) layout_box(v, e, 0, false, 0);
+        else begin_box(v, e, 0, false);
         break;
     case Rule: {
+        if (v->layout) {
+            layout_rule(v, e.val);
+            break;
+        }
         BoxSize b = {};
         b.dim[e.val] = 26214;
         for (;;) {
@@ -2898,6 +2996,10 @@ extra:
         break;
     }
     case Kern: {
+        if (v->layout) {
+            layout_kern(v, e.val);
+            break;
+        }
         if (e.val == 12) {
             if (v->last_type != 12) break;
             v->last_type = 0;
@@ -2967,7 +3069,8 @@ constant:
     e.val = other(e.val);
     goto character;
 paragraph_end:
-    if (!v->box_depth) {
+    if (v->layout) end_paragraph(v);
+    else if (!v->box_depth) {
         v->paragraph = false;
         v->last_type = 0;
     }
@@ -2975,17 +3078,45 @@ paragraph_end:
 character:
     if (cat(e.val) == 1) goto begin;
     if (cat(e.val) == 2) goto endgroup;
+    if (v->layout && cat(e.val) == 4) {
+        end_cell(v, false);
+        goto read;
+    }
+    if (v->layout && cat(e.val) >= 6 && cat(e.val) <= 8) fail(v, UNSUPPORTED);
+    if (v->layout && !horizontal(v) && !v->math_mode) {
+        if (e.val != SP) {
+            back(v, t);
+            start_paragraph(v, true);
+        }
+        goto read;
+    }
     if (cat(e.val) == 3) {
         if (!v->math_mode) {
             T u = next(v, NORMAL) & ~LITERAL;
             v->display = cat(u) == 3;
+            if (v->layout && v->display) fail(v, UNSUPPORTED);
             if (!v->display) back(v, u);
+            if (v->layout) {
+                if (v->depth == DEPTH) fail(v, DEPTH_ERROR);
+                v->group[v->depth++] = v->ns << 1;
+                v->layout->nest->math_level = v->depth;
+            }
             v->math_mode = true;
             list(v, v->im->eq[TPARAM + (v->display ? 6 : 5)].val, false);
         } else {
             if (v->display && cat(expanded(v)) != 3) fail(v, BAD);
             v->math_mode = v->display = false;
+            if (v->layout) {
+                if (v->depth != v->layout->nest->math_level) fail(v, BAD);
+                close_group(v, false);
+            }
         }
+        goto read;
+    }
+    if (v->layout) {
+        if (e.val == SP) {
+            if (!v->math_mode) layout_space(v, false);
+        } else layout_character(v, e.val);
         goto read;
     }
     if (!v->math_mode && !v->paragraph && !v->box_depth && e.val != SP) {
@@ -3021,6 +3152,7 @@ begin:
     v->group[v->depth++] = (v->ns << 1) | (e.op == Begin);
     goto read;
 endgroup:
+    if (v->layout && v->math_mode && v->layout->nest->math_level == v->depth) fail(v, BAD);
     close_group(v, e.op == EndGroup);
     goto read;
 aftergroup:
@@ -3031,11 +3163,14 @@ afterassignment:
     v->after = need(v);
     goto read;
 print:
-    message(v, e.op == Write);
+    if (v->layout && e.op == Write) defer_write(v);
+    else message(v, e.op == Write);
     goto read;
 dump:
+    if (v->layout) fail(v, UNSUPPORTED);
     v->dump = true;
 end:
+    if (v->layout && !layout_end(v, t)) goto read;
     if (v->depth || v->ncond || v->math_mode) fail(v, BAD);
 }
 
@@ -3267,9 +3402,9 @@ static void thaw(VM *v, const Byte *src, size_t len) {
     validate(v, len);
 }
 
-uint32_t latech_accel_cvm_host(const Byte *src, size_t n, const Byte *files, size_t files_len, Byte *out,
+uint32_t latech_accel_cvm_pages_host(const Byte *src, size_t n, const Byte *files, size_t files_len, Byte *out,
                                size_t out_max, Byte *image, size_t size, uint64_t load, uint64_t limit,
-                               uint64_t *stats, size_t count, const CvmHost *host) {
+                               uint64_t *stats, size_t count, const CvmHost *host, CvmPageStream *pages) {
     if (host && (!host->lookup || !host->jobname)) return BAD;
     if (count < 3 || load > size || n > UINT32_MAX || files_len > UINT32_MAX) return BAD;
     if (size && (size < sizeof(Header) + 4 || ((uintptr_t)image % 4))) return CAPACITY;
@@ -3277,6 +3412,8 @@ uint32_t latech_accel_cvm_host(const Byte *src, size_t n, const Byte *files, siz
     VM *v = mmap(NULL, mapped, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (v == MAP_FAILED) return CAPACITY;
     v->host = host;
+    size_t page_start = pages ? pages->len : 0;
+    v->pages = pages;
     v->im = (Image *)(v + 1);
     v->scratch = (T *)(v->im + 1);
     v->im->pool = load ? (T *)(image + sizeof(Header)) : v->scratch;
@@ -3285,7 +3422,7 @@ uint32_t latech_accel_cvm_host(const Byte *src, size_t n, const Byte *files, siz
     v->files_len = files_len;
     v->out = out;
     v->out_max = out_max;
-    v->limit = limit;
+    v->remaining = limit;
     v->simd = latech_accel_available();
     stats[1] = 0;
     if (setjmp(v->quit) == 0) {
@@ -3302,16 +3439,26 @@ uint32_t latech_accel_cvm_host(const Byte *src, size_t n, const Byte *files, siz
             v->im->eq[PARAM + 7].val = date.tm_mon + 1;
             v->im->eq[PARAM + 8].val = date.tm_year + 1900;
         }
+        if (pages) layout_init(v, load != 0);
         source(v, src, n);
         if (load) list(v, v->im->eq[TPARAM].val, false);
         execute(v);
         if (v->dump) stats[1] = freeze(v, image, size);
     }
     int err = v->error;
+    if (err && pages) pages->len = page_start;
     stats[0] = v->out_len;
-    stats[2] = v->steps;
+    stats[2] = limit - v->remaining;
+    layout_free(v->layout);
+    cvm_shaping_free(v);
     munmap(v, mapped);
     return err;
+}
+uint32_t latech_accel_cvm_host(const Byte *src, size_t n, const Byte *files, size_t files_len, Byte *out,
+                               size_t out_max, Byte *image, size_t size, uint64_t load, uint64_t limit,
+                               uint64_t *stats, size_t count, const CvmHost *host) {
+    return latech_accel_cvm_pages_host(src, n, files, files_len, out, out_max, image, size, load, limit,
+                                        stats, count, host, NULL);
 }
 uint32_t latech_accel_cvm(const Byte *src, size_t n, const Byte *files, size_t files_len, Byte *out,
                           size_t out_max, Byte *image, size_t size, uint64_t load, uint64_t limit,
@@ -3319,3 +3466,5 @@ uint32_t latech_accel_cvm(const Byte *src, size_t n, const Byte *files, size_t f
     return latech_accel_cvm_host(src, n, files, files_len, out, out_max, image, size, load, limit, stats,
                                  count, NULL);
 }
+
+#include "cvm_page_ffi.h"

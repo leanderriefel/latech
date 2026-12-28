@@ -1,6 +1,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include "cvm_pages.h"
 
 typedef struct {
     const uint8_t *data;
@@ -20,3 +21,6 @@ typedef struct {
 
 uint32_t latech_accel_cvm_host(const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *, size_t, uint8_t *,
                                size_t, uint64_t, uint64_t, uint64_t *, size_t, const CvmHost *);
+uint32_t latech_accel_cvm_pages_host(const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *, size_t,
+                                     uint8_t *, size_t, uint64_t, uint64_t, uint64_t *, size_t,
+                                     const CvmHost *, CvmPageStream *);

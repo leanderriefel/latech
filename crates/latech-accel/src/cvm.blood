@@ -8,6 +8,133 @@ pub struct CvmResult {
     pub tokens: u64
 }
 
+@derive(Copy, Eq, Show)
+pub enum SpecialKind { Special, NormalLiteral, DirectLiteral, PageLiteral }
+
+/// Coordinates include the page offsets. Glyph y is the baseline and rule y is the top.
+@derive(Eq, Show)
+pub enum ShippedItem {
+    Glyph { font: str, size_sp: i64, character: u8, x_sp: i64, y_sp: i64 }
+    Rule { x_sp: i64, y_sp: i64, width_sp: i64, height_sp: i64 }
+    Special { kind: SpecialKind, x_sp: i64, y_sp: i64, payload: Vec<u8> }
+}
+
+@derive(Eq, Show)
+pub struct ShippedPage {
+    pub width_sp: i64
+    pub height_sp: i64
+    pub items: Vec<ShippedItem> = []
+}
+
+@derive(Eq, Show)
+pub struct PageError {
+    pub offset: u64
+    pub message: str
+}
+
+@derive(Eq, Show)
+pub struct PageStream {
+    pub pages: Vec<ShippedPage> = []
+}
+
+priv fn truncated(r: std.bytes.Reader) -> PageError {
+    PageError { offset: r.pos(), message: "truncated LCVP record" }
+}
+
+priv fn read_sp(mut r: std.bytes.Reader) -> i64 fails { PageError } {
+    let value = r.i32_le() ?? fail truncated(r)
+    value.to_i64()
+}
+
+priv fn parse_page(mut r: std.bytes.Reader) -> ShippedPage fails { PageError } {
+    let width_sp = read_sp(mut r)?
+    let height_sp = read_sp(mut r)?
+    let page = ShippedPage { width_sp, height_sp }
+    while r.u8() is .Some(tag) {
+        match tag {
+            2 => {
+                let len = r.u16_le() ?? fail truncated(r)
+                let offset = r.pos()
+                let name = r.take(len.to_u64()) ?? fail truncated(r)
+                let font = std.text.from_utf8_slice(name) catch {
+                    std.Malformed { .. } => fail PageError { offset, message: "invalid UTF-8 in LCVP font name" }
+                }
+                if font.is_empty() || font.contains("\x00") {
+                    fail PageError { offset, message: "empty or NUL-containing LCVP font name" }
+                }
+                let size_sp = read_sp(mut r)?
+                let character = r.u8() ?? fail truncated(r)
+                let x_sp = read_sp(mut r)?
+                let y_sp = read_sp(mut r)?
+                page.items.push(.Glyph { font, size_sp, character, x_sp, y_sp })
+            }
+            3 => {
+                let x_sp = read_sp(mut r)?
+                let y_sp = read_sp(mut r)?
+                let width_sp = read_sp(mut r)?
+                let height_sp = read_sp(mut r)?
+                page.items.push(.Rule { x_sp, y_sp, width_sp, height_sp })
+            }
+            4 => return page
+            5 => {
+                let code = r.u8() ?? fail truncated(r)
+                let kind: SpecialKind = match code {
+                    0 => .Special
+                    1 => .NormalLiteral
+                    2 => .DirectLiteral
+                    3 => .PageLiteral
+                    _ => fail PageError { offset: r.pos() - 1, message: "unknown LCVP special kind $code" }
+                }
+                let x_sp = read_sp(mut r)?
+                let y_sp = read_sp(mut r)?
+                let len = r.u32_le() ?? fail truncated(r)
+                let payload = r.take(len.to_u64()) ?? fail truncated(r)
+                page.items.push(.Special { kind, x_sp, y_sp, payload: payload.to_vec() })
+            }
+            _ => fail PageError { offset: r.pos() - 1, message: "unexpected LCVP tag $tag inside page" }
+        }
+    }
+    fail PageError { offset: r.pos(), message: "missing LCVP page end" }
+}
+
+/// The VM writes the LCVP header on first shipout. No pages means no bytes.
+pub fn PageStream.parse(bytes: [u8]) -> PageStream fails { PageError } {
+    let stream = PageStream {}
+    if bytes.is_empty() { return stream }
+    let r = std.bytes.Reader.new(bytes)
+    let magic = r.take(4) ?? fail truncated(r)
+    if !std.bytes.eq(magic, "LCVP") { fail PageError { offset: 0, message: "invalid LCVP header" } }
+    let version = r.u32_le() ?? fail truncated(r)
+    if version != 1 { fail PageError { offset: 4, message: "unsupported LCVP version $version" } }
+    while r.u8() is .Some(tag) {
+        if tag != 1 { fail PageError { offset: r.pos() - 1, message: "expected LCVP page begin, got tag $tag" } }
+        stream.pages.push(parse_page(mut r)?)
+    }
+    stream
+}
+
+/// Capture a single VM run. Failed jobs discard any partial pages but keep the VM status and stats.
+pub fn run_cvm_shipped(input: [u8], files: [u8], mut out: [u8], mut image: [u8], load: u64, limit: u64)
+    -> (CvmResult, PageStream) needs { Accel } fails { PageError } {
+    let stats: [u64; 4] = [0; 4]
+    let status: u32 = 9
+    let bytes: Vec<u8> = []
+    if std.os.linux() {
+        match Accel.cvm_pages(input, files, mut out, mut image, load, limit, mut stats, mut status) {
+            .Some(pages) => {
+                bytes = Vec.filled(stats[3], 0)
+                let dst = bytes.view_of_mut()
+                status = Accel.cvm_pages_take(pages, mut dst)
+                let NativePages { raw } = pages
+                let _ = raw
+            }
+            .None => ()
+        }
+    }
+    let stream = if status == 0 { PageStream.parse(bytes)? } else { PageStream {} }
+    (CvmResult { status, written: stats[0], dump_len: stats[1], tokens: stats[2] }, stream)
+}
+
 /// Pass an empty image for a transient run. Resume mutates the image in place.
 pub fn run_cvm(input: [u8], files: [u8], mut out: [u8], mut image: [u8], load: u64, limit: u64) -> CvmResult needs { Accel } {
     let stats: Vec<u64> = Vec.filled(3, 0)
