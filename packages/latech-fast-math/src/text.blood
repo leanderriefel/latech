@@ -168,7 +168,8 @@ priv fn text_argument(mut p: Parser, depth: u64, font: TextFont = TextFont {}, r
             let accent = lookup(TEXT_GLYPHS, name)
             if accent != "" && letter(name.byte(0)) {
                 accent_space_tail(mut p)
-            } else if name != "" && name != "verb" && letter(name.byte(0)) {
+            } else if name != "" && name != "verb" && letter(name.byte(0)) &&
+                    !(name == "relax" && p.tokens[p.at-1].frozen) {
                 // A substituted control word ends at the edge of its own
                 // replacement. Spaces from the caller start a new text run.
                 let control = p.at-1

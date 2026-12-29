@@ -532,6 +532,18 @@ priv const SYMBOLS: [(str, str); 528] = [
     ("", "<mo>⟸</mo>"),
 ]
 
+// These macros have precomputed glyphs in SYMBOLS but still expand under TeX's expansion rules.
+priv const SYMBOL_MACROS: [str; 63] = [
+    ",", "Colonapprox", "Coloneq", "Coloneqq", "Colonsim", "Eqcolon", "Eqqcolon", "\\", "colonapprox", "coloncolon",
+    "coloncolonapprox", "coloncolonequals", "coloncolonminus", "coloncolonsim", "coloneq", "coloneqq",
+    "colonequals", "colonminus", "colonsim", "dblcolon", "enspace", "eqcolon", "eqqcolon", "equalscolon",
+    "equalscoloncolon", "gvertneqq", "imath", "jmath", "lBrace", "llbracket", "llcorner", "lrcorner",
+    "lvertneqq", "mapsfrom", "minuscolon", "minuscoloncolon", "minuso", "ne", "neq", "ngeqq", "ngeqslant",
+    "nleqq", "nleqslant", "notin", "notni", "nshortmid", "nshortparallel", "nsubseteqq", "nsupseteqq",
+    "ordinarycolon", "rBrace", "ratio", "rrbracket", "textcopyright", "textregistered", "ulcorner", "urcorner",
+    "varsubsetneq", "varsubsetneqq", "varsupsetneq", "varsupsetneqq", "vcentcolon", "vdots",
+]
+
 priv const UNICODE: [(str, str); 395] = [
     ("£", "<mi>£</mi>"),
     ("¥", "<mi>¥</mi>"),

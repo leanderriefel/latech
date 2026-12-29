@@ -8,6 +8,7 @@ priv struct Macro {
     body: Vec<Token> = []
     prefix: Vec<Token> = []
     delimiters: Vec<Vec<Token>> = []
+    expandable: bool = true
     optional: bool = false
     fallback: Vec<Token> = []
 }
@@ -293,6 +294,7 @@ priv fn define(mut env: Expansion, mut stack: Vec<Token>, kind: str, global: boo
                 m.body.push(Token { boundary: .End, ..t.clone() })
                 if !future && boundary == .LastArgument { env.shifted += 1 }
             } else {
+                m.expandable = expandable_command(t.text)
                 m.body.push(Token { text: t.text.clone(), pos: t.pos, frozen: true })
             }
             if future { stack.push(move t) }
@@ -629,15 +631,24 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
                 }
             } else if next.text == "}" {
                 stack.push(move next)
-            } else if eager && next.text.starts_with("\\") && !known(next.text) && macro_id(env, next.text).is_none() {
+            } else if eager && next.text.starts_with("\\") && !renderer_command(next.text) && macro_id(env, next.text).is_none() {
                 fail ParseError { message: "Undefined control sequence: ${next.text}", position: next.pos }
             } else if eager {
                 result.push(move next)
-            } else if !suppressible(next.text) && replacement(env, next).is_none() {
-                next.frozen = true
+            } else {
+                let local = macro_id(env, next.text)
+                let expandable = if local is .Some(i) {
+                    env.definitions[i].expandable
+                } else { expandable_command(next.text) }
+                if expandable {
+                    if control_word(next.text) { trim_stack(mut stack, next.expansion) }
+                    next.dots_hint = if next.text.starts_with("\\not") { .Centered } else { dots_for_token(next.text) }
+                    next.text = "\\relax"
+                    next.frozen = true
+                } else if local.is_none() && !next.text.starts_with("\\") {
+                    next.frozen = true
+                }
                 stack.push(move next)
-            } else if html_braces > 0 {
-                stack.push(Token { text: "\\relax", pos: next.pos, frozen: true })
             }
             continue
         }
@@ -755,12 +766,22 @@ priv fn mark_assigned(mut tokens: Vec<Token>, openings: Vec<u64>) {
     }
 }
 
-priv fn suppressible(name: str) -> bool {
-    if name == "\\\\" { return true }
-    if !name.starts_with("\\") { return false }
-    let n: view str = name[1..]
-    if lookup(SYMBOLS, n) != "" || operator(n).is_some() { return false }
-    known(name) || spacing(n) || conditional(name) || is_text(n)
+priv fn expandable_command(token: str) -> bool {
+    if !token.starts_with("\\") {
+        return (token is "~" | "$$" | "©" | "®" | "⋮") ||
+            (token.len() > 1 && (UNICODE_ALIASES.contains(token) || UNICODE_OPERATORS.contains(token)))
+    }
+    let n: view str = token[1..]
+    if prefixable_definition(token) || style_number(n) < 4 ||
+        (n is "left" | "middle" | "right" | "hbox" | "kern" | "mkern" | "hskip" | "mskip" |
+        "mathchoice" | "mathop" | "mathord" | "mathinner" | "mathbin" | "mathrel" | "mathopen" |
+        "mathclose" | "mathpunct" | "limits" | "nolimits" | "displaylimits") { return false }
+    if lookup(SYMBOLS, n) != "" || lookup(TEXT_CONTROLS, n) != "" {
+        return (try std.slice.binary_search_by(SYMBOL_MACROS, { name => name.cmp(n) })).is_ok() ||
+            lookup(BUILTINS, n) != ""
+    }
+    renderer_command(token) || lookup(TEXT_GLYPHS, n) != "" ||
+        (n is "(" | ")" | "]" | "verb" | "plim" | "varlimsup" | "varliminf" | "varinjlim" | "varprojlim")
 }
 
 priv fn protected_arity(control: str) -> u64 {
@@ -838,8 +859,24 @@ priv fn protect_arguments(mut env: Expansion, mut stack: Vec<Token>, control: st
             if control == "\\hphantom" { stack[i].pos = origin }
             continue
         }
-        // Only the size parser knows where an unbraced length ends.
-        if (control == "\\raisebox" && arg == 0) || (control == "\\genfrac" && arg == 2) { return }
+        if (control == "\\raisebox" && arg == 0) || (control == "\\genfrac" && arg == 2) {
+            // The first token after the unit is lookahead. Any remaining
+            // literal tokens fill argument slots before the next raw token.
+            let after = argument_start(stack, i)
+            if after == 0 || stack[after-1].text != "\\noexpand" { return }
+            let index = macro_id(env, t) ?? return
+            let m = env.definitions[index]
+            if !m.delimiters.is_empty() || !m.prefix.is_empty() || m.body.is_empty() || m.body[0].text == "{" { return }
+            let size = Parser { tokens: m.body.clone(), end: env.end, options: Options {} }
+            let _ = read_length(mut size) ?? return
+            let tail = size.tokens.len() - size.at
+            if tail == 0 || tail >= count-arg { return }
+            for j in size.at..size.tokens.len() {
+                let part = size.tokens[j].text
+                if part.starts_with("\\") || space(part) || (part is "{" | "}" | "%") || macro_id(env, part).is_some() { return }
+            }
+            continue
+        }
         let pos = stack[i].pos
         if (control == "\\frac" || control == "\\binom") && (is_definition(t) || t == "\\begingroup") {
             fail ParseError { message: "Expected a grouped argument for $t", position: pos }

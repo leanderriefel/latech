@@ -294,6 +294,10 @@ priv fn dots_kind(p: Parser, name: str, next: str) -> Dots {
     if name != "dots" { return .Low }
     if next == "" { return .Low }
     if next == "\\relax" { return p.tokens[p.at].dots_hint }
+    dots_for_token(next)
+}
+
+priv fn dots_for_token(next: str) -> Dots {
     if next is "\\int" | "\\oint" | "\\iint" | "\\iiint" | "\\iiiint" | "\\idotsint" { return .Integral }
     if next is "\\mathbin" | "\\mathrel" | "\\relbar" | "\\Relbar" | "\\xrightarrow" | "\\xleftarrow" |
         "\\vcentcolon" | "\\minuso" | "\\liminf" | "\\limsup" | "\\argmin" |
@@ -316,10 +320,7 @@ priv fn dots(mut p: Parser, name: str, context: DotsContext) -> str fails { Pars
         }
     }
     let next = if context is .Protected || (p.optional_list && peek(p) == "]") { "" } else { peek(p).to_owned() }
-    let kind = if name == "dots" && next == "\\not" && p.tokens[p.at].frozen {
-        p.at += 1
-        Dots.Centered
-    } else { dots_kind(p, name, next) }
+    let kind = dots_kind(p, name, next)
     if next == "." {
         let i = p.at
         while i < p.tokens.len() && p.tokens[i].text == "." {
