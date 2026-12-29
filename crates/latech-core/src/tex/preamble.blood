@@ -6,6 +6,32 @@ pub struct TexPreamble {
     priv saved: Box<TexEngine<()>>
 }
 
+// Heap string clones round large allocations up to a power of two. Source
+// snapshots never append to the display text, so keep its exact byte length.
+priv fn snapshot_text(text: str) -> str {
+    if text.len() <= 4096 { return text.clone() }
+    std.text.Builder.from_str(text).finish()
+}
+
+priv fn fork_source_map(map: latech.core.source.SourceMap) -> latech.core.source.SourceMap {
+    let sources: Vec<latech.core.source.SourceFile> = Vec.with_capacity(map.sources.len())
+    for file in map.sources {
+        sources.push(latech.core.source.SourceFile {
+            path: file.path.clone(), text: snapshot_text(file.text), span: file.span, included_from: file.included_from
+        })
+    }
+    latech.core.source.SourceMap {
+        sources, names: map.names.clone(), expansions: map.expansions.clone(), raw_sources: map.raw_sources.clone(),
+        main_source: map.main_source, main_reserve: map.main_reserve, binary_main: map.binary_main,
+        binary_sources: map.binary_sources.clone(), metadata_sources: map.metadata_sources.clone(),
+        managed_metadata_sources: map.managed_metadata_sources.clone(), checksum_sources: map.checksum_sources.clone(),
+        stream_sources: map.stream_sources.clone(), pseudo_sources: map.pseudo_sources.clone(),
+        generated_sources: map.generated_sources.clone(), managed_sources: map.managed_sources.clone(),
+        generated_files: map.generated_files.clone(), warnings: map.warnings.clone(), log_messages: map.log_messages.clone(),
+        recovered_errors: map.recovered_errors.clone()
+    }
+}
+
 // A plain clone fills the definition vector exactly. The first new command
 // after the preamble would then move every saved macro. Leave the same
 // bounded headroom as the format loader for commands defined in the body.
@@ -27,7 +53,7 @@ priv fn fork_state(s: State) -> State {
 // tree, pending replay, output buffers, counters and budgets exactly as read.
 priv fn fork_preamble<P, Q>(e: TexEngine<P>, move provider: Q) -> TexEngine<Q> {
     TexEngine {
-        provider: move provider, source_map: e.source_map.clone(), clock: e.clock,
+        provider: move provider, source_map: fork_source_map(e.source_map), clock: e.clock,
         observed: fork_clock(e.observed), input: e.input.clone(),
         mode: e.mode, limits: e.limits, interaction: e.interaction, recovery_enabled: e.recovery_enabled,
         diagnostic_reports: e.diagnostic_reports, errors_since_paragraph: e.errors_since_paragraph,

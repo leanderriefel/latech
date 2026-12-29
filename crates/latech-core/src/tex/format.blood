@@ -59,7 +59,7 @@ pub fn TexEngine.capture_format<P>(e: TexEngine<P>) -> TexFormat fails { latech.
     if e.pdf.last_object != 0 { fail e.source_map.error(dump, "cannot capture a format with registered PDF objects") }
     if !e.pdf.forms.is_empty() { fail e.source_map.error(dump, "cannot capture a format with registered PDF forms") }
     if !e.page.shipped.is_empty() { fail e.source_map.error(dump, "consume shipped initialization pages before capturing a format") }
-    let map = e.source_map.clone()
+    let map = fork_source_map(e.source_map)
     map.generated_files = []
     map.checksum_sources = []
     map.warnings = []
@@ -101,7 +101,12 @@ pub fn TexFormat.start_job_with_provider<P: latech.core.project.InputProvider>(f
 
 pub fn TexFormat.start_job_with_source<P: latech.core.project.InputProvider>(fmt: TexFormat, move source: latech.core.project.InputSnapshot, move provider: P) -> TexEngine<P> fails { latech.core.source.CompileError } {
     validate_format_input(fmt, source)?
-    job_from_format(fmt.clone(), move source, move provider, true) catch {
+    let copy = TexFormat {
+        map: fork_source_map(fmt.map), state: fork_state(fmt.state), dump: fmt.dump, traced: fmt.traced,
+        pdftex: fmt.pdftex, mode: fmt.mode, limits: fmt.limits, interaction: fmt.interaction, tokens: fmt.tokens,
+        input_bytes: fmt.input_bytes, em: fmt.em, ex: fmt.ex
+    }
+    job_from_format(move copy, move source, move provider, true) catch {
         latech.core.project.ProjectError { error, .. } => fail error
     }
 }

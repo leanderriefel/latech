@@ -22,11 +22,14 @@ priv fn encode_format(mut w: FormatWriter, fmt: TexFormat) fails { FormatError }
         w.out.push_bytes(name)
     }
     put_word(mut w, fmt.map.sources.len())?
+    let scratch = std.compress.zstd.CompressScratch.new()
+    let compressed: Vec<u8> = []
     for file in fmt.map.sources {
         put_blob(mut w, file.path)?
         let bytes = fmt.map.source_bytes(file.span) ?? fail bad_format("missing source bytes")
         if !fmt.traced && bytes.len() >= 16384 {
-            let compressed = std.compress.zstd.compress(bytes)
+            compressed.clear()
+            let _ = std.compress.zstd.compress_with_scratch_into(bytes, mut scratch, mut compressed)
             if compressed.len() + 4 < bytes.len() {
                 put_word(mut w, bytes.len() | 0x80000000)?
                 put_blob(mut w, compressed)?
@@ -195,26 +198,36 @@ priv fn decode_format(mut r: FormatReader) -> TexFormat fails { FormatError } {
     let n_sources = read_count(mut r, MAX_INPUT_FILES + MAX_PSEUDO_INPUTS, 512)?
     if n_sources == 0 { fail bad_format("missing initialization source") }
     let total: u64 = 0
+    let scratch = std.compress.zstd.DecompressScratch.new()
     for _ in 0..n_sources {
         let path = read_text(mut r)?
         let header = read_word(mut r)?
         let n = header & 0x7fffffff
         if n > input_bytes - total || n > latech.core.source.MAX_SOURCE_TEXT_BYTES { fail bad_format("invalid source length") }
         read_claim(mut r, n * 12)?
+        let start = map.next_base()
+        let span = latech.core.source.Span { start, end: start + n }
         let decoded: Vec<u8> = []
         let bytes = if header >= 0x80000000 {
             let size = read_word(mut r)?
             if size >= n { fail bad_format("invalid compressed source length") }
             let packed = r.input.take(size) ?? fail bad_format("missing compressed source")
-            decoded = std.compress.zstd.decompress(packed, n) catch { _ => fail bad_format("invalid compressed source") }
+            let _ = std.compress.zstd.decompress_with_scratch_into(packed, n, mut scratch, mut decoded) catch {
+                _ => fail bad_format("invalid compressed source")
+            }
             if decoded.len() != n { fail bad_format("truncated compressed source") }
             decoded.view_of()
         } else { r.input.take(n) ?? fail bad_format("missing source bytes") }
-        let text = latech.core.source.SourceText.from_bytes(bytes) catch { latech.core.source.SourceError { message } => fail bad_format(message) }
-        if mode == .Unicode && !text.is_utf8() { fail bad_format("invalid UTF-8 in initialization source") }
-        let start = map.next_base()
-        let span = latech.core.source.Span { start, end: start + n }
-        let _ = map.push_source(path, move text, span, .None)
+        // Classic input can contain raw bytes. Keep them available until
+        // validation succeeds, then transfer the decoder buffer to the file.
+        if !decoded.is_empty() && (mode == .Unicode || (try std.bytes.validate_utf8(bytes)).is_ok()) {
+            let text = decoded.into_str() ?? fail bad_format("invalid UTF-8 in initialization source")
+            map.sources.push(latech.core.source.SourceFile { path, text, span })
+        } else {
+            let text = latech.core.source.SourceText.from_bytes(bytes) catch { latech.core.source.SourceError { message } => fail bad_format(message) }
+            if mode == .Unicode && !text.is_utf8() { fail bad_format("invalid UTF-8 in initialization source") }
+            let _ = map.push_source(path, move text, span, .None)
+        }
         r.file_ends.push(span.end)
         total += n
     }

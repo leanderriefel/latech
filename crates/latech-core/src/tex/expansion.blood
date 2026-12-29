@@ -27,9 +27,9 @@ priv fn delimiter_codes(d: MacroDelimiter) -> [u32] from { d } {
 
 @derive(Copy)
 priv struct Replacement {
-    offset: u32
-    // Zero retains the first token of a doubled parameter marker.
-    argument: u8
+    // A body has at most 262144 tokens. The low nibble selects #1..#9,
+    // or zero to retain the first token of a doubled parameter marker.
+    offset_and_argument: u32
 }
 
 priv struct Macro {
@@ -46,6 +46,7 @@ priv struct Macro {
     pairs_end: u32 = 0
     saved_start: u32 = 0
     saved_end: u32 = 0
+    forward_argument: u8 = 0
     // Ordinary #1...#9 signatures need no delimiter vectors.
     plain_args: u8 = 0
     delimited: bool = false
@@ -160,7 +161,7 @@ priv fn define<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: la
 
 priv fn prepare_macro<P>(e: TexEngine<P>, mut m: Macro) fails { latech.core.source.CompileError } {
     m.delimited = m.delimiters.any { d => d.used != 0 }
-    if prepare_replacement(m.body, macro_arity(m), mut m.replacements) is .Some((origin, message)) {
+    if prepare_replacement(m.body, macro_arity(m), mut m.replacements, mut m.forward_argument) is .Some((origin, message)) {
         fail e.source_map.error(origin, message)
     }
 }
@@ -172,7 +173,7 @@ priv fn bind_replacement<P>(mut e: TexEngine<P>, key: Key, move m: Macro, global
 
 // Keep the original pairs for meaning, tracing and the format stream. Each
 // offset ends a literal run and points to the first token of the next pair.
-priv fn prepare_replacement(body: [PackedToken], arity: u64, mut replacements: Vec<Replacement>) -> Option<(latech.core.source.Origin, str)> {
+priv fn prepare_replacement(body: [PackedToken], arity: u64, mut replacements: Vec<Replacement>, mut forward: u8) -> Option<(latech.core.source.Origin, str)> {
     let i: u64 = 0
     while i < body.len() {
         let packed = body[i]
@@ -188,7 +189,8 @@ priv fn prepare_replacement(body: [PackedToken], arity: u64, mut replacements: V
                 return .Some((t.origin, "illegal parameter number in macro definition"))
             }
         }
-        replacements.push(Replacement { offset: (i - 1).to_u32(), argument: n.to_u8() })
+        if body.len() == 2 && code >> 21 == 12 { forward = n.to_u8() }
+        replacements.push(Replacement { offset_and_argument: ((i - 1).to_u32() << 4) | n.to_u32() })
         i += 1
     }
     .None
@@ -411,11 +413,12 @@ priv fn substitute_arguments(state: State, id: u64, replay: Vec<Replay>, owned: 
     let base = output.len()
     let limit = base + MAX_WHATSIT_TOKENS
     for pair in pairs {
-        let offset = pair.offset.to_u64()
+        let offset = (pair.offset_and_argument >> 4).to_u64()
+        let argument = pair.offset_and_argument & 15
         if start != offset { append_token_run(mut output, body, start, offset) }
-        if pair.argument == 0 { output.push(body[offset]) }
+        if argument == 0 { output.push(body[offset]) }
         else {
-            let index = pair.argument.to_u64() - 1
+            let index = argument.to_u64() - 1
             let length = lengths[index].to_u64()
             let used = output.len()
             if used + length > limit { return false }
@@ -535,12 +538,11 @@ priv fn expand_with_arguments<P>(mut e: TexEngine<P>, token: PackedToken, id: u6
     if e.state.definitions[id].pairs_end == 0 && e.state.definitions[id].replacements.is_empty() {
         replay_body(mut e, id, at, trace, simple, lengths)?
     } else {
-        // A replacement consisting of just #n can forward an immutable
-        // format span or one token. Take the snapshot before trimming:
-        // the argument may be the very last thing in the caller's frame.
-        let body = macro_body(e.state.definitions[id], e.state.format_body)
-        if body.len() == 2 && body[1].code >> 21 == 12 {
-            let index = ((body[1].code & 0x1fffff) - '1').to_u64()
+        // Snapshot the argument before trimming a spent caller. The slab
+        // remains readable until the next substitution even after a pop.
+        let forward = e.state.definitions[id].forward_argument
+        if forward != 0 {
+            let index = forward.to_u64() - 1
             let length = lengths[index]
             let start = starts[index]
             if length == 0 {
@@ -556,13 +558,25 @@ priv fn expand_with_arguments<P>(mut e: TexEngine<P>, token: PackedToken, id: u6
                 if args.cap() > 0 { args.clear(); e.expansion.arguments = move args }
                 return
             }
-            if source_frame is .Some(source) && e.replay[source].storage is .Saved(offset) {
-                let first = offset + start.to_u32()
-                trim_replay(mut e)
-                if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
-                e.replay.push(Replay { length: length.to_u64(), storage: .Saved(first), body_trace: trace })
-                if trace.is_some() { record_replay_context(mut e, simple, lengths) }
-                return
+            if source_frame is .Some(source) {
+                let storage = e.replay[source].storage
+                if storage is .Saved(_) || (storage is .Replacement(_) && e.replay[source].pos == e.replay[source].length) {
+                    trim_replay(mut e)
+                    if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
+                    if storage is .Saved(offset) {
+                        storage = .Saved(offset + start.to_u32())
+                    } else if storage is .Replacement(offset) {
+                        // Move the span straight into the reclaimed caller instead
+                        // of appending to the slab and moving that copy back.
+                        let mark = e.expansion.used
+                        e.expansion.slab.items.copy_within(mark, offset.to_u64() + start, length.to_u64())
+                        e.expansion.used = mark + length.to_u64()
+                        storage = .Replacement(mark.to_u32())
+                    }
+                    e.replay.push(Replay { length: length.to_u64(), storage, body_trace: trace })
+                    if trace.is_some() { record_replay_context(mut e, simple, lengths) }
+                    return
+                }
             }
         }
         let base = e.expansion.used

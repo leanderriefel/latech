@@ -342,7 +342,7 @@ priv fn decode_definitions(mut r: FormatReader, mut state: State, traced: bool) 
     for m in mut state.definitions {
         let first = state.format_replacements.len()
         let body = state.format_body[m.saved_start.to_u64()..m.saved_end.to_u64()]
-        if prepare_replacement(body, macro_arity(m), mut state.format_replacements) is .Some((_, message)) { fail bad_format(message) }
+        if prepare_replacement(body, macro_arity(m), mut state.format_replacements, mut m.forward_argument) is .Some((_, message)) { fail bad_format(message) }
         if first != state.format_replacements.len() {
             m.pairs_start = first.to_u32()
             m.pairs_end = state.format_replacements.len().to_u32()
