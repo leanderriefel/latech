@@ -315,9 +315,49 @@ raster hashes. Blood checks the archived PDF bytes, dimensions, bookmarks
 and historical link counts. It makes fresh Poppler observations and only
 compares those digests with reports from the same inspection method.
 
+### Four-engine run on 2026-12-29
+
+The [gallery](showcase/README.md) measures the default Linux build at
+[`3263a869`](https://github.com/leanderriefel/latech/commit/3263a869b08a1b8d94efddc50aef3199f07e09a5).
+The release builds of the CLI and runner used Blood 0.0.23
+(build `304e45c1`, store `ce5d0f30`). Their source inputs match tree
+`d81a81442d91497f72dfe45317df219e59ee076c`. The unprivileged runner and
+its children shared logical CPU 5 at nice level 19 on an eight-vCPU Linux
+x86-64 AMD EPYC-Rome VM. It used TeX Live 2025/Debian and a private
+XeLaTeX format. The [measured ranges](BENCHMARKS.md#complete-gallery-builds)
+cover five rounds in fresh directories. We left `LATECH_BUILD_CACHE` unset.
+
+| File | SHA-256 |
+| --- | --- |
+| Latech | `2f33faf74cafb96f34b640f83c45c18447f8d1a86880d1f04433210b976de59a` |
+| Gallery runner | `d6b5df9808e3d6fa3c58a1d2549f1724e4b617fb2d03cf84612aa5b25ccc16db` |
+| Runner output before adding preview metadata | `994509874982239d88ef0abe15ac11a21c52b72fb55c5bfea95966032074b290` |
+| Published [results.json](showcase/results.json) | `ce0ca8c168a80a60ac02a13424ffba001ea283071d442f043afc5bbac804c779` |
+
+CVM completed PGFPlots, Beamer and ACM in two passes apiece. The REVTeX
+builds tried CVM before Blood ran three passes and two native BibTeX jobs.
+The first REVTeX warmup created the Blood format. The measured rounds
+reused both formats. The separate PGFPlots first use took 4.478 seconds.
+It created a CVM format with a different hash from the warmup and wrote
+the same PDF. The report records both format hashes.
+
+All 97 builds succeeded. We checked 277 command records across 16 warmups,
+80 timed builds and one first use. `--verify-run` inspected 81 distinct
+PDFs. The 65 files whose bytes changed still matched their own warmups
+in structure, layout text and rendered pixels. A separate Poppler 26.01.0
+check reproduced all 36 page hashes at 144 dpi and all 16 text digests.
+[Output comparisons](BENCHMARKS.md#gallery-method-and-output-checks)
+cover the remaining differences from pdfLaTeX.
+
+The six source hashes match the [December 27 report](https://github.com/leanderriefel/latech/blob/3263a869b08a1b8d94efddc50aef3199f07e09a5/docs/showcase/results.json).
+Thirteen of 16 engine and document combinations retained every recorded
+PDF observation. Latech changed the Beamer page font lists. XeLaTeX
+changed text and pixels on ACM and REVTeX. The new extractions use curly
+apostrophes in both papers and an en dash in the ACM page range.
+
 ### Four-engine run on 2026-12-27
 
-The [published gallery](showcase/README.md) contains 16 PDFs and previews
+The [published gallery](https://github.com/leanderriefel/latech/blob/3263a869b08a1b8d94efddc50aef3199f07e09a5/docs/showcase/README.md) contains 16 PDFs and previews
 from the [Linux release CLI](RELEASES.md#linux-x86-64) at
 [`a0778e51`](https://github.com/leanderriefel/latech/commit/a0778e51bbafc831c9961260b2d7d85052ba4df8)
 and three TeX Live engines. Blood 0.0.23 (build `304e45c1`, store `ce5d0f30`)
@@ -330,7 +370,7 @@ built the CLI and gallery runner from tree `29db44a9d8ce3c4f38854570abce2d5c9e76
 | Runner output before adding preview metadata | `515cdb093b317bfac49eeec9b8161848d52e597023d2b7a9bafe4230b4faea40` |
 | Published `results.json` | `579789daabb361968b00952d3517162d21cb20990b4b92747da53780d8a45e46` |
 
-The [published results](showcase/results.json) include executable hashes, six
+The [published results](https://github.com/leanderriefel/latech/blob/3263a869b08a1b8d94efddc50aef3199f07e09a5/docs/showcase/results.json) include executable hashes, six
 input hashes, page observations and every measured build time. The table
 shows median wall time in milliseconds across five complete builds per
 engine and project. The starting engine rotated each round.
@@ -366,7 +406,7 @@ warned that Libertine, Inconsolata and NewTX Math were unavailable.
 Latech and pdfLaTeX used Computer Modern. XeLaTeX and LuaLaTeX used
 Latin Modern for text.
 
-pdfLaTeX had the shortest [build times](showcase/README.md#build-times)
+pdfLaTeX had the shortest [build times](https://github.com/leanderriefel/latech/blob/3263a869b08a1b8d94efddc50aef3199f07e09a5/docs/showcase/README.md#build-times)
 on each project. Latech finished sooner in 15 of 60 paired comparisons.
 It finished ahead of XeLaTeX and LuaLaTeX on ACM and ahead of LuaLaTeX
 on REVTeX in all five rounds.

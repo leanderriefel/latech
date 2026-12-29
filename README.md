@@ -42,39 +42,38 @@ remain open.
 
 ## Verified benchmarks
 
-pdfLaTeX finished first in all five rounds on each gallery project.
-Latech matched its renders on all nine pages at 144 dpi. REVTeX text
-extraction differed. Latech finished ahead of XeLaTeX and LuaLaTeX
-on ACM and ahead of LuaLaTeX on REVTeX, for 15 wins in 60 comparisons.
-ACM used fallback fonts. XeLaTeX and LuaLaTeX produced different pixels
-and links from Latech. In the separate paper tests, pdfLaTeX finished
-sooner in all 24 pairs. With an empty format cache, Latech took 22.719
-seconds for its first PGFPlots build and 20.891 seconds for its first
-research paper build. The tables report warm formats separately.
+In five warm rounds on 2026-12-29, Latech finished first every time on
+PGFPlots, Beamer and ACM. pdfLaTeX finished first on REVTeX, where Latech
+retried with the Blood engine. The first PGFPlots build with an empty
+format cache took 4.478 seconds. ACM used fallback fonts.
+
+The separate paper and editor tables measure earlier revisions. In the
+2026-12-27 paper run, pdfLaTeX finished sooner in all 24 pairs.
+[See how we measured each workload](docs/BENCHMARKS.md).
 
 <!-- benchmarks:start -->
 Median wall time in milliseconds. **Ratio** divides the competitor’s median by Latech’s. Above 1× favors Latech. Wins count rounds in which Latech finished sooner.
 
 ### Complete gallery builds
 
-Latech `a0778e51` · 2026-12-27 · [Raw samples](docs/showcase/results.json) · [PDFs and method](docs/showcase/README.md#method)
+Latech `3263a869` · 2026-12-29 · [Raw samples](docs/showcase/results.json) · [PDFs and method](docs/showcase/README.md#method)
 
 | Task | Competitor | Competitor ms | Latech ms | Ratio | Latech wins |
 | --- | --- | ---: | ---: | ---: | ---: |
-| PGFPlots | pdfLaTeX | 1148.01 | 2640.61 | 0.435× | 0/5 |
-| PGFPlots | XeLaTeX | 1302.56 | 2640.61 | 0.493× | 0/5 |
-| PGFPlots | LuaLaTeX | 1991.64 | 2640.61 | 0.754× | 0/5 |
-| Beamer | pdfLaTeX | 1427.24 | 3394.96 | 0.420× | 0/5 |
-| Beamer | XeLaTeX | 1621.64 | 3394.96 | 0.478× | 0/5 |
-| Beamer | LuaLaTeX | 2380.70 | 3394.96 | 0.701× | 0/5 |
-| ACM | pdfLaTeX | 1159.73 | 1866.68 | 0.621× | 0/5 |
-| ACM | XeLaTeX | 5887.42 | 1866.68 | 3.154× | 5/5 |
-| ACM | LuaLaTeX | 7074.85 | 1866.68 | 3.790× | 5/5 |
-| REVTeX | pdfLaTeX | 881.32 | 1441.57 | 0.611× | 0/5 |
-| REVTeX | XeLaTeX | 1178.69 | 1441.57 | 0.818× | 0/5 |
-| REVTeX | LuaLaTeX | 2475.08 | 1441.57 | 1.717× | 5/5 |
+| PGFPlots | pdfLaTeX | 1132.27 | 303.76 | 3.728× | 5/5 |
+| PGFPlots | XeLaTeX | 1302.51 | 303.76 | 4.288× | 5/5 |
+| PGFPlots | LuaLaTeX | 1993.21 | 303.76 | 6.562× | 5/5 |
+| Beamer | pdfLaTeX | 1433.32 | 469.70 | 3.052× | 5/5 |
+| Beamer | XeLaTeX | 1583.49 | 469.70 | 3.371× | 5/5 |
+| Beamer | LuaLaTeX | 2333.38 | 469.70 | 4.968× | 5/5 |
+| ACM | pdfLaTeX | 1166.16 | 333.18 | 3.500× | 5/5 |
+| ACM | XeLaTeX | 5888.85 | 333.18 | 17.675× | 5/5 |
+| ACM | LuaLaTeX | 7099.25 | 333.18 | 21.307× | 5/5 |
+| REVTeX | pdfLaTeX | 852.57 | 926.34 | 0.920× | 0/5 |
+| REVTeX | XeLaTeX | 1152.69 | 926.34 | 1.244× | 5/5 |
+| REVTeX | LuaLaTeX | 2402.44 | 926.34 | 2.593× | 5/5 |
 
-**First use.** With an empty Latech format cache, the PGFPlots paper took 22.72 seconds in a separate build. All timed rounds above used warm formats.
+**First use.** With an empty Latech format cache, the PGFPlots paper took 4.48 seconds in a separate build. All timed rounds above used warm formats.
 
 ### Paper builds and resource use
 
@@ -134,11 +133,11 @@ across identical builds. Editing the body runs TeX again. Use
 `LATECH_TIMINGS=1` to see where time goes.
 
 **Render gallery.** Compare [16 PDFs from four engines](docs/showcase/README.md).
-On 2026-12-27, [Latech `a0778e51`](https://github.com/leanderriefel/latech/commit/a0778e51bbafc831c9961260b2d7d85052ba4df8)
+On 2026-12-29, [Latech `3263a869`](https://github.com/leanderriefel/latech/commit/3263a869b08a1b8d94efddc50aef3199f07e09a5)
 matched pdfLaTeX pixel for pixel on all nine pages at 144 dpi. All 124
 links and 14 bookmarks matched. [REVTeX text extraction](docs/DOCUMENT-MATRIX.md#revtex-text-extraction)
+and [Beamer’s per-page font lists](docs/BENCHMARKS.md#gallery-method-and-output-checks)
 differed.
-[See the measured ranges and first-use cost](docs/showcase/README.md#build-times).
 
 **Editor.** Set [`maxPdfTokens`](docs/LSP-SOURCE.md#export-the-research-paper)
 to raise the token limit for PDF exports while keeping diagnostics on

@@ -318,6 +318,7 @@ test "new gallery measurements retain sizes, text, destinations and per-page ras
     provide { std.sys.Host } {
         let report = published()?
         report.inspection = .Some(GALLERY_METHOD.clone())
+        report.formats_sha256 = []
         report.pymupdf = .Some("1.28.0")
         let mixed: Option<()> = try validate(report)
         assert mixed.is_none()
@@ -365,6 +366,7 @@ test "Blood gallery publication distinguishes private tool provenance and indepe
     provide { std.sys.Host } {
         let report = published()?
         report.inspection = .Some(GALLERY_METHOD.clone())
+        report.formats_sha256 = []
         report.pymupdf = .None
         let hash = latech.scripts.archive.digest(b"fixture")
         for id in ["latech", "kpsewhich", "pdftotext", "pdftoppm", "xdvipdfmx", "xetex", "xelatex"] {

@@ -1,18 +1,20 @@
 # External benchmarks
 
-pdfLaTeX finished first on all four gallery projects. Its slowest run
-on each document finished before any of the other engines on that document.
-Latech finished ahead of both XeLaTeX and LuaLaTeX in every ACM round
-and ahead of LuaLaTeX in every REVTeX round. Those were its 15 wins in
-60 paired comparisons. These results apply to the documents, fonts and
-versions tested on this machine.
+Latech finished first in all five rounds on PGFPlots, Beamer and ACM.
+pdfLaTeX finished first in every REVTeX round. Across the four projects,
+Latech finished sooner in 55 of 60 paired comparisons. These results
+apply to the specific documents, fonts and versions tested on this machine.
 
-The gallery and paper runs used the same Linux release of Latech
-[`a0778e51`](https://github.com/leanderriefel/latech/commit/a0778e51bbafc831c9961260b2d7d85052ba4df8).
-Both started fresh processes with warm formats and measured first use
-separately. Latech took 22.719 seconds for its first PGFPlots build
-and 20.891 seconds for its first research paper build. We cleared
-`LATECH_BUILD_CACHE` so every build executed TeX.
+The [gallery](showcase/README.md) measured Latech
+[`3263a869`](https://github.com/leanderriefel/latech/commit/3263a869b08a1b8d94efddc50aef3199f07e09a5)
+on 2026-12-29. The separate paper tests measured
+[`a0778e51`](https://github.com/leanderriefel/latech/commit/a0778e51bbafc831c9961260b2d7d85052ba4df8)
+on 2026-12-27. pdfLaTeX finished sooner in all 24 paper pairs. Both runs
+started fresh processes with warm formats and disabled finished PDF reuse.
+The separate first builds with empty format caches took 4.478 seconds for
+the PGFPlots gallery example and 20.891 seconds for the research paper
+on the earlier revision.
+
 The editor rows retain the 2026-12-26 measurement at `6fb2159e` with
 zero diagnostic delay. Compare programs within the same task and revision.
 [Editor defaults](../benchmarks/lsp-texlab-6fb2159e-defaults.json) are a
@@ -23,24 +25,24 @@ Median wall time (minimum–maximum) in milliseconds. **Ratio** divides the comp
 
 ### Complete gallery builds
 
-Latech `a0778e51` · 2026-12-27 · [Raw samples](../docs/showcase/results.json) · [PDFs and method](../docs/showcase/README.md#method)
+Latech `3263a869` · 2026-12-29 · [Raw samples](../docs/showcase/results.json) · [PDFs and method](../docs/showcase/README.md#method)
 
 | Task | Competitor | Competitor ms | Latech ms | Ratio | Latech wins |
 | --- | --- | ---: | ---: | ---: | ---: |
-| PGFPlots | pdfLaTeX | 1148.01 (1106.80–1163.83) | 2640.61 (2551.33–2642.01) | 0.435× | 0/5 |
-| PGFPlots | XeLaTeX | 1302.56 (1256.18–1453.22) | 2640.61 (2551.33–2642.01) | 0.493× | 0/5 |
-| PGFPlots | LuaLaTeX | 1991.64 (1935.77–2051.89) | 2640.61 (2551.33–2642.01) | 0.754× | 0/5 |
-| Beamer | pdfLaTeX | 1427.24 (1401.77–1490.48) | 3394.96 (3373.49–3474.46) | 0.420× | 0/5 |
-| Beamer | XeLaTeX | 1621.64 (1552.67–1660.88) | 3394.96 (3373.49–3474.46) | 0.478× | 0/5 |
-| Beamer | LuaLaTeX | 2380.70 (2346.73–2407.45) | 3394.96 (3373.49–3474.46) | 0.701× | 0/5 |
-| ACM | pdfLaTeX | 1159.73 (1090.85–1181.34) | 1866.68 (1832.30–1902.26) | 0.621× | 0/5 |
-| ACM | XeLaTeX | 5887.42 (5829.84–6006.69) | 1866.68 (1832.30–1902.26) | 3.154× | 5/5 |
-| ACM | LuaLaTeX | 7074.85 (6998.30–7268.62) | 1866.68 (1832.30–1902.26) | 3.790× | 5/5 |
-| REVTeX | pdfLaTeX | 881.32 (844.82–902.49) | 1441.57 (1408.71–1480.85) | 0.611× | 0/5 |
-| REVTeX | XeLaTeX | 1178.69 (1123.35–1197.18) | 1441.57 (1408.71–1480.85) | 0.818× | 0/5 |
-| REVTeX | LuaLaTeX | 2475.08 (2400.51–2493.36) | 1441.57 (1408.71–1480.85) | 1.717× | 5/5 |
+| PGFPlots | pdfLaTeX | 1132.27 (1077.11–1152.36) | 303.76 (287.93–333.34) | 3.728× | 5/5 |
+| PGFPlots | XeLaTeX | 1302.51 (1286.83–1312.40) | 303.76 (287.93–333.34) | 4.288× | 5/5 |
+| PGFPlots | LuaLaTeX | 1993.21 (1900.13–2014.13) | 303.76 (287.93–333.34) | 6.562× | 5/5 |
+| Beamer | pdfLaTeX | 1433.32 (1361.31–1449.07) | 469.70 (455.39–500.34) | 3.052× | 5/5 |
+| Beamer | XeLaTeX | 1583.49 (1547.60–1653.31) | 469.70 (455.39–500.34) | 3.371× | 5/5 |
+| Beamer | LuaLaTeX | 2333.38 (2254.89–2377.49) | 469.70 (455.39–500.34) | 4.968× | 5/5 |
+| ACM | pdfLaTeX | 1166.16 (1109.57–1193.07) | 333.18 (318.61–353.29) | 3.500× | 5/5 |
+| ACM | XeLaTeX | 5888.85 (5769.05–6112.56) | 333.18 (318.61–353.29) | 17.675× | 5/5 |
+| ACM | LuaLaTeX | 7099.25 (6975.40–7294.78) | 333.18 (318.61–353.29) | 21.307× | 5/5 |
+| REVTeX | pdfLaTeX | 852.57 (820.04–883.49) | 926.34 (900.45–942.65) | 0.920× | 0/5 |
+| REVTeX | XeLaTeX | 1152.69 (1111.56–1208.29) | 926.34 (900.45–942.65) | 1.244× | 5/5 |
+| REVTeX | LuaLaTeX | 2402.44 (2331.70–2422.61) | 926.34 (900.45–942.65) | 2.593× | 5/5 |
 
-**First use.** With an empty Latech format cache, the PGFPlots paper took 22.72 seconds in a separate build. All timed rounds above used warm formats.
+**First use.** With an empty Latech format cache, the PGFPlots paper took 4.48 seconds in a separate build. All timed rounds above used warm formats.
 
 ### Paper builds and resource use
 
@@ -141,43 +143,48 @@ The Beamer slides have no shared section or reference target. Only launch, open 
 
 ## Gallery method and output checks
 
-The [gallery](showcase/README.md#method) used Linux x86-64 on an eight-vCPU
-AMD EPYC-Rome VM, pinned to logical CPU 5 at nice level 19. Each engine
-built the same sources in a fresh directory, once to warm up and then
-five times. The starting engine rotated each round. Each comparison uses
-the same five Latech builds for a document. Wall time includes startup,
-all passes and writing the PDF. REVTeX needed three passes. The reference
-commands ran BibTeX twice and Latech handled the bibliography in memory.
-The other documents needed two passes. XeLaTeX includes conversion from
-XDV on every pass.
+The [gallery](showcase/README.md#method) ran on an eight-vCPU AMD EPYC-Rome
+Linux x86-64 VM. We pinned the runner and its children to logical CPU 5 at
+nice level 19. Each engine built the same sources in a fresh directory,
+once to warm up and then five times. The starting engine rotated each round.
+Each comparison uses the same five Latech builds for a document. Wall time
+includes startup, all passes and writing the PDF. XeLaTeX includes conversion
+from XDV on every pass.
 
-The gallery runner issued 277 commands across 16 warmups, 80 measured
-builds and one first use. Of 81 distinct PDFs, 65 differed in bytes from
+Latech used the default Linux [engine selection](SOURCE-PDF.md#choose-a-build-engine).
+CVM handled PGFPlots, Beamer and ACM in two passes each. On REVTeX the
+CLI tried CVM, then completed the build with Blood in three passes. The
+timings include the fallback and two native BibTeX runs. The reference
+engines also ran BibTeX twice. The first REVTeX warmup created the Blood
+format. All five timed rounds reused it.
+
+The runner issued 277 commands across 16 warmups, 80 measured builds and
+one separate first use. Of 81 distinct PDFs, 65 differed in bytes from
 their warmup. Each reproduced its engine’s page sizes, text, links,
-outlines and RGB hashes. All 16 engine and project combinations matched
-the [previous gallery observations](https://github.com/leanderriefel/latech/tree/5a3e97c863b051ce229d34c15bf224cac88c63a9/docs/showcase).
+outlines and RGB hashes. Of the 20 timed Latech PDFs, 15 were identical to
+their warmups. Only XMP timestamps and instance IDs changed in the five
+ACM PDFs. We checked the original files before isolating those differences.
+
+The CVM PDFs are larger than the [December 27 gallery files](https://github.com/leanderriefel/latech/tree/3263a869b08a1b8d94efddc50aef3199f07e09a5/docs/showcase).
+PGFPlots grew from 69,226 to 90,646 bytes, Beamer from 65,139 to 102,191
+bytes and ACM from 155,922 to 202,274 bytes. The REVTeX PDF is unchanged.
 
 Latech and pdfLaTeX matched pixel for pixel on all nine pages at 144 dpi.
 All 124 links and 14 bookmarks matched.
 [REVTeX text extraction](DOCUMENT-MATRIX.md#revtex-text-extraction) differed.
-XeLaTeX and LuaLaTeX produced different pixels and links on every project.
-The Beamer PDFs used the same six font names. Latech embedded CMSS8 twice
-and pdfLaTeX embedded it once. All four engines warned that Libertine,
-Inconsolata and NewTX Math were unavailable for the ACM paper. Latech and
-pdfLaTeX used Computer Modern while XeLaTeX and LuaLaTeX used Latin Modern
-for text. The [PDFs](showcase/README.md) show how these choices affect layout.
+The Beamer PDFs embedded the same six fonts. Latech listed all six on
+every page. pdfLaTeX listed two on the title page and five on each
+remaining page. These resource lists affect the structure digest.
 
-Of the 20 timed Latech PDFs, 15 were byte-identical to their warmups.
-All five ACM PDFs differed only in XMP timestamps and instance IDs.
-The output checks used the original files. A separate byte comparison
-isolated the metadata changes.
+XeLaTeX and LuaLaTeX produced different pixels and links from Latech on
+every project. The ACM installation lacked Libertine, Inconsolata and
+NewTX Math. Latech and pdfLaTeX used Computer Modern while XeLaTeX and
+LuaLaTeX used Latin Modern for text. The [PDFs](showcase/README.md) show
+how those choices affect layout.
 
-The gallery records wall time for each build. Its CPU, memory, fault and
-storage counters cover the whole harness. Use the separate
+The gallery records wall time for each build. Use the separate
 [paper measurements](#paper-builds-and-resource-use) for per-program
-resource comparisons. Both runs used tree
-`29db44a9d8ce3c4f38854570abce2d5c9e76b968` and Blood 0.0.23
-(build `304e45c1`, store `ce5d0f30`). The [gallery notes](BLOOD-SCRIPTS.md#gallery-reference-verification),
+resource comparisons. The [gallery notes](BLOOD-SCRIPTS.md#four-engine-run-on-2026-12-29),
 [raw samples](showcase/results.json) and [paper runbook](../benchmarks/compiler-a0778e51.md#measured-software)
 record executable hashes, tool versions and input and output checks.
 
