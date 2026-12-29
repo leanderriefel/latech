@@ -316,9 +316,10 @@ priv fn source_job_with_warm(command: str, values: [str], move warm: Option<Warm
         let eligible = options.cvm_eligible && !daemon_job &&
             !options.daemon && !options.dvi && options.format.is_none() && options.init.is_some()
         if std.os.linux() && eligible {
-            let attempt: Result<CvmOutput, Error> = try FastBuild.build(options, path, output)
+            let attempt: Result<CvmResult, Error> = try FastBuild.build(options, path, output)
             match attempt {
-                .Ok(result) => {
+                .Ok(.OutputConflict) => fail error("cannot replace an input file with the output PDF: $output")
+                .Ok(.Built(result)) => {
                     publish_cvm(result, path, output)?
                     return 0
                 }

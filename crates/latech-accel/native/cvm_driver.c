@@ -50,7 +50,8 @@ typedef struct {
     TreeIndex *index;
     const char *scratch;
     char bbl[4096];
-    bool quiet, resumed;
+    bool quiet, resumed, destination_read;
+    const struct stat *destination;
     size_t pages;
     Cache *cache;
     Stamp stamps[FILES_MAX], format, binary;
@@ -81,6 +82,10 @@ static CvmFile map_file(Job *j, const char *path, int fd) {
     const void *p = !j->checking && s.st_size ? mmap(NULL, s.st_size, PROT_READ, MAP_PRIVATE, fd, 0) : (const void *)"";
     close(fd);
     if (p == MAP_FAILED) return (CvmFile){};
+    // Preamble validation releases each lookup slot immediately. Remember
+    // input conflicts here so a resumed pass protects the same files.
+    if (j->destination && s.st_dev == j->destination->st_dev && s.st_ino == j->destination->st_ino)
+        j->destination_read = true;
     unsigned id = j->count++;
     j->stamps[id] = stamp(&s);
     strcpy(j->names[id], path);
@@ -643,12 +648,10 @@ uint32_t latech_accel_cvm_pass(Session *s, const char *format, const char *input
     j->index = &s->index;
     j->quiet = s->quiet;
     j->scratch = scratch;
-    int rc = compile_pass(j, format, input, pdf, dirs, n, &s->cache, false);
     struct stat st;
-    if (!rc && !stat(destination, &st)) {
-        for (unsigned i = 0; i < j->count; i++)
-            if (j->stamps[i].dev == st.st_dev && j->stamps[i].ino == st.st_ino) rc = 22;
-    }
+    if (!stat(destination, &st)) j->destination = &st;
+    int rc = compile_pass(j, format, input, pdf, dirs, n, &s->cache, false);
+    if (!rc && j->destination_read) rc = 22;
     stats[0] = j->pages;
     stats[1] = j->resumed;
     free(j);

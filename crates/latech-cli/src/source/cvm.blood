@@ -1,20 +1,22 @@
 namespace latech.cli
 
 pub service FastBuild {
-    fn build(options: SourceOptions, path: str, output: str) -> CvmOutput fails { Error }
+    fn build(options: SourceOptions, path: str, output: str) -> CvmResult fails { Error }
 }
 
 pub layer NativeBuild: FastBuild needs { latech.accel.CvmDriver, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
-    fn build(options: SourceOptions, path: str, output: str) -> CvmOutput fails { Error } {
+    fn build(options: SourceOptions, path: str, output: str) -> CvmResult fails { Error } {
         cvm_build(options, path, output)?
     }
 }
 
 pub layer PortableBuild: FastBuild {
-    fn build(_options: SourceOptions, _path: str, _output: str) -> CvmOutput fails { Error } {
+    fn build(_options: SourceOptions, _path: str, _output: str) -> CvmResult fails { Error } {
         fail error("CVM is unavailable in this build")
     }
 }
+
+priv enum CvmResult { Built(CvmOutput), OutputConflict }
 
 priv struct CvmOutput {
     pdf: Vec<u8>
@@ -85,7 +87,7 @@ priv fn cvm_bibtex(options: SourceOptions, path: str, generated: [latech.core.so
     (bib, watch ?? latech.host.Watched {}, result.inputs)
 }
 
-priv fn cvm_document(options: SourceOptions, path: str, output: str, scratch: str) -> CvmOutput
+priv fn cvm_document(options: SourceOptions, path: str, output: str, scratch: str) -> CvmResult
     needs { latech.accel.CvmDriver, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError } {
     let ini = options.init ?? fail error("CVM requires pdflatex.ini")
@@ -128,6 +130,7 @@ priv fn cvm_document(options: SourceOptions, path: str, output: str, scratch: st
     }
     for number in 1..=3 {
         let (rc, pages, resumed) = latech.accel.cvm_pass(session, document)
+        if rc == 22 { return .OutputConflict }
         if rc != 0 || pages == 0 { fail error("CVM failed on pass $number (status $rc, $pages pages)") }
         if options.started.is_some() {
             std.sys.Stdio.eprintln("CVM pass $number, preamble resumed: $resumed")
@@ -159,14 +162,14 @@ priv fn cvm_document(options: SourceOptions, path: str, output: str, scratch: st
             }
             let pdf = std.sys.Fs.read(std.path.join(scratch, "result.pdf"))?
             let bibliography: Option<SeededBib> = if options.bibtex && bib is .Some((info, _)) { .Some(info) } else { .None }
-            return CvmOutput { pdf, pages, passes: number, bibliography, inputs }
+            return .Built(CvmOutput { pdf, pages, passes: number, bibliography, inputs })
         }
         previous = move generated
     }
     fail error("CVM auxiliary files did not stabilize after three passes")
 }
 
-priv fn cvm_build(options: SourceOptions, path: str, output: str) -> CvmOutput
+priv fn cvm_build(options: SourceOptions, path: str, output: str) -> CvmResult
     needs { latech.accel.CvmDriver, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Error } {
     let (pid, nonce) = std.sys.Fs.temp_seed("latech-cvm")
     let scratch = std.os.temp_name(std.sys.temp_dir(), "latech-cvm", pid, nonce)
