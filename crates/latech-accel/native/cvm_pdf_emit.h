@@ -680,7 +680,7 @@ static const char *pdf_unicode(const char *name, char hex[32]) {
     return NULL;
 }
 
-static int pdf_cmap(PdfWriter *pdf, const PdfType1 *f, const PdfFont *font, size_t id) {
+static int pdf_cmap(PdfWriter *pdf, const PdfType1 *f, const PdfFont *font, size_t id, bool picture) {
     PdfBuffer map = {};
     pdf_put(&map, "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
                   "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
@@ -695,7 +695,10 @@ static int pdf_cmap(PdfWriter *pdf, const PdfType1 *f, const PdfFont *font, size
         for (unsigned i = start; i < end; i++) {
             if (!font->used[i]) continue;
             char hex[32];
-            const char *dest = pdf_unicode(f->glyph[i], hex);
+            const char *name = f->glyph[i];
+            const char *dest = pdf_unicode(name, hex);
+            if (picture && name[0] == 'a' && name[1] && !name[1 + strspn(name + 1, "0123456789")])
+                dest = "";
             if (!dest) {
                 cvm_pages_free(&map);
                 return pdf_error(pdf, "no Unicode mapping for %s slot %u /%s", font->name, i, f->glyph[i]);
@@ -808,6 +811,8 @@ static int pdf_embed(PdfWriter *pdf, const PdfFont *font, size_t id) {
         return pdf_error(pdf, "invalid or missing encoding %s for %s", binding->encoding, font->name);
     }
     PdfBuffer *out = &pdf->out;
+    bool picture = !strcmp(f.name, "LCIRCLE10") || !strcmp(f.name, "LCIRCLEW10") ||
+                   !strcmp(f.name, "LINE10") || !strcmp(f.name, "LINEW10");
     uint8_t *plain = malloc(f.lengths[1]);
     if (plain) {
         type1_subset(&f, font, bytes, plain);
@@ -861,7 +866,7 @@ static int pdf_embed(PdfWriter *pdf, const PdfFont *font, size_t id) {
     snprintf(fields, sizeof fields, " /Length1 %zu /Length2 %zu /Length3 %zu", len[0], len[1], len[2]);
     int ok = pdf_stream(pdf, id + 2, bytes, len[0] + len[1] + len[2], fields);
     free(bytes);
-    return ok && pdf_cmap(pdf, &f, font, id + 3);
+    return ok && pdf_cmap(pdf, &f, font, id + 3, picture);
 }
 
 #include "cvm_pdf_controls.h"
