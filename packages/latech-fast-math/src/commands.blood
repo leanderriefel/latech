@@ -262,8 +262,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
         }
         _ => ()
     }
-    let face = lookup(FONTS, name)
-    if face != "" || name == "mathnormal" {
+    if lookup_entry(FONTS, name) is .Some(face) {
         let nested = face == "boldsymbol" && nested_class(mut p)
         let body = argument(mut p, next, face, style, .Simple)?
         if face == "boldsymbol" {

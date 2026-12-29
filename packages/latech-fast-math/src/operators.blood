@@ -79,10 +79,10 @@ priv struct ClassArgument {
 }
 
 priv fn class_prefix(token: str) -> bool {
-    if token is "{" | "\\relax" | "\\mathnormal" { return true }
+    if token is "{" | "\\relax" { return true }
     if !token.starts_with("\\") { return false }
-    let face = lookup(FONTS, token[1..])
-    face != "" && face != "boldsymbol"
+    let .Some(face) = lookup_entry(FONTS, token[1..]) else { return false }
+    face != "boldsymbol"
 }
 
 // Braces and fonts can hide an inner class. They still count as the first

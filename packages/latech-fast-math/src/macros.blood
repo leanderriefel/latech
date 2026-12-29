@@ -162,7 +162,7 @@ priv fn known(t: str) -> bool {
     if !t.starts_with("\\") { return lookup(ASCII, t) != "" }
     let n: view str = t[1..]
     if is_definition(t) || lookup(SYMBOLS, n) != "" || lookup(BUILTINS, n) != "" || lookup(TEXT_CONTROLS, n) != "" ||
-        lookup(FONTS, n) != "" || lookup(ARROWS, n) != "" || lookup(ACCENTS, n) != "" ||
+        lookup_entry(FONTS, n).is_some() || lookup(ARROWS, n) != "" || lookup(ACCENTS, n) != "" ||
         lookup(DECLARATIONS, n) != "" || operator(n).is_some() || style_number(n) < 4 || infix(n) { return true }
     match n {
         "frac" | "tfrac" | "dfrac" | "cfrac" | "binom" | "tbinom" | "dbinom" | "genfrac" |
@@ -185,7 +185,7 @@ priv fn renderer_command(token: str) -> bool {
     if definition_prefix(token) || protected_arity(token) > 0 || spacing(name) || dot_command(name) ||
         lookup(SIZES, name) != "" || lookup(DELIMITER_SIZES, name) != "" { return true }
     name is "mathord" | "mathinner" | "mathbin" | "mathrel" | "mathopen" | "mathclose" | "mathpunct" |
-        "mathnormal" | "not" | "bmod" | "hline" | "hdashline" |
+        "not" | "bmod" | "hline" | "hdashline" |
         "bra" | "ket" | "braket" | "Bra" | "Ket" | "bra@ket" | "bra@set" |
         "message" | "errmessage" | "tag@literal" | "tag@paren"
 }
@@ -776,7 +776,7 @@ priv fn protected_arity(control: str) -> u64 {
         "\\mathrlap" | "\\mathclap" | "\\mathreflectbox" | "\\url" | "\\includegraphics" => 1
         _ => {
             let name: view str = control[1..]
-            if is_text(name) || is_text_box(name) || lookup(FONTS, name) != "" ||
+            if is_text(name) || is_text_box(name) || lookup_entry(FONTS, name).is_some() ||
                 lookup(ACCENTS, name) != "" || lookup(FIXED_FIELDS, name) != "" ||
                 lookup(ENCLOSURES, name) != "" || lookup(OVER_FIELDS, name) != "" ||
                 lookup(UNDER_FIELDS, name) != "" || lookup(MARKS, name) != "" || lookup(ARROWS, name) != "" { 1 } else { 0 }

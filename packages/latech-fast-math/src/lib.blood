@@ -1,15 +1,19 @@
 namespace latech.fast_math
 
 priv fn lookup(table: [(str, str)], key: str) -> str {
+    lookup_entry(table, key) ?? ""
+}
+
+priv fn lookup_entry(table: [(str, str)], key: str) -> Option<str> {
     let lo: u64 = 0
     let hi = table.len()
     while lo < hi {
         let mid = (lo + hi) / 2
         let pair = table[mid]
-        if pair.0 == key { return pair.1.clone() }
+        if pair.0 == key { return .Some(pair.1.clone()) }
         if pair.0 < key { lo = mid + 1 } else { hi = mid }
     }
-    ""
+    .None
 }
 
 @derive(Copy)
