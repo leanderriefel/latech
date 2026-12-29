@@ -372,7 +372,14 @@ static void finish_controls(VM *v) {
     for (T i = 3; i < 3 + l->object_count; i++) {
         CvmNode *p = l->objects[i];
         if (l->forms[i]) cvm_page_special(s, CVM_OBJECT, i, -4, NULL, 0);
-        else if (p && p->shift != -3) control_record(v, p, CVM_OBJECT, i, p->shift);
+        else if (p && p->shift != -3) {
+            // Unlike native images, raw streams (including Type 3 glyphs
+            // and forms) may use fonts from a caller's resource dictionary.
+            if (p->io.stream == CVM_OBJECT &&
+                (p->shift >= 0 || memmem(v->im->pool + p->io.data, p->io.size, "stream", 6)))
+                s->has_raw_streams = true;
+            control_record(v, p, CVM_OBJECT, i, p->shift);
+        }
         else cvm_page_special(s, CVM_OBJECT, i, -1, (const Byte *)"null", 4);
     }
     for (CvmNode *p = l->controls.first; p; p = p->next)

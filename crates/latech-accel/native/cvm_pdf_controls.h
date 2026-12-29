@@ -57,7 +57,7 @@ static int pdf_control(PdfWriter *pdf, int kind, int32_t x, int32_t y, int32_t h
         pdf->attributes[pdf->attribute_count++].size = len - x;
         break;
     case CVM_OBJECT: {
-        if (pdf->pages || x < 3 || x >= 8192 || (size_t)x != pdf->base - 1 || (y < -2 && y != -4) || (y >= 0 && (size_t)y > len))
+        if (pdf->have_first_fonts || x < 3 || x >= 8192 || (size_t)x != pdf->base - 1 || (y < -2 && y != -4) || (y >= 0 && (size_t)y > len))
             return pdf_error(pdf, "invalid explicit object %d", x);
         pdf->base++;
         if (y == -4) {

@@ -45,6 +45,7 @@ typedef struct CvmPageStream {
     size_t len, cap;
     int failed;
     int omit_auto_unicode;
+    int has_raw_streams;
     CvmGlyph **glyphs;
     CvmFontExclusion *exclusions;
 } CvmPageStream;

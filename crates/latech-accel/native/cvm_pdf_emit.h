@@ -109,6 +109,17 @@ typedef struct {
     bool auto_unicode;
 } PdfFont;
 
+enum { PDF_MAX_FONTS = 1024 };
+
+typedef struct {
+    uint8_t bits[PDF_MAX_FONTS / 8];
+} PdfFontSet;
+
+typedef struct {
+    PdfFontSet fonts;
+    size_t offset;
+} PdfFontRef;
+
 typedef struct {
     CvmPdfOptions options;
     PdfBuffer out;
@@ -123,6 +134,9 @@ typedef struct {
     size_t attribute_count;
     CvmGlyph *const *glyphs;
     PdfFont *font;
+    PdfFontSet first_fonts;
+    bool have_first_fonts;
+    PdfBuffer font_refs;
     char *error;
     size_t error_cap;
 } PdfWriter;
@@ -251,7 +265,7 @@ static size_t pdf_font(PdfWriter *pdf, const uint8_t *name, size_t n, int32_t si
     for (size_t i = 0; i < pdf->fonts; i++) {
         if (!strncmp(pdf->font[i].name, (const char *)name, n) && !pdf->font[i].name[n]) return i + 1;
     }
-    if (pdf->fonts >= 1024) return pdf_error(pdf, "too many fonts in page stream");
+    if (pdf->fonts >= PDF_MAX_FONTS) return pdf_error(pdf, "too many fonts in page stream");
     PdfFont *fonts = realloc(pdf->font, (pdf->fonts + 1) * sizeof *fonts);
     if (!fonts) return pdf_error(pdf, "cannot allocate PDF font metrics");
     pdf->font = fonts;
@@ -948,6 +962,102 @@ static int pdf_embed(PdfWriter *pdf, const PdfFont *font) {
 
 #include "cvm_pdf_controls.h"
 
+static void pdf_use_font(PdfFontSet *set, size_t id) {
+    size_t i = id - 1;
+    set->bits[i / 8] |= 1u << (i % 8);
+}
+
+// A literal selects a font with /Fn size Tf. A comment or the end of
+// a literal can separate the name from its size in a later fragment.
+static bool pdf_font_operand(const uint8_t *p, size_t len) {
+    while (len && strchr("\t\n\f\r ", *p)) {
+        p++;
+        len--;
+    }
+    return !len || isdigit(*p) || strchr("+-.%", *p);
+}
+
+// Raw PDF can name fonts first painted on later pages. Escaped names
+// may hide any /Fn, so keep the full dictionary for that scope.
+static void pdf_raw_fonts(PdfFontSet *set, const uint8_t *p, size_t len, bool literal) {
+    while (len) {
+        const uint8_t *slash = memchr(p, '/', len);
+        if (!slash) break;
+        len -= slash + 1 - p;
+        p = slash + 1;
+        if (!len) break;
+        if (*p == 'F') {
+            p++;
+            len--;
+            if (len && *p == '0') continue;
+            size_t id = 0;
+            while (len && isdigit(*p) && id <= PDF_MAX_FONTS) {
+                id = id * 10 + *p++ - '0';
+                len--;
+            }
+            if (id && id <= PDF_MAX_FONTS && (!len || strchr("\t\n\f\r ()<>[]{}/%", *p)) &&
+                (!literal || pdf_font_operand(p, len)))
+                pdf_use_font(set, id);
+        }
+        if (len && *p == '#') {
+            memset(set->bits, 0xff, sizeof set->bits);
+            return;
+        }
+    }
+}
+
+static void pdf_font_ref(PdfWriter *pdf, const PdfFontSet *fonts) {
+    PdfBuffer *out = &pdf->out;
+    pdf_put(out, " /Font ");
+    // Native forms precede the pages and can share the same dictionary.
+    if (!pdf->have_first_fonts) {
+        pdf->first_fonts = *fonts;
+        pdf->have_first_fonts = true;
+    }
+    if (!memcmp(fonts, &pdf->first_fonts, sizeof *fonts)) {
+        pdf_printf(out, "%zu 0 R", pdf->base - 1);
+        return;
+    }
+    // Additional dictionaries follow the catalog objects. Reserve the ID
+    // field now so filling it later won't move any cross-reference offsets.
+    PdfFontRef ref = {*fonts, out->len};
+    pdf_append(&pdf->font_refs, &ref, sizeof ref);
+    pdf_printf(out, "%10d 0 R", 0);
+}
+
+static int pdf_font_order(const void *a, const void *b) {
+    const PdfFontRef *x = a, *y = b;
+    return memcmp(&x->fonts, &y->fonts, sizeof x->fonts);
+}
+
+static void pdf_font_dictionary(PdfWriter *pdf, size_t id, const PdfFontSet *fonts) {
+    pdf_object(pdf, id);
+    pdf_put(&pdf->out, "<<");
+    for (size_t i = 0; i < pdf->fonts; i++) {
+        if (fonts->bits[i / 8] & (1u << (i % 8)))
+            pdf_printf(&pdf->out, " /F%zu %zu 0 R", i + 1, pdf->font[i].id);
+    }
+    pdf_put(&pdf->out, " >>\nendobj\n");
+}
+
+static int pdf_extra_font_dictionaries(PdfWriter *pdf, size_t *count) {
+    PdfFontRef *refs = (PdfFontRef *)pdf->font_refs.data;
+    size_t n = pdf->font_refs.len / sizeof *refs;
+    if (n > 1) qsort(refs, n, sizeof *refs, pdf_font_order);
+    size_t id = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!i || pdf_font_order(&refs[i - 1], &refs[i])) {
+            id = (*count)++;
+            pdf_font_dictionary(pdf, id, &refs[i].fonts);
+        }
+        char number[11];
+        if (snprintf(number, sizeof number, "%10zu", id) != 10)
+            return pdf_error(pdf, "too many PDF objects");
+        memcpy(pdf->out.data + refs[i].offset, number, 10);
+    }
+    return 1;
+}
+
 static void pdf_xobjects(PdfWriter *pdf) {
     bool has_images = false;
     for (size_t j = 3; j < pdf->base - 1; j++) {
@@ -966,12 +1076,15 @@ static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *con
     if (memcmp(stream->data, "LCVP", 4) || pdf_le32(stream->data + 4) != 1)
         return pdf_error(pdf, "unsupported CVM page stream version");
     const uint8_t *p = stream->data + 8, *end = stream->data + stream->len;
+    PdfFontSet inherited = {};
+    if (stream->has_raw_streams) memset(inherited.bits, 0xff, sizeof inherited.bits);
     while (p < end) {
         if (*p++ != 1 || end - p < 8) return pdf_error(pdf, "expected page dimensions");
         int32_t w = (int32_t)pdf_le32(p), h = (int32_t)pdf_le32(p + 4);
         if (w <= 0 || h <= 0) return pdf_error(pdf, "nonpositive page dimensions");
         p += 8;
         PdfText text = {};
+        PdfFontSet fonts = inherited;
         int expansion = 0;
         const uint8_t *form = NULL;
         uint32_t form_len = 0;
@@ -989,6 +1102,7 @@ static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *con
                 if (size <= 0 || size >= 134217728) return pdf_error(pdf, "invalid TeX font size");
                 size_t font = pdf_font(pdf, p, len, size);
                 if (!font) return 0;
+                if (text.font != font) pdf_use_font(&fonts, font);
                 p += len + 4;
                 int32_t x = (int32_t)pdf_le32(p + 1), y = (int32_t)pdf_le32(p + 5);
                 if (!text.font && (origin.x || origin.y)) pdf_move_origin(content, &origin, 0, 0);
@@ -1044,7 +1158,12 @@ static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *con
                     pdf_put(out, "] ");
                     uint32_t attr = pdf_le32(form - 4);
                     pdf_append(out, form, attr);
-                    pdf_printf(out, " /Resources << /Font %zu 0 R ", pdf->base - 1);
+                    pdf_put(out, " /Resources <<");
+                    pdf_raw_fonts(&fonts, form, attr, false);
+                    pdf_raw_fonts(&fonts, form + attr, form_len - attr, false);
+                    pdf_font_ref(pdf, &fonts);
+                    fonts = inherited;
+                    pdf_put(out, " ");
                     pdf_append(out, form + attr, form_len - attr);
                     pdf_xobjects(pdf);
                     pdf_printf(out, " >> /Length %zu >>\nstream\n", content->len);
@@ -1085,6 +1204,7 @@ static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *con
                 if (kind == CVM_LITERAL_DIRECT) pdf_flush_text(content, &text);
                 else pdf_end_text(content, &text);
                 if (kind == CVM_LITERAL) pdf_move_origin(content, &origin, x, (int64_t)h - y);
+                pdf_raw_fonts(&fonts, p, len, true);
                 pdf_append(content, p, len);
                 pdf_put(content, "\n");
                 p += len;
@@ -1101,7 +1221,11 @@ static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *con
         pdf_put(&pdf->out, " ");
         pdf_bp(&pdf->out, h);
         PdfControls *c = pdf->controls;
-        pdf_printf(&pdf->out, "] /Contents %zu 0 R /Resources << /Font %zu 0 R", id + 1, pdf->base - 1);
+        pdf_printf(&pdf->out, "] /Contents %zu 0 R /Resources <<", id + 1);
+        pdf_raw_fonts(&fonts, c->resources.data, c->resources.len, false);
+        pdf_raw_fonts(&fonts, c->page_attr.data, c->page_attr.len, false);
+        pdf_raw_fonts(&fonts, c->pages_attr.data, c->pages_attr.len, false);
+        pdf_font_ref(pdf, &fonts);
         pdf_append(&pdf->out, c->resources.data, c->resources.len);
         pdf_xobjects(pdf);
         pdf_put(&pdf->out, " >>");
@@ -1129,18 +1253,17 @@ static int pdf_finish(PdfWriter *pdf, const CvmPageStream *stream) {
     pdf_put(out, "]");
     pdf_append(out, pdf->controls->pages_attr.data, pdf->controls->pages_attr.len);
     pdf_put(out, " >>\nendobj\n");
-    pdf_object(pdf, pdf->base - 1);
-    pdf_put(out, "<<");
     for (size_t i = 0; i < pdf->fonts; i++) {
         PdfFont *font = &pdf->font[i];
         pdf_font_policy(pdf, stream, font);
         font->id = count;
-        pdf_printf(out, " /F%zu %zu 0 R", i + 1, font->id);
         count += font->auto_unicode ? 4 : 3;
     }
-    pdf_put(out, " >>\nendobj\n");
+    pdf_font_dictionary(pdf, pdf->base - 1, &pdf->first_fonts);
     size_t info = 0;
     if (!pdf_catalog(pdf, &count, &info) || !pdf_font_map(pdf)) return 0;
+    if (pdf->font_refs.failed || out->failed) return pdf_error(pdf, "cannot store PDF font references");
+    if (!pdf_extra_font_dictionaries(pdf, &count)) return 0;
     for (size_t i = 0; i < pdf->fonts; i++) {
         if (!pdf_embed(pdf, &pdf->font[i])) return 0;
     }
@@ -1175,6 +1298,7 @@ static int cvm_pdf_emit(const CvmPageStream *stream, const CvmPdfOptions *option
     pdf_controls_free(&controls);
     free(pdf.offsets);
     free(pdf.font);
+    cvm_pages_free(&pdf.font_refs);
     cvm_pages_free(&content);
     return ok;
 }
