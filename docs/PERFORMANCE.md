@@ -17,6 +17,46 @@ and [ec91cc55](BLOOD-BENCHMARKS-ec91cc55.md) ([samples](../benchmarks/blood-ec91
 The [parser](../benchmarks/parser-877f57ea.tsv) and
 [layout](../benchmarks/layout-4f873bc2.tsv) samples cover individual components.
 
+## Fast Math symbol lookup on 2026-12-29
+
+Fast Math looks up commands and Unicode symbols in 25 sorted tables.
+Revision `6c3e85df` compares the leading UTF-8 byte first. Only keys
+with the same leading byte need a full string comparison. All 1,916
+table keys were nonempty and in byte order.
+
+| Warm render, µs | Before | After | Median paired time saved | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Compact | 3.124 | 2.908 | 5.1% | 17/20 |
+| Mixed | 10.287 | 9.385 | 8.1% | 20/20 |
+| Dense | 40.676 | 37.418 | 7.4% | 18/20 |
+| Edited formula | 12.623 | 11.351 | 9.8% | 20/20 |
+| Large | 845.912 | 804.603 | 4.7% | 18/20 |
+
+The baseline used the package at `388377bc`. The two Blood 0.0.23 WASM
+builds differed only in lookup. On a shared x86-64 Linux VM, 20 fresh
+Node 26.15.1 processes ran on CPU 6 with the compile cache disabled.
+Each process warmed both builds and alternated their order over eight
+batches. The time columns give the median of the process medians.
+The percentages use the change within each pair.
+
+The first three rows use the [package workloads](../packages/latech-fast-math/bench/).
+The edit row cycles through ten exponents in a fraction with a square
+root, in inline and display mode. Large inputs include a sum of 64
+fractions, a 16 by 8 matrix and 128 macro calls. Times cover complete
+MathML strings and exclude browser layout. Across the 20 pairs, the
+edited formula took 11.823–16.549 µs before and 10.753–13.183 µs after.
+
+In 24 more pairs, each build ran in a fresh process with a warm
+filesystem. Import and the first render together took a median 14.43 ms
+before and 14.67 ms after, with the new build faster in 8 of 24 pairs.
+The warm improvement did not carry over to startup in this run.
+
+The module grew by 1,988 bytes to 826,902 bytes. All 63,029 inputs
+from the [KaTeX comparison](BLOOD-SCRIPTS.md#fast-math-comparison)
+retained the same MathML or error message and position in both native
+and WASM builds. This checks equivalence to the prior Fast Math release.
+The existing KaTeX differences remain open.
+
 ## Document outlines on 2026-12-29
 
 The [language server](EDITOR.md#cancelling-document-requests) reuses the

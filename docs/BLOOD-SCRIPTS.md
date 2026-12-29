@@ -181,7 +181,9 @@ The other seven runtime files matched byte for byte.
 Fast Math passed all 88 native package tests and 2,228 feature assertions.
 Compared with `27ce6311`, the 38,972 differential cases retained the same
 12,468 MathML results and 26,504 errors, including messages and positions.
-The WASM module measures 824,914 bytes with zero imports and six exports.
+The WASM module measures 826,902 bytes with zero imports and six exports.
+The [symbol lookup measurements](PERFORMANCE.md#fast-math-symbol-lookup-on-2026-12-29)
+compare warm renders and fresh Node processes.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md#feature-checks)
 first differs at inline case 18362, `\def\a#1{\show}\text{a \a x} y`.
