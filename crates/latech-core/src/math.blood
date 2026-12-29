@@ -531,6 +531,12 @@ priv fn scripted(mut p: Parser, t: latech.core.tex.TexToken, floor: u64, initial
                 append(mut primes, move item)
             }
             p.context.style = style
+            if current(p) is .Some(next) && next.kind is .Character(_, .Superscript) {
+                p.cursor += 1
+                let exponent = argument(mut p, style.script())?
+                primes.markup.push(exponent.markup)
+                append(mut primes, move exponent)
+            }
             primes.markup.push("</mrow>")
             upper = .Some(primes)
             continue
