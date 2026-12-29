@@ -17,6 +17,104 @@ and [ec91cc55](BLOOD-BENCHMARKS-ec91cc55.md) ([samples](../benchmarks/blood-ec91
 The [parser](../benchmarks/parser-877f57ea.tsv) and
 [layout](../benchmarks/layout-4f873bc2.tsv) samples cover individual components.
 
+## First PDF export after LSP diagnostics on 2026-12-29
+
+The [research paper](LSP-SOURCE.md#export-the-research-paper) took
+**218 ms instead of 528 ms** for the first one-pass export. That PDF
+still had unresolved references. The first export with bibliography and
+stable references took **521 ms instead of 876 ms**. Both commands
+finished sooner in all six pairs, including when adding the time to open
+the paper and finish diagnostics.
+
+Five instrumented runs of `668aa9e7` spent a median 332 ms (309–351)
+executing 11,942,324 preamble tokens, 61% of the first one-pass command.
+The body took 118 ms, format loading 35 ms and painting 9 ms. Diagnostics
+had already executed and saved the preamble. In `a0b068c1` the PDF worker
+can read that snapshot. An overlapping edit can temporarily require a
+second copy.
+
+This requires a native preamble that diagnostics retained after more than
+two million tokens. Set both `maxTokens` and `maxPdfTokens` to 32 million
+to reproduce the paper run. A larger PDF budget alone bypasses reuse.
+The command loads the format and checks its identity, the profile revision
+and the root document generation. Each pass rechecks the recorded inputs
+before resuming. A mismatch falls back to fresh execution. The server
+still runs the body, handles generated files and bibliography, loads fonts,
+paints the PDF and validates publication.
+
+| Time in ms | Before (`668aa9e7`) | After (`a0b068c1`) |
+| --- | ---: | ---: |
+| Paper open, one-pass setting | 701 (655–762) | 717 (672–765) |
+| First body edit before export | 320 (316–355) | 316 (302–354) |
+| Next two body edits | 321 (315–341) | 317 (303–343) |
+| First unsaved chapter edit | 317 (308–348) | 325 (315–337) |
+| Next two chapter edits | 317 (312–325) | 313 (301–319) |
+| First one-pass export | 528 (497–574) | 218 (209–243) |
+| Open plus first one-pass export | 1227 (1177–1336) | 933 (911–989) |
+| Repeat one-pass export | 514 (499–575) | 192 (183–205) |
+| Body edit after repeat | 321 (304–341) | 313 (302–331) |
+| One-pass export after edit | 534 (482–566) | 197 (183–203) |
+| Paper open, automatic reruns | 684 (667–709) | 723 (687–760) |
+| First three-pass export | 876 (849–1009) | 521 (502–665) |
+| Open plus first three-pass export | 1567 (1531–1691) | 1243 (1192–1425) |
+| Three-pass export after edit | 808 (770–919) | 496 (459–527) |
+| Small article open | 229 (226–235) | 228 (220–242) |
+| Small article edit before export | 191 (186–218) | 194 (191–201) |
+| Small article first one-pass export | 87 (79–92) | 83 (75–96) |
+| Small article repeat one-pass export | 64 (61–77) | 66 (61–70) |
+| Small article one-pass export after edit | 63 (62–67) | 69 (63–76) |
+| Small article automatic reruns | 123 (117–137) | 124 (114–136) |
+| Small article automatic reruns after edit | 103 (95–120) | 105 (97–115) |
+
+Each row shows the median (range) of six alternating pairs of fresh
+release servers on the [same setup](#automatic-lsp-diagnostics-on-2026-12-29).
+The client timed commands through the decoded reply and diagnostics
+through `latech/sourceDiagnosticsComplete`, including the 150 ms debounce.
+Sums add both intervals within each session. Repeat commands kept AUX
+and OUT and removed the PDF. The next command followed an unsaved body
+edit. The two follow-up edits use each session’s median. Sample standard
+deviation for the first export fell from 29 to 13 ms for one pass and
+rose from 59 to 64 ms for three passes.
+
+Opening took longer in all six automatic export pairs. Across those
+and 12 more identical opens preceding edit-only sessions, the medians
+were 690 and 691 ms. Five separate pairs with `perf stat` showed a small
+cost on open (3.167 to 3.203 billion user-mode instructions) and the
+first body edit (871 to 880 million). The first one-pass command fell
+from 3.149 to 1.079 billion and the three-pass command from 4.718 to
+2.578 billion. Opening plus one-pass export fell from 6.315 to 4.282
+billion. The small article spent only 1 ms in the preamble and retained
+no diagnostic snapshot. Its edited one-pass export took longer in five
+pairs and rose from 404 to 407 million instructions.
+
+| Server memory in MiB | Peak before | Peak after | Resident before | Resident after |
+| --- | ---: | ---: | ---: | ---: |
+| Paper open | 99.0 | 99.1 | 88.8 | 88.8 |
+| After 24 edits | 104.3 | 104.3 | 103.7 | 103.7 |
+| First one-pass export | 151.1 | 149.5 | 150.0 | 148.3 |
+| Edited one-pass export | 171.3 | 163.9 | 170.2 | 162.6 |
+| First three-pass export | 186.6 | 161.9 | 183.3 | 159.9 |
+| Edited three-pass export | 202.5 | 175.7 | 199.0 | 173.7 |
+| First small article export | 92.6 | 92.7 | 92.1 | 92.1 |
+
+Peak is the median high-water mark through the reply. Resident memory
+is sampled at completion. The [24-edit sequence](#lsp-preamble-memory-on-2026-12-29)
+ended with six body edits during which resident memory varied by at most
+16 KiB per session on both builds.
+
+Complete framed sessions and all PDF, AUX and OUT files matched byte for
+byte across 94 release pairs, including three pilot pairs excluded from
+timings. The CLI reproduced the stable PDFs and auxiliary files. Checks
+included changed or missing preamble inputs, replaced and corrupt formats,
+AUX and BBL changes between passes, unequal token budgets, overlapping
+edits, cancellation and errors in unsaved chapters.
+
+A separate check of the previous memory change (`ab0fb87d` to the source
+in `668aa9e7`) found no repeatable one-pass slowdown. Twelve pairs gave
+543 ms (484–596) before and 532 ms (508–627) after. Paired differences
+ranged from −33 to +94 ms and eight were faster. Both used about 3.149
+billion instructions in five separate pairs.
+
 ## LSP preamble memory on 2026-12-29
 
 Peak memory on opening the [research paper](LSP-SOURCE.md#export-the-research-paper)
