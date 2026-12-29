@@ -1664,11 +1664,12 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-The first mismatch occurs at inline case 18362. For
-`\def\a#1{\show}\text{a \a x} y`, Fast Math puts one nonbreaking space
-between the letters and KaTeX puts two. A separate
+`\def\a#1{\show}\text{a \a x} y` now renders two nonbreaking spaces
+between `a` and `y`, matching KaTeX. The first mismatch occurs at inline
+case 19318. For `\def\a#1{\show #1}\text{a \relax \a x b} y`, Fast Math
+puts one nonbreaking space between `a` and `b`. KaTeX puts two. A separate
 [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list. Normalized MathML matched for 55,347 of
+continued through the full list. Normalized MathML matched for 55,355 of
 56,662 expression and mode pairs. This comparison checks tree structure
 and text. Font attributes can still differ.
 

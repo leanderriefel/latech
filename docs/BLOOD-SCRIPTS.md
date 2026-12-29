@@ -181,28 +181,47 @@ The other seven runtime files matched byte for byte.
 Fast Math passed all 88 native package tests and 2,228 feature assertions.
 Compared with `27ce6311`, the 38,972 differential cases retained the same
 12,468 MathML results and 26,504 errors, including messages and positions.
-The WASM module measures 826,902 bytes with zero imports and six exports.
+The WASM module measures 826,966 bytes with zero imports and six exports.
 The [symbol lookup measurements](PERFORMANCE.md#fast-math-symbol-lookup-on-2026-12-29)
 compare warm renders and fresh Node processes.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md#feature-checks)
-first differs at inline case 18362, `\def\a#1{\show}\text{a \a x} y`.
-Fast Math emits one nonbreaking space between the letters. KaTeX emits
-two. A separate diagnostic run continued through the full list.
+first differs at inline case 19318,
+`\def\a#1{\show #1}\text{a \relax \a x b} y`. Fast Math emits one
+nonbreaking space between `a` and `b`. KaTeX emits two. A separate
+diagnostic run continued through the full list.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 55,347 | 1,315 | 56,662 |
+| Normalized MathML by expression and display mode | 55,355 | 1,307 | 56,662 |
 | Both engines reject the input | 5,762 | 605 | 6,367 |
 
-Fast Math produced a different tree for 880 valid pairs and rejected 435.
+Fast Math produced a different tree for 872 valid pairs and rejected 435.
 The rejection comparison counts any exception from KaTeX, including 47
 exceptions outside its usual parse errors.
 
+### Text spacing after show
+
+When `\show` consumes the closing brace in `\text{a \show} y`, the spaces
+on either side stay separate. Fast Math now renders the same two nonbreaking
+spaces as `\text{a~~y}`. Without the space after the brace, `\text{a \show}y`
+produces one. The same rule applies when a macro supplies `\show`.
+
+Compared with `8abd4ef8`, eight more expression and mode pairs matched KaTeX.
+All eight used `\def\a#1{\show}` with a braced or unbraced argument.
+The rejection results stayed the same. A saved alias such as
+`\let\a\show` can still behave differently.
+
+A separate comparison covered 15,120 pairs with nested text, fonts, fractions
+and macro arguments. Of 8,250 valid pairs, 6,990 matched KaTeX, including
+960 new matches. Fast Math rejected the same 6,120 of 6,870 invalid pairs.
+Of the 750 invalid pairs it still rendered, 240 produced different output.
+Native and WASM agreed on all 15,120 results.
+
 ### Protecting macro calls from expansion
 
-Compared with `27ce6311`, eight more pairs matched and six more invalid
-pairs failed as expected. The changes cover `\noexpand` before thin
+Between `27ce6311` and `8e866408`, eight more pairs matched and six more
+invalid pairs failed as expected. The changes cover `\noexpand` before thin
 spaces, macro arguments after a length, and unbraced arguments to
 `\sqrt`, `\mathord` and `\mathop`. All 6,191 prior errors kept the same
 message and position. Native and WASM results agreed on all 63,029 pairs.
