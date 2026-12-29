@@ -42,10 +42,15 @@ private inputs, credentials and transient process details out of Git.
   Use Astra for every assignment, including verification and review.
   Never start or resume a Neon worker, even after a quota reset.
   Follow the [worker settings](.agents/pstack/preferences.md#worker-settings).
-- The coordinator only fills the three Astra slots, merges verified worker
-  changes into `main` and summarizes results for the user. Workers implement,
-  review, test, measure performance and document their changes. Each worker
-  delivers merge-ready work with verification evidence.
+- The coordinator's duties are limited to filling the three Astra slots,
+  managing project disk space, merging verified changes into `main` and
+  summarizing results for the user.
+  Workers implement, review, test, measure performance and document their
+  changes. Each worker delivers merge-ready work with verification evidence.
+- The coordinator checks free space before assigning disk-heavy jobs. When
+  work finishes or before space runs low, the coordinator removes only
+  confirmed disposable caches and scratch files from inactive project work.
+  Preserve sources, evidence, active work and unrelated files.
 - Refill each free slot immediately with independent work. Give workers
   disjoint files and isolated worktrees or scratch patches. Coordinate builds
   and benchmarks to keep comparisons reliable and the desktop responsive.
