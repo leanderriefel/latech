@@ -80,11 +80,9 @@ priv fn apply_shifts(mut tree: SyntaxTree, edit: PreservedSyntax) {
     for diagnostic in mut tree.diagnostics {
         diagnostic.span = shifted(edit, diagnostic.span)
     }
-    let arguments: Map<u64, bool> = []
-    for open in tree.reference_arguments.keys_view() {
-        arguments.insert(offset(edit, open), tree.reference_arguments.lookup(open) ?? false)
+    for entry in mut tree.reference_arguments {
+        entry = (offset(edit, entry >> 1) << 1) | (entry & 1)
     }
-    tree.reference_arguments = arguments
 }
 
 priv fn reusable(tree: SyntaxTree, source: str) -> (bool, bool) {

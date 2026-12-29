@@ -84,19 +84,55 @@ priv fn decimal_scale(digits: u8) -> i64 {
     scales[digits]
 }
 
-priv fn scaled_decimal(value: i64, scale: i64) -> str {
-    let units = value.abs()
-    let text = if value < 0 { "-" } else { "" }
-    text.push("${units / scale}")
-    let remainder = units % scale
-    if remainder != 0 {
-        let padded = "${remainder + scale}"
-        let end = padded.len()
-        while padded.byte(end - 1) == '0' { end -= 1 }
-        text.push(".")
-        text.push(padded[1..end])
+@overflow(wrap)
+priv fn push_scaled_decimal(mut out: std.bytes.Bytes, value: i64, scale: i64) {
+    let units = value.abs().to_u64()
+    if value < 0 { out.push_byte('-') }
+    let s = scale.to_u64()
+    out.push_u64(units / s)
+    let rem = units % s
+    if rem != 0 {
+        let width: u64 = if s == 10000 { 4 } else if s == 1000 { 3 } else if s == 100 { 2 } else { 1 }
+        let buf: [u8; 4] = ['0'; 4]
+        let k = width
+        let r = rem
+        while k > 0 {
+            k -= 1
+            buf[k] = '0' + (r % 10).to_u8()
+            r /= 10
+        }
+        let end = width
+        while end > 0 && buf[end - 1] == '0' { end -= 1 }
+        out.push_byte('.')
+        out.push_bytes(buf[..end])
     }
-    text
+}
+
+priv fn push_from_sp(mut out: std.bytes.Bytes, value: f64, digits: u8) {
+    let scale = decimal_scale(digits)
+    let units = (value.abs().round().to_i64() * 100 * scale + 3289088) / 6578176
+    push_scaled_decimal(mut out, if value < 0.0 { -units } else { units }, scale)
+}
+
+priv fn push_geometry_coordinate(g: Geometry, mut out: std.bytes.Bytes, value: f64) {
+    if g.digits is .Some(digits) { push_from_sp(mut out, value / g.sp_to_bp, digits); return }
+    out.push_str(std.text.fmt_f64_fixed_ties_even(value, 10))
+}
+
+priv fn push_geometry_font_size(g: Geometry, mut out: std.bytes.Bytes, value: f64) {
+    if g.digits.is_some() { push_from_sp(mut out, value / g.sp_to_bp, 4); return }
+    out.push_str(std.text.fmt_f64_fixed_ties_even(value, 10))
+}
+
+priv fn push_geometry_paper(g: Geometry, mut out: std.bytes.Bytes, value: f64) {
+    if g.digits is .Some(digits) { push_from_sp(mut out, (value * 1000.0 / SP_TO_BP).round() / 1000.0, digits); return }
+    out.push_str(std.text.fmt_f64_fixed_ties_even(value, 10))
+}
+
+priv fn scaled_decimal(value: i64, scale: i64) -> str {
+    let out = std.bytes.Bytes.with_capacity(24)
+    push_scaled_decimal(mut out, value, scale)
+    out.into_str() ?? "0"
 }
 
 priv fn from_sp(value: f64, digits: u8) -> str {
@@ -130,19 +166,36 @@ pub fn Geometry.write_rule(g: Geometry, mut content: std.bytes.Bytes, x_sp: i64,
     if w <= 0.0 || h <= 0.0 || w > 28800.0 || h > 28800.0 {
         fail Error { message: "invalid source rule dimensions" }
     }
-    let width = g.coordinate(w)
-    let height = g.coordinate(h)
-    let x = g.coordinate(position[0])
-    let y = g.coordinate(position[1])
     // A stroke still paints a device hairline when the selected precision rounds its width to zero.
     if g.digits is .Some(_) && height_sp <= 65782 {
-        let center = g.coordinate(position[1] + g.length((height_sp + 1) / 2))
-        content.push_str("q\n1 0 0 1 $x $center cm\n[] 0 d 0 J $height w 0 0 m $width 0 l S\nQ\n")
+        content.push_str("q\n1 0 0 1 ")
+        push_geometry_coordinate(g, mut content, position[0])
+        content.push_byte(' ')
+        push_geometry_coordinate(g, mut content, position[1] + g.length((height_sp + 1) / 2))
+        content.push_str(" cm\n[] 0 d 0 J ")
+        push_geometry_coordinate(g, mut content, h)
+        content.push_str(" w 0 0 m ")
+        push_geometry_coordinate(g, mut content, w)
+        content.push_str(" 0 l S\nQ\n")
     } else if g.digits is .Some(_) && width_sp <= 65782 {
-        let center = g.coordinate(position[0] + g.length((width_sp + 1) / 2))
-        content.push_str("q\n1 0 0 1 $center $y cm\n[] 0 d 0 J $width w 0 0 m 0 $height l S\nQ\n")
+        content.push_str("q\n1 0 0 1 ")
+        push_geometry_coordinate(g, mut content, position[0] + g.length((width_sp + 1) / 2))
+        content.push_byte(' ')
+        push_geometry_coordinate(g, mut content, position[1])
+        content.push_str(" cm\n[] 0 d 0 J ")
+        push_geometry_coordinate(g, mut content, w)
+        content.push_str(" w 0 0 m 0 ")
+        push_geometry_coordinate(g, mut content, h)
+        content.push_str(" l S\nQ\n")
     } else {
-        content.push_str("$x $y $width $height re f\n")
+        push_geometry_coordinate(g, mut content, position[0])
+        content.push_byte(' ')
+        push_geometry_coordinate(g, mut content, position[1])
+        content.push_byte(' ')
+        push_geometry_coordinate(g, mut content, w)
+        content.push_byte(' ')
+        push_geometry_coordinate(g, mut content, h)
+        content.push_str(" re f\n")
     }
 }
 
@@ -159,9 +212,15 @@ pub fn Pdf.page_tree(mut doc: Pdf, page_ids: [u32], entries: [u8]) fails { Error
 }
 
 priv fn write_page_tree(mut doc: Pdf, page_ids: [u32], entries: [u8]) fails { Error } {
-    let tree = std.bytes.Bytes.new()
-    tree.push_str("<< /Type /Pages /Count ${page_ids.len()} /Kids [")
-    for id in page_ids { tree.push_str(" $id 0 R") }
+    let tree = std.bytes.Bytes.with_capacity(page_ids.len() * 8 + entries.len() + 64)
+    tree.push_str("<< /Type /Pages /Count ")
+    tree.push_u64(page_ids.len())
+    tree.push_str(" /Kids [")
+    for id in page_ids {
+        tree.push_byte(' ')
+        tree.push_u64(id.to_u64())
+        tree.push_str(" 0 R")
+    }
     tree.push_str(" ]")
     tree.push_bytes(entries)
     tree.push_str(" >>\n")
@@ -173,12 +232,18 @@ pub fn Pdf.page(mut doc: Pdf, page_id: u32, g: Geometry, attributes: [u8], resou
     content: [u8], compression: i64) fails { Error } {
     if content.len() > 268435456 { fail Error { message: "source PDF content exceeds 256 MiB" } }
     let stream_id = page_id.checked_add(1) ?? fail Error { message: "source PDF object numbering overflow" }
-    let body = std.bytes.Bytes.new()
-    body.push_str("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${g.paper(g.width)} ${g.paper(g.height)}]")
+    let body = std.bytes.Bytes.with_capacity(attributes.len() + resources.len() + 128)
+    body.push_str("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ")
+    push_geometry_paper(g, mut body, g.width)
+    body.push_byte(' ')
+    push_geometry_paper(g, mut body, g.height)
+    body.push_byte(']')
     body.push_bytes(attributes)
     body.push_str(" /Resources <<")
     body.push_bytes(resources)
-    body.push_str(" >> /Contents $stream_id 0 R >>\n")
+    body.push_str(" >> /Contents ")
+    body.push_u64(stream_id.to_u64())
+    body.push_str(" 0 R >>\n")
     doc.write_object(page_id, body, 1, compression)?
     doc.generated_stream(stream_id, content, .None, "", compression)?
 }
@@ -439,7 +504,15 @@ priv fn write_space(g: Geometry, font: Option<u32>, at: [i64; 2], mut used: Set<
     let id = font ?? fail Error { message: "missing PDF space font" }
     let pos = g.position(at[0], at[1])?
     used.insert(id)
-    out.push_str("BT /F$id ${g.font_size(g.length(SPACE_SIZE_SP))} Tf ${g.coordinate(pos[0])} ${g.coordinate(pos[1])} Td ( ) Tj ET\n")
+    out.push_str("BT /F")
+    out.push_u64(id.to_u64())
+    out.push_byte(' ')
+    push_geometry_font_size(g, mut out, g.length(SPACE_SIZE_SP))
+    out.push_str(" Tf ")
+    push_geometry_coordinate(g, mut out, pos[0])
+    out.push_byte(' ')
+    push_geometry_coordinate(g, mut out, pos[1])
+    out.push_str(" Td ( ) Tj ET\n")
 }
 
 // Allow one tenth of a big point below the fully shrunk interword glue.
@@ -550,6 +623,7 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
         sizes.push(geometry)
     }
     let doc = Pdf.new(settings)?
+    reserve_pdf_bytes(mut doc, pages.len() * 4096 + 16384)
     doc.page_tree(plan.page_ids, objects.document.page_tree_entries(objects.ids())?)?
     bank.write(mut doc, pdftex_compatibility)?
     encode_font_attributes(mut fields, definitions, emitted, objects.ids())?
@@ -557,7 +631,7 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
     if space_font is .Some(id) { embed_space_font(mut doc, id, settings.final_compression)? }
     if doc.next_id()? != first_page { fail Error { message: "inconsistent PDF font object count" } }
     let colors = latech.pdf.source.color.NativeColors.new()
-    let content = std.bytes.Bytes.new()
+    let content = std.bytes.Bytes.with_capacity(16384)
     let remaining: u64 = 2000000
     let content_remaining: u64 = 268435456
     let warned: Set<str> = []
@@ -722,7 +796,6 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
                         let right = x_sp.checked_add(advance_sp) ?? fail Error { message: "source glyph advance overflow" }
                         previous_end = .Some([right, baseline_sp])
                     }
-                    let key = glyph_key(data.faces[index], character, components, expanded.logical.get_cloned(item_index))?
                     let face: view PaintedFace = fonts[index]
                     used_fonts.insert(face.id)
                     // A text run relies on the encoded byte's TFM width. Keep
@@ -732,11 +805,21 @@ priv fn write_source(pages: [latech.core.tex.ShippedPage], forms: [latech.core.t
                         let size = g.length(size_sp)
                         if size <= 0.0 || size > 14400.0 { fail Error { message: "invalid source font size on page ${i + 1}" } }
                         let xy = g.position(x_sp, baseline_sp)?
-                        let code = face.codes.get_cloned(key) ?? fail Error { message: "missing source glyph code" }
-                        text.show(mut content, face.id, code, key.text is .Absent, g.x_offset + x_sp,
+                        let fast_code: u16 = if components.is_none() && expanded.logical.is_empty() && character < 256 && face.plain_code.len() == 256 {
+                            face.plain_code[character.to_u64()]
+                        } else { 65535 }
+                        let (code, suppress): (u16, bool) = if fast_code != 65535 {
+                            (fast_code, face.plain_absent[character.to_u64()])
+                        } else {
+                            let key = glyph_key(data.faces[index], character, components, expanded.logical.get_cloned(item_index))?
+                            let c = face.codes.get_cloned(key) ?? fail Error { message: "missing source glyph code" }
+                            (c, key.text is .Absent)
+                        }
+                        text.show(mut content, face.id, code, suppress, g.x_offset + x_sp,
                             (xy[1] / g.sp_to_bp).round().to_i64(), size_sp, advance_sp, expansion, decimal_scale(digits))?
                     } else {
                         text.finish(mut content)
+                        let key = glyph_key(data.faces[index], character, components, expanded.logical.get_cloned(item_index))?
                         paint_glyph(face, mut content, g, key, x_sp, baseline_sp, size_sp, expansion, i)?
                     }
                 }
@@ -895,7 +978,7 @@ priv fn embed_type1_programs(mut doc: Pdf, data: SourceRenderData, keys: [Set<Gl
 }
 
 priv fn simple_cmap(keys: [GlyphKey]) -> Vec<u8> {
-    let out = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.with_capacity(keys.len() * 16 + 384)
     out.push_str("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /LatechSourceUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n")
     let at: u64 = 0
     while at < keys.len() {
@@ -903,11 +986,12 @@ priv fn simple_cmap(keys: [GlyphKey]) -> Vec<u8> {
         let count: u64 = 0
         for key in keys[at..end] { if !(key.text is .Absent) { count += 1 } }
         if count > 0 {
-            out.push_str("$count beginbfchar\n")
+            out.push_u64(count)
+            out.push_str(" beginbfchar\n")
             for key in keys[at..end] {
                 if key.text is .Absent { continue }
-                out.push_str("<")
-                out.push_hex(key.glyph_id.to_u64(), 2, .Upper)
+                out.push_byte('<')
+                hex_u8(mut out, key.glyph_id)
                 out.push_str("> <")
                 match key.text {
                     .Ligature(text) => for ch in text.chars() { utf16_scalar(mut out, ch) }
@@ -994,7 +1078,19 @@ priv fn embed_type1_face(mut doc: Pdf, binding: Type1Binding, program: EmbeddedT
     doc.object(id, body)?
     let compression = doc.settings.final_compression
     if generate { doc.generated_stream(id + 1, simple_cmap(unique), .None, "", compression)? }
-    PaintedFace { id, codes, advances, kind: .Type1, actual_text: unique.len() != all.len(), tfm_widths: metrics.is_some() }
+    let plain_code = Vec.filled<u16>(256, 65535)
+    let plain_absent = Vec.filled<bool>(256, false)
+    for key in unique {
+        let c = key.glyph_id.to_u64()
+        if c < 256 && binding.slots.get_view(key.glyph_id.to_u32()) is .Some(slot) {
+            let expected: GlyphText = if slot.unicode.is_empty() { .Absent } else { .Ligature(slot.unicode.clone()) }
+            if codes.get_cloned(GlyphKey { glyph_id: key.glyph_id, text: expected }) is .Some(mapped_code) {
+                plain_code[c] = mapped_code
+                plain_absent[c] = slot.unicode.is_empty()
+            }
+        }
+    }
+    PaintedFace { id, codes, advances, kind: .Type1, actual_text: unique.len() != all.len(), tfm_widths: metrics.is_some(), plain_code, plain_absent }
 }
 
 priv const HUNDRED_BP: i64 = 6578176
@@ -1074,7 +1170,8 @@ priv fn NativeTextRun.show(mut run: NativeTextRun, mut out: std.bytes.Bytes, id:
         if absolute {
             run.line_x_sp = 0
             run.line_y_sp = 0
-            out.push_str("${scaled_decimal(1000 + expansion.to_i64(), 1000)} 0 0 1 ")
+            push_scaled_decimal(mut out, 1000 + expansion.to_i64(), 1000)
+            out.push_str(" 0 0 1 ")
         }
         run.expansion = expansion
         let dx = text_ratio(x - run.line_x_sp, HUNDRED_BP, 100 * scale)
@@ -1084,8 +1181,10 @@ priv fn NativeTextRun.show(mut run: NativeTextRun, mut out: std.bytes.Bytes, id:
         run.line_x_sp += dx[1]
         run.line_y_sp += vertical[1]
         run.next_sp = run.line_x_sp
-        out.push_str("${scaled_decimal(dx[0], scale)} ${scaled_decimal(vertical[0], scale)} ")
-        out.push_str(if absolute { "Tm\n" } else { "Td\n" })
+        push_scaled_decimal(mut out, dx[0], scale)
+        out.push_byte(' ')
+        push_scaled_decimal(mut out, vertical[0], scale)
+        out.push_str(if absolute { " Tm\n" } else { " Td\n" })
         adjust = 0
     } else {
         run.next_sp += gap[1]
@@ -1096,13 +1195,19 @@ priv fn NativeTextRun.show(mut run: NativeTextRun, mut out: std.bytes.Bytes, id:
         run.font_id = id
         run.font_size = size[0]
         run.suppress = suppress
-        out.push_str("/F$id ${scaled_decimal(size[0], 10000)} Tf\n")
+        out.push_str("/F")
+        out.push_u64(id.to_u64())
+        out.push_byte(' ')
+        push_scaled_decimal(mut out, size[0], 10000)
+        out.push_str(" Tf\n")
         if suppress { out.push_str("/Span << /ActualText () >> BDC\n") }
         out.push_byte('[')
-        if adjust != 0 { out.push_str("$adjust") }
+        if adjust != 0 { out.push_i64(adjust) }
         out.push_byte('<')
     } else if adjust != 0 {
-        out.push_str(">$adjust<")
+        out.push_byte('>')
+        out.push_i64(adjust)
+        out.push_byte('<')
     }
-    out.push_hex(code.to_u64(), 2, .Upper)
+    hex_u8(mut out, code)
 }

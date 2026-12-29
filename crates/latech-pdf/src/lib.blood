@@ -72,6 +72,7 @@ pub fn Pdf.imported_object(mut doc: Pdf, number: u32, body: [u8]) fails { Error 
 }
 pub fn Pdf.output(doc: Pdf) -> [u8] { doc.bytes.view_of() }
 pub fn Pdf.retain_compressed_streams(mut doc: Pdf, limit: u64) { doc.memo.retain_compressed_streams(limit) }
+priv fn reserve_pdf_bytes(mut doc: Pdf, spare: u64) { doc.bytes.reserve(spare) }
 
 pub fn Pdf.next_id(doc: Pdf) -> u32 fails { Error } {
     if doc.locations.len() >= std.u32.MAX.to_u64() { fail Error { message: "too many PDF objects" } }
@@ -160,8 +161,13 @@ priv fn Pdf.generated_with(mut doc: Pdf, number: u32, data: [u8], length1: Optio
 priv fn Pdf.write_stream(mut doc: Pdf, number: u32, data: [u8], length1: Option<u64>,
     entries: [u8], compressed: bool) fails { Error } {
     doc.begin(number)?
-    doc.bytes.push_str("<< /Length ${data.len()}")
-    if length1 is .Some(n) { doc.bytes.push_str(" /Length1 $n") }
+    doc.bytes.reserve(data.len() + entries.len() + 64)
+    doc.bytes.push_str("<< /Length ")
+    doc.bytes.push_u64(data.len())
+    if length1 is .Some(n) {
+        doc.bytes.push_str(" /Length1 ")
+        doc.bytes.push_u64(n)
+    }
     doc.bytes.push_bytes(entries)
     if compressed { doc.bytes.push_str(" /Filter /FlateDecode") }
     doc.bytes.push_str(" >>\nstream\n")
@@ -236,23 +242,40 @@ priv fn Pdf.trailer(doc: Pdf, count: u64, info: Option<u32>) -> str {
     text
 }
 
+@overflow(wrap)
+priv fn write_xref_row(mut out: std.bytes.Bytes, at: u64) {
+    let n = at
+    let digits: [u8; 10] = ['0'; 10]
+    let i: u64 = 10
+    while i > 0 {
+        i -= 1
+        digits[i] = '0' + (n % 10).to_u8()
+        n /= 10
+    }
+    let _ = out.write_spare(20) { mut w =>
+        w.push_bytes(digits)
+        w.push_bytes(b" 00000 n \n")
+    }
+}
+
 priv fn Pdf.classic(mut doc: Pdf, info: Option<u32>) fails { Error } {
     let start = doc.bytes.len()
     if start > 9999999999 { fail Error { message: "PDF exceeds classic xref offset range" } }
     let count = doc.locations.len()
     let trailer = doc.trailer(count, info)
-    doc.bytes.push_str("xref\n0 $count\n0000000000 65535 f \n")
+    doc.bytes.reserve(count * 20 + trailer.len() + 96)
+    doc.bytes.push_str("xref\n0 ")
+    doc.bytes.push_u64(count)
+    doc.bytes.push_str("\n0000000000 65535 f \n")
     for i in 1..count {
         let .File(at) = doc.locations[i] else { fail Error { message: "invalid classic xref entry" } }
-        let row = b"0000000000 00000 n \n"
-        let n = at
-        for digit in 0..10 {
-            row[9 - digit] = '0' + (n % 10).to_u8()
-            n /= 10
-        }
-        doc.bytes.push_bytes(row)
+        write_xref_row(mut doc.bytes, at)
     }
-    doc.bytes.push_str("trailer\n<<$trailer >>\nstartxref\n$start\n%%EOF\n")
+    doc.bytes.push_str("trailer\n<<")
+    doc.bytes.push_str(trailer)
+    doc.bytes.push_str(" >>\nstartxref\n")
+    doc.bytes.push_u64(start)
+    doc.bytes.push_str("\n%%EOF\n")
 }
 
 priv const OBJECTS_PER_STREAM: u64 = 100
@@ -353,6 +376,8 @@ pub struct GlyphCodes {
     priv entries: Vec<CodedGlyph>
     priv codes: Map<GlyphKey, u16>
     priv plain: Map<u32, u16> = []
+    priv ascii_code: [u16; 128] = [0; 128]
+    priv ascii_gid: [u16; 128] = [0; 128]
     priv actual_text: bool
 }
 
@@ -374,6 +399,8 @@ pub fn GlyphCodes.collect(font: latech.core.font.Font, keys: [GlyphKey]) -> Glyp
     let logical: Set<u16> = []
     let actual_text = false
     let entries: Vec<CodedGlyph> = []
+    let ascii_code: [u16; 128] = [0; 128]
+    let ascii_gid: [u16; 128] = [0; 128]
     for key in ordered {
         let id = key.glyph_id
         let .Some(glyph) = font.glyph_by_id(id) else { fail Error { message: "invalid PDF glyph identifier $id" } }
@@ -390,6 +417,10 @@ pub fn GlyphCodes.collect(font: latech.core.font.Font, keys: [GlyphKey]) -> Glyp
         }
         if key.text is .Char(ch) {
             if ch > 0x10ffff || (ch >= 0xd800 && ch <= 0xdfff) { fail Error { message: "invalid Unicode scalar" } }
+            if ch < 128 && ascii_code[ch.to_u64()] == 0 {
+                ascii_code[ch.to_u64()] = code
+                ascii_gid[ch.to_u64()] = id
+            }
             if font.glyph(ch) is .Some(g) && g.id == id { plain.insert(ch, code) }
         }
         if key.text is .Ligature(s) && (s.is_empty() || s.len() > 65535) {
@@ -398,7 +429,7 @@ pub fn GlyphCodes.collect(font: latech.core.font.Font, keys: [GlyphKey]) -> Glyp
         entries.push(CodedGlyph { code, glyph_id: id, advance: glyph.advance })
         codes.insert(key.clone(), code)
     }
-    GlyphCodes { font_data: font.data(), coordinates: font.variation_coordinates(), keys: ordered, entries, codes, plain, actual_text }
+    GlyphCodes { font_data: font.data(), coordinates: font.variation_coordinates(), keys: ordered, entries, codes, plain, ascii_code, ascii_gid, actual_text }
 }
 
 pub fn text_keys(font: latech.core.font.Font, text: str) -> Vec<GlyphKey> fails { Error } {
@@ -408,8 +439,26 @@ pub fn text_keys(font: latech.core.font.Font, text: str) -> Vec<GlyphKey> fails 
     keys.items()
 }
 
+priv const HEX_UPPER: [u8; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F']
+
+@overflow(wrap)
 pub fn hex_u16(mut out: std.bytes.Bytes, value: u16) {
-    out.push_hex(value.to_u64(), 4, .Upper)
+    let v = value.to_u64()
+    let _ = out.write_spare(4) { mut w =>
+        w.push(HEX_UPPER[(v >> 12) & 15])
+        w.push(HEX_UPPER[(v >> 8) & 15])
+        w.push(HEX_UPPER[(v >> 4) & 15])
+        w.push(HEX_UPPER[v & 15])
+    }
+}
+
+@overflow(wrap)
+priv fn hex_u8(mut out: std.bytes.Bytes, value: u16) {
+    let v = value.to_u64()
+    let _ = out.write_spare(2) { mut w =>
+        w.push(HEX_UPPER[(v >> 4) & 15])
+        w.push(HEX_UPPER[v & 15])
+    }
 }
 
 priv fn utf16_scalar(mut out: std.bytes.Bytes, ch: u32) {
@@ -429,13 +478,14 @@ pub fn begin_actual_text(mut out: std.bytes.Bytes, text: str) {
 }
 
 pub fn GlyphCodes.unicode_cmap(codes: GlyphCodes) -> Vec<u8> {
-    let out = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.with_capacity(codes.keys.len() * 20 + 512)
     out.push_str("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /LatechToUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n")
     let at: u64 = 0
     while at < codes.keys.len() && codes.keys[at].text is .Absent { at += 1 }
     while at < codes.keys.len() {
         let n = std.num.min(100, codes.keys.len() - at)
-        out.push_str("$n beginbfchar\n")
+        out.push_u64(n)
+        out.push_str(" beginbfchar\n")
         for i in at..(at + n) {
             out.push_byte('<')
             hex_u16(mut out, codes.entries[i].code)
@@ -550,11 +600,16 @@ priv fn show_text(codes: GlyphCodes, mut out: std.bytes.Bytes, text: str, size: 
         let part: view str = text[start..end]
         if actual { begin_actual_text(mut out, part); out.push_byte(' ') }
         let array = force_array || spaced || actual
+        out.reserve(part.len() * 4 + 12)
         out.push_str(if array { "[<" } else { "<" })
         for ch in part.chars() {
             let code = positioned ?? (codes.plain.get_cloned(ch) ?? fail Error { message: "text contains an unregistered glyph" })
             hex_u16(mut out, code)
-            if ch == ' ' && spaced { out.push_str("> $shift <") }
+            if ch == ' ' && spaced {
+                out.push_str("> ")
+                out.push_str(shift)
+                out.push_str(" <")
+            }
         }
         out.push_str(if array { ">] TJ " } else { "> Tj " })
         if actual { out.push_str("EMC ") }
@@ -662,39 +717,134 @@ priv fn document_keys(document: latech.core.article.Document, font: latech.core.
 
 priv fn fixed(value: f32) -> str { std.text.fmt_f64_fixed_ties_even(value.to_f64(), 5) }
 
-priv fn article_color(mut out: std.bytes.Bytes, color: latech.core.math.color.RgbColor, stroke: bool) {
-    let rgb = ""
-    for c in color.channels() {
-        rgb.push(std.text.fmt_f64_fixed_ties_even(c.to_f64() / 255.0, 8))
-        rgb.push(" ")
+@overflow(wrap)
+priv fn push_fixed_5(mut out: std.bytes.Bytes, value: f32) {
+    let bits = value.to_bits()
+    if bits == 0 {
+        out.push_str("0.00000")
+        return
     }
-    out.push_str("${rgb}rg ")
-    if stroke { out.push_str("${rgb}RG ") }
+    let neg = (bits & 0x80000000) != 0
+    let v = value.to_f64()
+    let av = if neg { -v } else { v }
+    if av <= 28800.0 && (!neg || av >= 0.00002) {
+        let scaled = av * 100000.0
+        let fl = scaled.floor()
+        let frac = scaled - fl
+        if frac < 0.4999 || frac > 0.5001 {
+            let n = fl.to_u64() + (if frac > 0.5 { 1 } else { 0 })
+            if neg { out.push_byte('-') }
+            out.push_u64(n / 100000)
+            let rem = n % 100000
+            let d4 = '0' + (rem % 10).to_u8(); rem /= 10
+            let d3 = '0' + (rem % 10).to_u8(); rem /= 10
+            let d2 = '0' + (rem % 10).to_u8(); rem /= 10
+            let d1 = '0' + (rem % 10).to_u8(); rem /= 10
+            let d0 = '0' + rem.to_u8()
+            let _ = out.write_spare(6) { mut w =>
+                w.push('.')
+                w.push(d0)
+                w.push(d1)
+                w.push(d2)
+                w.push(d3)
+                w.push(d4)
+            }
+            return
+        }
+    }
+    out.push_str(std.text.fmt_f64_fixed_ties_even(v, 5))
+}
+
+priv fn article_color(mut out: std.bytes.Bytes, color: latech.core.math.color.RgbColor, stroke: bool) {
+    let rgb = std.bytes.Bytes.with_capacity(36)
+    for c in color.channels() {
+        rgb.push_str(std.text.fmt_f64_fixed_ties_even(c.to_f64() / 255.0, 8))
+        rgb.push_byte(' ')
+    }
+    out.push_bytes(rgb)
+    out.push_str("rg ")
+    if stroke {
+        out.push_bytes(rgb)
+        out.push_str("RG ")
+    }
 }
 
 priv fn article_rule(mut out: std.bytes.Bytes, rule: latech.core.article.Rule, x: f32, y: f32) {
     if rule.color is .Some(color) { out.push_str("q "); article_color(mut out, color, false) }
-    out.push_str("${fixed(x)} ${fixed(y)} ${fixed(rule.width)} ${fixed(rule.height)} re f\n")
+    push_fixed_5(mut out, x)
+    out.push_byte(' ')
+    push_fixed_5(mut out, y)
+    out.push_byte(' ')
+    push_fixed_5(mut out, rule.width)
+    out.push_byte(' ')
+    push_fixed_5(mut out, rule.height)
+    out.push_str(" re f\n")
     if rule.color.is_some() { out.push_str("Q\n") }
 }
 
-priv fn positioned_line(mut out: std.bytes.Bytes, line: latech.core.article.Line, codes: GlyphCodes) fails { Error } {
+priv fn positioned_line(mut out: std.bytes.Bytes, line: latech.core.article.Line, codes: GlyphCodes,
+    mut prefix: std.bytes.Bytes, mut y_suffix: std.bytes.Bytes) fails { Error } {
+    let line_bytes: [u8] = line.text
+    y_suffix.clear()
+    y_suffix.push_byte(' ')
+    push_fixed_5(mut y_suffix, line.y + 0.0)
+    y_suffix.push_str(" Tm [<")
+    let cached_size_bits: u32 = 0xffffffff
     let at: u64 = 0
-    while at < line.runs.len() {
+    let n_runs = line.runs.len()
+    while at < n_runs {
         let end = cluster_end(line.runs, at)
         let first = line.runs[at]
+        if end == at + 1 && !codes.actual_text && first.color.is_none() && !first.bold && !first.italic &&
+            first.x_scale == 1.0 && first.y_scale == 1.0 && first.y == 0.0 &&
+            first.range.end == first.range.start + 1 && first.glyph_id is .Some(gid) {
+            let ch = line_bytes[first.range.start]
+            if ch < 128 && (ch != ' ' || line.extra_space == 0.0) &&
+                codes.ascii_gid[ch.to_u64()] == gid && codes.ascii_code[ch.to_u64()] != 0 {
+                let sbits = first.size.to_bits()
+                if sbits != cached_size_bits {
+                    cached_size_bits = sbits
+                    prefix.clear()
+                    prefix.push_str("q ")
+                    push_fixed_5(mut prefix, first.size * 0.025)
+                    prefix.push_str(" w BT /F1 ")
+                    push_fixed_5(mut prefix, first.size)
+                    prefix.push_str(" Tf 0 Tr 1.00000 0 0.00000 1.00000 ")
+                }
+                out.reserve(prefix.len() + y_suffix.len() + 32)
+                out.push_bytes(prefix)
+                push_fixed_5(mut out, line.x + first.x)
+                out.push_bytes(y_suffix)
+                hex_u16(mut out, codes.ascii_code[ch.to_u64()])
+                out.push_str(">] TJ ET Q\n")
+                at = end
+                continue
+            }
+        }
         let text: view str = line.text[first.range.start..first.range.end]
         let ligature = first.glyph_id.is_some() && std.text.decode_char(text, 0).len != text.len()
         let scope = end - at > 1 || (ligature && codes.actual_text)
         if scope { begin_actual_text(mut out, text); out.push_byte('\n') }
         for i in at..end {
             let run = line.runs[i]
+            out.reserve(128)
             out.push_str("q ")
             if run.color is .Some(color) { article_color(mut out, color, run.bold) }
-            let mode = if run.bold { "2" } else { "0" }
             let skew: f32 = if run.italic { 0.2 * run.x_scale } else { 0.0 }
-            out.push_str("${fixed(run.size * 0.025)} w BT /F1 ${fixed(run.size)} Tf $mode Tr ")
-            out.push_str("${fixed(run.x_scale)} 0 ${fixed(skew)} ${fixed(run.y_scale)} ${fixed(line.x + run.x)} ${fixed(line.y + run.y)} Tm ")
+            push_fixed_5(mut out, run.size * 0.025)
+            out.push_str(" w BT /F1 ")
+            push_fixed_5(mut out, run.size)
+            out.push_str(if run.bold { " Tf 2 Tr " } else { " Tf 0 Tr " })
+            push_fixed_5(mut out, run.x_scale)
+            out.push_str(" 0 ")
+            push_fixed_5(mut out, skew)
+            out.push_byte(' ')
+            push_fixed_5(mut out, run.y_scale)
+            out.push_byte(' ')
+            push_fixed_5(mut out, line.x + run.x)
+            out.push_byte(' ')
+            push_fixed_5(mut out, line.y + run.y)
+            out.push_str(" Tm ")
             let positioned: Option<u16> = if run.glyph_id is .Some(id) {
                 .Some(codes.code(cluster_key(line, run.range, i == at, id)) ?? fail Error { message: "missing positioned PDF glyph" })
             } else { .None }
@@ -719,26 +869,53 @@ pub fn render(document: latech.core.article.Document, font: latech.core.font.Fon
     if document.pages.len() > (std.u32.MAX.to_u64() - 8) / 2 {
         fail Error { message: "too many pages for PDF object numbering" }
     }
+    let estimated_content: u64 = 0
+    for page in document.pages {
+        estimated_content += page.rules.len() * 48
+        for line in page.lines {
+            estimated_content += if !line.runs.is_empty() { line.runs.len() * 110 } else { line.text.len() * 4 + 64 }
+        }
+    }
     let doc = Pdf.new(.{})?
-    let ids: Vec<u32> = []
+    reserve_pdf_bytes(mut doc, estimated_content + document.pages.len() * 256 + 65536)
+    let ids = Vec.with_capacity<u32>(document.pages.len())
     for i in 0..document.pages.len() { ids.push(3 + EMBEDDED_FONT_OBJECTS + 2 * i.to_u32()) }
     write_page_tree(mut doc, ids, "")?
     let first = doc.embed_font(font, codes)?
     let width = fixed(document.page_width)
     let height = fixed(document.page_height)
-    let content = std.bytes.Bytes.new()
+    let content = std.bytes.Bytes.with_capacity(std.num.min(estimated_content / std.num.max(document.pages.len(), 1) + 4096, 1048576))
+    let page_dict = std.bytes.Bytes.with_capacity(160)
+    let line_prefix = std.bytes.Bytes.with_capacity(64)
+    let line_y_suffix = std.bytes.Bytes.with_capacity(24)
     for i in 0..document.pages.len() {
         let id = ids[i]
-        doc.object(id, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $width $height] /Resources << /Font << /F1 $first 0 R >> >> /Contents ${id + 1} 0 R >>\n")?
+        page_dict.clear()
+        page_dict.push_str("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ")
+        page_dict.push_str(width)
+        page_dict.push_byte(' ')
+        page_dict.push_str(height)
+        page_dict.push_str("] /Resources << /Font << /F1 ")
+        page_dict.push_u64(first.to_u64())
+        page_dict.push_str(" 0 R >> >> /Contents ")
+        page_dict.push_u64((id + 1).to_u64())
+        page_dict.push_str(" 0 R >>\n")
+        doc.object(id, page_dict)?
         let page: view latech.core.article.Page = document.pages[i]
         content.clear()
         for rule in page.rules { article_rule(mut content, rule, rule.x, rule.y) }
         for line in page.lines {
             if line.positioned || !line.runs.is_empty() {
-                positioned_line(mut content, line, codes)?
+                positioned_line(mut content, line, codes, mut line_prefix, mut line_y_suffix)?
                 for rule in line.rules { article_rule(mut content, rule, line.x + rule.x, line.y + rule.y) }
             } else {
-                content.push_str("BT /F1 ${fixed(document.font_size)} Tf 1 0 0 1 ${fixed(line.x)} ${fixed(line.y)} Tm ")
+                content.push_str("BT /F1 ")
+                push_fixed_5(mut content, document.font_size)
+                content.push_str(" Tf 1 0 0 1 ")
+                push_fixed_5(mut content, line.x)
+                content.push_byte(' ')
+                push_fixed_5(mut content, line.y)
+                content.push_str(" Tm ")
                 show_text(codes, mut content, line.text, document.font_size.to_f64(), line.extra_space.to_f64(), .None, false, codes.actual_text)?
                 content.push_str("ET\n")
             }

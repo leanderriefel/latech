@@ -6,15 +6,21 @@ priv const OPAQUE: u8 = 4
 priv const VERBATIM: u8 = 8
 priv const VERBATIM_BEGIN: u8 = 16
 priv const TEMPLATE: u8 = 32
+priv const TARGET: u8 = 64
+priv const STRICT: u8 = 128
 priv const UNMATCHED: u32 = 0xffffffff
 
 priv struct Scan {
     source: view str
     tokens: Vec<latech.core.lexer.Token> = []
+    commands: Vec<u32> = []
+    cmd_name_ids: Vec<u32> = []
+    extra_nodes: u64 = 0
+    has_verbatim_candidate: bool = false
     inline: Map<u64, bool> = []
     flags: Vec<u8> = []
     mates: Vec<u32> = []
-    scopes: Vec<u32> = []
+    cmd_scopes: Vec<u32> = []
     aliases: Map<u64, Alias> = []
 }
 
@@ -30,24 +36,32 @@ priv struct Alias {
     value: latech.core.source.Span
 }
 
+@overflow(wrap)
 priv fn skip_raw(source: str, offset: u64) -> u64 {
+    let b: [u8] = source
+    let len = b.len()
     let at = offset
-    while at < source.len() {
-        let c = source.byte(at)
-        if c == '%' { at = latech.core.lexer.comment_end(source, at) }
+    while at < len {
+        let c = b[at]
+        if c == '%' { at = latech.core.lexer.comment_end(b, at) }
         else if c is ' ' | '\r' | '\n' | '\t' | 12 { at += 1 }
         else { break }
     }
     at
 }
 
+@overflow(wrap)
 priv fn literal_span(source: str, after: u64) -> Option<(latech.core.source.Span, u64)> {
+    let b: [u8] = source
+    let len = b.len()
     let opening = skip_raw(source, after)
-    if opening >= source.len() || source.byte(opening) != '{' { return .None }
-    for i in opening + 1..source.len() {
-        let c = source.byte(i)
+    if opening >= len || b[opening] != '{' { return .None }
+    let i = opening + 1
+    while i < len {
+        let c = b[i]
         if c == '}' { return .Some((trim_span(source, span(opening + 1, i)), i + 1)) }
         if c is '{' | '\\' | '%' { return .None }
+        i += 1
     }
     .None
 }
@@ -76,15 +90,18 @@ pub fn label_argument(source: str, after: u64) -> Option<(str, latech.core.sourc
     .Some((arg.0, arg.1))
 }
 
+@overflow(wrap)
 priv fn extended(source: str, original: latech.core.source.Span) -> latech.core.source.Span {
+    let b: [u8] = source
+    let len = b.len()
     let start = original.start
-    if start + 1 >= source.len() || source.byte(start) != '\\' { return original }
-    let first = source.byte(start + 1)
-    if !std.text.is_ascii_alpha(first) && !(first is '@' | ':' | '_') { return original }
+    if start + 1 >= len || b[start] != '\\' { return original }
+    let first = b[start + 1]
+    if ((first | 32) - 'a') > 25 && !(first is '@' | ':' | '_') { return original }
     let end = original.end
-    while end < source.len() {
-        let c = source.byte(end)
-        if !std.text.is_ascii_alpha(c) && !(c is '@' | ':' | '_') { break }
+    while end < len {
+        let c = b[end]
+        if ((c | 32) - 'a') > 25 && !(c is '@' | ':' | '_') { break }
         end += 1
     }
     span(start, end)
@@ -206,8 +223,24 @@ priv fn verbatim_end(source: str, start: u64, name: str) -> u64 {
     source.len()
 }
 
+priv fn verbatim_candidate_command(command: str) -> bool {
+    command is "\\url" | "\\nolinkurl" | "\\href" | "\\hyperref" | "\\verb" | "\\lstinline" | "\\mintinline" |
+        "\\newminted" | "\\DefineVerbatimEnvironment" | "\\lstnewenvironment" | "\\lstdefinenewenvironment"
+}
+
 priv fn add_plain(mut scan: Scan, token: latech.core.lexer.Token) {
-    if token.kind != .Text || token.span.end - token.span.start == 1 {
+    if token.kind == .Command {
+        scan.commands.push(scan.tokens.len().to_u32())
+        scan.tokens.push(token)
+        return
+    }
+    if token.kind != .Text {
+        if token.kind is .OpenBrace | .MathShift { scan.extra_nodes += 1 }
+        scan.tokens.push(token)
+        return
+    }
+    if token.span.end - token.span.start == 1 {
+        if scan.source.byte(token.span.start) == '[' { scan.extra_nodes += 1 }
         scan.tokens.push(token)
         return
     }
@@ -216,13 +249,24 @@ priv fn add_plain(mut scan: Scan, token: latech.core.lexer.Token) {
     while start < end {
         let at = std.bytes.find_byte2(scan.source, start, end, '[', ']')
         if at > start { scan.tokens.push(latech.core.lexer.Token { kind: .Text, span: span(start, at) }) }
-        if at < end { scan.tokens.push(latech.core.lexer.Token { kind: .Text, span: span(at, at + 1) }) }
+        if at < end {
+            if scan.source.byte(at) == '[' { scan.extra_nodes += 1 }
+            scan.tokens.push(latech.core.lexer.Token { kind: .Text, span: span(at, at + 1) })
+        }
         start = at + 1
     }
 }
 
+priv fn estimate_tokens(len: u64) -> u64 {
+    if len == 0 { 0 } else { len / 3 + len / 12 + 16 }
+}
+
 priv fn lex(source: str, plan: Option<view VerbatimPlan>, next: (u64) -> Option<latech.core.lexer.Token>) -> Scan from { source } {
-    let scan = Scan { source, tokens: Vec.with_capacity<latech.core.lexer.Token>(std.num.min(source.len() / 3, 16384)) }
+    let scan = Scan {
+        source,
+        tokens: Vec.with_capacity<latech.core.lexer.Token>(estimate_tokens(source.len())),
+        commands: Vec.with_capacity<u32>(source.len() / 12 + 16)
+    }
     let at: u64 = 0
     let marks: Vec<(u64, u8)> = []
     let custom: Set<str> = []
@@ -232,12 +276,19 @@ priv fn lex(source: str, plan: Option<view VerbatimPlan>, next: (u64) -> Option<
         at = token.span.end
         if token.kind != .Command { continue }
         let command = text(source, token.span)
+        if command is "\\(" | "\\[" | "\\begin" { scan.extra_nodes += 1 }
         if plan is .Some(raw) {
             if raw.skipped.contains(token.span.start) { continue }
             if raw.declarations.get_view(token.span.start) is .Some(name) {
                 let _ = custom.insert(name.to_owned())
                 if command == "\\newminted" { let _ = custom.insert("$name*") }
                 continue
+            }
+        } else if !scan.has_verbatim_candidate {
+            if verbatim_candidate_command(command) {
+                scan.has_verbatim_candidate = true
+            } else if command == "\\begin" && literal_span(source, at) is .Some(arg) && is_verbatim(text(source, arg.0)) {
+                scan.has_verbatim_candidate = true
             }
         }
         if plan.is_some() && command is "\\verb" | "\\lstinline" | "\\mintinline" {
@@ -272,7 +323,185 @@ priv fn lex(source: str, plan: Option<view VerbatimPlan>, next: (u64) -> Option<
     let n = scan.tokens.len()
     scan.flags = Vec.filled(n, 0)
     scan.mates = Vec.filled(n, UNMATCHED)
-    scan.scopes = Vec.filled(n, 0)
+    scan.cmd_scopes = Vec.filled(scan.commands.len(), 0)
+    for (i, flag) in marks { scan.flags[i] = flag }
+    scan
+}
+
+@overflow(wrap)
+priv fn lex_fast(source: str, plan: Option<view VerbatimPlan>) -> Scan from { source } {
+    let b: [u8] = source
+    let len = b.len()
+    let scan = Scan {
+        source,
+        tokens: Vec.with_capacity<latech.core.lexer.Token>(estimate_tokens(len)),
+        commands: Vec.with_capacity<u32>(len / 12 + 16)
+    }
+    let lo = std.simd.u8x32.from_array([4,0,0,4,4,4,4,0,0,1,1,160,33,161,160,32,
+        4,0,0,4,4,4,4,0,0,1,1,160,33,161,160,32])
+    let hi = std.simd.u8x32.from_array([1,2,4,8,16,32,64,128,0,0,0,0,0,0,0,0,
+        1,2,4,8,16,32,64,128,0,0,0,0,0,0,0,0])
+    let zero = std.simd.u8x32.splat(0)
+    let base: u64 = 0
+    let stops: u32 = 0
+    let chunk_end: u64 = 0
+    let at: u64 = 0
+    let marks: Vec<(u64, u8)> = []
+    let custom: Set<str> = []
+    let has_plan = plan.is_some()
+    while at < len {
+        let start = at
+        if at < base || at >= chunk_end {
+            if len - at >= 32 {
+                let v = std.simd.u8x32.load_slice(b, at)
+                let hit = std.simd.u8x32.swizzle(lo, v & 15) & std.simd.u8x32.swizzle(hi, v >> 4)
+                stops = (hit != zero).bitmask()
+                base = at
+                chunk_end = at + 32
+            }
+        }
+        if at < chunk_end {
+            let mask = stops >> (at - base).to_u32()
+            if mask == 0 {
+                at = chunk_end
+                while len - at >= 32 {
+                    let v = std.simd.u8x32.load_slice(b, at)
+                    let hit = std.simd.u8x32.swizzle(lo, v & 15) & std.simd.u8x32.swizzle(hi, v >> 4)
+                    stops = (hit != zero).bitmask()
+                    base = at
+                    chunk_end = at + 32
+                    if stops != 0 {
+                        at += stops.trailing_zeros().to_u64()
+                        break
+                    }
+                    at = chunk_end
+                }
+                if at >= chunk_end {
+                    while at < len && !(b[at] is '\\' | '%' | '{' | '}' | '$' | '&' | '#' | '^' | '_' | '~' |
+                        '[' | ']' | ' ' | '\t' | '\r' | '\n' | 12) { at += 1 }
+                }
+            } else {
+                at += mask.trailing_zeros().to_u64()
+            }
+        } else {
+            while at < len && !(b[at] is '\\' | '%' | '{' | '}' | '$' | '&' | '#' | '^' | '_' | '~' |
+                '[' | ']' | ' ' | '\t' | '\r' | '\n' | 12) { at += 1 }
+        }
+        if at > start {
+            scan.tokens.push(latech.core.lexer.Token { kind: .Text, span: span(start, at) })
+            if at >= len { break }
+        }
+        let c = b[at]
+        if c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 {
+            let end = at + 1
+            while end < len && (b[end] is ' ' | '\t' | '\r' | '\n' | 12) { end += 1 }
+            scan.tokens.push(latech.core.lexer.Token { kind: .Whitespace, span: span(at, end) })
+            at = end
+        } else if c == '{' {
+            scan.extra_nodes += 1
+            scan.tokens.push(latech.core.lexer.Token { kind: .OpenBrace, span: span(at, at + 1) })
+            at += 1
+        } else if c == '}' {
+            scan.tokens.push(latech.core.lexer.Token { kind: .CloseBrace, span: span(at, at + 1) })
+            at += 1
+        } else if c == '\\' {
+            let cmd_start = at
+            let end = at + 1
+            while end < len && ((b[end] | 32) - 'a') <= 25 { end += 1 }
+            if end == at + 1 && end < len {
+                let nb = b[end]
+                end += if nb < 128 { 1 } else { std.text.decode_char(source, end).len }
+            }
+            let i = scan.tokens.len()
+            scan.commands.push(i.to_u32())
+            scan.tokens.push(latech.core.lexer.Token { kind: .Command, span: span(cmd_start, end) })
+            let cmd_len = end - cmd_start
+            let c1 = if cmd_len > 1 { b[cmd_start + 1] } else { 0 }
+            at = end
+            if cmd_len <= 2 {
+                if cmd_len == 2 && (c1 is '(' | '[') { scan.extra_nodes += 1 }
+                continue
+            }
+            let command = text(source, span(cmd_start, end))
+            if cmd_len == 6 && c1 == 'b' && command == "\\begin" { scan.extra_nodes += 1 }
+            if plan is .Some(raw) {
+                if raw.skipped.contains(cmd_start) { continue }
+                if raw.declarations.get_view(cmd_start) is .Some(name) {
+                    let _ = custom.insert(name.to_owned())
+                    if command == "\\newminted" { let _ = custom.insert("$name*") }
+                    continue
+                }
+            } else if !scan.has_verbatim_candidate {
+                if c1 is 'u' | 'n' | 'h' | 'v' | 'l' | 'm' | 'D' && verbatim_candidate_command(command) {
+                    scan.has_verbatim_candidate = true
+                } else if cmd_len == 6 && c1 == 'b' && command == "\\begin" && literal_span(source, at) is .Some(arg) && is_verbatim(text(source, arg.0)) {
+                    scan.has_verbatim_candidate = true
+                }
+            }
+            if has_plan && c1 is 'v' | 'l' | 'm' && command is "\\verb" | "\\lstinline" | "\\mintinline" {
+                if verb_end(source, at, command) is .Some(region_end) {
+                    scan.inline.insert(i, region_end.1)
+                    if region_end.0 > at {
+                        scan.tokens.push(latech.core.lexer.Token { kind: .Text, span: span(at, region_end.0) })
+                        at = region_end.0
+                    }
+                }
+                continue
+            }
+            let body = if c1 is 'u' | 'n' | 'h' && url_command(command) {
+                url_body(source, at, command) ?? continue
+            } else if has_plan && cmd_len == 6 && c1 == 'b' && command == "\\begin" && literal_span(source, at) is .Some(arg) {
+                let name = text(source, arg.0)
+                if !is_verbatim(name) && !custom.contains(name) { continue }
+                marks.push((i, VERBATIM_BEGIN))
+                span(arg.1, verbatim_end(source, arg.1, name))
+            } else { continue }
+            while at < body.start {
+                let .Some(member) = latech.core.lexer.token_at(source, at) else { break }
+                add_plain(mut scan, member)
+                at = member.span.end
+            }
+            if body.end > at {
+                marks.push((scan.tokens.len(), VERBATIM))
+                scan.tokens.push(latech.core.lexer.Token { kind: .Text, span: body })
+                at = body.end
+            }
+        } else if c == '$' {
+            scan.extra_nodes += 1
+            scan.tokens.push(latech.core.lexer.Token { kind: .MathShift, span: span(at, at + 1) })
+            at += 1
+        } else if c == '[' {
+            scan.extra_nodes += 1
+            scan.tokens.push(latech.core.lexer.Token { kind: .Text, span: span(at, at + 1) })
+            at += 1
+        } else if c == ']' {
+            scan.tokens.push(latech.core.lexer.Token { kind: .Text, span: span(at, at + 1) })
+            at += 1
+        } else if c == '%' {
+            let end = latech.core.lexer.comment_end(b, at + 1)
+            scan.tokens.push(latech.core.lexer.Token { kind: .Comment, span: span(at, end) })
+            at = end
+        } else if c == '_' {
+            scan.tokens.push(latech.core.lexer.Token { kind: .Subscript, span: span(at, at + 1) })
+            at += 1
+        } else if c == '^' {
+            scan.tokens.push(latech.core.lexer.Token { kind: .Superscript, span: span(at, at + 1) })
+            at += 1
+        } else if c == '~' {
+            scan.tokens.push(latech.core.lexer.Token { kind: .Active, span: span(at, at + 1) })
+            at += 1
+        } else if c == '&' {
+            scan.tokens.push(latech.core.lexer.Token { kind: .Alignment, span: span(at, at + 1) })
+            at += 1
+        } else {
+            scan.tokens.push(latech.core.lexer.Token { kind: .Parameter, span: span(at, at + 1) })
+            at += 1
+        }
+    }
+    let n = scan.tokens.len()
+    scan.flags = Vec.filled(n, 0)
+    scan.mates = Vec.filled(n, UNMATCHED)
+    scan.cmd_scopes = Vec.filled(scan.commands.len(), 0)
     for (i, flag) in marks { scan.flags[i] = flag }
     scan
 }
@@ -319,25 +548,34 @@ priv fn mate(scan: Scan, i: u64) -> Option<u64> {
     .Some(scan.mates[i].to_u64())
 }
 
-priv fn pair_delimiters(mut scan: Scan) {
+@overflow(wrap)
+priv fn pair_delimiters(source: str, mut scan: Scan) {
+    let b: [u8] = source
     let braces: Vec<u64> = []
     let brackets: Vec<u64> = []
     let skip: u64 = 0
-    for i in 0..scan.tokens.len() {
+    let n = scan.tokens.len()
+    let i: u64 = 0
+    while i < n {
         let token = scan.tokens[i]
-        if scan.flags[i] & VERBATIM != 0 { continue }
-        if token.kind == .Command && spelling(scan, i) == "\\let" && i >= skip {
-            let prefix = previous(scan, i) ?? i
-            let expanded = scan.flags[prefix] & READ == 0 && spelling(scan, prefix) == "\\expandafter"
-            let unexpanded = read_unexpanded(scan, if expanded { prefix } else { i })
-            if alias(scan.source, token.span.end, expanded, !braces.is_empty()) is .Some(binding) &&
-                (!unexpanded || scan.source.byte(binding.first.start) != '\\') {
-                scan.aliases.insert(i, binding)
-                skip = token_after(scan, binding.value.end)
-                for j in i + 1..skip { scan.flags[j] |= READ }
+        if scan.flags[i] & VERBATIM != 0 { i += 1; continue }
+        if token.kind == .Command {
+            if token.span.end - token.span.start == 4 && b[token.span.start + 1] == 'l' &&
+                b[token.span.start + 2] == 'e' && b[token.span.start + 3] == 't' && i >= skip {
+                let prefix = previous(scan, i) ?? i
+                let expanded = scan.flags[prefix] & READ == 0 && spelling(scan, prefix) == "\\expandafter"
+                let unexpanded = read_unexpanded(scan, if expanded { prefix } else { i })
+                if alias(source, token.span.end, expanded, !braces.is_empty()) is .Some(binding) &&
+                    (!unexpanded || b[binding.first.start] != '\\') {
+                    scan.aliases.insert(i, binding)
+                    skip = token_after(scan, binding.value.end)
+                    for j in i + 1..skip { scan.flags[j] |= READ }
+                }
             }
+            i += 1
+            continue
         }
-        if i < skip { continue }
+        if i < skip { i += 1; continue }
         if token.kind == .OpenBrace {
             braces.push(i)
         } else if token.kind == .CloseBrace {
@@ -347,9 +585,10 @@ priv fn pair_delimiters(mut scan: Scan) {
                     brackets.truncate(brackets.len() - 1)
                 }
             }
-        } else if token.kind == .Text {
-            if spelling(scan, i) == "[" { brackets.push(i) }
-            else if spelling(scan, i) == "]" && !brackets.is_empty() {
+        } else if token.kind == .Text && token.span.end - token.span.start == 1 {
+            let c = b[token.span.start]
+            if c == '[' { brackets.push(i) }
+            else if c == ']' && !brackets.is_empty() {
                 let open = brackets[brackets.len() - 1]
                 if braces.is_empty() || braces[braces.len() - 1] < open {
                     scan.mates[open] = i.to_u32()
@@ -357,6 +596,7 @@ priv fn pair_delimiters(mut scan: Scan) {
                 }
             }
         }
+        i += 1
     }
 }
 
@@ -424,8 +664,17 @@ priv fn template_count(command: str) -> u64 {
     }
 }
 
-priv fn protect(mut scan: Scan, i: u64) {
-    let command = spelling(scan, i).to_owned()
+@overflow(wrap)
+priv fn protect(source: str, b: [u8], mut scan: Scan, i: u64) {
+    let token_span = scan.tokens[i].span
+    let cmd_len = token_span.end - token_span.start
+    if cmd_len <= 1 { return }
+    let c1 = b[token_span.start + 1]
+    let next_ext = token_span.end < b.len() && (b[token_span.end] is '_' | '@')
+    if !next_ext && c1 != '@' && !(c1 is 'a' | 'A' | 'B' | 'c' | 'd' | 'D' | 'e' | 'f' | 'g' | 'h' | 'i' | 'I' | 'm' | 'n' | 'N' | 'o' | 'p' | 'P' | 'r' | 'R' | 's' | 'S' | 't' | 'x') {
+        return
+    }
+    let command: view str = text(source, token_span)
     let n = scan.tokens.len()
     let next = significant(scan, i + 1)
     if next >= n { return }
@@ -470,13 +719,15 @@ priv fn protect(mut scan: Scan, i: u64) {
         return
     }
     let groups = template_count(command)
-    let full = extended(scan.source, scan.tokens[i].span)
-    let extended_name = text(scan.source, full).to_owned()
-    if extended_name.starts_with("\\regex_") || extended_name.starts_with("\\str_if_eq") ||
-        extended_name.starts_with("\\tl_") || extended_name.starts_with("\\cs_") || extended_name == "\\@boole@def" {
-        groups = if extended_name.contains("replace") || extended_name.starts_with("\\str_") { 2 } else { 1 }
-        next = token_after(scan, full.end)
-        while next < n && !(scan.tokens[next].kind is .OpenBrace | .CloseBrace) { next += 1 }
+    if next_ext || c1 == '@' {
+        let full = extended(source, token_span)
+        let extended_name: view str = text(source, full)
+        if extended_name.starts_with("\\regex_") || extended_name.starts_with("\\str_if_eq") ||
+            extended_name.starts_with("\\tl_") || extended_name.starts_with("\\cs_") || extended_name == "\\@boole@def" {
+            groups = if extended_name.contains("replace") || extended_name.starts_with("\\str_") { 2 } else { 1 }
+            next = token_after(scan, full.end)
+            while next < n && !(scan.tokens[next].kind is .OpenBrace | .CloseBrace) { next += 1 }
+        }
     }
     if groups == 0 { return }
     if spelling(scan, next) is "*" | "=" { next = significant(scan, next + 1) }
@@ -488,17 +739,23 @@ priv fn protect(mut scan: Scan, i: u64) {
     }
 }
 
-priv fn prepare(mut scan: Scan) {
-    pair_delimiters(mut scan)
+@overflow(wrap)
+priv fn prepare(source: str, mut scan: Scan) {
+    pair_delimiters(source, mut scan)
+    let b: [u8] = source
     let body_end: u64 = 0
-    for i in 0..scan.tokens.len() {
+    let n = scan.tokens.len()
+    let i: u64 = 0
+    while i < n {
         if i < body_end { scan.flags[i] |= TEMPLATE }
-        if scan.flags[i] & BODY != 0 {
-            body_end = std.num.max(body_end, mate(scan, i) ?? scan.tokens.len())
+        let f = scan.flags[i]
+        if f & BODY != 0 {
+            body_end = std.num.max(body_end, mate(scan, i) ?? n)
         }
-        if scan.tokens[i].kind == .Command && scan.flags[i] & READ == 0 {
-            protect(mut scan, i)
+        if scan.tokens[i].kind == .Command && f & READ == 0 {
+            protect(source, b, mut scan, i)
         }
+        i += 1
     }
 }
 
@@ -521,12 +778,13 @@ priv fn minted_name(scan: Scan, after: u64) -> Option<str> {
 }
 
 priv fn verbatim_scan(plain: Scan) -> Option<VerbatimPlan> {
+    if !plain.has_verbatim_candidate { return .None }
     let source: view str = plain.source
     let plan = VerbatimPlan {}
     let special = false
-    for i in 0..plain.tokens.len() {
+    for raw_i in plain.commands {
+        let i = raw_i.to_u64()
         let token = plain.tokens[i]
-        if token.kind != .Command { continue }
         let name = spelling(plain, i)
         let protected = plain.flags[i] & (READ | TEMPLATE | OPAQUE) != 0
         if url_command(name) {
@@ -556,43 +814,6 @@ priv fn verbatim_scan(plain: Scan) -> Option<VerbatimPlan> {
         plan.declarations.insert(token.span.start, env)
     }
     if special || !plan.declarations.is_empty() { .Some(plan) } else { .None }
-}
-
-@derive(Copy)
-priv struct TextRuns {
-    base: u64 = 0
-    stops: u32 = 0
-    end: u64 = 0
-}
-
-priv fn raw_token(mut runs: TextRuns, source: str, start: u64) -> Option<latech.core.lexer.Token> {
-    let at = start
-    while at < source.len() {
-        if at < runs.base || at >= runs.end {
-            if source.len() - at < 32 {
-                if at == start { return latech.core.lexer.token_at(source, start) }
-                while at < source.len() && !(source.byte(at) is '\\' | '%' | '{' | '}' | '$' | '&' | '#' |
-                    '^' | '_' | '~' | ' ' | '\t' | '\r' | '\n' | 12) { at += 1 }
-                break
-            }
-            let v = std.simd.u8x32.load(source, at)
-            let lo = std.simd.u8x32.from_array([4,0,0,4,4,4,4,0,0,1,1,128,33,129,160,32,
-                4,0,0,4,4,4,4,0,0,1,1,128,33,129,160,32])
-            let hi = std.simd.u8x32.from_array([1,2,4,8,16,32,64,128,0,0,0,0,0,0,0,0,
-                1,2,4,8,16,32,64,128,0,0,0,0,0,0,0,0])
-            let hit = std.simd.u8x32.swizzle(lo, v & 15) & std.simd.u8x32.swizzle(hi, v >> 4)
-            runs.stops = (hit != std.simd.u8x32.splat(0)).bitmask()
-            runs.base = at
-            runs.end = at + 32
-        }
-        let mask = runs.stops >> (at - runs.base).to_u32()
-        if mask == 0 { at = runs.end; continue }
-        at += mask.trailing_zeros().to_u64()
-        if at == start { return latech.core.lexer.token_at(source, start) }
-        break
-    }
-    if at == start { return .None }
-    .Some(latech.core.lexer.Token { kind: .Text, span: span(start, at) })
 }
 
 pub fn parse_native(source: str) -> SyntaxTree needs { latech.accel.Accel } {

@@ -71,7 +71,8 @@ pub struct SyntaxTree {
     pub tokens: Vec<latech.core.lexer.Token> = []
     pub diagnostics: Vec<latech.core.lint.Diagnostic> = []
     pub symbols: Vec<SymbolOccurrence> = []
-    priv reference_arguments: Map<u64, bool> = []
+    priv reference_arguments: Vec<u64> = []
+    priv ref_args_unsorted: bool = false
     priv names: Names = Names {}
     priv aliases: Map<latech.core.source.Span, latech.core.source.Span> = []
 }
@@ -95,7 +96,46 @@ pub fn SyntaxTree.environment(tree: SyntaxTree, node: Node) -> Option<view str> 
 pub fn SyntaxTree.names(tree: SyntaxTree) -> view Names { tree.names }
 
 pub fn SyntaxTree.label_reference_list(tree: SyntaxTree, opening: u64) -> Option<bool> {
-    tree.reference_arguments.lookup(opening)
+    let lo: u64 = 0
+    let hi = tree.reference_arguments.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let key = tree.reference_arguments[mid] >> 1
+        if key < opening { lo = mid + 1 }
+        else if key > opening { hi = mid }
+        else { return .Some((tree.reference_arguments[mid] & 1) != 0) }
+    }
+    .None
+}
+
+priv fn add_reference_argument(mut tree: SyntaxTree, opening: u64, list: bool) {
+    let entry = (opening << 1) | (if list { 1 } else { 0 })
+    if !tree.reference_arguments.is_empty() && (tree.reference_arguments[tree.reference_arguments.len() - 1] >> 1) >= opening {
+        tree.ref_args_unsorted = true
+    }
+    tree.reference_arguments.push(entry)
+}
+
+priv fn finalize_reference_arguments(mut tree: SyntaxTree) {
+    if !tree.ref_args_unsorted { return }
+    let tagged: Vec<(u64, u64, u64)> = Vec.with_capacity(tree.reference_arguments.len())
+    for i in 0..tree.reference_arguments.len() {
+        let entry = tree.reference_arguments[i]
+        tagged.push((entry >> 1, i, entry))
+    }
+    tagged.sort_by { a, b =>
+        if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) }
+    }
+    tree.reference_arguments.clear()
+    for item in tagged {
+        if !tree.reference_arguments.is_empty() && (tree.reference_arguments[tree.reference_arguments.len() - 1] >> 1) == item.0 {
+            let last = tree.reference_arguments.len() - 1
+            tree.reference_arguments[last] = item.2
+        } else {
+            tree.reference_arguments.push(item.2)
+        }
+    }
+    tree.ref_args_unsorted = false
 }
 
 pub fn SyntaxTree.let_source(tree: SyntaxTree, source: str, target: latech.core.source.Span) -> Option<latech.core.source.Span> {
@@ -116,10 +156,29 @@ priv fn trim_span(source: str, range: latech.core.source.Span) -> latech.core.so
     span(start, start + trimmed.len())
 }
 
-priv fn diagnostic(range: latech.core.source.Span, severity: latech.core.lint.Severity, code: str, message: str) -> latech.core.lint.Diagnostic {
-    latech.core.lint.Diagnostic { span: range, severity, code: code.clone(), message: message.clone() }
+priv fn diagnostic(range: latech.core.source.Span, severity: latech.core.lint.Severity, code: str, move message: str) -> latech.core.lint.Diagnostic {
+    latech.core.lint.Diagnostic { span: range, severity, code: code.clone(), message }
 }
 
+priv fn quote_message(prefix: str, raw: str, suffix: str) -> str {
+    let b: [u8] = raw
+    let plain = for c in b {
+        if c < 32 || c > 126 || c == '"' || c == '\\' { break false }
+    } else { true }
+    if plain {
+        let out = std.bytes.Bytes.with_capacity(prefix.len() + raw.len() + 2 + suffix.len())
+        out.push_str(prefix)
+        out.push_byte('"')
+        out.push_bytes(b)
+        out.push_byte('"')
+        if !suffix.is_empty() { out.push_str(suffix) }
+        return out.into_str() ?? "$prefix\"$raw\"$suffix"
+    }
+    let quoted = std.json.encode(raw)
+    "$prefix$quoted$suffix"
+}
+
+@inline
 priv fn leaf_label(kind: latech.core.lexer.TokenKind) -> u32 {
     match kind {
         .Command => 4
@@ -137,6 +196,8 @@ priv fn leaf_label(kind: latech.core.lexer.TokenKind) -> u32 {
     }
 }
 
+@inline
+@overflow(wrap)
 priv fn node(mut tree: SyntaxTree, parent: u64, label: u32, range: latech.core.source.Span, first: u64, end: u64) -> u64 {
     let id = tree.nodes.len()
     tree.nodes.push(Node {
@@ -146,12 +207,16 @@ priv fn node(mut tree: SyntaxTree, parent: u64, label: u32, range: latech.core.s
     id
 }
 
+@inline
+@overflow(wrap)
 priv fn finish(mut tree: SyntaxTree, id: u64, end: u64, token: u64) {
     tree.nodes[id].end = end.to_u32()
     tree.nodes[id].end_token = token.to_u32()
     tree.nodes[id].after = tree.nodes.len().to_u32()
 }
 
+@inline
+@overflow(wrap)
 priv fn leaf(mut tree: SyntaxTree, scan: Scan, parent: u64, i: u64) {
     let token = scan.tokens[i]
     let _ = node(mut tree, parent, leaf_label(token.kind), token.span, i, i + 1)
@@ -187,17 +252,14 @@ priv struct Frame {
 priv fn incomplete(mut tree: SyntaxTree, frame: Frame, at: u64, token: u64, closing_group: bool) {
     finish(mut tree, frame.node, at, token)
     if closing_group && frame.kind is .Math(_) | .Environment(_) { return }
-    let (code, message) = match frame.kind {
+    let (code, message): (str, str) = match frame.kind {
         .Root | .Optional(false) => return
         .Group => ("L0002", "Opening brace has no matching closing brace")
         .Optional(true) => ("L0005", "Optional argument has no closing bracket")
-        .Environment(id) => {
-            let quoted = std.json.encode(tree.names.get(id))
-            ("L0006", "Environment $quoted has no matching \\end")
-        }
+        .Environment(id) => ("L0006", quote_message("Environment ", tree.names.get(id), " has no matching \\end"))
         .Math(_) => ("L0008", "Math delimiter has no matching close")
     }
-    tree.diagnostics.push(diagnostic(frame.opener, .Error, code, message))
+    tree.diagnostics.push(diagnostic(frame.opener, .Error, code, move message))
 }
 
 priv fn close_through(mut tree: SyntaxTree, mut stack: Vec<Frame>, target: u64, at: u64, token: u64) -> Frame {
@@ -267,14 +329,14 @@ priv fn math_node(mut tree: SyntaxTree, mut stack: Vec<Frame>, scan: Scan, i: u6
     end
 }
 
-priv fn environment_node(mut tree: SyntaxTree, mut stack: Vec<Frame>, scan: Scan, i: u64, name_span: latech.core.source.Span, end: u64, begin: bool) -> (u64, bool, u32) {
-    let name = text(scan.source, name_span).to_owned()
+priv fn environment_node(source: str, mut tree: SyntaxTree, mut stack: Vec<Frame>, scan: Scan, i: u64, name_span: latech.core.source.Span, end: u64, begin: bool) -> (u64, bool, u32) {
+    let name: view str = text(source, name_span)
     let command = scan.tokens[i].span
     let after = token_after(scan, end)
     let top = stack.len() - 1
     let parent = stack[top].node
     if begin {
-        let id = tree.names.intern(name)
+        let id = tree.names.find(name) ?? tree.names.intern(name.to_owned())
         let container = open_frame(mut tree, mut stack, scan, i, .Environment(id), ENVIRONMENT_LABEL | id, after)
         marker(mut tree, scan, container, i, after)
         return (after, false, parent.to_u32())
@@ -331,84 +393,132 @@ priv fn optional(scan: Scan, i: u64) -> Option<bool> {
     .Some(reports_optional(name))
 }
 
-priv fn build_nodes(mut tree: SyntaxTree, mut scan: Scan) {
+@overflow(wrap)
+priv fn build_nodes(source: str, mut tree: SyntaxTree, mut scan: Scan) {
+    let b: [u8] = source
     let n = scan.tokens.len()
-    let last = scan.source.len()
+    let last = b.len()
     let _ = node(mut tree, NO_PARENT.to_u64(), 0, span(0, last), 0, n)
     let stack: Vec<Frame> = [Frame { node: 0, kind: .Root, opener: span(0, 0), first: 0 }]
+    let has_inline = !scan.inline.is_empty()
+    let cmd_count = scan.commands.len()
+    let cmd_k: u64 = 0
+    let next_cmd: u64 = if cmd_count > 0 { scan.commands[0].to_u64() } else { n }
     let i: u64 = 0
     let stopped = false
     while i < n {
         let token = scan.tokens[i]
         let top = stack.len() - 1
         let parent = stack[top].node
-        scan.scopes[i] = parent.to_u32()
+        while cmd_k < cmd_count && next_cmd < i {
+            scan.cmd_scopes[cmd_k] = parent.to_u32()
+            cmd_k += 1
+            next_cmd = if cmd_k < cmd_count { scan.commands[cmd_k].to_u64() } else { n }
+        }
+        let cur_cmd_k = cmd_k
+        if i == next_cmd {
+            scan.cmd_scopes[cmd_k] = parent.to_u32()
+            cmd_k += 1
+            next_cmd = if cmd_k < cmd_count { scan.commands[cmd_k].to_u64() } else { n }
+        }
         let flags = scan.flags[i]
-        let live = flags & TEMPLATE == 0
-        if stopped || flags & (OPAQUE | READ) != 0 {
-            leaf(mut tree, scan, parent, i)
-        } else if flags & VERBATIM != 0 {
-            let _ = node(mut tree, parent, 8, token.span, i, i + 1)
-        } else if token.kind == .Command && live {
-            if scan.inline.lookup(i) is .Some(closed) {
-                let after = if i + 1 < n && scan.tokens[i + 1].kind == .Text { i + 2 } else { i + 1 }
-                let end = scan.tokens[after - 1].span.end
-                let id = node(mut tree, parent, 8, span(token.span.start, end), i, after)
-                for j in i..after { leaf(mut tree, scan, id, j) }
-                finish(mut tree, id, end, after)
-                if !closed {
-                    tree.diagnostics.push(diagnostic(token.span, .Error, "L0013", "Inline verbatim delimiter is not closed on this line"))
-                }
-                i = after
-                continue
+        if stopped || flags & (OPAQUE | READ | VERBATIM) != 0 {
+            if !stopped && flags & (OPAQUE | READ) == 0 {
+                let _ = node(mut tree, parent, 8, token.span, i, i + 1)
+            } else {
+                leaf(mut tree, scan, parent, i)
             }
-            let name = spelling(scan, i)
-            if name is "\\begin" | "\\end" && literal_span(scan.source, token.span.end) is .Some(arg) {
-                let environment = text(scan.source, arg.0)
-                let begin = name == "\\begin"
-                if !environment.is_empty() && !environment.contains("#") {
-                    let closed = environment_node(mut tree, mut stack, scan, i, arg.0, arg.1, begin)
-                    scan.scopes[i] = closed.2
-                    i = closed.0
-                    stopped = closed.1
+            i += 1
+            continue
+        }
+        let live = flags & TEMPLATE == 0
+        match token.kind {
+            .Whitespace | .Comment | .Alignment | .Parameter | .Superscript | .Subscript | .Active => {
+                leaf(mut tree, scan, parent, i)
+            }
+            .Text => {
+                if token.span.end - token.span.start == 1 {
+                    let ch = b[token.span.start]
+                    if ch == ']' && stack[top].kind is .Optional(_) {
+                        leaf(mut tree, scan, parent, i)
+                        finish(mut tree, parent, token.span.end, i + 1)
+                        stack.truncate(top)
+                    } else if ch == '[' && live && !(stack[top].kind is .Optional(_)) && optional(scan, i) is .Some(report) {
+                        let id = open_frame(mut tree, mut stack, scan, i, .Optional(report), 3, i + 1)
+                        leaf(mut tree, scan, id, i)
+                    } else {
+                        leaf(mut tree, scan, parent, i)
+                    }
+                } else {
+                    leaf(mut tree, scan, parent, i)
+                }
+            }
+            .OpenBrace => {
+                let label: u32 = if flags & BODY != 0 { 2 } else { 1 }
+                let id = open_frame(mut tree, mut stack, scan, i, .Group, label, i + 1)
+                leaf(mut tree, scan, id, i)
+            }
+            .CloseBrace => {
+                let target = top
+                while target > 0 && stack[target].kind != .Group { target -= 1 }
+                if target == 0 {
+                    leaf(mut tree, scan, parent, i)
+                    tree.diagnostics.push(diagnostic(token.span, .Error, "L0001", "Closing brace has no matching opening brace"))
+                } else {
+                    let frame = close_through(mut tree, mut stack, target, token.span.start, i)
+                    leaf(mut tree, scan, frame.node, i)
+                    finish(mut tree, frame.node, token.span.end, i + 1)
+                }
+            }
+            .Command => {
+                if live {
+                    if has_inline && scan.inline.lookup(i) is .Some(closed) {
+                        let after = if i + 1 < n && scan.tokens[i + 1].kind == .Text { i + 2 } else { i + 1 }
+                        let end = scan.tokens[after - 1].span.end
+                        let id = node(mut tree, parent, 8, span(token.span.start, end), i, after)
+                        for j in i..after { leaf(mut tree, scan, id, j) }
+                        finish(mut tree, id, end, after)
+                        if !closed {
+                            tree.diagnostics.push(diagnostic(token.span, .Error, "L0013", "Inline verbatim delimiter is not closed on this line"))
+                        }
+                        i = after
+                        continue
+                    }
+                    let cmd_len = token.span.end - token.span.start
+                    if cmd_len == 2 {
+                        let c1 = b[token.span.start + 1]
+                        if c1 is '(' | '[' | ')' | ']' {
+                            let delim: MathDelimiter = if c1 is '(' | ')' { .Parenthesis } else { .Bracket }
+                            i = math_node(mut tree, mut stack, scan, i, delim, c1 is '(' | '[')
+                            continue
+                        }
+                    } else if (cmd_len == 6 && b[token.span.start + 1] == 'b') || (cmd_len == 4 && b[token.span.start + 1] == 'e') {
+                        let name = text(source, token.span)
+                        if name is "\\begin" | "\\end" && literal_span(source, token.span.end) is .Some(arg) {
+                            let environment = text(source, arg.0)
+                            let begin = cmd_len == 6
+                            if !environment.is_empty() && !environment.contains("#") {
+                                let closed = environment_node(source, mut tree, mut stack, scan, i, arg.0, arg.1, begin)
+                                scan.cmd_scopes[cur_cmd_k] = closed.2
+                                i = closed.0
+                                stopped = closed.1
+                                continue
+                            }
+                        }
+                    } else if cmd_len == 9 && top == 0 && b[token.span.start + 1] == 'e' && text(source, token.span) == "\\endinput" {
+                        stopped = true
+                    }
+                }
+                leaf(mut tree, scan, parent, i)
+            }
+            .MathShift => {
+                if live {
+                    let double = i + 1 < n && scan.tokens[i + 1].kind == .MathShift
+                    i = math_node(mut tree, mut stack, scan, i, if double { .DoubleDollar } else { .Dollar }, false)
                     continue
                 }
-            }
-            if name is "\\(" | "\\[" | "\\)" | "\\]" {
-                let delim: MathDelimiter = if name is "\\(" | "\\)" { .Parenthesis } else { .Bracket }
-                i = math_node(mut tree, mut stack, scan, i, delim, name is "\\(" | "\\[")
-                continue
-            }
-            if name == "\\endinput" && top == 0 { stopped = true }
-            leaf(mut tree, scan, parent, i)
-        } else if token.kind == .MathShift && live {
-            let double = i + 1 < n && scan.tokens[i + 1].kind == .MathShift
-            i = math_node(mut tree, mut stack, scan, i, if double { .DoubleDollar } else { .Dollar }, false)
-            continue
-        } else if token.kind == .OpenBrace {
-            let label: u32 = if flags & BODY != 0 { 2 } else { 1 }
-            let id = open_frame(mut tree, mut stack, scan, i, .Group, label, i + 1)
-            leaf(mut tree, scan, id, i)
-        } else if token.kind == .CloseBrace {
-            let target = top
-            while target > 0 && stack[target].kind != .Group { target -= 1 }
-            if target == 0 {
                 leaf(mut tree, scan, parent, i)
-                tree.diagnostics.push(diagnostic(token.span, .Error, "L0001", "Closing brace has no matching opening brace"))
-            } else {
-                let frame = close_through(mut tree, mut stack, target, token.span.start, i)
-                leaf(mut tree, scan, frame.node, i)
-                finish(mut tree, frame.node, token.span.end, i + 1)
             }
-        } else if token.kind == .Text && spelling(scan, i) == "]" && stack[top].kind is .Optional(_) {
-            leaf(mut tree, scan, parent, i)
-            finish(mut tree, parent, token.span.end, i + 1)
-            stack.truncate(top)
-        } else if token.kind == .Text && live && spelling(scan, i) == "[" && !(stack[top].kind is .Optional(_)) && optional(scan, i) is .Some(report) {
-            let id = open_frame(mut tree, mut stack, scan, i, .Optional(report), 3, i + 1)
-            leaf(mut tree, scan, id, i)
-        } else {
-            leaf(mut tree, scan, parent, i)
         }
         i += 1
     }
@@ -421,36 +531,71 @@ priv fn build_nodes(mut tree: SyntaxTree, mut scan: Scan) {
 }
 
 pub fn SyntaxTree.reparse(mut tree: SyntaxTree, source: str) {
-    let runs = TextRuns {}
-    reparse_with(mut tree, source) { at => raw_token(mut runs, source, at) }
+    assert source.len() < ENVIRONMENT_LABEL
+    let scan = lex_fast(source, .None)
+    prepare(source, mut scan)
+    if verbatim_scan(scan) is .Some(plan) {
+        scan = lex_fast(source, .Some(plan))
+        prepare(source, mut scan)
+    }
+    finish_reparse(mut tree, source, mut scan)
 }
 
 priv fn reparse_with(mut tree: SyntaxTree, source: str, next: (u64) -> Option<latech.core.lexer.Token>) {
     assert source.len() < ENVIRONMENT_LABEL
     let scan = lex(source, .None) { at => next(at) }
-    prepare(mut scan)
+    prepare(source, mut scan)
     if verbatim_scan(scan) is .Some(plan) {
         scan = lex(source, .Some(plan)) { at => next(at) }
-        prepare(mut scan)
+        prepare(source, mut scan)
     }
+    finish_reparse(mut tree, source, mut scan)
+}
+
+@overflow(wrap)
+priv fn finish_reparse(mut tree: SyntaxTree, source: str, mut scan: Scan) {
     if stale(tree.names) { tree.names = Names { generation: tree.names.generation().wrapping_add(1) } }
     tree.nodes.clear()
-    tree.nodes.reserve(scan.tokens.len() + scan.tokens.len() / 8 + 1)
+    tree.nodes.reserve(scan.tokens.len() + scan.extra_nodes + scan.inline.len() + 1)
     tree.symbols.clear()
+    tree.symbols.reserve(scan.commands.len() + scan.commands.len() / 2 + 16)
     tree.diagnostics.clear()
     tree.aliases = []
-    tree.reference_arguments = []
-    for token in scan.tokens {
-        if token.kind == .Command { let _ = tree.names.intern(text(source, token.span).to_owned()) }
+    tree.reference_arguments.clear()
+    tree.ref_args_unsorted = false
+    let b: [u8] = source
+    let cmd_name_ids = Vec.with_capacity<u32>(scan.commands.len())
+    let cache_tok: [u32; 256] = [UNMATCHED; 256]
+    let cache_id: [u32; 256] = [0; 256]
+    for raw_i in scan.commands {
+        let sp = scan.tokens[raw_i.to_u64()].span
+        let slen = sp.end - sp.start
+        let s: view str = text(source, sp)
+        let h: u64 = slen * 2654435761
+        if slen >= 2 { h ^= b[sp.start + 1].to_u64() * 31 + b[sp.end - 1].to_u64() * 131 }
+        if slen >= 4 { h ^= b[sp.start + 2].to_u64() * 17 + b[sp.end - 2].to_u64() * 65599 }
+        let slot = (h ^ (h >> 8)) & 255
+        let cached = cache_tok[slot]
+        if cached != UNMATCHED && text(source, scan.tokens[cached.to_u64()].span) == s {
+            cmd_name_ids.push(cache_id[slot])
+        } else {
+            let id = tree.names.find(s) ?? tree.names.intern(s.to_owned())
+            cache_tok[slot] = raw_i
+            cache_id[slot] = id
+            cmd_name_ids.push(id)
+        }
     }
-    build_nodes(mut tree, mut scan)
-    analyze(mut tree, scan)
+    scan.cmd_name_ids = cmd_name_ids
+    build_nodes(source, mut tree, mut scan)
+    analyze(source, mut tree, mut scan)
     let package_warnings = check_packages(tree, source)
     tree.diagnostics.append_move(move package_warnings)
     settle(mut tree.names)
     tree.tokens = std.mem.take(mut scan.tokens)
-    tree.diagnostics.sort_by { a, b =>
-        if a.span.start == b.span.start { a.span.end.cmp(b.span.end) } else { a.span.start.cmp(b.span.start) }
+    if tree.diagnostics.len() > 1 {
+        tree.diagnostics.sort_by { a, b =>
+            if a.span.start == b.span.start { a.span.end.cmp(b.span.end) } else { a.span.start.cmp(b.span.start) }
+        }
     }
 }
 
@@ -505,14 +650,70 @@ priv fn add_symbol(mut tree: SyntaxTree, source: str, kind: SymbolKind, range: l
 }
 
 priv struct Bindings {
-    labels: Map<u32, u64> = []
-    macros: Map<u32, Vec<u64>> = []
-    environments: Map<u32, Vec<u64>> = []
+    label_def: Vec<u32> = []
+    macro_slot: Vec<u32> = []
+    macro_defs: Vec<Vec<u64>> = []
+    env_slot: Vec<u32> = []
+    env_defs: Vec<Vec<u64>> = []
     fallback: Set<u64> = []
     tentative: Set<u64> = []
-    targets: Set<u64> = []
+    extra_targets: Set<u64> = []
     values: Map<u64, u64> = []
-    strict: Map<u64, u64> = []
+    strict: Vec<(u64, u64)> = []
+}
+
+priv fn ensure_u32_slot(mut slots: Vec<u32>, index: u64) {
+    if index >= slots.len() {
+        let target = std.num.max(index + 1, slots.len() * 2)
+        slots.reserve(target - slots.len())
+        while slots.len() < target { slots.push(UNMATCHED) }
+    }
+}
+
+priv fn add_macro_def(mut bindings: Bindings, name_id: u32, id: u64) {
+    let idx = name_id.to_u64()
+    ensure_u32_slot(mut bindings.macro_slot, idx)
+    let slot = bindings.macro_slot[idx]
+    if slot == UNMATCHED {
+        bindings.macro_slot[idx] = bindings.macro_defs.len().to_u32()
+        bindings.macro_defs.push([id])
+    } else {
+        bindings.macro_defs[slot.to_u64()].push(id)
+    }
+}
+
+priv fn add_env_def(mut bindings: Bindings, name_id: u32, id: u64) {
+    let idx = name_id.to_u64()
+    ensure_u32_slot(mut bindings.env_slot, idx)
+    let slot = bindings.env_slot[idx]
+    if slot == UNMATCHED {
+        bindings.env_slot[idx] = bindings.env_defs.len().to_u32()
+        bindings.env_defs.push([id])
+    } else {
+        bindings.env_defs[slot.to_u64()].push(id)
+    }
+}
+
+priv fn has_macro_def(bindings: Bindings, name_id: u32) -> bool {
+    let idx = name_id.to_u64()
+    idx < bindings.macro_slot.len() && bindings.macro_slot[idx] != UNMATCHED
+}
+
+priv fn mark_target(mut scan: Scan, mut bindings: Bindings, start: u64) {
+    let idx = token_after(scan, start)
+    if idx < scan.tokens.len() && scan.tokens[idx].span.start == start {
+        scan.flags[idx] |= TARGET
+    } else {
+        let _ = bindings.extra_targets.insert(start)
+    }
+}
+
+priv fn is_target_offset(scan: Scan, bindings: Bindings, start: u64) -> bool {
+    let idx = token_after(scan, start)
+    if idx < scan.tokens.len() && scan.tokens[idx].span.start == start && scan.flags[idx] & TARGET != 0 {
+        return true
+    }
+    !bindings.extra_targets.is_empty() && bindings.extra_targets.contains(start)
 }
 
 priv fn bracketed_key(source: str, start: u64) -> Option<latech.core.source.Span> {
@@ -531,21 +732,21 @@ priv fn bracketed_key(source: str, start: u64) -> Option<latech.core.source.Span
     .None
 }
 
-priv fn add_reference(mut tree: SyntaxTree, mut bindings: Bindings, scan: Scan, i: u64, range: latech.core.source.Span) {
+priv fn add_reference(mut tree: SyntaxTree, mut bindings: Bindings, scan: Scan, i: u64, scope: u64, range: latech.core.source.Span) {
     let key = trim_span(scan.source, range)
     if key.start == key.end || text(scan.source, key).contains("#") { return }
-    let id = add_symbol(mut tree, scan.source, .LabelReference, key, scan.scopes[i].to_u64(), 0)
+    let id = add_symbol(mut tree, scan.source, .LabelReference, key, scope, 0)
     if scan.flags[i] & TEMPLATE != 0 { let _ = bindings.tentative.insert(id) }
 }
 
-priv fn references(mut tree: SyntaxTree, mut bindings: Bindings, scan: Scan, i: u64, form: (Reference, bool, u64)) {
+priv fn references(mut tree: SyntaxTree, mut bindings: Bindings, scan: Scan, i: u64, scope: u64, form: (Reference, bool, u64)) {
     let next = argument_start(scan, i, form.1, form.2)
     if form.0 is .Bracketed {
         if spelling(scan, next) != "[" { return }
         let open = scan.tokens[next].span
-        tree.reference_arguments.insert(open.start, false)
+        add_reference_argument(mut tree, open.start, false)
         let key = bracketed_key(scan.source, open.end) ?? return
-        add_reference(mut tree, mut bindings, scan, i, key)
+        add_reference(mut tree, mut bindings, scan, i, scope, key)
         return
     }
     let count: u64 = if form.0 is .Range { 2 } else { 1 }
@@ -553,7 +754,7 @@ priv fn references(mut tree: SyntaxTree, mut bindings: Bindings, scan: Scan, i: 
     for _ in 0..count {
         if next >= scan.tokens.len() || scan.tokens[next].kind != .OpenBrace { return }
         let open = scan.tokens[next].span
-        tree.reference_arguments.insert(open.start, list)
+        add_reference_argument(mut tree, open.start, list)
         let close = mate(scan, next) ?? return
         let end = scan.tokens[close].span.start
         next = significant(scan, close + 1)
@@ -562,7 +763,7 @@ priv fn references(mut tree: SyntaxTree, mut bindings: Bindings, scan: Scan, i: 
         let start = open.end
         for at in open.end..=end {
             if at != end && (!list || scan.source.byte(at) != ',') { continue }
-            add_reference(mut tree, mut bindings, scan, i, span(start, at))
+            add_reference(mut tree, mut bindings, scan, i, scope, span(start, at))
             start = at + 1
         }
     }
@@ -643,12 +844,13 @@ priv fn macro_target(scan: Scan, i: u64, command: str) -> Option<latech.core.sou
     .Some(target)
 }
 
-priv fn collect_symbol(mut tree: SyntaxTree, mut bindings: Bindings, scan: Scan, i: u64) {
+priv fn collect_symbol(source: str, mut tree: SyntaxTree, mut bindings: Bindings, mut scan: Scan, k: u64, i: u64) {
     let token = scan.tokens[i]
-    let name = spelling(scan, i)
-    let scope = scan.scopes[i].to_u64()
-    let body = scan.flags[i] & TEMPLATE != 0
-    if scan.flags[i] & READ != 0 || bindings.targets.contains(token.span.start) { return }
+    let flags = scan.flags[i]
+    if flags & (READ | TARGET) != 0 { return }
+    let name = text(source, token.span)
+    let scope = scan.cmd_scopes[k].to_u64()
+    let body = flags & TEMPLATE != 0
     if category_switch(name) {
         tree.diagnostics.push(diagnostic(token.span, .Warning, "L0003", "Source structure after category-code changes is approximate"))
     }
@@ -658,14 +860,15 @@ priv fn collect_symbol(mut tree: SyntaxTree, mut bindings: Bindings, scan: Scan,
         bindings.values.insert(binding.value.start, binding.target.start)
     }
     if macro_target(scan, i, name) is .Some(target) {
-        let _ = bindings.targets.insert(target.start)
+        mark_target(mut scan, mut bindings, target.start)
         let global = name is "\\gdef" | "\\xdef" || register_definition(name) ||
             (previous(scan, i) is .Some(prev) && spelling(scan, prev) == "\\global" && scan.flags[prev] & READ == 0)
         let visibility: u64 = if global && !body { 0 } else { scope }
-        let id = add_symbol(mut tree, scan.source, .MacroDefinition, target, visibility, 0)
-        bindings.macros.push_entry(tree.symbols[id].name_id, id)
+        let id = add_symbol(mut tree, source, .MacroDefinition, target, visibility, 0)
+        add_macro_def(mut bindings, tree.symbols[id].name_id, id)
         if name is "\\newcommand" | "\\NewDocumentCommand" | "\\NewExpandableDocumentCommand" | "\\DeclareMathOperator" {
-            bindings.strict.insert(i, id)
+            bindings.strict.push((i, id))
+            scan.flags[i] |= STRICT
         } else if name is "\\providecommand" | "\\ProvideDocumentCommand" | "\\ProvideExpandableDocumentCommand" {
             let _ = bindings.fallback.insert(id)
         }
@@ -673,25 +876,25 @@ priv fn collect_symbol(mut tree: SyntaxTree, mut bindings: Bindings, scan: Scan,
     if !body {
         if declaration(name) is .Some(decl) && decl is .Environment | .DocumentEnvironment {
             let start = declaration_start(scan, i, decl)
-            if start < scan.tokens.len() && literal_span(scan.source, scan.tokens[start].span.start) is .Some(arg) {
-                let env = text(scan.source, arg.0)
-                let after = skip_raw(scan.source, arg.1)
-                let valid = decl != .DocumentEnvironment || (after < scan.source.len() && scan.source.byte(after) == '{')
+            if start < scan.tokens.len() && literal_span(source, scan.tokens[start].span.start) is .Some(arg) {
+                let env = text(source, arg.0)
+                let after = skip_raw(source, arg.1)
+                let valid = decl != .DocumentEnvironment || (after < source.len() && source.byte(after) == '{')
                 if valid && !env.is_empty() && !env.contains("#") && !env.contains("$") && !env.contains("&") && !env.contains("^") && !env.contains("~") {
-                    let id = add_symbol(mut tree, scan.source, .EnvironmentDefinition, arg.0, scope, 0)
-                    bindings.environments.push_entry(tree.symbols[id].name_id, id)
+                    let id = add_symbol(mut tree, source, .EnvironmentDefinition, arg.0, scope, 0)
+                    add_env_def(mut bindings, tree.symbols[id].name_id, id)
                     if name is "\\provideenvironment" | "\\ProvideDocumentEnvironment" { let _ = bindings.fallback.insert(id) }
                 }
             }
         }
-        if name == "\\label" && scan.flags[i] & OPAQUE == 0 && label_argument(scan.source, token.span.end) is .Some(arg) {
-            let id = add_symbol(mut tree, scan.source, .LabelDefinition, arg.1, scope, 0)
-            let key = tree.symbols[id].name_id
+        if name == "\\label" && flags & OPAQUE == 0 && label_argument(source, token.span.end) is .Some(arg) {
+            let id = add_symbol(mut tree, source, .LabelDefinition, arg.1, scope, 0)
+            let key = tree.symbols[id].name_id.to_u64()
             if !arg.0.is_empty() {
-                if bindings.labels.contains(key) {
-                    let quoted = std.json.encode(arg.0)
-                    tree.diagnostics.push(diagnostic(arg.1, .Warning, "L0010", "Duplicate label $quoted"))
-                } else { bindings.labels.insert(key, id) }
+                ensure_u32_slot(mut bindings.label_def, key)
+                if bindings.label_def[key] != UNMATCHED {
+                    tree.diagnostics.push(diagnostic(arg.1, .Warning, "L0010", quote_message("Duplicate label ", arg.0, "")))
+                } else { bindings.label_def[key] = id.to_u32() }
             }
         }
         let level = section_level(name)
@@ -699,76 +902,125 @@ priv fn collect_symbol(mut tree: SyntaxTree, mut bindings: Bindings, scan: Scan,
             let start = argument_start(scan, i, true, 1)
             if spelling(scan, start) == "{" && mate(scan, start) is .Some(close) {
                 let title = span(scan.tokens[start].span.end, scan.tokens[close].span.start)
-                let _ = add_symbol(mut tree, scan.source, .Section, title, scope, level)
+                let _ = add_symbol(mut tree, source, .Section, title, scope, level)
             }
         }
     }
-    if name is "\\begin" | "\\end" && literal_span(scan.source, token.span.end) is .Some(arg) {
-        let env = text(scan.source, arg.0)
-        if !env.is_empty() && !env.contains("#") { let _ = add_symbol(mut tree, scan.source, .EnvironmentReference, arg.0, scope, 0) }
+    if name is "\\begin" | "\\end" && literal_span(source, token.span.end) is .Some(arg) {
+        let env = text(source, arg.0)
+        if !env.is_empty() && !env.contains("#") { let _ = add_symbol(mut tree, source, .EnvironmentReference, arg.0, scope, 0) }
     }
-    if reference(name) is .Some(form) && scan.flags[i] & OPAQUE == 0 {
-        references(mut tree, mut bindings, scan, i, form)
+    if reference(name) is .Some(form) && flags & OPAQUE == 0 {
+        references(mut tree, mut bindings, scan, i, scope, form)
     }
 }
 
+@overflow(wrap)
 priv fn resolve(tree: SyntaxTree, bindings: Bindings, id: u64) -> Option<u64> {
     let item: view SymbolOccurrence = tree.symbols[id]
-    if item.kind == .LabelReference { return bindings.labels.lookup(item.name_id) }
-    let candidates = if item.kind == .MacroReference { bindings.macros.get_view(item.name_id)? }
-        else { bindings.environments.get_view(item.name_id)? }
-    let at = bindings.values.lookup(item.span.start) ?? item.span.start
+    let nid = item.name_id.to_u64()
+    if item.kind == .LabelReference {
+        if nid < bindings.label_def.len() {
+            let def = bindings.label_def[nid]
+            if def != UNMATCHED { return .Some(def.to_u64()) }
+        }
+        return .None
+    }
+    let candidates: [u64] = if item.kind == .MacroReference {
+        if nid >= bindings.macro_slot.len() { return .None }
+        let slot = bindings.macro_slot[nid]
+        if slot == UNMATCHED { return .None }
+        bindings.macro_defs[slot.to_u64()].view_of()
+    } else {
+        if nid >= bindings.env_slot.len() { return .None }
+        let slot = bindings.env_slot[nid]
+        if slot == UNMATCHED { return .None }
+        bindings.env_defs[slot.to_u64()].view_of()
+    }
+    let at = if bindings.values.is_empty() { item.span.start } else { bindings.values.lookup(item.span.start) ?? item.span.start }
     let high = candidates.len()
     let lo: u64 = 0
     while lo < high {
         let mid = lo + (high - lo) / 2
         if tree.symbols[candidates[mid]].span.start < at { lo = mid + 1 } else { high = mid }
     }
+    let has_fallback = !bindings.fallback.is_empty()
     let fallback: Option<u64> = .None
     while lo > 0 {
         lo -= 1
         let target = candidates[lo]
         let scope = tree.symbols[target].scope
         if scope <= item.scope && item.scope < tree.nodes[scope].after() {
-            if !bindings.fallback.contains(target) { return .Some(target) }
+            if !has_fallback || !bindings.fallback.contains(target) { return .Some(target) }
             fallback = .Some(target)
         }
     }
     fallback
 }
 
-priv fn analyze(mut tree: SyntaxTree, scan: Scan) {
+@overflow(wrap)
+priv fn analyze(source: str, mut tree: SyntaxTree, mut scan: Scan) {
+    let b: [u8] = source
+    let len = b.len()
     let bindings = Bindings {}
-    for i in 0..scan.tokens.len() {
-        if scan.tokens[i].kind == .Command { collect_symbol(mut tree, mut bindings, scan, i) }
+    let cmd_count = scan.commands.len()
+    for k in 0..cmd_count {
+        let i = scan.commands[k].to_u64()
+        collect_symbol(source, mut tree, mut bindings, mut scan, k, i)
     }
-    for i in 0..scan.tokens.len() {
+    finalize_reference_arguments(mut tree)
+    tree.symbols.reserve(cmd_count)
+    let has_macros = !bindings.macro_defs.is_empty()
+    for k in 0..cmd_count {
+        let i = scan.commands[k].to_u64()
+        let flags = scan.flags[i]
+        if flags & TARGET != 0 { continue }
         let token = scan.tokens[i]
-        if token.kind != .Command || bindings.targets.contains(token.span.start) { continue }
-        let name = spelling(scan, i)
-        let scope = scan.scopes[i].to_u64()
-        if scan.flags[i] & READ == 0 {
-            if name is "\\verb" | "\\lstinline" | "\\mintinline" | "\\(" | "\\)" | "\\[" | "\\]" { continue }
-            if name == "\\csname" && scan.flags[i] & OPAQUE == 0 && constructed(scan.source, token.span) is .Some(target) && !bindings.targets.contains(target.0.start) {
-                let _ = add_symbol(mut tree, scan.source, .MacroReference, target.0, scope, 0)
+        let name = text(source, token.span)
+        let scope = scan.cmd_scopes[k].to_u64()
+        if flags & READ == 0 {
+            let clen = token.span.end - token.span.start
+            if clen == 2 && (b[token.span.start + 1] is '(' | ')' | '[' | ']') { continue }
+            if clen >= 5 && (name is "\\verb" | "\\lstinline" | "\\mintinline") { continue }
+            if clen == 7 && b[token.span.start + 1] == 'c' && name == "\\csname" && flags & OPAQUE == 0 &&
+                constructed(source, token.span) is .Some(target) && !is_target_offset(scan, bindings, target.0.start) {
+                let _ = add_symbol(mut tree, source, .MacroReference, target.0, scope, 0)
             }
         }
         let range = token.span
-        let longer = extended(scan.source, range)
-        if longer != range && tree.names.find(text(scan.source, longer)) is .Some(id) && bindings.macros.contains(id) {
-            range = longer
+        let extended_hit = false
+        if has_macros {
+            let can_extend = (range.end < len && (b[range.end] is '@' | ':' | '_')) ||
+                (range.end - range.start == 2 && (b[range.start + 1] is '@' | ':' | '_'))
+            if can_extend {
+                let longer = extended(source, range)
+                if longer != range && tree.names.find(text(source, longer)) is .Some(id) && has_macro_def(bindings, id) {
+                    range = longer
+                    extended_hit = true
+                }
+            }
         }
-        let _ = add_symbol(mut tree, scan.source, .MacroReference, range, scope, 0)
+        let rlen = range.end - range.start
+        if !extended_hit && (rlen > 2 || rlen == 1 || (rlen == 2 && b[range.start + 1] > ' ' && b[range.start + 1] < 128)) {
+            let name_id = scan.cmd_name_ids[k]
+            tree.symbols.push(SymbolOccurrence {
+                kind: .MacroReference, name: name.to_owned(), name_id, span: range, scope, level: 0
+            })
+        } else {
+            let _ = add_symbol(mut tree, source, .MacroReference, range, scope, 0)
+        }
     }
-    duplicate_commands(mut tree, bindings, scan)
-    for i in 0..tree.symbols.len() {
+    duplicate_commands(source, mut tree, bindings, scan)
+    let has_tentative = !bindings.tentative.is_empty()
+    let sym_count = tree.symbols.len()
+    for i in 0..sym_count {
         let kind = tree.symbols[i].kind
         if !(kind is .MacroReference | .EnvironmentReference | .LabelReference) { continue }
         let target = resolve(tree, bindings, i)
         tree.symbols[i].target = target
-        if kind == .LabelReference && target.is_none() && !bindings.tentative.contains(i) {
-            let quoted = std.json.encode(tree.symbols[i].name)
-            tree.diagnostics.push(diagnostic(tree.symbols[i].span, .Warning, "L0011", "Reference to undefined label $quoted"))
+        if kind == .LabelReference && target.is_none() && (!has_tentative || !bindings.tentative.contains(i)) {
+            tree.diagnostics.push(diagnostic(tree.symbols[i].span, .Warning, "L0011",
+                quote_message("Reference to undefined label ", tree.symbols[i].name, "")))
         }
     }
 }
@@ -852,38 +1104,48 @@ priv fn test_values(scan: Scan, index: u64, literals: Map<str, str>) -> Option<(
     .None
 }
 
-priv fn condition_paths(tree: SyntaxTree, bindings: Bindings, scan: Scan) -> Conditions {
+priv fn condition_paths(source: str, tree: SyntaxTree, scan: Scan) -> Conditions {
     let n = scan.tokens.len()
-    let state = Conditions { cutoff: scan.source.len() }
+    let b: [u8] = source
+    let len = b.len()
+    let state = Conditions { cutoff: len }
     state.paths.push(Branch { parent: 0, condition: 0 })
     let custom: Set<str> = []
     let literals: Map<str, str> = []
     let skip: u64 = 0
     let indirect = false
-    for i in 0..n {
+    for k in 0..scan.commands.len() {
+        let i = scan.commands[k].to_u64()
+        if i < skip { continue }
         let token = scan.tokens[i]
-        if token.kind != .Command || i < skip { continue }
         while state.current != 0 {
             let frame = state.paths[state.current]
             if state.tests[frame.condition].bound > i { break }
             state.current = frame.parent
         }
-        if bindings.strict.contains(i) { state.positions.insert(i, state.current) }
-        if scan.flags[i] & READ != 0 || bindings.targets.contains(token.span.start) { continue }
-        let spelling_span = extended(scan.source, token.span)
-        let command = text(scan.source, spelling_span).to_owned()
-        let prev = previous(scan, i)
-        let expanded = prev is .Some(before) && spelling(scan, before) == "\\expandafter"
-        if command == "\\csname" && constructed(scan.source, token.span) is .Some(target) {
-            let part = text(scan.source, target.0)
-            command = "\\$part"
-            skip = token_after(scan, target.1)
-        } else if command == "\\csname" {
-            indirect = true
+        let flags = scan.flags[i]
+        if flags & STRICT != 0 { state.positions.insert(i, state.current) }
+        if flags & (READ | TARGET) != 0 { continue }
+        let spelling_span = if token.span.end < len && (b[token.span.end] is '@' | ':' | '_') {
+            extended(source, token.span)
+        } else { token.span }
+        let owned_cmd = ""
+        let is_synthetic = false
+        let raw_cmd: view str = text(source, spelling_span)
+        if raw_cmd == "\\csname" {
+            if constructed(source, token.span) is .Some(target) {
+                let part = text(source, target.0)
+                owned_cmd = "\\$part"
+                is_synthetic = true
+                skip = token_after(scan, target.1)
+            } else {
+                indirect = true
+            }
         }
+        let command: view str = if is_synthetic { owned_cmd } else { raw_cmd }
         if command == "\\let" && scan.aliases.lookup(i) is .Some(binding) {
-            if known_condition(text(scan.source, binding.value)) {
-                let _ = custom.insert(text(scan.source, binding.target).to_owned())
+            if known_condition(text(source, binding.value)) {
+                let _ = custom.insert(text(source, binding.target).to_owned())
             }
             continue
         }
@@ -891,26 +1153,39 @@ priv fn condition_paths(tree: SyntaxTree, bindings: Bindings, scan: Scan) -> Con
             let target = significant(scan, i + 1)
             if spelling(scan, target) == "{" { target = significant(scan, target + 1) }
             if target < n {
-                let _ = custom.insert(text(scan.source, extended(scan.source, scan.tokens[target].span)).to_owned())
+                let _ = custom.insert(text(source, extended(source, scan.tokens[target].span)).to_owned())
                 skip = target + 1
             }
             continue
         }
-        if literal_definition(scan, i) is .Some(pair) {
-            literals.insert(pair.0, pair.1)
-        } else if command is "\\def" | "\\gdef" | "\\edef" | "\\xdef" | "\\newcommand" | "\\renewcommand" {
-            if macro_target(scan, i, command) is .Some(target) { let _ = literals.remove(text(scan.source, target)) }
+        if command is "\\def" | "\\gdef" | "\\edef" | "\\xdef" | "\\newcommand" | "\\renewcommand" {
+            if literal_definition(scan, i) is .Some(pair) {
+                literals.insert(pair.0, pair.1)
+            } else if !literals.is_empty() {
+                if macro_target(scan, i, command) is .Some(target) { let _ = literals.remove(text(source, target)) }
+            }
         }
-        let scope = scan.scopes[i].to_u64()
-        let template = scan.flags[i] & TEMPLATE != 0
-        if scan.flags[i] & OPAQUE != 0 && !expanded { continue }
+        let scope = scan.cmd_scopes[k].to_u64()
+        let template = flags & TEMPLATE != 0
+        let prev_expanded = false
+        let checked_prev = false
+        if flags & OPAQUE != 0 {
+            let prev = previous(scan, i)
+            prev_expanded = prev is .Some(before) && spelling(scan, before) == "\\expandafter"
+            checked_prev = true
+            if !prev_expanded { continue }
+        }
         if command == "\\endinput" && scope == 0 {
+            if !checked_prev {
+                let prev = previous(scan, i)
+                prev_expanded = prev is .Some(before) && spelling(scan, before) == "\\expandafter"
+            }
             if state.current == 0 {
-                if !expanded {
-                    state.cutoff = latech.core.lexer.comment_end(scan.source, token.span.end)
+                if !prev_expanded {
+                    state.cutoff = latech.core.lexer.comment_end(b, token.span.end)
                     break
                 }
-            } else if expanded && spelling(scan, significant(scan, i + 1)) == "\\fi" {
+            } else if prev_expanded && spelling(scan, significant(scan, i + 1)) == "\\fi" {
                 state.paths[state.current].terminates = true
                 let condition = state.paths[state.current].condition
                 state.tests[condition].exits += 1
@@ -937,7 +1212,7 @@ priv fn condition_paths(tree: SyntaxTree, bindings: Bindings, scan: Scan) -> Con
             continue
         }
         let release = command == "\\IncludeInRelease"
-        let starts = known_condition(command) || custom.contains(command) ||
+        let starts = known_condition(command) || (!custom.is_empty() && custom.contains(command)) ||
             (!template && command.starts_with("\\if") && !(command is "\\ifthenelse" | "\\ifundef" | "\\ifoot"))
         if !starts && !release { continue }
         let condition = state.tests.len()
@@ -1028,12 +1303,11 @@ priv fn definition_suffix(scan: Scan, i: u64, end: u64) -> str {
 @derive(Eq, Hash)
 priv struct DefinitionKey { scope: u64, name: u32, suffix: str }
 
-priv fn duplicate_commands(mut tree: SyntaxTree, bindings: Bindings, scan: Scan) {
+priv fn duplicate_commands(source: str, mut tree: SyntaxTree, bindings: Bindings, scan: Scan) {
     if bindings.strict.len() < 2 { return }
-    let conditions = condition_paths(tree, bindings, scan)
+    let conditions = condition_paths(source, tree, scan)
     let seen: Map<DefinitionKey, Vec<u64>> = []
-    for i in bindings.strict.keys_view() {
-        let id = bindings.strict.lookup(i) ?? continue
+    for (i, id) in bindings.strict {
         let range = tree.symbols[id].span
         if range.start >= conditions.cutoff { continue }
         let suffix = definition_suffix(scan, i, range.end)
@@ -1041,11 +1315,11 @@ priv fn duplicate_commands(mut tree: SyntaxTree, bindings: Bindings, scan: Scan)
         if seen.get_view(key) is .Some(prior) {
             for earlier in prior.view_of() {
                 if !exclusive(scan, conditions, earlier, i) {
-                    let command = spelling(scan, i)
+                    let command = text(source, scan.tokens[i].span)
                     let name = tree.symbols[id].name
                     let variant: view str = key.suffix
                     let message = "Duplicate $command definition for $name$variant in this scope"
-                    tree.diagnostics.push(diagnostic(range, .Warning, "L0012", message))
+                    tree.diagnostics.push(diagnostic(range, .Warning, "L0012", move message))
                     break
                 }
             }

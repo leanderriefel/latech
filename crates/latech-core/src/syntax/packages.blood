@@ -33,7 +33,7 @@ priv fn load_package(mut state: Preamble, name: str, range: latech.core.source.S
         for other in ["amsrefs", "backref", "bibtopic", "bibunits", "chapterbib", "cite", "multibib", "natbib"] {
             if name == "biblatex" && state.loaded.contains(other) || name == other && state.loaded.contains("biblatex") {
                 let message = "Package biblatex is incompatible with $other. Load only one of them"
-                state.warnings.push(diagnostic(range, .Warning, "L0017", message))
+                state.warnings.push(diagnostic(range, .Warning, "L0017", move message))
             }
         }
     }
@@ -63,7 +63,7 @@ priv fn load_package(mut state: Preamble, name: str, range: latech.core.source.S
             if !first.contains(option) {
                 let extra = std.json.encode(option)
                 let message = "Option clash for package $name. Move option $extra to the first load"
-                state.warnings.push(diagnostic(range, .Warning, "L0016", message))
+                state.warnings.push(diagnostic(range, .Warning, "L0016", move message))
                 break
             }
         }
@@ -71,8 +71,11 @@ priv fn load_package(mut state: Preamble, name: str, range: latech.core.source.S
 }
 
 priv fn check_body(mut state: Preamble, tree: SyntaxTree, source: str, id: u64) {
-    for child in tree.children(id) {
+    let child = id + 1
+    let end = tree.nodes[id].after()
+    while child < end {
         let node = tree.nodes[child]
+        child = node.after()
         if node.kind() != .Command { continue }
         let command = text(source, node.span())
         if command is "\\begin" | "\\par" | "\\maketitle" | "\\section" | "\\subsection" { continue }

@@ -86,6 +86,8 @@ priv struct PaintedFace {
     actual_text: bool
     tfm_widths: bool = false
     advances: Map<u16, [f64; 2]> = []
+    plain_code: Vec<u16> = []
+    plain_absent: Vec<bool> = []
 }
 
 priv fn glyph_key(face: SourceFace, character: u32, components: Option<Vec<latech.core.tex.ShippedGlyphComponent>>, owned_text: Option<str>)
@@ -202,7 +204,13 @@ priv fn write_fonts(resources: Set<u32>, mut body: std.bytes.Bytes) {
     let ids = resources.items()
     ids.sort()
     body.push_str(" /Font <<")
-    for id in ids { body.push_str(" /F$id $id 0 R") }
+    for id in ids {
+        body.push_str(" /F")
+        body.push_u64(id.to_u64())
+        body.push_byte(' ')
+        body.push_u64(id.to_u64())
+        body.push_str(" 0 R")
+    }
     body.push_str(" >>")
 }
 
@@ -211,7 +219,6 @@ priv fn paint_glyph(face: PaintedFace, mut output: std.bytes.Bytes, g: Geometry,
     let size = g.length(size_sp)
     if size <= 0.0 || size > 14400.0 { fail Error { message: "invalid source font size on page ${page + 1}" } }
     if expansion <= -1000 { fail Error { message: "invalid horizontal font expansion" } }
-    let scale = latech.pdf.source_graphics.decimal((1000.0 + expansion.to_f64()) / 1000.0)
     let xy = g.position(x_sp, baseline_sp)?
     let code = face.codes.get_cloned(key) ?? fail Error { message: "missing source glyph code" }
     let marked = face.actual_text || (face.kind != .Bitmap && key.text is .Absent)
@@ -225,8 +232,22 @@ priv fn paint_glyph(face: PaintedFace, mut output: std.bytes.Bytes, g: Geometry,
     }
     // Absolute placement preserves every kern and expanded advance already
     // resolved by TeX, including glyphs sharing a baseline in different faces.
-    output.push_str("BT /F${face.id} ${g.font_size(size)} Tf $scale 0 0 1 ${g.coordinate(xy[0])} ${g.coordinate(xy[1])} Tm <")
-    if face.kind != .Cid { output.push_hex(code.to_u64(), 2, .Upper) }
+    output.push_str("BT /F")
+    output.push_u64(face.id.to_u64())
+    output.push_byte(' ')
+    push_geometry_font_size(g, mut output, size)
+    output.push_str(" Tf ")
+    if expansion == 0 {
+        output.push_str("1 0 0 1 ")
+    } else {
+        output.push_str(latech.pdf.source_graphics.decimal((1000.0 + expansion.to_f64()) / 1000.0))
+        output.push_str(" 0 0 1 ")
+    }
+    push_geometry_coordinate(g, mut output, xy[0])
+    output.push_byte(' ')
+    push_geometry_coordinate(g, mut output, xy[1])
+    output.push_str(" Tm <")
+    if face.kind != .Cid { hex_u8(mut output, code) }
     else { hex_u16(mut output, code) }
     output.push_str("> Tj ET\n")
     if marked { output.push_str("EMC\n") }

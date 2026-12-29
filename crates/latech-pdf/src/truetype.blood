@@ -207,14 +207,15 @@ priv fn rebuild(font: latech.core.font.Font, retained: [u16], ids: [u16]) -> Opt
         Table { tag: "loca", bytes: loca }, Table { tag: "maxp", bytes: maxp }])
 }
 
+@overflow(wrap)
 priv fn checksum(bytes: [u8]) -> u32 {
     let sum: u32 = 0
     let at: u64 = 0
     while at + 4 <= bytes.len() {
-        sum = sum.wrapping_add(bytes.load_u32_be(at))
+        sum += bytes.load_u32_be(at)
         at += 4
     }
-    for i in at..bytes.len() { sum = sum.wrapping_add(bytes[i].to_u32() << (24 - 8 * (i - at)).to_u32()) }
+    for i in at..bytes.len() { sum += bytes[i].to_u32() << (24 - 8 * (i - at)).to_u32() }
     sum
 }
 

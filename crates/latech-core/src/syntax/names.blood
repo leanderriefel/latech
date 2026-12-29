@@ -13,7 +13,7 @@ pub fn Names.new() -> Names { Names {} }
 pub fn Names.len(names: Names) -> u64 { names.ids.len() }
 pub fn Names.is_empty(names: Names) -> bool { names.ids.is_empty() }
 pub fn Names.get(names: Names, id: u32) -> view str { names.ids.keys_view()[id] }
-pub fn Names.find(names: Names, name: str) -> Option<u32> { names.ids.lookup(name) }
+pub fn Names.find(names: Names, name: str) -> Option<u32> { names.ids.lookup_str(name) }
 pub fn Names.iter(names: Names) -> [str] { names.ids.keys_view() }
 pub fn Names.generation(names: Names) -> u32 { names.generation }
 
@@ -29,11 +29,10 @@ priv fn settle(mut names: Names) {
 }
 
 pub fn Names.intern(mut names: Names, name: str) -> u32 {
-    if names.find(name) is .Some(id) { return id }
-    let id = names.len().to_u32()
-    names.bytes += name.len()
-    names.ids.insert(name.clone(), id)
-    id
+    let before = names.ids.len()
+    let id = names.ids.ensure_str(name, before.to_u32())
+    if names.ids.len() != before { names.bytes += name.len() }
+    id.to_u32()
 }
 
 priv fn section_level(name: str) -> u8 {
