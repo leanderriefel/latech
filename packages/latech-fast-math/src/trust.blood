@@ -1,5 +1,9 @@
 namespace latech.fast_math
 
+priv fn is_trust_command(name: str) -> bool {
+    name is "href" | "url" | "htmlClass" | "htmlStyle" | "htmlId" | "htmlData" | "includegraphics"
+}
+
 priv fn protocol(value: str) -> str {
     let url = value.trim()
     for i in 0..url.len() {

@@ -67,6 +67,15 @@ priv fn infix(name: str) -> bool {
     name == "over" || name == "atop" || name == "choose" || name == "brace" || name == "brack" || name == "above"
 }
 
+priv fn infix_delimiters(name: str) -> (str, str) {
+    match name {
+        "choose" => ("(", ")")
+        "brace" => ("{", "}")
+        "brack" => ("[", "]")
+        _ => ("", "")
+    }
+}
+
 priv fn list(mut p: Parser, end: str, depth: u64, font: str, style: u64, denominator: bool) -> str fails { ParseError } {
     let saved = p.spacing_style
     let numerator = p.numerators.contains(p.at)
@@ -181,12 +190,7 @@ priv fn math_list(mut p: Parser, end: str, depth: u64, font: str, style: u64, de
                 p.spacing_style = spacing_style(p, outer)
                 let den = list(mut p, end, depth + 1, font, std.num.min(outer + 1, 3), true)?
                 p.spacing_style = saved
-                let pair = match name {
-                    "choose" => ("(", ")")
-                    "brace" => ("{", "}")
-                    "brack" => ("[", "]")
-                    _ => ("", "")
-                }
+                let pair = infix_delimiters(name)
                 let width = if thickness > 0.0 { em(thickness) } else { "" }
                 return fraction(group(body), group(den), pair, 4, name != "over" && width == "", width)
             }
@@ -281,65 +285,76 @@ priv fn math_list(mut p: Parser, end: str, depth: u64, font: str, style: u64, de
 priv enum ArgumentMode { Scanned, Simple, Protected, Primitive, Root, Subscript, Superscript }
 
 priv fn argument(mut p: Parser, depth: u64, font: str, style: u64,
-        mode: ArgumentMode = .Scanned, relax_as_group: bool = false) -> str fails { ParseError } {
+        mode: ArgumentMode = .Scanned) -> str fails { ParseError } {
     check_depth(p, depth)?
     next_math_token(mut p)?
     if peek(p) == "" || peek(p) == "}" || script_token(peek(p)) { fail error(p, "Expected a math argument") }
     if eat(mut p, "\\not") { return "<mi mathvariant=\"normal\"≯</mi>" }
-    // Accents and enclosures need a base node even for an inert token.
-    if relax_as_group && eat(mut p, "\\relax") { return EMPTY_ROW.clone() }
-    let direct = mode is .Root | .Subscript | .Superscript
     let simple = mode == .Simple
     let protected = simple || mode == .Protected
+    let scanned = protected || mode == .Scanned
     if peek(p).starts_with("\\") {
         let token = peek(p).to_owned()
         let name: view str = token[1..]
-        if token == "\\relax" && !protected {
+        if token == "\\relax" {
+            if scanned {
+                p.at += 1
+                return if mode == .Protected { "" } else { EMPTY_ROW.clone() }
+            }
             if mode == .Superscript { fail error(p, "Expected group after '^'") }
             if mode == .Subscript { fail error(p, "Expected group after '_'") }
             fail error(p, "Got group of unknown type: 'internal'")
         }
-        if direct && lookup(TEXT_GLYPHS, name) != "" { fail error(p, "Expected a grouped argument for $token") }
-        if direct && infix(name) { fail error(p, "Expected a grouped argument for an infix fraction") }
-        if direct && (name == "phantom" || name == "substack" || name == "mathchoice" ||
+        if infix(name) {
+            if scanned && name != "above" {
+                p.at += 1
+                return row(fraction(EMPTY_ROW, EMPTY_ROW, infix_delimiters(name), 4, name != "over"))
+            }
+            if mode is .Root | .Subscript | .Superscript {
+                fail error(p, "Expected a grouped argument for an infix fraction")
+            }
+            fail error(p, "Unsupported command $token")
+        }
+        if !scanned && (name == "phantom" || name == "substack" || name == "mathchoice" ||
+            lookup(TEXT_GLYPHS, name) != "" ||
             lookup(MARKS, name) != "" || lookup(ARROWS, name) != "" || lookup(OVER_FIELDS, name) != "" ||
             lookup(FIXED_FIELDS, name) != "" || lookup(UNDER_FIELDS, name) != "") {
             fail error(p, "Expected a grouped argument for $token")
         }
-        if mode == .Protected && (name == "@binrel" || name == "@char") { fail error(p, "Expected a grouped argument for $token") }
         // A scanned argument ends at the switch itself. Its group contains
         // an empty font run, distinct from an empty group in \phantom.
-        if (protected || mode == .Scanned) && lookup(DECLARATIONS, name) != "" {
+        if scanned && lookup(DECLARATIONS, name) != "" {
             p.at += 1
             return row(EMPTY_ROW)
         }
         let declared = style_number(name)
         let size = lookup(SIZES, name)
         if declared != 4 || size != "" {
-            if direct { fail error(p, "Expected a grouped argument for a declaration") }
+            if !scanned { fail error(p, "Expected a grouped argument for a declaration") }
             p.at += 1
             let attr = if declared == 4 { " mathsize=\"$size\"" } else { style_attr(declared) }
             return "<mstyle$attr></mstyle>"
         }
-        if protected && (name == "nonumber" || name == "notag") {
+        if scanned && (name == "nonumber" || name == "notag") {
             p.at += 1
             return EMPTY_ROW.clone()
         }
-        if !protected && (name == "nonumber" || name == "notag" || name == "enskip" ||
-            name == "negmedspace" || name == "@char") {
+        if (!protected && name == "@char") || (!scanned && (spacing(name) || is_trust_command(name) ||
+            name is "enspace" | "nonumber" | "notag" | "bmod" | "@binrel" | "char" |
+                "kern" | "mkern" | "hskip" | "mskip")) {
             fail error(p, "Got function '$token' with no arguments as argument")
         }
         if dot_command(name) {
             p.at += 1
             let scale = spacing_style(p, style)
-            if protected { return row(dots(mut p, name, scale, .Protected)?) }
+            if scanned {
+                let xml = dots(mut p, name, scale, .Protected)?
+                if mode == .Scanned && single_element(xml) { return xml }
+                return row(xml)
+            }
             return dots(mut p, name, scale, .Argument)?
         }
-        if simple && infix(name) {
-            p.at += 1
-            let pair = if name == "choose" { ("(", ")") } else { ("", "") }
-            return row(fraction(EMPTY_ROW, EMPTY_ROW, pair, 4, name != "over"))
-        }
+        if scanned && !simple { simple = renderer_command(token) }
     }
     if protected { p.protected += 1 }
     let a = read_atom(mut p, depth, font, style, false, simple)?
@@ -504,6 +519,7 @@ priv fn attach_scripts(mut p: Parser, move atom: Atom, parts: Scripts, style: u6
 
 priv fn flat(mut p: Parser, depth: u64, font: str, style: u64, mode: ArgumentMode = .Scanned) -> str fails { ParseError } {
     skip(mut p)
+    if mode == .Scanned && eat(mut p, "\\relax") { return "" }
     if eat(mut p, "{") { list(mut p, "}", depth + 1, font, style, false)? }
     else { argument(mut p, depth, font, style, mode)? }
 }

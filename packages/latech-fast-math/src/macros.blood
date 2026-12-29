@@ -178,9 +178,8 @@ priv fn known(t: str) -> bool {
 }
 
 // A renderer command can occupy a name even when expansion leaves it untouched.
-// Keep this check local to declarations so it cannot change \edef or \noexpand.
-priv fn is_defined_name(env: Expansion, token: str) -> bool {
-    if macro_id(env, token).is_some() || known(token) { return true }
+priv fn renderer_command(token: str) -> bool {
+    if known(token) { return true }
     if !token.starts_with("\\") { return false }
     let name: view str = token[1..]
     if definition_prefix(token) || protected_arity(token) > 0 || spacing(name) || dot_command(name) ||
@@ -300,7 +299,7 @@ priv fn define(mut env: Expansion, mut stack: Vec<Token>, kind: str, global: boo
         }
         if middle is .Some(t) { stack.push(move t) }
     } else if latex {
-        let exists = is_defined_name(env, m.name)
+        let exists = macro_id(env, m.name).is_some() || renderer_command(m.name)
         if exists && (kind == "\\newcommand" || declare) {
             fail ParseError { message: "Already defined ${m.name}", position: name.pos }
         }
