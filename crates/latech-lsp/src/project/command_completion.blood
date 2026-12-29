@@ -1,0 +1,112 @@
+namespace latech.lsp
+
+priv fn command_span(doc: Document, offset: u64) -> Option<latech.core.source.Span> {
+    // At a token boundary the completed command is on the left.
+    let next = token_index(doc, latech.core.source.Span { start: offset, end: offset })
+    if next == 0 { return .None }
+    let t = doc.syntax.tokens[next - 1]
+    if t.kind == .Command && t.span.end >= offset { .Some(t.span) } else { .None }
+}
+
+priv struct CommandInfo {
+    detail: str
+    documentation: str = ""
+}
+
+priv struct CommandItems {
+    entries: Map<str, CommandInfo>
+    order: Vec<u64>
+    incomplete: bool
+}
+
+priv fn command_items(p: Project, docs: Documents, uri: str, prefix: str, offset: u64) -> CommandItems {
+    let name_prefix = prefix[1..]
+    let math = latech.core.math.command_names()
+    let capacity = if name_prefix.is_empty() { BUILTINS.len() + math.len() } else { 0 }
+    let entries = Map.with_capacity<str, CommandInfo>(capacity)
+    for cmd in math {
+        if cmd.starts_with(name_prefix) {
+            entries.insert(std.text.concat("\\", cmd), CommandInfo { detail: "Native math command" })
+        }
+    }
+    for pair in BUILTINS {
+        if pair.0.starts_with(name_prefix) {
+            entries.insert(std.text.concat("\\", pair.0), CommandInfo { detail: "TeX / LaTeX command", documentation: pair.1.clone() })
+        }
+    }
+    let members = component_files(p, uri)
+    for file in members {
+        let .Some(other) = p.document(docs, file) else { continue }
+        for s in other.syntax.symbols {
+            if s.kind != .MacroDefinition || !s.name.starts_with(prefix) { continue }
+            if file == uri {
+                if s.span.start >= offset || (s.scope != other.syntax.root && other.syntax.nodes[s.scope].end <= offset) { continue }
+            } else if s.scope != other.syntax.root || !visible(p, members, file, s.span.start, uri, offset) { continue }
+            let category = binding_category(other, s.span).lower()
+            let detail = if file == uri { "Document $category (raw source)" } else { "Project $category (raw source)" }
+            entries.insert(s.name.clone(), CommandInfo { detail })
+        }
+    }
+    let names = entries.keys_view()
+    let order = [i for i in 0..names.len()]
+    order.sort_by { a, b => std.text.cmp(names[a], names[b]) }
+    let incomplete = order.len() > 2048
+    if incomplete { order.truncate(2048) }
+    CommandItems { entries, order, incomplete }
+}
+
+priv fn command_frame(out: latech.lsp.wire.Outbound, p: Project, docs: Documents, uri: str, doc: Document,
+                      req: latech.lsp.wire.Request) -> Option<latech.lsp.wire.PreparedFrame> fails { ServerError } {
+    let .Some(pos) = req.params.get("position") else { return .None }
+    let .Some(position) = decode_position(pos) else { return .None }
+    let .Some(at) = doc.offset(position) else { return .None }
+    let .Some(span) = command_span(doc, at) else { return .None }
+    if completion_suppressed(doc, at) { return .None }
+    let .Some(range) = doc.range(span) else { return .None }
+    let citation = citation_request(p, docs, uri, doc, at, req) catch {
+        CommandError { code, message } => return .Some(prepare_response(out, error_response(req.id, code, move message))?),
+    }
+    if move citation is .Some(value) {
+        return .Some(prepare_response(out, latech.lsp.wire.Response.new_ok(req.id.clone(), move value))?)
+    }
+    let items = command_items(p, docs, uri, doc.text[span.start..at], at)
+    let result = items.with_view(range) { v => try out.prepare_result(req.id, v) }
+    match move result {
+        .Ok(frame) => .Some(frame),
+        .Err(e) => .Some(too_large(out, .Some(req.id.clone()), e)?),
+    }
+}
+
+priv fn command_text(text: str) -> latech.json.View { .String(text) }
+
+priv fn CommandItems.with_view<T>(items: CommandItems, range: Range, prepare: latech.json.View -> T) -> T {
+    let shared = range.to_json()
+    let names = items.entries.keys_view()
+    let info = items.entries.values_view()
+    let count = items.order.len()
+    let edits = Vec.with_capacity<(view str, latech.json.View)>(count * 2)
+    for i in items.order {
+        edits.push(("newText", command_text(names[i])))
+        edits.push(("range", .Value(shared)))
+    }
+    let fields = Vec.with_capacity<(view str, latech.json.View)>(count * 5)
+    let ends = Vec.with_capacity<u64>(count)
+    for k in 0..count {
+        let i = items.order[k]
+        fields.push(("detail", command_text(info[i].detail)))
+        if !info[i].documentation.is_empty() { fields.push(("documentation", command_text(info[i].documentation))) }
+        fields.push(("kind", .U32(3)))
+        fields.push(("label", command_text(names[i])))
+        fields.push(("textEdit", .Object(edits[k * 2..k * 2 + 2])))
+        ends.push(fields.len())
+    }
+    let rows = Vec.with_capacity<latech.json.View>(count)
+    let start: u64 = 0
+    for end in ends {
+        rows.push(.Object(fields[start..end]))
+        start = end
+    }
+    if !items.incomplete { return prepare(.Array(rows)) }
+    let list: [(view str, latech.json.View); 2] = [("isIncomplete", .Bool(true)), ("items", .Array(rows))]
+    prepare(.Object(list))
+}

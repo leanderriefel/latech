@@ -143,39 +143,19 @@ priv fn completion_suppressed(doc: Document, offset: u64) -> bool {
 
 priv fn completion(p: Project, docs: Documents, uri: str, doc: Document, offset: u64) -> latech.json.Value {
     if completion_suppressed(doc, offset) { return .Array([]) }
-    let items: Map<str, latech.json.Value> = []
-    for t in doc.syntax.tokens {
-        if t.span.start >= offset { break }
-        if t.kind != .Command || t.span.end < offset { continue }
-        let prefix = doc.text[t.span.start+1..offset]
-        let range = doc.range(t.span) ?? return .Array([])
-        for pair in BUILTINS {
-            if pair.0.starts_with(prefix) {
-                let name = std.text.concat("\\", pair.0)
-                let row = completion_item(name, 3, "TeX / LaTeX command", range, pair.1)
-                items.insert(name, row)
-            }
+    if command_span(doc, offset) is .Some(span) {
+        let range = doc.range(span) ?? return .Array([])
+        let items = command_items(p, docs, uri, doc.text[span.start..offset], offset)
+        let rows: Vec<latech.json.Value> = []
+        for i in items.order {
+            let name = items.entries.keys_view()[i]
+            let info = items.entries.values_view()[i]
+            rows.push(completion_item(name, 3, info.detail, range, info.documentation))
         }
-        for cmd in latech.core.math.command_names() {
-            if !cmd.starts_with(prefix) { continue }
-            let name = std.text.concat("\\", cmd)
-            if !items.contains(name) { items.insert(name.clone(), completion_item(name, 3, "Native math command", range, "")) }
-        }
-        let members = component_files(p, uri)
-        for file in members {
-            let .Some(other) = p.document(docs, file) else { continue }
-            for s in other.syntax.symbols {
-                if s.kind != .MacroDefinition || !s.name.starts_with(doc.text[t.span.start..offset]) { continue }
-                if file == uri {
-                    if s.span.start >= offset || (s.scope != other.syntax.root && other.syntax.nodes[s.scope].end <= offset) { continue }
-                } else if s.scope != other.syntax.root || !visible(p, members, file, s.span.start, uri, offset) { continue }
-                let category = binding_category(other, s.span).lower()
-                let detail = if file == uri { "Document $category (raw source)" } else { "Project $category (raw source)" }
-                items.insert(s.name.clone(), completion_item(s.name, 3, detail, range, ""))
-            }
-        }
-        return completion_list(mut items, false, 2048)
+        if items.incomplete { return object([("isIncomplete", .Bool(true)), ("items", .Array(rows))]) }
+        return .Array(rows)
     }
+    let items: Map<str, latech.json.Value> = []
     if label_opening(doc, offset) is .Some((opening, form)) {
         let slot = key_slot(doc.text, opening, offset, form) ?? return .Array([])
         return label_items(p, docs, uri, slot, doc.range(slot.edit) ?? return .Array([]))

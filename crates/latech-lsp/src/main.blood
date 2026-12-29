@@ -398,6 +398,11 @@ priv fn request(out: latech.lsp.wire.Outbound, compiler: Compiler, worker: Worke
         if doc.bibliography { respond(out, latech.lsp.wire.Response.new_ok(req.id.clone(), .Null))?; return }
         if submit(worker, req.id, key, doc, move q) is .Some(response) { respond(out, move response)? }
     } else {
+        if req.method == "textDocument/completion" &&
+            command_frame(out, project, docs, key, doc, req)? is .Some(frame) {
+            send_frame(out, move frame)?
+            return
+        }
         let response = project_request(project, docs, key, doc, req)
         respond(out, move response)?
     }
