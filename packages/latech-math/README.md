@@ -226,6 +226,11 @@ Definitions last until the enclosing group or the render request ends.
 The renderer accepts up to nine arguments. The first can be optional.
 It runs these declarations without loading a document class or packages.
 
+A name assigned to `\relax` counts as undefined. You can define it with
+`\newcommand` or `\providecommand`. LaTeX reserves `\relax` itself and new
+names beginning with `end`. When `\providecommand` keeps an existing definition,
+it still checks the argument numbers in the unused replacement text.
+
 ## Matrices and aligned equations
 
 Pass a bare expression to `renderMath`. For a compact matrix with parentheses,
