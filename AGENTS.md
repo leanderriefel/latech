@@ -14,9 +14,6 @@
 - Use `blood check`, `blood test`, `blood lint` and `blood build` for
   verification. Toolchain: `/root/.blood/bin/blood` (v0.0.23, also linked at
   `/usr/local/bin/blood`), Clang/LLD 21.
-- For this migration use **GPT-6.3 Astra (xhigh)** workers for coding,
-  verification and review until the owner changes the instruction. Keep
-  disjoint file ownership between workers and integrate only verified results.
 - See [docs/BLOOD-MIGRATION.md](docs/BLOOD-MIGRATION.md) for layout, package map,
   reuse candidates and port milestones.
 
@@ -41,17 +38,16 @@ Keep these instructions current when the owner changes a preference. Preserve
 decisions across sessions in the repository. Keep machine-specific evidence,
 private inputs, credentials and transient process details out of Git.
 
-- Always swarm. Start independent workers early, assign disjoint areas and
-  keep useful work moving in parallel through investigation, implementation,
-  profiling, verification and review. Reassign available workers as new
-  blockers appear. Increase parallelism while it improves throughput and
-  quality. There is no fixed worker count. Coordinate shared files, builds
-  and benchmarks so measurements stay meaningful and the desktop stays usable.
-- Use GPT-6.3 Astra (xhigh) workers for all coding, verification, and review
-  work for now; do not route work to other model providers. If availability
-  blocks work, stop and report rather than substituting another provider. Use
-  isolated worktrees or scratch patches as needed and retire only clean
-  worktrees we own.
+- Keep three worker slots in addition to the Astra coordinator. Assign all
+  new work to Astra, including verification and review. When a running Neon
+  assignment finishes or reaches its usage limit, give the slot to Astra
+  immediately. Never start or resume a Neon worker, even after a quota reset.
+  Follow the [worker settings](.agents/pstack/preferences.md#worker-settings).
+- Refill each free slot immediately with independent work. Start the next
+  assignment while the coordinator verifies the previous result. Give workers
+  disjoint files and isolated worktrees or scratch patches. Coordinate builds
+  and benchmarks to keep comparisons reliable and the desktop responsive.
+  Integrate only verified results. Retire only clean worktrees we own.
 - Build the compiler, fonts, PDF renderer and analysis stack from scratch in
   Blood. Keep runtime dependencies within this workspace and Blood's packages.
   Document any genuinely necessary standard external exception. External TeX

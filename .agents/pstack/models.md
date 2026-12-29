@@ -21,6 +21,10 @@ When neither repository preferences nor personal overrides configure a role, it 
 
 If an explicit model is rejected or unavailable, refresh discovery once and follow the saved release preference if it supplies a verified successor.
 
+If [worker settings](preferences.md#worker-settings) disable fallback, report
+the unavailable role and leave it open. Do not inherit the parent model or
+substitute a different provider.
+
 When a configured model hits a rate limit, quota cap, or temporary provider outage and no same-series successor is available:
 
 1. Check whether `limit fallback` is configured in repository preferences or personal overrides and is available in the active host.
@@ -53,7 +57,7 @@ Use any saved role-specific effort and speed before the general budget. Keep ver
 
 An `expert consultation` choice in repository preferences or personal overrides can supply a costlier second opinion without moving implementation or verification onto that model. This role is disabled when absent or explicitly inherited. Read its saved triggers, effort, and consultation limit before spawning it. Keep it disabled until its triggers and limit are set. Ask about missing limits during setup.
 
-Restrict heavy-usage models (such as Astra) to bounded, short, read-only consultations and single-pass reviews. Never assign them to long-running implementation, iterative debugging, hillclimbing, exploration, or retry loops.
+Keep optional expert consultations read-only and bounded to one pass. Regular workers follow the [worker settings](preferences.md#worker-settings).
 
 Give the expert one bounded, read-only question. The parent keeps implementation, testing, and follow-up work on their configured roles. A consultation cannot start more agents or a retry loop. Count consultations across the entire user task, including delegated work and resumed context. Honor any purpose-specific reservations within the allowance. Pass the remaining allowance in handoffs. Skip the consultation when its triggers do not apply. Report a missing expert rather than substitute another expensive model. A consultation count limits calls, not currency spend. Do not claim a hard monetary cap without native enforcement.
 
@@ -63,4 +67,4 @@ Scale review depth to the change. For genuinely complex changes (substantial new
 
 1. Launch each reviewer as a fresh, read-only child task over the diff and stated intent.
 2. Keep heavy-usage reviewers bounded to one single-pass review at their configured effort. Address findings on the configured implementation or frontend role rather than running follow-up loops on a heavy-usage reviewer.
-3. For routine and moderate changes, the implementing model decides what review, if any, the change needs. It may use any suitable approved model, such as GPT Sol, DeepSeek V4.1 Flash, GLM 5.3, or Grok 4.7; it may run one reviewer, several, or none. Small, well-verified edits such as copy, token, or spacing tweaks normally need no independent review. Do not run the full Opus, Astra, and Neon panel on non-complex work.
+3. For routine and moderate changes, the implementing model chooses whether to request an independent review. Use the approved workers within the existing slot limit.

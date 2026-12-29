@@ -8,11 +8,11 @@ Other clients can use their native skill loader with the canonical directory.
 
 ## Latech collaboration
 
-Follow [Latech’s project instructions](../AGENTS.md) when assigning work.
-Keep routine tasks with the active agent. Use Luna for bounded codebase
-exploration and Sol or Astra for hard implementation. When the task calls
-for a new GPT‑6.2 Sol track at Max effort, pass that model and effort through
-the client’s supported delegation options.
+Follow the [standing project instructions](../AGENTS.md#standing-project-preferences)
+and [worker settings](../.agents/pstack/preferences.md#worker-settings).
+When resuming, check which of the three slots are occupied before assigning
+new work. Keep each worker on a separate task while the coordinator verifies
+and integrates completed changes.
 
 The [client adapter](../.agents/pstack/harnesses.md) maps skill workflows to
 the active client. The [model policy](../.agents/pstack/models.md) resolves
