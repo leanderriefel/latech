@@ -125,6 +125,13 @@ rechecks the revision and request at each attempt to queue a reply.
 Cancellation cannot retract an admitted reply. The main thread still
 applies edits and can refresh the project index before queuing a request.
 
+For `textDocument/documentSymbol` on documents up to 8 KiB, the server
+copies declaration kinds and source spans from the current parse. The
+worker builds the outline from that snapshot and checks cancellation
+between declarations. Larger documents and incomplete snapshots use
+the worker's normal parsing path. Both paths use the same revision and
+output limits.
+
 Document workers also check cancellation while comparing cached semantic-token
 layouts, refreshing token spans across edited text, encoding changed token runs,
 stepping across long line-index gaps, and constructing symbol, folding and

@@ -17,6 +17,28 @@ and [ec91cc55](BLOOD-BENCHMARKS-ec91cc55.md) ([samples](../benchmarks/blood-ec91
 The [parser](../benchmarks/parser-877f57ea.tsv) and
 [layout](../benchmarks/layout-4f873bc2.tsv) samples cover individual components.
 
+## Document outlines on 2026-12-29
+
+The [language server](EDITOR.md#cancelling-document-requests) reuses the
+current parse for document outlines up to 8 KiB. In the [research
+paper](../examples/research-paper), a client opened the root and two
+chapters, changed one unsaved chapter twelve times and requested all three
+outlines after each edit. It also checked alias navigation, diagnostics
+and workspace search.
+
+| Median over 32 pairs | `6d7cc305` | `ebb13b1a` | Faster pairs |
+| --- | ---: | ---: | ---: |
+| Outline request, median of 36 per session | 135.6 µs | 93.8 µs | 32/32 |
+| Whole session, including server startup and shutdown | 20.69 ms | 18.33 ms | 30/32 |
+
+Both the client and the Blood 0.0.23 release server ran on CPU 6 of a
+shared Linux x86-64 VM with a warm filesystem. Each pair alternated
+which release ran first. All 87 decoded messages per session matched.
+The median paired saving per outline was 40.4 µs. A separate 60-pair
+run on CPU 5 measured 42.5 µs. With the same chapter padded to 8,193
+bytes, both releases parsed it on the worker and timings were similar.
+These measurements exclude compiler diagnostics and PDF export.
+
 ## Skipping conditional branches in CVM on 2026-12-29
 
 CVM can now scan consecutive tokens in a skipped macro branch without
