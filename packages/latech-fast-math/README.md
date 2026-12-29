@@ -684,7 +684,10 @@ variants of `\big`, `\Big`, `\bigg`, and `\Bigg` size one delimiter at
 `\bmod`, `\mod`, `\pmod`, and `\pod` use style-dependent modular spacing, with
 `\pmod` and `\pod` adding parentheses. `\bmod` also accepts unbraced scanned
 arguments and keeps the enclosing text or display spacing inside fractions,
-matching `\frac\bmod2`, `\hat\bmod`, and `\frac{a\bmod b}{2}`. Braced
+matching `\frac\bmod2`, `\hat\bmod`, and `\frac{a\bmod b}{2}`. An explicit
+`\scriptstyle` or `\scriptscriptstyle` selects wider gaps around `mod`.
+For example, `\substack\bmod` and `\substack{\bmod}` both use two
+`0.3253em` gaps at normal size. Braced
 multi-token arguments keep their outer group flattened inside the parentheses
 or trailing argument, so `\pmod{a b}`, `\pod{a b}`, and `\mod{a b}` match
 KaTeX; empty and `\relax` arguments omit the empty row. `\mod`, `\pmod`, and
@@ -1646,10 +1649,10 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-The first mismatch occurs at inline case 12502. For `\substack\bmod`,
-Fast Math puts hair spaces in `mtext` around the operator. KaTeX uses
-`mspace`. A separate [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list. Normalized MathML matched for 55,285 of
+The first mismatch occurs at inline case 12802. Fast Math reports
+`Expected a math argument` for `\mathnormal\expandafter`. A separate
+[diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
+continued through the full list. Normalized MathML matched for 55,303 of
 56,662 expression and mode pairs. This comparison checks tree structure
 and text. Font attributes can still differ.
 Fast Math rejected 5,756 of the 6,367 inputs KaTeX rejected.

@@ -179,23 +179,39 @@ The other seven runtime files matched byte for byte.
 ## Fast Math comparison
 
 Fast Math passed all 88 native package tests and 2,228 feature assertions.
-Compared with `54cd67ac`, the 38,972 differential cases retained the same
+Compared with `41abefc3`, the 38,972 differential cases retained the same
 12,468 MathML results and 26,504 errors, including messages and positions.
-The WASM module measures 820,006 bytes with zero imports and six exports.
+The WASM module measures 820,934 bytes with zero imports and six exports.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md#feature-checks)
-first differs at inline case 12502, `\substack\bmod`. Around the operator,
-Fast Math emits hair spaces in `mtext` where KaTeX uses `mspace`.
-A diagnostic run continued through the full list.
+first differs at inline case 12802, `\mathnormal\expandafter`. Fast Math
+reports `Expected a math argument` at position 23. A diagnostic run
+continued through the full list.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 55,285 | 1,377 | 56,662 |
+| Normalized MathML by expression and display mode | 55,303 | 1,359 | 56,662 |
 | Both engines reject the input | 5,756 | 611 | 6,367 |
 
-Fast Math produced a different tree for 920 valid pairs and rejected 457.
+Fast Math produced a different tree for 902 valid pairs and rejected 457.
 The rejection comparison counts any exception from KaTeX, including 47
 exceptions outside its usual parse errors.
+
+### Spacing in scripts and modular arithmetic
+
+Compared with `41abefc3`, 18 more pairs matched KaTeX. The two other
+changed results corrected the width of `\enskip` above a right arrow.
+All 20 changed results matched the normalized tree and the widths of
+the visible `mspace` elements. For `\bmod`, all 154 valid pairs matched
+on those measures and both engines rejected the other 26. Native and
+WASM agreed on all 63,029 results and errors.
+
+A separate manual check varied font sizes, explicit styles, scripts,
+fractions, root indices, arrow labels and tables. Of 6,780 pairs, 6,310
+matched both tree and widths, including 2,288 new matches. No prior
+match was lost. The reference rejected 16 pairs. The remaining 454
+differences involved `\quad` widths and extra space after `\dots` in
+a root index.
 
 ### Declaration scope in sets and fractions
 
