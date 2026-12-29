@@ -29,8 +29,12 @@ priv fn pop_token(mut stack: Vec<Token>, end: u64) -> Token fails { ParseError }
     stack.pop() catch { NotFound {} => fail ParseError { message: "Incomplete macro or argument", position: end } }
 }
 
-priv fn trim_stack(mut stack: Vec<Token>) {
-    while space(top(stack)) { stack.truncate(stack.len() - 1) }
+priv fn trim_stack(mut stack: Vec<Token>, expansion: u64 = std.u64.MAX) {
+    while space(top(stack)) {
+        let last = stack.len()-1
+        if expansion != std.u64.MAX && stack[last].expansion != expansion { break }
+        stack.truncate(last)
+    }
 }
 
 priv fn comment_end(stack: Vec<Token>, before: u64) -> u64 {
@@ -591,10 +595,10 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
         }
         if s == "\\expandafter" {
             mark_assigned(mut result, openings)
-            trim_stack(mut stack)
+            trim_stack(mut stack, t.expansion)
             if stack.is_empty() || top(stack) == "}" { continue }
             let first = pop_token(mut stack, env.end)?
-            trim_stack(mut stack)
+            if control_word(first.text) || space(first.text) { trim_stack(mut stack, first.expansion) }
             if stack.is_empty() || top(stack) == "}" {
                 stack.push(move first)
                 continue
@@ -610,7 +614,7 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
         }
         if s == "\\noexpand" || s == "\\show" {
             mark_assigned(mut result, openings)
-            if s != "\\noexpand" || !t.substituted { trim_stack(mut stack) }
+            trim_stack(mut stack, t.expansion)
             if stack.is_empty() { continue }
             let next = pop_token(mut stack, env.end)?
             if s == "\\show" {
@@ -618,6 +622,8 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
                     env.shifted += 1
                     if next.boundary == .End { trim_stack(mut stack) }
                     if !stack.is_empty() { close_phantom(mut env, mut result, openings, t.pos)? }
+                } else if space(next.text) {
+                    trim_stack(mut stack, next.expansion)
                 } else if space(top(stack)) {
                     let tail = stack.len()-1
                     stack[tail].assigned = true
