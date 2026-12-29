@@ -31,7 +31,7 @@ const { svg, mathml, width, height, depth, sourceMap } = math.renderMath("x_1^2"
 math.dispose();
 ```
 
-`renderToString` and `render` default to an SVG visual equation with visually hidden accessible MathML. Options include `displayMode`, `throwOnError` (default `true`), string `macros`, and `output` (`svgAndMathml`, `svg`, or `mathml`). The `htmlAndMathml` and `html` output aliases use the SVG renderer. `throwOnError: false` returns escaped source markup when compilation fails. Malformed API options and resource limits still throw. Unknown options are rejected rather than silently ignored. SVG output uses glyph paths decoded by Rust, so an additional stylesheet or font request is not required. Used glyphs are cached as paths once per expression. Each engine keeps recent `renderToString` results for short expressions, with the same font and options, in two generations of up to two million UTF-16 units each. `dispose()` clears them. This is not a claim of renderer performance parity with KaTeX.
+`renderToString` and `render` default to an SVG visual equation with visually hidden accessible MathML. Options include `displayMode`, `throwOnError` (default `true`), string `macros`, and `output` (`svgAndMathml`, `svg`, or `mathml`). The `htmlAndMathml` and `html` output aliases use the SVG renderer. `throwOnError: false` returns escaped source markup when compilation fails. Malformed API options and resource limits still throw. Unknown options are rejected rather than silently ignored. The Blood renderer embeds glyph paths in the SVG. Displaying it needs no extra stylesheet or font request. Used glyphs are cached as paths once per expression. Each engine keeps recent `renderToString` results for short expressions, with the same font and options, in two generations of up to two million UTF-16 units each. `dispose()` clears them. This is not a claim of renderer performance parity with KaTeX.
 
 The API is synchronous after its asynchronous initialization. `renderMath` dimensions describe the logical TeX box in ems; `height + depth` is its total height. The SVG's physical size also protects italic overhang and rule edges with a small ink margin, while preserving native glyph scale. For the module-level API, use `await init()` first, then call the same rendering, compilation, analysis, source-format, and font functions (`render`, `renderToString`, `renderMath`, `compilePdf`, `analyze`, `makeSourceFormat`, `loadSourceFormat`, `compileSourcePdf`, `compileSourceDvi`, `rasterizeGlyph`, `rasterizeMath`, or `loadFont`). For independent workers or documents, use separate `createLatechMath()` instances. Pass a `URL`, HTTP URL string, `Response`, `Uint8Array`, `ArrayBuffer`, or precompiled `WebAssembly.Module` to load another WASM location. Node automatically reads `file:` URLs using its standard library. Windows paths should be passed as file URLs or file bytes.
 
@@ -95,6 +95,11 @@ For diagnostics alone, set both `includeNodes` and `includeSymbols` to `false`.
 This leaves both arrays empty and keeps the same lint checks, including references
 to missing labels. Both options default to `true`.
 
+To list [literal Beamer titles](https://github.com/leanderriefel/latech/blob/main/docs/EDITOR.md#beamer-frame-titles),
+filter `analyze(source).symbols` for `kind === "Section"` and `level === 8`.
+Each title's range selects its text inside the frame. With
+`includeNodes: false`, its `scopeKind` is `"Environment"`.
+
 The optional `lint` object applies to one `analyze` call. The example reports
 duplicate labels as errors and hides unresolved references. Each
 [raw-source rule](https://github.com/leanderriefel/latech/blob/main/docs/EDITOR.md#configure-raw-source-warnings) accepts
@@ -154,7 +159,7 @@ errors from an opted-in interaction-mode source job or format capture with the
 same location shape. See [kernel coverage](https://github.com/leanderriefel/latech/blob/main/docs/KERNEL.md) for the
 explicit upstream-compatibility boundary.
 
-For direct ABI consumers, call `latech_input_begin(length)` (1 = allocated), copy exactly that many bytes into `memory` at `latech_input_ptr()`, call `latech_execute()`, then read UTF-8 JSON at `latech_output_ptr()/latech_output_len()`. Successful responses are `{ok:true,result:...}`; errors are `{ok:false,error:...}`. PDF/RGBA bytes occupy `latech_binary_ptr()/latech_binary_len()`. Copy results before the next request, font mutation, or `latech_reset`, which invalidate pointers. Do not retain a linear-memory view across a call that can grow memory. Rust reads its own initialized buffers and accepts no arbitrary caller pointer. Export-name attributes alone have narrow unsafe-code lint allowances; the implementation contains no unsafe blocks.
+For direct ABI consumers, call `latech_input_begin(length)` (1 = allocated), copy exactly that many bytes into `memory` at `latech_input_ptr()`, call `latech_execute()`, then read UTF-8 JSON at `latech_output_ptr()/latech_output_len()`. Successful responses are `{ok:true,result:...}`; errors are `{ok:false,error:...}`. PDF/RGBA bytes occupy `latech_binary_ptr()/latech_binary_len()`. Copy results before the next request, font mutation, or `latech_reset`, which invalidate pointers. Do not retain a linear-memory view across a call that can grow memory. Each call to `latech_execute()` consumes the request. Call `latech_input_begin` again before writing the next one.
 
 For repeated `renderMath` and `rasterizeMath` requests, the TypeScript bridge
 uses the optional `latech_execute_math_v1(knownNames)` export. Pass zero on the
@@ -241,6 +246,19 @@ and square roots.
 
 Write the caret directly after the last prime. A second exponent
 such as `x'^2^3` still raises a parse error.
+
+## Labels above and below relations
+
+Use `X_n\overset{d}{\to}X` or `a\underset{!}{=}b` to label a relation.
+With a single relation as the base, braces keep the same spacing as
+the unbraced form. For example, `a\overset{!}{=}b` renders like
+`a\overset{!}=b`. A subscript or superscript on the relation can
+stay inside its braces. An explicit `\scriptstyle` or
+`\scriptscriptstyle` on the base can suppress those spaces.
+
+An extra group such as `a\overset{!}{{=}}b` makes the base an ordinary
+atom. A multi-atom base such as `{x=y}` also keeps ordinary outer spacing.
+Use `\mathrel` around the expression to request relation spacing explicitly.
 
 ## Matrices and aligned equations
 

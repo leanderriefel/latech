@@ -66,7 +66,7 @@ followed by another valid frame, while invalid framing ends the connection.
 | Hover and completion | Built-in and shared math command descriptions, document macro references, and local/imported definitions; command, environment, and label name completion. Custom macros and environments require a prior definition. Imports must be visible in every known inclusion order. Completion is suppressed inside comments and verbatim regions. |
 | Definition, references, prepare rename, rename | Best-effort macros, labels, and environments across literal connected dependencies, plus input/package filename navigation. Rename returns versioned edits for open files and unversioned edits for unopened files; ambiguous or uncertain bindings are refused. |
 | Document links | Filename ranges link directly to resolved local inputs, classes, and packages. |
-| Document and workspace symbols | Sections, macro and environment definitions, and labels. [Workspace search](#workspace-symbols) also finds citation keys in open buffers and local workspace files. |
+| Document and workspace symbols | Sections, [Beamer frame titles](#beamer-frame-titles), macro and environment definitions, and labels. [Workspace search](#workspace-symbols) also finds citation keys in open buffers and local workspace files. |
 | Selection and folding ranges | Raw syntax nesting and multiline regions; section folds end before the next heading of the same or higher level. Selection chains are capped at 64 nested ranges plus the document root. |
 | Semantic tokens | Full and delta UTF-16 results for raw-source commands, comments, operators, and parameters. |
 | Citation keys | Completion, definition, and references for literal citations, bibliography resources, and inline bibliography items. |
@@ -141,6 +141,38 @@ A synchronous main-loop project request, a blocking filesystem or transport
 call, an in-progress raw disk parse, a TeX parser or primitive call, response
 serialization once it starts, and PDF layout, painting or rendering already in
 progress are not interrupted mid-call.
+
+## Beamer frame titles
+
+The document outline and workspace search show literal frame titles.
+In [the charging slides](../examples/charging-slides/main.tex), search
+for “time constant” to jump to the first titled frame.
+The frame folds once, from its opening command to its closing command.
+
+```tex
+\begin{frame}[label=charging]
+  {One time constant}
+  The capacitor reaches about 63 percent of its final voltage.
+\end{frame}
+\begin{frame}
+  \frametitle[Timescale]{What sets the timescale?}
+  The resistance and capacitance determine the time constant.
+\end{frame}
+```
+
+A single line break or a comment can precede the title. A blank line
+starts a paragraph, so a group after it stays in the body. For
+`\frametitle`, put the command directly in the frame. The editor uses
+the long title and selects just its text. It skips subtitles and titles
+that require expanding commands or parsing nested groups. An unfinished
+frame option cannot turn text after `\end{frame}` into a slide title.
+
+Frames inside a template definition, its default arguments, or code
+passed to `\addtobeamertemplate` stay out of the outline. For a named
+choice such as `\setbeamertemplate{footline}[frame number]`, the next
+group can contain a live slide. The editor uses earlier literal template
+definitions in the same file to skip any arguments the choice takes.
+It does not run templates or load definitions from a theme.
 
 ## Workspace symbols
 
