@@ -49,13 +49,6 @@ category-aware execution. Source-kernel diagnostics follow the existing 150 ms
 debounce. Initialization-snapshot locations are identified as frozen context,
 without linking their old ranges to potentially changed files on disk.
 
-For a warning or error in a chapter, the root diagnostic marks the input
-command. Its `relatedInformation` links to the chapter's UTF-16 range.
-If one open buffer supplied that text, the link uses its exact `didOpen`
-URI, including symlinks and percent escapes. If several open buffers
-refer to the same file with identical text, the root diagnostic remains
-visible and the server omits the ambiguous links.
-
 The diagnostic and explicit command workers each own a decoded format and
 its immutable search indexes. Their `Rc` graphs stay on their respective threads.
 The first source job on each worker loads and checks the native snapshot.
@@ -87,6 +80,20 @@ Profiles permit at most 64 include directories, 16 search trees, 256 output
 grants, and 64 KiB of path and binding strings. Each string has a 4096-byte
 limit. Native decode, source, expansion, page and provider limits remain in
 force.
+
+## Chapter warnings and errors
+
+When a chapter produces a warning or error, the editor marks the
+`\input` command in the root. Follow the link in `relatedInformation`
+to the chapter's UTF-16 range.
+If one open buffer supplied that text, the link uses its exact `didOpen`
+URI, including symlinks and percent escapes. After you close the buffer,
+diagnostics refer to the file on disk again.
+
+If two buffers show the same file with identical text, the warning stays
+visible at the root and Latech omits the ambiguous links. If their text
+differs, Latech reports the conflict. These rules apply to automatic
+source diagnostics. Explicit PDF exports keep their own diagnostics.
 
 ## Compiler warning limits
 

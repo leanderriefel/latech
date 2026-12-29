@@ -323,12 +323,15 @@ remain outside this conservative hint; use explicit `latech.compile` for them.
 This hint assumes ordinary source categories and does not execute macros.
 For a candidate, the server queues a category-aware compiler check after 150 ms
 without another edit to that URI.
-Only the newest generation may publish; compiler messages are published when present.
-A compiler error is reported as `C0001`, and nonfatal class/package execution messages
-as warning `C0002`, together with any source
-trace notes. Included-source errors anchor to the root input invocation with the
-physical child URI and UTF-16 range in related information. Current open buffers
-override dependency files during compiler checks and explicit PDF generation.
+Only the newest generation may publish diagnostics. The server reports
+compiler errors as `C0001` and nonfatal class and package messages as
+`C0002`. For an error in an included file, it marks the input command
+in the root and attaches the child location as related information.
+The article compiler uses the physical child URI. With a configured
+[source profile](LSP-SOURCE.md#chapter-warnings-and-errors), automatic
+diagnostics link to the open chapter if a single buffer supplies its text.
+Both compiler checks and explicit PDF exports read unsaved changes.
+
 Class/package navigation follows literal `\documentclass`, `\LoadClass`,
 `\LoadClassWithOptions`, `\usepackage`, `\RequirePackage`, and
 `\RequirePackageWithOptions` dependencies. Balanced option/date arguments are
