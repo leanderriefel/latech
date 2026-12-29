@@ -956,7 +956,7 @@ static void discretionary_breaks(VM *v, CvmList *list) {
     }
 }
 #include "cvm_microtype.h"
-static bool break_paragraph(VM *v) {
+static bool break_paragraph(VM *v, bool before_display) {
     CvmList nodes = pop_nest(v)->nodes;
     if (!nodes.first) return false;
     if (nodes.last->kind == L_GLUE) take_last(&nodes);
@@ -1042,7 +1042,7 @@ static bool break_paragraph(VM *v) {
         if (line < lines) {
             int64_t penalty = eq[PARAM + 29].val;
             if (line == 1) penalty += eq[PARAM + 23].val;
-            if (line == lines - 1) penalty += eq[PARAM + 24].val;
+            if (line == lines - 1) penalty += eq[PARAM + (before_display ? 25 : 24)].val;
             if (broken) penalty += eq[PARAM + 26].val;
             if (penalty) append_current(v, penalty_node(v, checked(v, penalty)));
         }
@@ -1055,7 +1055,7 @@ static void end_paragraph(VM *v) {
         if (!horizontal(v)) normal_paragraph(v);
         return;
     }
-    if (!break_paragraph(v)) return;
+    if (!break_paragraph(v, false)) return;
     normal_paragraph(v);
     build_page(v);
 }
