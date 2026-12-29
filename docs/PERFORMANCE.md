@@ -35,7 +35,7 @@ server order. All six pairs in each row moved in the same direction.
 Median peak server memory rose from 140 to 171 MiB through the first
 three-pass export and from 151 to 187 MiB through the edit. These process
 high-water marks include automatic diagnostics. Single-pass exports skip
-capture. The cause of their regression remains open.
+capture.
 
 The Python client used framed stdio on a shared eight-CPU Linux x86-64
 AMD EPYC-Rome VM with Blood 0.0.23 and TeX Live 2025. Each side started
@@ -57,8 +57,44 @@ Every pair matched on PDF, AUX and OUT bytes, diagnostics and the complete
 command response. Each three-pass export returned 73 warnings and 239 log
 messages with matching locations. Separate documents that checked for
 the AUX or BBL in the preamble saw each file appear on a later pass.
-The server also preserved prior output on cancellation, profile changes,
-token exhaustion and failure to stabilize within two passes.
+The server also preserved prior output on cancellation before publication,
+profile changes, token exhaustion and failure to stabilize within two passes.
+
+### Independent export measurements
+
+A second run used the same release binaries and format on the same VM.
+The client and server shared two fixed virtual CPUs. Server order
+alternated within each workload. PDF, AUX and OUT bytes and all response
+fields matched within every timed pair.
+
+| Export | Pairs | Before, median (range) | After, median (range) | Median peak server memory |
+| --- | ---: | ---: | ---: | ---: |
+| First, three passes | 6 | 1,735 ms (1,643–1,800) | 1,193 ms (1,144–1,227) | 141 to 172 MiB |
+| Unsaved edit, three passes | 6 | 1,691 ms (1,663–1,715) | 1,104 ms (1,062–1,245) | 159 to 188 MiB |
+| First, one pass | 12 | 782 ms (750–831) | 844 ms (803–877) | 126 to 127 MiB |
+
+Both three-pass exports improved in every pair. The one-pass command
+slowed in all 12 pairs, by a median of 52 ms per pair. Its PDF still had
+unresolved references in both builds.
+
+Automatic diagnostics precede the timed command and include debounce.
+On opening the one-pass project, the median changed from 683 ms (655–731)
+to 682 ms (658–762). After the unsaved edit in the three-pass sessions,
+diagnostics took longer in all six pairs. The median rose from 635 ms
+(610–649) to 674 ms (634–684).
+
+Most of the extra work in the one-pass command came after publication.
+In six separate pairs, Linux `perf stat` counted a median of 5.742 billion
+user-mode instructions before the change and 6.174 billion after it.
+In another six pairs, counting from the first filesystem notification
+that the PDF existed through the reply gave 2.669 and 3.090 billion.
+Notification and counter startup delays make this split approximate.
+
+An instruction profile pointed to repeated line indexing and UTF-16
+conversion while the server built source locations for the reply.
+The compiler emitted different code for the character loop in each build.
+The profile does not establish how much each change cost. These results
+cover one paper with hundreds of log messages and warnings.
 
 ## Command completion on 2026-12-29
 
