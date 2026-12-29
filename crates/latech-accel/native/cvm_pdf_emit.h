@@ -1040,15 +1040,29 @@ static void pdf_font_dictionary(PdfWriter *pdf, size_t id, const PdfFontSet *fon
     pdf_put(&pdf->out, " >>\nendobj\n");
 }
 
+// Escaped names can reserve every bit before the final font count is
+// known. Compare only the font IDs that will appear in the dictionary.
+static void pdf_trim_fonts(PdfFontSet *set, size_t count) {
+    size_t i = count / 8;
+    if (count % 8) set->bits[i++] &= (1u << (count % 8)) - 1;
+    memset(set->bits + i, 0, sizeof set->bits - i);
+}
+
 static int pdf_extra_font_dictionaries(PdfWriter *pdf, size_t *count) {
     PdfFontRef *refs = (PdfFontRef *)pdf->font_refs.data;
     size_t n = pdf->font_refs.len / sizeof *refs;
+    if (!n) return 1;
+    pdf_trim_fonts(&pdf->first_fonts, pdf->fonts);
+    for (size_t i = 0; i < n; i++) pdf_trim_fonts(&refs[i].fonts, pdf->fonts);
     if (n > 1) qsort(refs, n, sizeof *refs, pdf_font_order);
     size_t id = 0;
     for (size_t i = 0; i < n; i++) {
         if (!i || pdf_font_order(&refs[i - 1], &refs[i])) {
-            id = (*count)++;
-            pdf_font_dictionary(pdf, id, &refs[i].fonts);
+            id = pdf->base - 1;
+            if (memcmp(&refs[i].fonts, &pdf->first_fonts, sizeof pdf->first_fonts)) {
+                id = (*count)++;
+                pdf_font_dictionary(pdf, id, &refs[i].fonts);
+            }
         }
         char number[11];
         if (snprintf(number, sizeof number, "%10zu", id) != 10)

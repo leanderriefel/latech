@@ -345,6 +345,21 @@ static void finish_glyph_maps(VM *v) {
     }
 }
 
+static bool raw_object_stream(const Byte *data, size_t size) {
+    // A stream starts after a dictionary. Words like "upstream" in a
+    // string or name do not introduce a stream.
+    const Byte *dict = memmem(data, size, ">>", 2);
+    if (!dict) return false;
+    const Byte *end = data + size;
+    const Byte *p = dict + 2;
+    while ((p = memmem(p, end - p, "stream", 6))) {
+        if (strchr(">\t\n\f\r ", p[-1]) && (p + 6 == end || strchr("\t\n\f\r ", p[6])))
+            return true;
+        p += 6;
+    }
+    return false;
+}
+
 static void finish_controls(VM *v) {
     Layout *l = v->layout;
     CvmPageStream *s = v->pages;
@@ -376,7 +391,7 @@ static void finish_controls(VM *v) {
             // Unlike native images, raw streams (including Type 3 glyphs
             // and forms) may use fonts from a caller's resource dictionary.
             if (p->io.stream == CVM_OBJECT &&
-                (p->shift >= 0 || memmem(v->im->pool + p->io.data, p->io.size, "stream", 6)))
+                (p->shift >= 0 || raw_object_stream((const Byte *)(v->im->pool + p->io.data), p->io.size)))
                 s->has_raw_streams = true;
             control_record(v, p, CVM_OBJECT, i, p->shift);
         }
