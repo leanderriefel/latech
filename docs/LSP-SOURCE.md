@@ -117,8 +117,12 @@ publishes a configuration diagnostic and a failed completion fence immediately.
 The next edit or explicit settings refresh can retry admission. Existing raw-only
 and article-subset queue deferral keeps its prior behavior.
 
-Go to Definition can use [executed calls in the current root](EDITOR.md#local-aliases-and-constructed-names).
-Other navigation, rename, completion and semantic tokens use the raw editor model.
+Go to Definition, hover and Find References can use
+[executed macro calls](EDITOR.md#local-aliases-and-constructed-names) from
+the last successful run of the current root, including calls in open
+chapters. For a literal `\csname service\endcsname` call, select either
+`service` or `\csname`. Rename, completion and semantic tokens use the raw
+editor model.
 
 ## Compile a source PDF
 
