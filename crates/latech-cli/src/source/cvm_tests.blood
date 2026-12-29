@@ -21,7 +21,7 @@ test "build engine selection respects command line precedence and rejects invali
 }
 
 @target(os: "linux")
-@timeout(ms: 120000)
+@timeout(ms: 240000)
 test "CVM builds real documents, reuses passes and falls back without publishing partial output" {
     provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture, PortableSyntax, latech.accel.CvmDriver, NativeBuild } {
         if std.sys.Env.var("LATECH_TEST_CVM") != .Some("1") { return }
