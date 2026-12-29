@@ -5,6 +5,53 @@ priv struct SourcePreamble {
     priv inputs: latech.core.input_journal.PrefixInputs
 }
 
+priv struct DiagnosticPreamble {
+    priv revision: u64
+    priv root_revision: u64
+    priv format: Option<str>
+    priv saved: SourcePreamble
+}
+
+priv struct PreambleCache {
+    priv slot: Mutex<Option<Shared<DiagnosticPreamble>>>
+}
+
+priv fn new_preamble_cache() -> PreambleCache {
+    PreambleCache { slot: Mutex.new<Option<Shared<DiagnosticPreamble>>>(.None) }
+}
+
+priv fn clear_preamble_cache(cache: PreambleCache) {
+    let old = cache.slot.with { mut slot => std.mem.take(mut slot) }
+    if move old is .Some(entry) { Shared.release(move entry) }
+}
+
+priv fn release_preamble_cache(move cache: PreambleCache) {
+    if Mutex.into_inner(move cache.slot) is .Some(entry) { Shared.release(move entry) }
+}
+
+priv fn publish_preamble_cache(cache: PreambleCache, context: SourceContext, root_revision: u64, move saved: SourcePreamble) {
+    let entry = DiagnosticPreamble { revision: context.revision, root_revision, format: context.format.stored_identity(), saved }
+    let pending = Option.Some(move entry)
+    let old: Option<Shared<DiagnosticPreamble>> = cache.slot.with { mut slot =>
+        let .Some(value) = pending.take() else { return .None }
+        std.mem.replace(mut slot, .Some(Shared.new(move value)))
+    }
+    if move old is .Some(previous) { Shared.release(move previous) }
+}
+
+priv fn take_preamble_cache(cache: PreambleCache) -> Option<SourcePreamble> {
+    let old = cache.slot.with { mut slot => std.mem.take(mut slot) }
+    let .Some(entry) = move old else { return .None }
+    match Shared.try_unwrap(move entry) {
+        .Ok(value) => .Some(move value.saved)
+        .Err(reader) => {
+            // An overlapping export must keep its original root while diagnostics retarget the next edit.
+            defer Shared.release(move reader)
+            reader.with { value => .Some(value.saved.clone()) }
+        }
+    }
+}
+
 priv struct PdfPasses {
     priv preamble: Option<SourcePreamble> = .None
     priv base: latech.host.LocalFiles
@@ -63,9 +110,31 @@ priv fn capture_source_pass(context: SourceContext, snapshot: SourceSnapshot, pr
 priv fn execute_pdf_passes(job: PdfJob, profile: SourceProfile, context: SourceContext, runner: Runner, serial: u64,
     mut files: latech.host.LocalFiles, mut history: latech.host.BuildInputs)
     -> latech.pdf.SourceExecution needs { std.sys.Fs, std.tasks.Tasks } fails { CommandError } {
+    if profile.pdf_tokens == profile.tokens {
+        let prior: Option<Shared<DiagnosticPreamble>> = runner.preambles.slot.with { slot =>
+            if slot is .Some(entry) { .Some(entry.share()) } else { .None }
+        }
+        if move prior is .Some(entry) {
+            defer Shared.release(move entry)
+            let result: Result<latech.pdf.SourceExecution, CommandError> = entry.with { value =>
+                let saved: Option<view SourcePreamble> = if value.revision == profile.revision && value.root_revision == job.target.generation
+                    && value.format == context.format.stored_identity() { .Some(value.saved) } else { .None }
+                try run_pdf_passes(job, profile, context, runner, serial, mut files, mut history, saved)
+            }
+            return result?
+        }
+    }
+    run_pdf_passes(job, profile, context, runner, serial, mut files, mut history, .None)?
+}
+
+priv fn run_pdf_passes(job: PdfJob, profile: SourceProfile, context: SourceContext, runner: Runner, serial: u64,
+    mut files: latech.host.LocalFiles, mut history: latech.host.BuildInputs, prior: Option<view SourcePreamble>)
+    -> latech.pdf.SourceExecution needs { std.sys.Fs, std.tasks.Tasks } fails { CommandError } {
+    let shared = prior
     if profile.pdf_passes == 1 {
         check_command(runner, serial, false)?
-        let output = run_source(context, job.snapshot, mut files) catch { e => fail compile_failure(job.target.uri, e, true) }
+        if shared is .Some(saved) && !files.matches_prefix(saved.inputs) { shared = .None }
+        let output = run_source(context, job.snapshot, mut files, shared) catch { e => fail compile_failure(job.target.uri, e, true) }
         check_command(runner, serial, false)?
         if output.diagnostics != 0 { fail command_failure("source execution reported ${output.diagnostics} TeX diagnostics") }
         return move output
@@ -77,7 +146,8 @@ priv fn execute_pdf_passes(job: PdfJob, profile: SourceProfile, context: SourceC
     loop {
         number += 1
         check_command(runner, serial, false)?
-        let output = run_source_pass(context, job.snapshot, mut files, mut state.preamble, number == 1) catch {
+        if shared is .Some(saved) && !files.matches_prefix(saved.inputs) { shared = .None }
+        let output = run_source_pass(context, job.snapshot, mut files, mut state.preamble, number == 1, shared) catch {
             e => fail compile_failure(job.target.uri, e, true)
         }
         check_command(runner, serial, false)?

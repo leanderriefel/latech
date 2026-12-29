@@ -3,7 +3,70 @@ namespace latech.core.tex
 /// A snapshot for further passes of the same source and job clock. No live
 /// filesystem handle or borrowed provider crosses a pass boundary.
 pub struct TexPreamble {
-    priv saved: Box<TexEngine<()>>
+    priv saved: Box<SavedPreamble>
+}
+
+// A live engine may own a thread-local cancellation callback. Snapshots can cross workers.
+priv struct SavedPreamble {
+    priv source_map: latech.core.source.SourceMap
+    priv clock: Option<latech.core.project.JobClock>
+    priv observed: SavedClock
+    priv input: Vec<InputFrame>
+    priv trace_capture: bool
+    priv mode: TexInputMode
+    priv limits: TexCodeLimits
+    priv interaction: TexInteractionMode
+    priv recovery_enabled: bool
+    priv diagnostic_reports: u64
+    priv errors_since_paragraph: u64
+    priv long_help_seen: bool
+    priv max_print_line: u64
+    priv next_cancel_check: u64
+    priv initialization: bool
+    priv native_bootstrap: bool
+    priv capture_enabled: bool
+    priv dump: Option<latech.core.source.Origin>
+    priv locked: bool
+    priv finished: bool
+    priv tokens: u64
+    priv budget: u64
+    priv input_bytes: u64
+    priv replay: Vec<Replay>
+    priv frozen: bool
+    priv raw_noexpand: bool
+    priv converted_alias: Option<(PackedToken, u32)>
+    priv expansion_depth: u64
+    priv notice_bytes: u64
+    priv literal_depth: u64
+    priv defining_tokens: bool
+    priv scanner: Option<ScannerContext>
+    priv scanning_csname: bool
+    priv expanding_output: bool
+    priv number_depth: u64
+    priv dimension_depth: u64
+    priv expansion: ExpansionState
+    priv trace_ids: TraceIndex
+    priv deferred_traces: Set<u32>
+    priv definition_index: latech.core.source.DefinitionIndex
+    priv after_assignment: Option<TexToken>
+    priv conditionals: Vec<Conditional>
+    priv streams: Streams
+    priv em: i64
+    priv ex: Option<i64>
+    priv builders: Vec<Builder>
+    priv typeset: bool
+    priv paragraph_stats: ParagraphStatistics
+    priv box_output: Vec<u64>
+    priv font_output: Vec<(u16, bool)>
+    priv page: Page
+    priv pdftex: bool
+    priv output_lock: Option<(Option<i64>, latech.core.source.Origin)>
+    priv pdf: PdfRegistrations
+    priv pdf_budget: latech.core.pdf_input.Budget
+    priv latex: Latex
+    priv random: Random
+    priv state: State
+    priv alignment: AlignmentState
 }
 
 // Heap string clones round large allocations up to a power of two. Source
@@ -53,10 +116,10 @@ priv fn fork_state(s: State, copy_format_body: bool = true) -> State {
 
 // Preserve input, expansion and replay state, output buffers, counters and
 // budgets even when the loaded format supplies part of the snapshot.
-priv fn fork_preamble<P, Q>(e: TexEngine<P>, move provider: Q, format_files: Option<u64> = .None) -> TexEngine<Q> {
-    TexEngine {
-        provider: move provider, source_map: fork_source_map(e.source_map, format_files ?? 0), clock: e.clock,
-        observed: fork_clock(e.observed), input: e.input.clone(),
+priv fn save_preamble<P>(e: TexEngine<P>, format_files: Option<u64>) -> SavedPreamble {
+    SavedPreamble {
+        source_map: fork_source_map(e.source_map, format_files ?? 0), clock: e.clock,
+        observed: save_clock(e.observed), input: e.input.clone(),
         mode: e.mode, limits: e.limits, interaction: e.interaction, recovery_enabled: e.recovery_enabled,
         diagnostic_reports: e.diagnostic_reports, errors_since_paragraph: e.errors_since_paragraph,
         long_help_seen: e.long_help_seen, max_print_line: e.max_print_line, next_cancel_check: e.next_cancel_check,
@@ -96,15 +159,35 @@ priv fn snapshot<P>(e: TexEngine<P>, format_files: Option<u64>) -> Option<TexPre
         || !e.source_map.recovered_errors.is_empty() {
         return .None
     }
-    .Some(TexPreamble { saved: Box.new(fork_preamble(e, (), format_files)) })
+    .Some(TexPreamble { saved: Box.new(save_preamble(e, format_files)) })
 }
 
 pub fn TexPreamble.resume<P: latech.core.project.InputProvider>(preamble: TexPreamble, move provider: P)
     -> TexEngine<P> {
-    fork_preamble(preamble.saved.view(), move provider)
+    let e = preamble.saved.view()
+    TexEngine {
+        provider: move provider, source_map: fork_source_map(e.source_map, 0), clock: e.clock,
+        observed: restore_clock(e.observed), input: e.input.clone(),
+        mode: e.mode, limits: e.limits, interaction: e.interaction, recovery_enabled: e.recovery_enabled,
+        diagnostic_reports: e.diagnostic_reports, errors_since_paragraph: e.errors_since_paragraph,
+        long_help_seen: e.long_help_seen, max_print_line: e.max_print_line, next_cancel_check: e.next_cancel_check,
+        initialization: e.initialization, native_bootstrap: e.native_bootstrap, capture_enabled: e.capture_enabled,
+        dump: e.dump, locked: e.locked, finished: e.finished, tokens: e.tokens, budget: e.budget, input_bytes: e.input_bytes,
+        replay: e.replay.clone(), frozen: e.frozen, raw_noexpand: e.raw_noexpand, converted_alias: e.converted_alias,
+        expansion_depth: e.expansion_depth, notice_bytes: e.notice_bytes, literal_depth: e.literal_depth,
+        defining_tokens: e.defining_tokens, scanner: e.scanner, scanning_csname: e.scanning_csname,
+        expanding_output: e.expanding_output, number_depth: e.number_depth, dimension_depth: e.dimension_depth,
+        expansion: e.expansion.clone(), trace_capture: e.trace_capture,
+        trace_ids: e.trace_ids.clone(), deferred_traces: e.deferred_traces.clone(),
+        definition_index: e.definition_index.clone(), after_assignment: e.after_assignment, conditionals: e.conditionals.clone(),
+        streams: e.streams.clone(), em: e.em, ex: e.ex, builders: e.builders.clone(), typeset: e.typeset,
+        paragraph_stats: e.paragraph_stats.clone(), box_output: e.box_output.clone(), font_output: e.font_output.clone(),
+        page: e.page.clone(), pdftex: e.pdftex, output_lock: e.output_lock, pdf: e.pdf.clone(), pdf_budget: e.pdf_budget,
+        latex: e.latex.clone(), random: e.random.clone(), state: fork_state(e.state), alignment: e.alignment.clone()
+    }
 }
 
-priv fn edited_input_bytes(e: TexEngine<()>, text: str) -> Option<u64> {
+priv fn edited_input_bytes(e: SavedPreamble, text: str) -> Option<u64> {
     let map = e.source_map
     let previous = map.file_bytes(map.main_source)
     let end = e.input[0].next

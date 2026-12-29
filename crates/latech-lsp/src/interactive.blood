@@ -178,9 +178,11 @@ priv struct Runner {
     priv state: Shared<Mutex<Admission>>
     priv out: latech.lsp.wire.Outbound
     priv wake: std.sync.Channel<()>
+    priv preambles: PreambleCache = new_preamble_cache()
 }
 
 priv fn release_runner(move runner: Runner) {
+    release_preamble_cache(move runner.preambles)
     std.sync.Channel.release(move runner.wake)
     latech.lsp.wire.Outbound.release(move runner.out)
     Shared.release_mutex(move runner.state)

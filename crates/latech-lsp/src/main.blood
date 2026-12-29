@@ -426,7 +426,7 @@ pub fn serve(connection: latech.lsp.wire.Connection) -> latech.lsp.wire.NormalEx
     let result = scope {
         let queries = fork { run_worker(runner) }
         let workspace = fork { run_worker(search_runner) }
-        let jobs = fork { run_compiler(compiler, connection.outgoing) }
+        let jobs = fork { run_compiler(compiler, connection.outgoing, command_runner.preambles) }
         let pdf = fork { run_worker(command_runner) }
         let reply = try session(connection, worker, searches, commands, compiler)
         clear_compiler(compiler, true)

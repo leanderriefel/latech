@@ -302,9 +302,8 @@ priv fn publish_report(out: latech.lsp.wire.Outbound, compiler: Compiler, move r
     let _ = publish_current(out, compiler, uri, generation, "latech/sourceDiagnosticsComplete", complete)
 }
 
-priv fn run_compiler(compiler: Compiler, out: latech.lsp.wire.Outbound) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+priv fn run_compiler(compiler: Compiler, out: latech.lsp.wire.Outbound, preambles: PreambleCache) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let cached: Option<SourceContext> = .None
-    let preamble: Option<SourcePreamble> = .None
     let font: Option<latech.core.font.Font> = .None
     let failed: Option<(u64, str)> = .None
     loop {
@@ -312,8 +311,8 @@ priv fn run_compiler(compiler: Compiler, out: latech.lsp.wire.Outbound) needs { 
         let next = compiler.state.with { mut state => next_job(mut state, now) }
         match move next {
             .Stop => return,
-            .Reset => { cached = .None; failed = .None; preamble = .None },
-            .DropPreamble => { preamble = .None },
+            .Reset => { cached = .None; failed = .None; clear_preamble_cache(preambles) },
+            .DropPreamble => clear_preamble_cache(preambles),
             .Idle => { if (try compiler.wake.recv()).is_err() { return } },
             .Delay(ns) => { if compiler.wake.recv_timeout(ns) is .Err(.Closed) { return } },
             .Ready(job) => {
@@ -338,7 +337,7 @@ priv fn run_compiler(compiler: Compiler, out: latech.lsp.wire.Outbound) needs { 
                 }
                 if !(cached is .Some(context) && context.revision == profile.revision) {
                     cached = .None
-                    preamble = .None
+                    clear_preamble_cache(preambles)
                     let loaded = load_context(profile) catch {
                         PathError { message } => {
                             failed = .Some((profile.revision, message.clone()))
@@ -351,9 +350,10 @@ priv fn run_compiler(compiler: Compiler, out: latech.lsp.wire.Outbound) needs { 
                 let active = compile_current(compiler, job.raw.uri.as_str(), job.generation)
                 if !active { continue }
                 if cached is .Some(context) {
-                    let report = diagnose_source(job, context, compiler, move preamble)
-                    preamble = move report.preamble
-                    report.preamble = .None
+                    let report = diagnose_source(job, context, compiler, take_preamble_cache(preambles))
+                    if report.preamble.take() is .Some(saved) {
+                        publish_preamble_cache(preambles, context, job.root_revision, move saved)
+                    }
                     publish_report(out, compiler, move job.raw, job.generation, .Some(profile.revision), move report)
                 }
             },

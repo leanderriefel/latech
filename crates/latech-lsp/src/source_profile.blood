@@ -289,14 +289,15 @@ priv fn source_result(move outcome: Result<latech.pdf.SourceExecution, latech.co
     }
 }
 
-priv fn run_source(context: SourceContext, snapshot: SourceSnapshot, mut files: latech.host.LocalFiles)
+priv fn run_source(context: SourceContext, snapshot: SourceSnapshot, mut files: latech.host.LocalFiles,
+                   shared: Option<view SourcePreamble> = .None)
     -> latech.pdf.SourceExecution needs { std.sys.Fs, std.tasks.Tasks } fails { latech.core.project.ProjectError } {
     let preamble: Option<SourcePreamble> = .None
-    run_source_pass(context, snapshot, mut files, mut preamble, false)?
+    run_source_pass(context, snapshot, mut files, mut preamble, false, shared)?
 }
 
 priv fn run_source_pass(context: SourceContext, snapshot: SourceSnapshot, mut files: latech.host.LocalFiles,
-                        mut preamble: Option<SourcePreamble>, capture: bool)
+                        mut preamble: Option<SourcePreamble>, capture: bool, shared: Option<view SourcePreamble> = .None)
     -> latech.pdf.SourceExecution needs { std.sys.Fs, std.tasks.Tasks } fails { latech.core.project.ProjectError } {
     let .Some(profile) = snapshot.profile else {
         let map = latech.core.source.SourceMap.new()
@@ -307,7 +308,8 @@ priv fn run_source_pass(context: SourceContext, snapshot: SourceSnapshot, mut fi
         .Pdf => (profile.pdf_tokens, "maxPdfTokens", MAX_PDF_TOKENS)
     }
     let outcome: Result<latech.pdf.SourceExecution, latech.core.project.ProjectError> = files.with_provider { mut provider =>
-        if preamble is .Some(saved) {
+        let prior: Option<view SourcePreamble> = if preamble is .Some(local) { .Some(local) } else { shared }
+        if prior is .Some(saved) {
             let client = provider
             if move saved.state.resume(context.format, move client) is .Some(engine) {
                 return try latech.pdf.execute_source(mut engine)

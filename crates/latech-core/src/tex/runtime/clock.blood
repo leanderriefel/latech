@@ -18,10 +18,29 @@ priv struct ClockReads {
     used: std.cell.Cell<u8> = std.cell.Cell.new(0u8)
 }
 
-priv fn fork_clock(r: ClockReads) -> ClockReads {
+priv struct SavedClock {
+    creation_clock: Option<latech.core.project.JobClock>
+    registers: u8
+    dates: u8
+    startup: bool
+    watch: bool
+    stamp: u32
+    minute: u32
+    hour: u32
+    used: u8
+}
+
+priv fn save_clock(r: ClockReads) -> SavedClock {
+    SavedClock {
+        creation_clock: r.creation_clock, registers: r.registers, dates: r.dates, startup: r.startup, watch: r.watch,
+        stamp: r.stamp, minute: r.minute, hour: r.hour, used: r.used.get()
+    }
+}
+
+priv fn restore_clock(r: SavedClock) -> ClockReads {
     ClockReads {
         creation_clock: r.creation_clock, registers: r.registers, dates: r.dates, startup: r.startup, watch: r.watch,
-        stamp: r.stamp, minute: r.minute, hour: r.hour, used: std.cell.Cell.new(r.used.get())
+        stamp: r.stamp, minute: r.minute, hour: r.hour, used: std.cell.Cell.new(r.used)
     }
 }
 
