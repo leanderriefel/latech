@@ -135,7 +135,6 @@ priv fn compile_source_pdf(job: PdfJob, context: SourceContext, runner: Runner, 
     check_command(runner, serial, false)?
     if output.diagnostics != 0 { fail command_failure("source execution reported ${output.diagnostics} TeX diagnostics") }
     output.check_backend(profile.backend) catch { e => fail command_failure(e.message.clone()) }
-    if profile.backend is .Dvips { .. } { fail command_failure("dvips source PDF painting is unavailable") }
     let paint = latech.pdf.SourcePaintOptions {
         paper: profile.paper, backend: profile.backend.clone(), font_map: profile.font_map.clone(),
         encodings: profile.encodings.clone(), unicode_map: profile.unicode_map.clone()
@@ -149,7 +148,19 @@ priv fn compile_source_pdf(job: PdfJob, context: SourceContext, runner: Runner, 
         }
         check_command(runner, serial, false)?
         fonts.bind(mut output.pages)?
-        output.pages.paint(paint.paper)?
+        match paint.backend {
+            .Native => output.pages.paint(paint.paper)?
+            .Dvips { headers, eps } => {
+                let requests = output.dvips_resources() catch { e => fail command_failure(e.message.clone()) }
+                let inputs = latech.host.DvipsInputs.new()
+                for request in requests {
+                    check_command(runner, serial, false)?
+                    inputs.load(request, headers, eps, mut files, mut output.map)?
+                }
+                check_command(runner, serial, false)?
+                inputs.paint(output, paint.paper)?
+            }
+        }
     } catch {
         latech.core.project.InputError { message } => fail command_failure("PDF resource failed: $message"),
         latech.pdf.Error { message, .. } => fail command_failure("PDF rendering failed: $message"),
