@@ -82,13 +82,18 @@ priv struct Declarations {
     priv incomplete: bool = false
 }
 
-priv fn declarations(doc: Document, citations: latech.core.syntax.CitationSyntax) -> Declarations {
+priv fn tex_declarations(doc: Document) -> Declarations {
     let rows = Declarations {}
     for symbol in doc.syntax.symbols {
         let .Some(kind) = declaration_kind(doc, symbol) else { continue }
         if rows.spans.len() == 8192 { rows.incomplete = true; break }
         rows.spans.push((kind, symbol.span))
     }
+    rows
+}
+
+priv fn declarations(doc: Document, citations: latech.core.syntax.CitationSyntax) -> Declarations {
+    let rows = tex_declarations(doc)
     for item in citations.bibitems.view_of() {
         if rows.spans.len() == 8192 { rows.incomplete = true; break }
         rows.spans.push((20, item.key))

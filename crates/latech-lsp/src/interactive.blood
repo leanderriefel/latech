@@ -30,17 +30,21 @@ pub fn Query.decode(request: latech.lsp.wire.Request) -> Option<Query> fails { P
     }
 }
 
+priv fn append_symbol(mut rows: Vec<latech.json.Value>, text: str, index: latech.core.source.LineIndex,
+                      kind: u64, span: latech.core.source.Span, max_nodes: u64) fails { QueryError } {
+    let range = Range { start: index.position(span.start) ?? return, end: index.position(span.end) ?? return }
+    rows.push(object([("kind", number(kind)), ("name", .String(text[span.start..span.end].clone())),
+        ("range", range.to_json()), ("selectionRange", range.to_json())]))
+    if rows.len() > max_nodes / 13 { fail .OutputLimit }
+}
+
 pub fn document_symbols(doc: Document, max_nodes: u64, cancelled: () -> bool) -> latech.json.Value fails { QueryError } {
     let rows: Vec<latech.json.Value> = []
     let index = latech.core.source.LineIndex.new(doc.text)
     for symbol in doc.syntax.symbols {
         if cancelled() { fail .Cancelled }
         let .Some(kind) = declaration_kind(doc, symbol) else { continue }
-        let span = symbol.span
-        let range = Range { start: index.position(span.start) ?? continue, end: index.position(span.end) ?? continue }
-        rows.push(object([("kind", number(kind)), ("name", .String(doc.text[span.start..span.end].clone())),
-            ("range", range.to_json()), ("selectionRange", range.to_json())]))
-        if rows.len() > max_nodes / 13 { fail .OutputLimit }
+        append_symbol(mut rows, doc.text, index, kind, symbol.span, max_nodes)?
     }
     .Array(rows)
 }
@@ -143,7 +147,7 @@ priv struct Work {
     priv query: Query
 }
 
-priv enum Job { Document(Work), Search(Search), Compile(PdfJob) }
+priv enum Job { Document(Work), Outline(str, Declarations), Search(Search), Compile(PdfJob) }
 
 priv struct Pending {
     priv id: latech.lsp.wire.RequestId
@@ -210,7 +214,15 @@ priv fn cancel(worker: Worker, id: Option<latech.lsp.wire.RequestId>) -> Vec<lat
     }
 }
 
+priv const MAX_SYNCHRONOUS_OUTLINE_BYTES: u64 = 8 * 1024
+
 priv fn submit(worker: Worker, id: latech.lsp.wire.RequestId, uri: str, doc: Document, move query: Query) -> Option<latech.lsp.wire.Response> {
+    if query is .Symbols && doc.text.len() <= MAX_SYNCHRONOUS_OUTLINE_BYTES {
+        let outline = tex_declarations(doc)
+        if !outline.incomplete {
+            return enqueue(worker, id, uri, doc.generation, doc.text.len(), .Outline(doc.text.clone(), move outline), 8)
+        }
+    }
     let identity = if doc.identity == 0 { worker.state.with_mutex { s => std.u64.MAX - s.serial } } else { doc.identity }
     enqueue(worker, id, uri, doc.generation, doc.text.len(),
         .Document(Work { text: doc.text.clone(), version: doc.version, identity, query }), 8)
@@ -326,6 +338,16 @@ priv fn prepare_job_frame(runner: Runner, serial: u64, id: latech.lsp.wire.Reque
     match move job {
         .Compile(pdf) => prepare_response(runner.out, execute_command(pdf, runner, serial, id))?,
         .Document(work) => prepare_query(runner.out, id, move work, mut cache, cancelled)?,
+        .Outline(text, outline) => {
+            if cancelled() { fail .Cancelled }
+            let rows: Vec<latech.json.Value> = []
+            let lines = latech.core.source.LineIndex.new(text)
+            for (kind, span) in outline.spans {
+                if cancelled() { fail .Cancelled }
+                append_symbol(mut rows, text, lines, kind, span, runner.out.output_limit().max_nodes)?
+            }
+            prepare_response(runner.out, latech.lsp.wire.Response.new_ok(id.clone(), .Array(rows)))?
+        },
         .Search(search) => {
             let (symbols, warning) = search_workspace(mut index, move search, cancelled)?
             if move warning is .Some(message) {
