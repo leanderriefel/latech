@@ -2092,21 +2092,48 @@ static bool same(VM *v, Eq a, Eq b) {
     return *x == *y && !memcmp(x, y, (*x + 2) * sizeof(T));
 }
 
+static inline bool branch_end(int op, T *depth) {
+    if (op < If) return false;
+    if (op <= Ifcsname)
+        (*depth)++;
+    else if (op == Fi && *depth)
+        (*depth)--;
+    else if (!*depth && (op == Else || op == Or || op == Fi))
+        return true;
+    return false;
+}
+
 static int skip_branch(VM *v) {
     v->restricted++;
     T depth = 0;
+    int op;
     for (;;) {
-        T t = need(v);
-        int op = meaning(v, t).op;
-        if (op >= If && op <= Ifcsname)
-            depth++;
-        else if (op == Fi && depth)
-            depth--;
-        else if (!depth && (op == Else || op == Or || op == Fi)) {
-            v->restricted--;
-            return op;
+        // Batch skipped list tokens only when no outer error or token
+        // limit can interrupt the span. Parameters still go through raw.
+        if (v->top && !v->outer) {
+            Frame *f = &v->stack[v->top - 1];
+            if (f->n && f->n <= v->remaining) {
+                Cursor c = {f->p, f->n};
+                while (c.n) {
+                    T t = *c.p;
+                    if (!t || t - ARG - 1 < 9) break;
+                    step(&c);
+                    if (t < CS) continue;
+                    op = meaning(v, t & ~LITERAL).op;
+                    if (branch_end(op, &depth)) {
+                        commit(v, f, c);
+                        goto done;
+                    }
+                }
+                commit(v, f, c);
+            }
         }
+        op = meaning(v, need(v)).op;
+        if (branch_end(op, &depth)) break;
     }
+done:
+    v->restricted--;
+    return op;
 }
 
 static T comparison_char(VM *v) {
