@@ -1,5 +1,118 @@
 namespace latech.scripts.showcase
 
+priv const STATUS_METHOD: str = "Blood pdf, pdftotext -layout, pdftoppm -cropbox 144 dpi RGB, native build status"
+
+priv struct GalleryFormats {
+    root: str
+    historical: bool = false
+    hashes: Map<str, str> = []
+    drivers: Map<str, Vec<str>> = []
+    cvm_key: Option<str> = .None
+}
+
+// CVM2 image_size in tex_cvm.c counts the pool, typefaces, symbols, registers and names.
+priv fn cvm_envelope(data: [u8]) -> bool {
+    if data.len() < 32 || !data.starts_with(b"CVM2") { return false }
+    let pool = data.load_u32_le(4).to_u64()
+    let names = data.load_u32_le(8).to_u64()
+    let symbols = data.load_u32_le(12).to_u64()
+    let fonts = data.load_u32_le(20).to_u64()
+    let registers = data.load_u32_le(28).to_u64()
+    pool > 0 && symbols >= 256 && symbols <= 65536 && fonts < 1024 &&
+        data.len() == 32 + 4 * pool + 300 * (fonts + 1) + 12 * (symbols + registers) + names
+}
+
+priv fn format_hash(cache: str, driver: str, key: str) -> str needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if std.sys.Fs.lstat(cache)?.kind != .Dir { fail Error { reason: "expected a real cache directory at $cache" } }
+    if driver == "CVM" {
+        let dir = "$cache/cvm/$key"
+        if std.sys.Fs.lstat("$cache/cvm")?.kind != .Dir || std.sys.Fs.lstat(dir)?.kind != .Dir {
+            fail Error { reason: "invalid CVM cache directory $dir" }
+        }
+        let data = std.sys.Fs.read_regular_bounded_nofollow("$dir/pdflatex.cvm", 272 * 1024 * 1024)?
+        if !cvm_envelope(data) {
+            fail Error { reason: "invalid CVM format in $dir" }
+        }
+        return latech.scripts.archive.digest(data)
+    }
+    let .Some(path) = stock_file("$cache/formats", true)? else { fail Error { reason: "missing Blood format in $cache" } }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, 256 * 1024 * 1024 + 32)?
+    let bytes = data.view_of()
+    // The stock cache appends a 32-byte installation fingerprint to the snapshot.
+    if bytes.len() <= 80 || !bytes.starts_with(b"LTBLOOD\n") || bytes.load_u32_le(12).to_u64() != bytes.len() - 80 ||
+        !bytes[bytes.len()-64..bytes.len()-32].eq(std.hash.blake3(bytes[..bytes.len()-64])) {
+        fail Error { reason: "invalid Blood format in $cache" }
+    }
+    latech.scripts.archive.digest(data)
+}
+
+priv fn record_format(mut formats: GalleryFormats, p: Project, area: str, warmup: bool, drivers: Vec<str>, line: str)
+    -> str needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let parts = line.split(" ")
+    let driver = parts[0].clone()
+    let cvm = driver == "CVM"
+    if parts.len() != (if cvm { 4 } else { 3 }) || parts[1] != "format" || drivers.contains(driver) ||
+        (cvm && !drivers.is_empty()) {
+        fail Error { reason: "unexpected format status for ${p.id}: $line" }
+    }
+    let key = if cvm { parts[3].clone() } else { "" }
+    if cvm {
+        if key.len() != 32 || !std.enc.is_lower_hex(key) || (formats.cvm_key ?? key) != key {
+            fail Error { reason: "invalid or changed CVM format key for ${p.id}" }
+        }
+        formats.cvm_key = .Some(key.clone())
+    }
+    let name = "$area/$driver"
+    if formats.hashes.contains(name) {
+        if parts[2] != "reused" { fail Error { reason: "$driver format cache missed for ${p.id}" } }
+    } else {
+        if !warmup || parts[2] != "created" { fail Error { reason: "expected $driver format creation in $area" } }
+        formats.hashes.insert(name, format_hash("${formats.root}/$area", driver, key)?)
+    }
+    driver
+}
+
+priv fn check_native(mut formats: GalleryFormats, p: Project, expected_bib: u64, warmup: bool, setup: bool, log: str)
+    needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if formats.historical {
+        check_console(p, warmup, log)?
+        if setup {
+            if !log.contains("Preparing LaTeX from") { fail Error { reason: "no format preparation in the empty-cache run" } }
+            check_cache(formats.root)?
+        }
+        return
+    }
+    let area = if setup { "empty-cache" } else { "warm-cache" }
+    let unit = if p.pages == 1 { "page" } else { "pages" }
+    let summary = "Wrote main.pdf (${p.pages} $unit, ${p.passes} passes)."
+    let wrote = false
+    let drivers: Vec<str> = []
+    let bib: u64 = 0
+    let prepared = false
+    for line in log.lines() {
+        if line.starts_with("Wrote ") {
+            if wrote || line != summary { fail Error { reason: "unexpected native summary for ${p.id}: $line" } }
+            wrote = true
+        } else if line.starts_with("CVM format") || line.starts_with("Blood format") {
+            if bib > 0 { fail Error { reason: "format changed after BibTeX for ${p.id}" } }
+            let driver = record_format(mut formats, p, area, warmup, drivers, line)?
+            prepared = line == "Blood format created"
+            drivers.push(driver)
+        } else if line == "CVM ran native BibTeX" || line == "Blood ran native BibTeX" {
+            if drivers.is_empty() || line != "${drivers[drivers.len() - 1]} ran native BibTeX" {
+                fail Error { reason: "unexpected BibTeX driver for ${p.id}" }
+            }
+            bib += 1
+        }
+    }
+    if !wrote || drivers.is_empty() || bib != expected_bib || log.contains("Preparing LaTeX from") != prepared ||
+        log.contains("Running BibTeX in memory") != (expected_bib > 0 && drivers.contains("Blood")) {
+        fail Error { reason: "missing or inconsistent native build status for ${p.id}" }
+    }
+    if warmup && !setup { formats.drivers.insert(p.id.clone(), drivers) }
+    else if formats.drivers.lookup(p.id) != .Some(drivers) { fail Error { reason: "native driver changed for ${p.id}" } }
+}
+
 priv fn settled(log: str, dir: str) fails { Error } {
     for warning in ["There were undefined references", "There were undefined citations",
         "Rerun to get cross-references right", "Label(s) may have changed"] {
@@ -14,17 +127,14 @@ priv fn check_gallery_reference(engine: str, log: str, dir: str) fails { Error }
 }
 
 priv fn check_attempt(dir: str, p: Project, record: Case, engine: str, warmup: bool, setup: bool,
-    mut audit: Option<GalleryAudit>)
+    mut audit: Option<GalleryAudit>, mut formats: GalleryFormats)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
     fails { Error, std.sys.IoError, NotFound, std.json.Bad, latech.scripts.conformance.RenderError } {
     check_sources(p, dir, record.inputs)?
     let row = record.engines.get(engine)?
     let log = std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$dir/console.txt", 16777216)?)
     if engine == "latech" {
-        check_console(p, warmup, log)?
-        if setup && !log.contains("Preparing LaTeX from") {
-            fail Error { reason: "no format preparation in the empty-cache run" }
-        }
+        check_native(mut formats, p, record.bibtex_runs, warmup, setup, log)?
     } else {
         if row.pdf.structure_sha256.is_some() { check_gallery_reference(engine, log, dir)? }
         settled(std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$dir/main.log", 16777216)?), dir)?
@@ -34,17 +144,30 @@ priv fn check_attempt(dir: str, p: Project, record: Case, engine: str, warmup: b
     verify_gallery_file(path, data, row, !warmup || setup, mut audit)?
 }
 
-priv fn has_format(directory: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn stock_file(directory: str, current: bool) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.lstat(directory)?.kind != .Dir { return .None }
+    let path: Option<str> = .None
     for entry in std.sys.Fs.list(directory)? {
-        if entry.kind is .File && entry.name.starts_with("pdflatex-") && entry.name.ends_with(".cache")
-            && std.sys.Fs.lstat("$directory/${entry.name}")?.len > 0 { return true }
+        let name = entry.name.strip_prefix("pdflatex-") ?? continue
+        let key = name.strip_suffix(".cache") ?? continue
+        if path.is_some() || key.is_empty() || (current && key.len() != 16) ||
+            !std.enc.is_lower_hex(key) || entry.kind != .File { return .None }
+        let file = "$directory/${entry.name}"
+        let stat = std.sys.Fs.lstat(file)?
+        if stat.kind != .File || stat.len == 0 { return .None }
+        path = .Some(file)
     }
-    false
+    path
+}
+
+priv fn has_format(directory: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    stock_file(directory, false)?.is_some()
 }
 
 priv fn check_cache(dir: str) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     let cache = "$dir/empty-cache"
-    if !has_format(cache)? && (!std.sys.Fs.exists("$cache/formats")? || !has_format("$cache/formats")?) {
+    if std.sys.Fs.lstat(cache)?.kind != .Dir ||
+        (!has_format(cache)? && (!std.sys.Fs.exists("$cache/formats")? || !has_format("$cache/formats")?)) {
         fail Error { reason: "empty-cache run produced no reusable format" }
     }
 }
@@ -75,6 +198,7 @@ priv fn check_run(dir: str, report: Report, move audit: Option<GalleryAudit>)
     if report.inspection.is_some() && tools.contains("xelatex.fmt") != report.tools_sha256.contains("xelatex.fmt") {
         fail Error { reason: "inconsistent private XeLaTeX format" }
     }
+    let formats = GalleryFormats { root: dir.clone(), historical: report.inspection != .Some(STATUS_METHOD.clone()) }
     let count: u64 = 0
     let ids = engines()
     for p in gallery() {
@@ -89,7 +213,7 @@ priv fn check_run(dir: str, report: Report, move audit: Option<GalleryAudit>)
                     let ms: Option<f64> = if round == 0 { .None } else { .Some(row.samples_ms[round-1]) }
                     check_gallery_attempt(path, p, engine, row, tools, ms)?
                 }
-                check_attempt(path, p, item, engine, round == 0, false, mut audit)?
+                check_attempt(path, p, item, engine, round == 0, false, mut audit, mut formats)?
                 count += 1
             }
         }
@@ -99,8 +223,8 @@ priv fn check_run(dir: str, report: Report, move audit: Option<GalleryAudit>)
     if report.inspection.is_some() {
         check_gallery_attempt("$dir/setup", p, "latech", report.cases.get(p.id)?.engines.get("latech")?, tools, .Some(setup.ms))?
     }
-    check_attempt("$dir/setup", p, report.cases.get(p.id)?, "latech", true, true, mut audit)?
-    check_cache(dir)?
+    check_attempt("$dir/setup", p, report.cases.get(p.id)?, "latech", true, true, mut audit, mut formats)?
+    if formats.hashes != report.formats_sha256 { fail Error { reason: "gallery format hashes changed" } }
     std.sys.Stdio.write_out("Verified $count archived builds and first use at ${report.revision}.")?
     if audit is .Some(live) {
         std.sys.Stdio.write_out("\n")?

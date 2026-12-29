@@ -87,6 +87,7 @@ priv struct Report {
     tools_sha256: Map<str, str>
     @std.Json(omit_empty) pymupdf: Option<str> = .None
     @std.Json(omit_empty) inspection: Option<str> = .None
+    @std.Json(omit_empty) formats_sha256: Map<str, str> = []
     @std.Json(omit_empty) preview_renderer: Option<str> = .None
     rounds: u64
     cases: Map<str, Case>
@@ -168,7 +169,7 @@ priv fn validate(report: Report) needs { std.sys.Fs } fails { Error, std.sys.IoE
     }
     if report.cases.len() != 4 || report.rounds < 5 { fail Error { reason: "incomplete showcase run" } }
     if report.inspection is .Some(method) {
-        if method != GALLERY_METHOD || report.pymupdf.is_some() {
+        if (method != GALLERY_METHOD && method != STATUS_METHOD) || report.pymupdf.is_some() {
             fail Error { reason: "unknown or mixed gallery inspection methods" }
         }
         for id in ["latech", "kpsewhich", "pdftotext", "pdftoppm", "xdvipdfmx"] {
@@ -195,6 +196,11 @@ priv fn validate(report: Report) needs { std.sys.Fs } fails { Error, std.sys.IoE
             fail Error { reason: "missing provenance for $engine" }
         }
     }
+    if report.inspection == .Some(STATUS_METHOD.clone()) {
+        if report.formats_sha256.is_empty() || report.formats_sha256.values_view().any({ hash => !hash_ok(hash) }) {
+            fail Error { reason: "missing or invalid format hashes" }
+        }
+    } else if !report.formats_sha256.is_empty() { fail Error { reason: "unexpected format hashes" } }
     if report.first_use is .Some(setup) && (setup.project != "charging-curve" || setup.ms <= 0.0) {
         fail Error { reason: "invalid first-use measurement" }
     }
@@ -214,7 +220,7 @@ priv fn validate(report: Report) needs { std.sys.Fs } fails { Error, std.sys.IoE
 priv fn check_revision(revision: str) needs { std.sys.Process } fails { Error, std.sys.IoError } {
     let cmd = std.sys.command("git")
     cmd.args = ["diff", "--quiet", revision.clone(), "--", ":/workspace.blood", ":/package.lock", ":/assets",
-        ":/crates/latech-core", ":/crates/latech-cli", ":/crates/latech-pdf", ":/crates/latech-host", ":/crates/latech-json"]
+        ":/crates/latech-core", ":/crates/latech-cli", ":/crates/latech-accel", ":/crates/latech-pdf", ":/crates/latech-host", ":/crates/latech-json"]
     if !(std.sys.Process.run_status(cmd)?.status is .Code(0)) {
         fail Error { reason: "compiler inputs differ from measured revision $revision or its history is missing" }
     }

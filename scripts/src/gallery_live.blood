@@ -59,7 +59,8 @@ priv fn gallery_cpu() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     std.sys.Env.var_non_empty("PROCESSOR_IDENTIFIER")
 }
 
-priv fn sample(job: GalleryJob, p: Project, item: Case, engine: str, round: u64, setup: bool) -> (Run, f64)
+priv fn sample(job: GalleryJob, p: Project, item: Case, engine: str, round: u64, setup: bool,
+    mut formats: GalleryFormats) -> (Run, f64)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio }
     fails { Error, std.sys.IoError, std.Malformed, NotFound, std.json.Bad, latech.scripts.conformance.RenderError } {
     let dir = if setup { "${job.root}/setup" } else { "${job.root}/${p.id}/$round/$engine" }
@@ -72,8 +73,7 @@ priv fn sample(job: GalleryJob, p: Project, item: Case, engine: str, round: u64,
     if run.failure is .Some(reason) { fail Error { reason: "$reason in $dir" } }
     check_sources(p, dir, item.inputs)?
     if engine == "latech" {
-        check_console(p, round == 0, run.log)?
-        if setup && !run.log.contains("Preparing LaTeX from") { fail Error { reason: "missing format preparation in $dir" } }
+        check_native(mut formats, p, item.bibtex_runs, round == 0, setup, run.log)?
     } else {
         check_gallery_reference(engine, run.log, dir)?
         settled(std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$dir/main.log", 16777216)?), dir)?
@@ -122,9 +122,10 @@ priv fn measure_gallery(args: Args)
         revision, date: date[..10].clone(), rounds: args.rounds ?? 5, cases: [], first_use: .None,
         machine: Machine { os: tools.system.clone(), arch: .Some(tools.cpu.clone()), cpu: tools.cpu.clone(),
             logical_cpus: tools.cores, model: gallery_cpu() },
-        versions: tools.versions.clone(), tools_sha256: tools.hashes.clone(), inspection: .Some(GALLERY_METHOD.clone())
+        versions: tools.versions.clone(), tools_sha256: tools.hashes.clone(), inspection: .Some(STATUS_METHOD.clone())
     }
     let job = GalleryJob { root: root.clone(), tools, renderer: audit.renderer, layout: audit.layout }
+    let formats = GalleryFormats { root: root.clone() }
     let ids = engines()
     let timed: Vec<str> = if args.benchmark.is_empty() { ["charging-curve", "charging-slides"] } else { args.benchmark.clone() }
     let failed = false
@@ -137,7 +138,7 @@ priv fn measure_gallery(args: Args)
                 if args.references_only && engine == "latech" { continue }
                 // Keep independent warmup failures visible. Never time a partial run.
                 try {
-                    let (row, _) = sample(job, p, item, engine, round, false)?
+                    let (row, _) = sample(job, p, item, engine, round, false, mut formats)?
                     item.engines.insert(engine.clone(), row)
                 } catch {
                     Error { reason } | latech.scripts.conformance.RenderError { reason } => {
@@ -160,8 +161,8 @@ priv fn measure_gallery(args: Args)
     }
     job.tools.first_use(root)?
     let first = gallery()[0].clone()
-    let (_, ms) = sample(job, first, report.cases.get(first.id)?, "latech", 0, true)?
-    check_cache(root)?
+    let (_, ms) = sample(job, first, report.cases.get(first.id)?, "latech", 0, true, mut formats)?
+    report.formats_sha256 = move formats.hashes
     report.first_use = .Some(FirstUse { project: first.id.clone(), ms })
     validate(report)?
     check_revision(report.revision)?

@@ -4,23 +4,28 @@ namespace latech.scripts.conformance
 // xetex and xdvipdfmx, but omits the xelatex launcher and prebuilt format.
 pub const XELATEX_INI: str = "f5899dd0570a114b89e6e78f48b885e78fe26857376c26cc4c394eb5c607e6bc"
 
-priv fn gallery_environment(private: str, cache: str) -> Vec<str> needs { std.sys.Env } {
-    let env = configured_benchmark_env(private)
+priv fn gallery_environment(env: Vec<str>, private: str, cache: str, enable_status: bool) -> Vec<str> {
     let result: Vec<str> = []
     for value in env {
         let key = value.split("=")[0].ascii_upper_str()
-        if key != "LATECH_CACHE_DIR" && key != "TEXMFCACHE" { result.push(value.clone()) }
+        match key {
+            "LATECH_CACHE_DIR" | "TEXMFCACHE" => continue,
+            "LATECH_BUILD_STATUS" | "LATECH_TIMINGS" | "LATECH_ENGINE" | "LATECH_DAEMON" |
+            "LATECH_PREAMBLE_CACHE" | "LATECH_PREAMBLE_FORMAT" if enable_status => continue,
+            _ => result.push(value.clone())
+        }
     }
     result.push("LATECH_CACHE_DIR=$cache")
+    if enable_status { result.push("LATECH_BUILD_STATUS=1") }
     result.push("TEXMFCACHE=$private")
     result
 }
 
 pub fn ComparisonTools.first_use(mut context: ComparisonTools, root: str)
-    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    needs { std.sys.Fs } fails { std.sys.IoError } {
     let cache = std.path.join(root, "empty-cache")
     std.sys.Fs.create_dir(cache)?
-    context.env = gallery_environment(std.path.join(root, "empty-texmf"), cache)
+    context.env = gallery_environment(context.env, std.path.join(root, "empty-texmf"), cache, false)
 }
 
 priv fn prepare_xelatex(mut context: ComparisonTools, root: str)
@@ -54,7 +59,7 @@ pub fn ComparisonTools.enable_gallery(mut context: ComparisonTools, bin: str, ro
     let dir = std.path.resolve(bin)?
     let cache = std.path.join(root, "warm-cache")
     std.sys.Fs.create_dir(cache)?
-    context.env = gallery_environment(std.path.join(root, "empty-texmf"), cache)
+    context.env = gallery_environment(context.env, std.path.join(root, "empty-texmf"), cache, true)
     let names: Vec<str> = if private_format { ["lualatex", "xetex", "xdvipdfmx"] } else { ["lualatex", "xelatex", "xdvipdfmx"] }
     for name in names {
         let .Some(path) = baseline_program(.Some(dir.clone()), name)? else { fail RenderError { reason: "missing program $name in $dir" } }
