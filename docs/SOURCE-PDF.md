@@ -77,6 +77,44 @@ leaves existing auxiliary files alone and reads a supplied BBL. Use
 Set `LATECH_TIMINGS=1` to see which passes resumed a preamble, when
 CVM ran BibTeX and why it retried with Blood.
 
+### Check format reuse
+
+Set `LATECH_BUILD_STATUS=1` for a short account of the work done on stderr.
+
+```sh
+LATECH_BUILD_STATUS=1 latech build paper.tex --fresh
+LATECH_BUILD_STATUS=1 latech build paper.tex --no-cache
+```
+
+On Linux, look for `CVM format created` on the first run and
+`CVM format reused` with the same 32-digit hexadecimal key on the second.
+Blood reports `Blood format created` or `Blood format reused` when it
+initializes a stock format. An automatic retry can report both engines.
+Each successful native BibTeX run adds a line such as `CVM ran native BibTeX`.
+A build that skips a step emits no status for it.
+
+### Set the job clock
+
+Both build engines use one clock across all passes. `SOURCE_DATE_EPOCH`
+sets `\pdfcreationdate` from Unix seconds in UTC. Set `FORCE_SOURCE_DATE=1`
+as well to give `\year`, `\month`, `\day` and `\time` that same date and
+minute. Otherwise those registers use the local wall clock.
+
+```sh
+SOURCE_DATE_EPOCH=951827696 FORCE_SOURCE_DATE=1 latech build paper.tex
+```
+
+This sets `\pdfcreationdate` to `D:20000229123456Z` and `\time` to 754
+minutes after midnight on 29 February 2000. CVM checks the clock values
+the preamble used before restoring it. A changed value can require a new
+preamble even if the source is unchanged. Explicit register assignments
+in the document still take effect.
+
+The stock LaTeX kernel saves the creation date in `\c_sys_timestamp_str`
+at startup. CVM can [refresh that value](PERFORMANCE.md#cvm-preamble-reuse-on-2026-12-29)
+on a private copy if the preamble never inspected it. A preamble that
+copies the date with `\let` or `\edef` needs a fresh pass when it changes.
+
 ### Type 1 fonts in CVM
 
 CVM embeds a subset of supported Computer Modern and CM-Super Type 1
@@ -121,7 +159,7 @@ only. The Linux project output cache remains separate.
 During a multi-pass `latech build --engine blood`, Latech can resume the interpreter
 near `\begin{document}`. The literal text suggests where to take a snapshot.
 TeX still processes every token under the active category codes. All
-passes share one UTC job clock. A new build can reuse a saved preamble and
+passes share one [job clock](#set-the-job-clock). A new build can reuse a saved preamble and
 auxiliary files after a body edit. Set `LATECH_PREAMBLE_CACHE=0` to
 disable persistent preamble and auxiliary reuse.
 

@@ -17,6 +17,36 @@ and [ec91cc55](BLOOD-BENCHMARKS-ec91cc55.md) ([samples](../benchmarks/blood-ec91
 The [parser](../benchmarks/parser-877f57ea.tsv) and
 [layout](../benchmarks/layout-4f873bc2.tsv) samples cover individual components.
 
+## CVM preamble reuse on 2026-12-29
+
+The stock LaTeX kernel stores a creation timestamp before opening the main
+source. Discarding the entire preamble each time that value changed made
+ordinary edits pay for kernel and package work again. CVM can now update
+the saved timestamp if the preamble left it unread. A direct date expansion
+or a lookup of the stored value still makes a changed date invalidate the
+snapshot. A changed minute, day, month or year can also require a restart.
+
+Two Linux x86-64 release builds used the same [job clock](SOURCE-PDF.md#set-the-job-clock).
+The first invalidated the preamble on every timestamp change. The second
+refreshed the unused value. The article printed its date, time and kernel
+timestamp in the body. The [PGFPlots example](../examples/charging-curve/main.tex)
+used the original CSV data.
+
+| Input | Clock | Invalidate, ms | Refresh, ms | Refresh faster |
+| --- | --- | ---: | ---: | ---: |
+| Article | Fixed | 15.602 | 15.437 | 6/12 |
+| Article | Advance one second | 24.778 | 15.263 | 12/12 |
+| PGFPlots | Fixed | 67.348 | 67.989 | 4/12 |
+| PGFPlots | Advance one second | 247.874 | 67.978 | 12/12 |
+
+Blood 0.0.23 built both versions. Each row gives median wall time over 12
+alternating pairs after three warmup pairs on one logical CPU. Both sides
+ran `latech build main.tex --engine cvm` with warm caches, timing and status
+output enabled and `FORCE_SOURCE_DATE=1`. Each measured process executed
+one TeX pass. The advancing runs incremented `SOURCE_DATE_EPOCH` within one
+minute. All 48 measured pairs produced byte-identical PDFs. These runs
+show no consistent gain with a fixed clock.
+
 ## Linux build result reuse on 2026-12-27
 
 On the [research paper](../examples/research-paper/main.tex), an unchanged
