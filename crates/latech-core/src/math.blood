@@ -445,9 +445,14 @@ priv fn atom(mut p: Parser, floor: Option<u64>) -> Atom fails { latech.core.sour
     let .Some(t) = take_token(mut p) else { fail missing(p, "missing math argument") }
     let value = match t.kind {
         .Character(_, .BeginGroup) => {
-            let body = sequence(mut p, .Group(t.origin))?
+            let atoms: Vec<Atom> = []
+            sequence_atoms(mut p, .Group(t.origin), previous, mut atoms)?
             p.cursor += 1
-            Atom { value: body }
+            // AMS detects a relation by the space it would add between
+            // ordinary neighbors. A style switch can suppress either gap.
+            let relation_argument = floor.is_none() && atoms.len() == 1 && atoms[0].class == .Rel &&
+                ((atoms[0].style is .Display | .Text) || (p.context.style is .Display | .Text))
+            Atom { value: compose(move atoms), class: if relation_argument { .Rel } else { .Ord } }
         }
         .Character(c, .Letter | .Other) => {
             if floor is .Some(start) && (digit(c) || (c == '.' && decimal_tail(p))) {
