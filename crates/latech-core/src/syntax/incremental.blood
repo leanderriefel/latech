@@ -118,15 +118,8 @@ priv fn plain_word(word: str) -> bool {
 }
 
 priv fn plain_leaf(tree: SyntaxTree, token: u64) -> bool {
-    let lo: u64 = 0
-    let hi = tree.nodes.len()
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2
-        if tree.nodes[mid].first_token <= token { lo = mid + 1 } else { hi = mid }
-    }
-    if lo == 0 { return false }
-    let node = tree.nodes[lo - 1]
-    if node.first_token != token || node.kind() != .Token(.Text) { return false }
+    let node = token_leaf(tree, token) ?? return false
+    if node.kind() != .Token(.Text) { return false }
     let parent = node.parent() ?? return false
     tree.nodes[parent].kind() is .Document | .Environment
 }

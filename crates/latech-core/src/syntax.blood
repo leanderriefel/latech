@@ -3,6 +3,7 @@ namespace latech.core.syntax
 pub const NODE_WORDS: u64 = 7
 pub const NO_PARENT: u32 = 0xffffffff
 pub const ENVIRONMENT_LABEL: u32 = 0x80000000
+pub const FRAME_TITLE_LEVEL: u8 = 8
 
 @derive(Copy, Eq, Show)
 pub enum NodeKind {
@@ -220,6 +221,17 @@ priv fn finish(mut tree: SyntaxTree, id: u64, end: u64, token: u64) {
 priv fn leaf(mut tree: SyntaxTree, scan: Scan, parent: u64, i: u64) {
     let token = scan.tokens[i]
     let _ = node(mut tree, parent, leaf_label(token.kind), token.span, i, i + 1)
+}
+
+priv fn token_leaf(tree: SyntaxTree, token: u64) -> Option<Node> {
+    let lo: u64 = 0
+    let hi = tree.nodes.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if tree.nodes[mid].first_token <= token { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 || tree.nodes[lo - 1].first_token != token { return .None }
+    .Some(tree.nodes[lo - 1])
 }
 
 priv fn marker(mut tree: SyntaxTree, scan: Scan, parent: u64, i: u64, end: u64) {
@@ -637,6 +649,52 @@ priv fn argument_start(scan: Scan, index: u64, star: bool, notes: u64) -> u64 {
     next
 }
 
+@derive(Copy, Eq)
+priv enum FrameTitle { Inline, Explicit }
+
+priv fn frame_argument(scan: Scan, start: u64) -> Option<u64> {
+    let next = significant(scan, start)
+    for i in start..next {
+        if scan.tokens[i].kind != .Whitespace { continue }
+        // A blank line inserts a paragraph break. Comment lines split the
+        // whitespace into separate tokens and do not end the argument list.
+        let gap: [u8] = spelling(scan, i)
+        let end = gap.find_byte2(0, gap.len(), '\r', '\n')
+        if end == gap.len() { continue }
+        let after = end + (if gap[end..].starts_with("\r\n") { 2 } else { 1 })
+        if gap.find_byte2(after, gap.len(), '\r', '\n') < gap.len() { return .None }
+    }
+    .Some(next)
+}
+
+priv fn add_frame_title(mut tree: SyntaxTree, scan: Scan, after: u64, scope: u64, form: FrameTitle) {
+    let next = frame_argument(scan, after) ?? return
+    if spelling(scan, next).starts_with("<") {
+        loop {
+            if next >= scan.tokens.len() || scan.tokens[next].kind != .Text { return }
+            let part = spelling(scan, next)
+            next = frame_argument(scan, next + 1) ?? return
+            if (try part.find(">")) is .Ok(end) {
+                if end + 1 != part.len() { return }
+                break
+            }
+        }
+    }
+    if form == .Inline && spelling(scan, next) == "[" && spelling(scan, significant(scan, next + 1)).starts_with("<") {
+        let close = mate(scan, next) ?? return
+        if !spelling(scan, previous(scan, close) ?? return).ends_with(">") { return }
+        next = frame_argument(scan, close + 1) ?? return
+    }
+    if spelling(scan, next) == "[" {
+        next = frame_argument(scan, (mate(scan, next) ?? return) + 1) ?? return
+    }
+    // Error recovery can pair an unfinished option with a later bracket.
+    if next >= tree.nodes[scope].end_token || spelling(scan, next) != "{" { return }
+    let title = (literal_span(scan.source, scan.tokens[next].span.start) ?? return).0
+    if title.start == title.end || text(scan.source, title).contains("#") { return }
+    let _ = add_symbol(mut tree, scan.source, .Section, title, scope, FRAME_TITLE_LEVEL)
+}
+
 priv fn add_symbol(mut tree: SyntaxTree, source: str, kind: SymbolKind, range: latech.core.source.Span, scope: u64, level: u8) -> u64 {
     let trimmed = trim_span(source, range)
     let spelling = text(source, trimmed)
@@ -904,11 +962,18 @@ priv fn collect_symbol(source: str, mut tree: SyntaxTree, mut bindings: Bindings
                 let title = span(scan.tokens[start].span.end, scan.tokens[close].span.start)
                 let _ = add_symbol(mut tree, source, .Section, title, scope, level)
             }
+        } else if name == "\\frametitle" && flags & OPAQUE == 0 && tree.environment(tree.nodes[scope]) is .Some("frame") {
+            add_frame_title(mut tree, scan, i + 1, scope, .Explicit)
         }
     }
     if name is "\\begin" | "\\end" && literal_span(source, token.span.end) is .Some(arg) {
         let env = text(source, arg.0)
         if !env.is_empty() && !env.contains("#") { let _ = add_symbol(mut tree, source, .EnvironmentReference, arg.0, scope, 0) }
+        if name == "\\begin" && env == "frame" && !body && flags & OPAQUE == 0 &&
+            token_leaf(tree, i) is .Some(leaf) && leaf.parent() is .Some(frame) &&
+            tree.environment(tree.nodes[frame]) is .Some("frame") {
+            add_frame_title(mut tree, scan, token_after(scan, arg.1), frame, .Inline)
+        }
     }
     if reference(name) is .Some(form) && flags & OPAQUE == 0 {
         references(mut tree, mut bindings, scan, i, scope, form)

@@ -113,7 +113,8 @@ pub fn folding_ranges(doc: Document, cancelled: () -> bool) -> latech.json.Value
     while i > 0 {
         i -= 1
         let s = doc.syntax.symbols[i]
-        if s.kind != .Section { continue }
+        // A frame already folds at its environment boundaries.
+        if s.kind != .Section || s.level == latech.core.syntax.FRAME_TITLE_LEVEL { continue }
         if cancelled() { fail .Cancelled }
         while !heads.is_empty() && heads[heads.len()-1].0 > s.level { let _ = heads.pop() ?? break }
         let first = doc.line(s.span.start)
