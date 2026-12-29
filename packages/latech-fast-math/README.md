@@ -560,6 +560,11 @@ math list or group, and `\displaystyle`, `\textstyle`, `\scriptstyle`, and
 `\scriptscriptstyle` set the style of the rest of the list or group. Group a
 declaration to scope it, as in `{\bf x}y`.
 
+Use `\mathnormal` to return to the default math font for one argument.
+In `\mathbf{\mathnormal{x}y}`, only the `y` is bold. An unbraced control
+sequence supplies the entire argument, even when it expands to nothing.
+For example, in `\mathnormal\expandafter x`, the `x` stays outside the reset.
+
 When a command scans a single token as an argument, a font declaration
 can fill that argument by itself. In `\frac\rm{b}`, the numerator is
 empty and the denominator keeps its original style. Use `\frac{\rm a}{b}`
@@ -1649,12 +1654,13 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-The first mismatch occurs at inline case 12802. Fast Math reports
-`Expected a math argument` for `\mathnormal\expandafter`. A separate
+The first mismatch occurs at inline case 18158. For `a\noexpand\, b`,
+Fast Math inserts a thin space that KaTeX omits. A separate
 [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list. Normalized MathML matched for 55,303 of
+continued through the full list. Normalized MathML matched for 55,339 of
 56,662 expression and mode pairs. This comparison checks tree structure
 and text. Font attributes can still differ.
+
 Fast Math rejected 5,756 of the 6,367 inputs KaTeX rejected.
 
 ## Build the local benchmark controller

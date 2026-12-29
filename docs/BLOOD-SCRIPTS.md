@@ -179,23 +179,36 @@ The other seven runtime files matched byte for byte.
 ## Fast Math comparison
 
 Fast Math passed all 88 native package tests and 2,228 feature assertions.
-Compared with `41abefc3`, the 38,972 differential cases retained the same
+Compared with `6dd66744`, the 38,972 differential cases retained the same
 12,468 MathML results and 26,504 errors, including messages and positions.
-The WASM module measures 820,934 bytes with zero imports and six exports.
+The WASM module measures 820,149 bytes with zero imports and six exports.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md#feature-checks)
-first differs at inline case 12802, `\mathnormal\expandafter`. Fast Math
-reports `Expected a math argument` at position 23. A diagnostic run
-continued through the full list.
+first differs at inline case 18158, `a\noexpand\, b`. Fast Math inserts a
+thin space that KaTeX omits. A diagnostic run continued through the full list.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 55,303 | 1,359 | 56,662 |
+| Normalized MathML by expression and display mode | 55,339 | 1,323 | 56,662 |
 | Both engines reject the input | 5,756 | 611 | 6,367 |
 
-Fast Math produced a different tree for 902 valid pairs and rejected 457.
+Fast Math produced a different tree for 888 valid pairs and rejected 435.
 The rejection comparison counts any exception from KaTeX, including 47
 exceptions outside its usual parse errors.
+
+### Font resets and macro arguments
+
+Compared with `6dd66744`, `\mathnormal` now matches KaTeX on 36 more
+pairs. It rendered 22 previously rejected inputs and corrected the
+grouping of 14 others. Native and WASM agreed on all 63,029 results and
+errors. No previous match or rejection was lost.
+
+A separate manual check covered 1,080 combinations of font resets,
+macro expansions, surrounding commands and display modes. It compared
+normalized trees and token fonts. Of 852 valid pairs, 836 matched,
+including 406 new matches. The 16 differences involved `\boldsymbol`
+around an expression with a plus sign. Both engines rejected the
+remaining 228 pairs, including 130 that Fast Math previously accepted.
 
 ### Spacing in scripts and modular arithmetic
 
