@@ -127,29 +127,28 @@ editor model.
 ## Compile a source PDF
 
 Run `latech.compile` with the open root's URI and an absolute PDF output path.
-The `texmfTrees` indexes can supply the backend's aggregate font map, PFBs,
-encodings, [virtual fonts and their local metrics](SOURCE-PDF.md#tex-virtual-fonts), and dvips headers. Set any explicit overrides in the same
-`sourceDiagnostics` object.
-See the [command request and result](EDITOR.md).
+For native PDF export, include the indexed trees containing `pdftex.map`
+and the font files in `texmfTrees`. In a standard TeX Live installation,
+these are usually `texmf-var` and `texmf-dist`. The indexes also supply
+encodings, [virtual fonts and their local metrics](SOURCE-PDF.md#tex-virtual-fonts).
+Set overrides in the same `sourceDiagnostics` object. The
+[command result](EDITOR.md) lists the files read in `binarySources`.
 
 | Setting | Value |
 | --- | --- |
 | `fontMap` | Object mapping a TeX font name, metric path, or `@<id>` to a Type1 PFB. |
 | `encodings` | Optional object mapping the same font keys to explicit Type1 encoding files. |
 | `unicodeMap` | Optional object mapping the same font keys to [UTF-8 glyph lists](SOURCE-PDF.md#font-bindings-and-text). Each line maps a glyph name to Unicode, for example `uniondisplay;22C3`. |
-| `backend` | `native` by default, or `dvips` for supported PostScript specials. |
-| `psHeaders` | With `dvips`, an object mapping header names such as `tex.pro` to explicit local files. |
-| `eps` | With `dvips`, an object mapping exact `PSfile` names to explicit local EPS files. |
-| `paper` | Optional dimensions and driver offsets in TeX scaled points, with the keys `widthSp`, `heightSp`, `offsetXSp`, and `offsetYSp`. Match any paper size declared by the job's dvips specials. |
+| `backend` | Use `native` (the default) for PDF export. |
+| `paper` | Optional dimensions and driver offsets in TeX scaled points, with the keys `widthSp`, `heightSp`, `offsetXSp`, and `offsetYSp`. |
 
 Each map accepts up to 256 bindings. Resource paths can be absolute local
 paths, local file URIs, or filenames resolved through the job's input search
 order. Automatic diagnostics execute TeX, including bounding-box reads.
-The compile command resolves the paint resources and runs PostScript through
-the dvips backend. For stock `graphicx`, point the EPS grant at the same file TeX
-reads for its bounding box. The backend can find `special.pro` in an indexed
-tree or take an explicit `psHeaders` binding.
-See [source PDF execution and rendering](SOURCE-PDF.md).
+Only explicit compilation resolves the resources needed to paint the pages.
+The profile accepts `dvips`, `psHeaders` and `eps` settings, but editor PDF
+export currently requires the native backend. For PostScript specials, use
+the [CLI dvips backend](SOURCE-PDF.md#explicit-dvips-resources-and-native-procedure-transport).
 
 List every generated destination, including the root's AUX, in
 `managedOutputs` to authorize publication. The command renders in memory and
