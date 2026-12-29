@@ -179,22 +179,39 @@ The other seven runtime files matched byte for byte.
 ## Fast Math comparison
 
 Fast Math passed all 88 native package tests and 2,228 feature assertions.
-Compared with `a971d79d`, the 38,972 differential cases retained the same
+Compared with `27ce6311`, the 38,972 differential cases retained the same
 12,468 MathML results and 26,504 errors, including messages and positions.
-The WASM module measures 819,568 bytes with zero imports and six exports.
+The WASM module measures 824,914 bytes with zero imports and six exports.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md#feature-checks)
-first differs at inline case 18158, `a\noexpand\, b`. Fast Math inserts a
-thin space that KaTeX omits. A diagnostic run continued through the full list.
+first differs at inline case 18362, `\def\a#1{\show}\text{a \a x} y`.
+Fast Math emits one nonbreaking space between the letters. KaTeX emits
+two. A separate diagnostic run continued through the full list.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 55,339 | 1,323 | 56,662 |
-| Both engines reject the input | 5,756 | 611 | 6,367 |
+| Normalized MathML by expression and display mode | 55,347 | 1,315 | 56,662 |
+| Both engines reject the input | 5,762 | 605 | 6,367 |
 
-Fast Math produced a different tree for 888 valid pairs and rejected 435.
+Fast Math produced a different tree for 880 valid pairs and rejected 435.
 The rejection comparison counts any exception from KaTeX, including 47
 exceptions outside its usual parse errors.
+
+### Protecting macro calls from expansion
+
+Compared with `27ce6311`, eight more pairs matched and six more invalid
+pairs failed as expected. The changes cover `\noexpand` before thin
+spaces, macro arguments after a length, and unbraced arguments to
+`\sqrt`, `\mathord` and `\mathop`. All 6,191 prior errors kept the same
+message and position. Native and WASM results agreed on all 63,029 pairs.
+
+A separate manual comparison used 6,830 pairs with symbols, aliases,
+local macros, dimensions and argument boundaries. Of the 5,862 valid
+pairs, 5,802 matched KaTeX, including 1,322 new matches. Fast Math
+rejected 958 of the 968 invalid pairs, including 222 new rejections.
+No prior matches were lost. Some combinations of `\dots` and `\let`
+aliases still differ. Ten invalid pairs with unbraced macro lengths
+still render. Both builds agreed on every result and error.
 
 ### Font resets and macro arguments
 

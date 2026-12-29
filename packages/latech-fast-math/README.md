@@ -1357,12 +1357,12 @@ Zero-parameter bodies retain `#` markers literally rather than rejecting them
 at definition time; parsing the expanded body applies the usual character
 rules.
 
-`\noexpand` protects the next expandable macro or command from expansion
-during `\edef` or `\xdef`. During ordinary parsing, an expandable control after
-`\noexpand` behaves like `\relax`, while non-expandable symbols and
-non-expandable definitions remain. `\noexpand` consumes the next token without
-skipping spaces first, so inside expanded text a following space token stays
-visible instead of being discarded, matching KaTeX.
+`\noexpand` protects the next token during `\edef` and `\xdef`. During
+ordinary parsing an expandable command acts like `\relax`. For example,
+`a\noexpand\, b` renders the two letters without the thin space that
+`a\, b` inserts. A symbol such as `\alpha` still renders, even through
+a `\let` alias. A space token that reaches `\noexpand` in expanded text
+stays visible.
 
 `\expandafter` reads the next token without expanding it, expands the token
 after it once, and puts the first token back in front of that expansion. User
@@ -1664,14 +1664,15 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-The first mismatch occurs at inline case 18158. For `a\noexpand\, b`,
-Fast Math inserts a thin space that KaTeX omits. A separate
+The first mismatch occurs at inline case 18362. For
+`\def\a#1{\show}\text{a \a x} y`, Fast Math puts one nonbreaking space
+between the letters and KaTeX puts two. A separate
 [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list. Normalized MathML matched for 55,339 of
+continued through the full list. Normalized MathML matched for 55,347 of
 56,662 expression and mode pairs. This comparison checks tree structure
 and text. Font attributes can still differ.
 
-Fast Math rejected 5,756 of the 6,367 inputs KaTeX rejected.
+Fast Math rejected 5,762 of the 6,367 inputs KaTeX rejected.
 
 ## Build the local benchmark controller
 
