@@ -31,6 +31,7 @@ test "CVM builds real documents, reuses passes and falls back without publishing
         std.sys.Fs.make_dir_all(tmpdir)?
         let env = std.sys.EnvMap.from([
             ("LATECH_CACHE_DIR", tmp.join("cache")?), ("TMPDIR", tmpdir.clone()), ("LATECH_TIMINGS", "1"),
+            ("SOURCE_DATE_EPOCH", "1700000000"), ("FORCE_SOURCE_DATE", "1"),
             ("LATECH_TEXLIVE_ROOT", std.sys.Env.var("LATECH_TEXLIVE_ROOT") ?? ""),
             ("PATH", std.sys.Env.var("PATH") ?? "")
         ])?

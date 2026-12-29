@@ -123,7 +123,7 @@ static void checkpoint(VM *v, T begin) {
     memcpy(p->font, v->font, sizeof p->font);
     p->output = v->out_len;
     size_t len = pool_offset(p) + 4ull * v->im->used;
-    Byte *data = v->host->capture(v->host->context, f->pos + 10, len);
+    Byte *data = v->host->capture(v->host->context, f->pos + 10, len, v->observed_clock);
     if (!data) goto done;
     size_t head = sizeof *p + l->nstored * sizeof *stored;
     memcpy(data, p, offsetof(Preamble, image));

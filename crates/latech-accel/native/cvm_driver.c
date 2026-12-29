@@ -23,7 +23,7 @@ typedef struct {
     int staged_fd, previous_fd;
 } Output;
 
-enum { PRE_MAGIC = 0x31525043 };
+enum { PRE_MAGIC = 0x32525043 };
 typedef struct {
     dev_t dev;
     ino_t ino;
@@ -39,6 +39,8 @@ typedef struct {
     uint64_t check;
     uint32_t magic, prefix, queries;
     Stamp format, binary;
+    uint32_t observed_clock;
+    CvmClock clock;
 } CacheHeader;
 typedef struct {
     int dir, fd;
@@ -48,6 +50,7 @@ typedef struct {
 
 typedef struct {
     TreeIndex *index;
+    const CvmClock *clock;
     const char *scratch;
     char bbl[4096];
     bool quiet, resumed, destination_read;
@@ -420,7 +423,8 @@ static int compile_pass(Job *j, const char *format, const char *input, const cha
         if (!j->quiet) fprintf(stderr, "compile: cannot read input %s\n", input);
         goto done;
     }
-    CvmHost host = {.context = j, .lookup = lookup, .diagnose = diagnose, .output = output, .jobname = jobname};
+    CvmHost host = {.context = j, .lookup = lookup, .diagnose = diagnose, .output = output,
+                    .jobname = jobname, .clock = j->clock};
     uint64_t start = nanos();
     struct stat binary;
     if (cache && !stat("/proc/self/exe", &binary) &&
@@ -556,6 +560,7 @@ uint32_t latech_accel_cvm_compile_document(const char *format, const char *input
 typedef struct {
     TreeIndex index;
     Cache cache;
+    CvmClock clock;
     bool quiet;
 } Session;
 
@@ -571,9 +576,14 @@ static bool private_dir(const char *path) {
     return !lstat(path, &st) && S_ISDIR(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & 077);
 }
 
-Session *latech_accel_cvm_open(const uint8_t *roots, size_t length, const char *cache, uint32_t quiet) {
+Session *latech_accel_cvm_open(const uint8_t *roots, size_t length, const char *cache, uint32_t quiet,
+                              uint32_t year, uint32_t month, uint32_t day, uint32_t minute, const char *creation) {
+    if (!year || year > 9999 || !month || month > 12 || !day || day > 31 || minute >= 1440 ||
+        !creation || !*creation || strlen(creation) >= sizeof(((CvmClock *)0)->timestamp)) return NULL;
     Session *s = calloc(1, sizeof *s);
     if (!s) return NULL;
+    s->clock = (CvmClock){.registers = {minute, day, month, year}};
+    memcpy(s->clock.timestamp, creation, strlen(creation) + 1);
     s->cache.dir = s->cache.fd = -1;
     s->quiet = quiet;
     if (*cache && (!private_dir(cache) ||
@@ -658,6 +668,7 @@ uint32_t latech_accel_cvm_pass(Session *s, const char *format, const char *input
     if (!j) return 12;
     j->index = &s->index;
     j->quiet = s->quiet;
+    j->clock = &s->clock;
     j->scratch = scratch;
     struct stat st;
     if (!stat(destination, &st)) j->destination = &st;

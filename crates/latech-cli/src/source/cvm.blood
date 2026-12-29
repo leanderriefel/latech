@@ -104,7 +104,13 @@ priv fn cvm_document(options: SourceOptions, path: str, output: str, scratch: st
     let cache = if dir != scratch && preamble_cache_enabled(options) && std.sys.Env.var("LATECH_BUILD_CACHE") != .Some("0") {
         private_area(dir, key_hex(key)) ?? ""
     } else { "" }
-    let .Some(session) = latech.accel.cvm_open(options.trees.paths, cache, options.engine == .Auto) else {
+    let .Some(clocks) = options.execution.clocks else { fail error("CVM requires a prepared job clock") }
+    let regs = clocks.registers
+    let clock = latech.accel.CvmClock {
+        year: regs.year().to_u32(), month: regs.month().to_u32(), day: regs.day().to_u32(),
+        minute: regs.time().to_u32(), creation: clocks.creation.pdf_date()
+    }
+    let .Some(session) = latech.accel.cvm_open(options.trees.paths, cache, options.engine == .Auto, clock) else {
         fail error("CVM could not open the TeX Live indexes or private cache")
     }
     defer latech.accel.cvm_close(move session)

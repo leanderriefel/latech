@@ -10,6 +10,13 @@ typedef struct {
     int64_t modified;
 } CvmFile;
 
+// Registers follow TeX's parameter order: time, day, month, year.
+enum { CVM_CLOCK_FIELDS = 4, CVM_CREATION_DATE = 1u << CVM_CLOCK_FIELDS };
+typedef struct {
+    int32_t registers[CVM_CLOCK_FIELDS];
+    char timestamp[40];
+} CvmClock;
+
 // A successful lookup borrows immutable bytes until the job returns.
 typedef struct {
     void *context;
@@ -17,7 +24,9 @@ typedef struct {
     void (*diagnose)(void *, uint32_t, uint32_t, int, const uint8_t *, size_t);
     int (*output)(void *, unsigned, int, const uint8_t *, size_t);
     const char *jobname;
-    uint8_t *(*capture)(void *, size_t prefix, size_t length);
+    const CvmClock *clock;
+    uint32_t observed_clock;
+    uint8_t *(*capture)(void *, size_t prefix, size_t length, uint32_t observed_clock);
     void *resume;
     size_t length, prefix;
 } CvmHost;

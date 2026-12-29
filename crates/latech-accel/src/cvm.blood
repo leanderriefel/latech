@@ -180,7 +180,8 @@ pub fn main() -> u8 {
 
 @target(os: "linux")
 pub extern service CvmDriver {
-    priv fn open(roots: [u8], cache: std.ffi.CStr, quiet: u32) -> Option<CvmSession> = "latech_accel_cvm_open"
+    priv fn open(roots: [u8], cache: std.ffi.CStr, quiet: u32, year: u32, month: u32, day: u32, minute: u32,
+                 creation: std.ffi.CStr) -> Option<CvmSession> = "latech_accel_cvm_open"
     priv fn close(session: u64) = "latech_accel_cvm_close"
     priv fn build_format(session: u64, ini: std.ffi.CStr, dir: std.ffi.CStr, fresh: u32,
                          mut reused: [u8]) -> u32 = "latech_accel_cvm_build_format"
@@ -211,7 +212,15 @@ pub fn cvm_compile_document(format: str, input: str, pdf: str, dirs: [str], pass
 @repr(transparent)
 pub linear struct CvmSession { priv raw: u64 }
 
-pub fn cvm_open(trees: [str], cache: str, quiet: bool) -> Option<CvmSession> needs { CvmDriver } {
+pub struct CvmClock {
+    pub year: u32
+    pub month: u32
+    pub day: u32
+    pub minute: u32
+    pub creation: str
+}
+
+pub fn cvm_open(trees: [str], cache: str, quiet: bool, clock: CvmClock) -> Option<CvmSession> needs { CvmDriver } {
     let roots = std.bytes.Bytes.new()
     for tree in trees {
         if tree.is_empty() || tree.contains("\x00") { return .None }
@@ -219,7 +228,8 @@ pub fn cvm_open(trees: [str], cache: str, quiet: bool) -> Option<CvmSession> nee
         roots.push_byte(0)
     }
     provide { std.mem.Arena } {
-        CvmDriver.open(roots.view_of(), std.ffi.CStr.from_str(cache) ?? return .None, if quiet { 1 } else { 0 })
+        CvmDriver.open(roots.view_of(), std.ffi.CStr.from_str(cache) ?? return .None, if quiet { 1 } else { 0 },
+            clock.year, clock.month, clock.day, clock.minute, std.ffi.CStr.from_str(clock.creation) ?? return .None)
     }
 }
 

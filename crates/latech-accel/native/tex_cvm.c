@@ -581,7 +581,8 @@ typedef struct {
     Image *im;
     T *scratch;
     T data_start, relocations;
-    char timestamp[40];
+    char timestamp[sizeof(((CvmClock *)0)->timestamp)];
+    uint32_t observed_clock;
     T capacity, top, at, nt, nb, depth, ns, ncond, na, rec, restricted, custom;
     T rescanned, after, delayed[DEPTH];
     uint64_t remaining;
@@ -1462,7 +1463,11 @@ static Glue typed_expr(VM *v, int kind);
 static int32_t number(VM *v);
 static int32_t expr(VM *v, int precedence);
 static T reg(VM *v, Eq e) {
-    if (e.op == Alias) return e.val;
+    if (e.op == Alias) {
+        unsigned i = (unsigned)e.val - (PARAM + 5);
+        if (i < CVM_CLOCK_FIELDS) v->observed_clock |= 1u << i;
+        return e.val;
+    }
     if (e.op != Register) fail(v, BAD);
     int i = number(v);
     if ((unsigned)i >= (e.val < EOL ? 256u : 32768u)) fail(v, BAD);
@@ -2371,6 +2376,7 @@ static void convert(VM *v, Eq e, int mode) {
         break;
     }
     case Revision:
+        if (e.val == 3) v->observed_clock |= CVM_CREATION_DATE;
         text(v, e.val == 3   ? v->timestamp
                 : e.val == 0 ? ".6"
                 : e.val == 1 ? "28"
@@ -3589,11 +3595,16 @@ uint32_t latech_accel_cvm_pages_host(const Byte *src, size_t n, const Byte *file
     stats[1] = 0;
     if (setjmp(v->quit) == 0) {
         bool resume = pages && host && host->resume;
-        if (resume) {
-            resume_preamble(v, src, n);
-        } else {
-            if (load) thaw(v, image, load);
-            else init(v);
+        if (resume) resume_preamble(v, src, n);
+        else if (load) thaw(v, image, load);
+        else init(v);
+        if (host && host->clock) {
+            memcpy(v->timestamp, host->clock->timestamp, sizeof v->timestamp);
+            // Restore untouched registers from the new job. An observed
+            // register may contain a value assigned by the preamble.
+            for (unsigned i = 0; i < CVM_CLOCK_FIELDS; i++)
+                if (!(host->observed_clock & (1u << i))) v->im->eq[PARAM + 5 + i].val = host->clock->registers[i];
+        } else if (!resume) {
             time_t now = time(NULL);
             struct tm date;
             if (gmtime_r(&now, &date)) strftime(v->timestamp, sizeof v->timestamp, "D:%Y%m%d%H%M%SZ", &date);
@@ -3603,6 +3614,8 @@ uint32_t latech_accel_cvm_pages_host(const Byte *src, size_t n, const Byte *file
                 v->im->eq[PARAM + 7].val = date.tm_mon + 1;
                 v->im->eq[PARAM + 8].val = date.tm_year + 1900;
             }
+        }
+        if (!resume) {
             if (pages) layout_init(v, load != 0);
             source(v, src, n);
             if (load) list(v, v->im->eq[TPARAM].val, false);

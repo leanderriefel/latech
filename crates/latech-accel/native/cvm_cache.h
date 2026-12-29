@@ -102,14 +102,22 @@ static bool load_cache(Job *j, CvmHost *host) {
     size_t off = (sizeof *h + h->prefix + h->queries + 7) & ~(size_t)7;
     if (off >= (size_t)s.st_size || memcmp(h + 1, j->files[0].data, h->prefix)) return false;
     if (!c->local && h->check != checksum(map + 8, s.st_size - 8)) return false;
+    if ((host->clock != NULL) != (h->clock.timestamp[0] != 0)) return false;
+    if (host->clock) {
+        for (unsigned i = 0; i < CVM_CLOCK_FIELDS; i++)
+            if ((h->observed_clock & (1u << i)) && h->clock.registers[i] != host->clock->registers[i]) return false;
+        if ((h->observed_clock & CVM_CREATION_DATE) &&
+            memcmp(h->clock.timestamp, host->clock->timestamp, sizeof h->clock.timestamp)) return false;
+    }
     if (!unchanged(j, map + sizeof *h + h->prefix, h->queries)) return false;
+    host->observed_clock = h->observed_clock;
     host->resume = map + off;
     host->length = s.st_size - off;
     host->prefix = h->prefix;
     return true;
 }
 
-static uint8_t *capture(void *ctx, size_t prefix, size_t length) {
+static uint8_t *capture(void *ctx, size_t prefix, size_t length, uint32_t observed_clock) {
     Job *j = ctx;
     if (!j->recording || prefix > OUT) return NULL;
     j->recording = false;
@@ -129,7 +137,8 @@ static uint8_t *capture(void *ctx, size_t prefix, size_t length) {
     j->mapped = size;
     CacheHeader *h = (CacheHeader *)map;
     *h = (CacheHeader){.magic = PRE_MAGIC, .prefix = prefix, .queries = j->used,
-                       .format = j->format, .binary = j->binary};
+                       .format = j->format, .binary = j->binary, .observed_clock = observed_clock};
+    if (j->clock) h->clock = *j->clock;
     memcpy(h + 1, j->files[0].data, prefix);
     memcpy(map + sizeof *h + prefix, j->queries, j->used);
     return map + offset;
