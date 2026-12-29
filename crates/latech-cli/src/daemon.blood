@@ -396,11 +396,11 @@ priv fn stream_response(fd: i32) -> u8 needs { DaemonPosix, std.sys.Stdio } fail
 }
 
 priv fn forwarded_env() -> Vec<(str, str)> needs { std.sys.Env } {
-    let keep: [str; 13] = [
+    let keep: [str; 14] = [
         "LATECH_ENGINE",
         "PATH", "HOME", "XDG_CACHE_HOME", "LATECH_CACHE_DIR", "LATECH_TEXLIVE_ROOT",
         "LATECH_TIMINGS", "LATECH_BUILD_CACHE", "LATECH_PREAMBLE_CACHE", "LATECH_PREAMBLE_FORMAT",
-        "SOURCE_DATE_EPOCH", "FORCE_SOURCE_DATE", "max_print_line"
+        "SOURCE_DATE_EPOCH", "FORCE_SOURCE_DATE", "LATECH_BUILD_STATUS", "max_print_line"
     ]
     let out: Vec<(str, str)> = []
     for name in keep {

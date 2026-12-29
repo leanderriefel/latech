@@ -182,7 +182,8 @@ pub fn main() -> u8 {
 pub extern service CvmDriver {
     priv fn open(roots: [u8], cache: std.ffi.CStr, quiet: u32) -> Option<CvmSession> = "latech_accel_cvm_open"
     priv fn close(session: u64) = "latech_accel_cvm_close"
-    priv fn build_format(session: u64, ini: std.ffi.CStr, dir: std.ffi.CStr, fresh: u32) -> u32 = "latech_accel_cvm_build_format"
+    priv fn build_format(session: u64, ini: std.ffi.CStr, dir: std.ffi.CStr, fresh: u32,
+                         mut reused: [u8]) -> u32 = "latech_accel_cvm_build_format"
     priv fn pass(session: u64, format: std.ffi.CStr, input: std.ffi.CStr, scratch: std.ffi.CStr,
                  output: std.ffi.CStr, paths: [u8], mut stats: [u64]) -> u32 = "latech_accel_cvm_pass"
     priv fn compile(format: std.ffi.CStr, input: std.ffi.CStr, pdf: std.ffi.CStr,
@@ -227,11 +228,13 @@ pub fn cvm_close(move session: CvmSession) needs { CvmDriver } {
     CvmDriver.close(raw)
 }
 
-pub fn cvm_build_format(session: CvmSession, ini: str, dir: str, fresh: bool) -> u32 needs { CvmDriver } {
-    provide { std.mem.Arena } {
-        CvmDriver.build_format(session.raw, std.ffi.CStr.from_str(ini) ?? return 10,
-            std.ffi.CStr.from_str(dir) ?? return 10, if fresh { 1 } else { 0 })
+pub fn cvm_build_format(session: CvmSession, ini: str, dir: str, fresh: bool) -> (u32, bool) needs { CvmDriver } {
+    let reused: [u8; 1] = [0]
+    let status = provide { std.mem.Arena } {
+        CvmDriver.build_format(session.raw, std.ffi.CStr.from_str(ini) ?? return (10, false),
+            std.ffi.CStr.from_str(dir) ?? return (10, false), if fresh { 1 } else { 0 }, mut reused)
     }
+    (status, reused[0] != 0)
 }
 
 pub struct CvmDocument {

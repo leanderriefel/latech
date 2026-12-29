@@ -591,7 +591,10 @@ fail:
 }
 
 // INITEX sees only the installation trees, never the project or the caller's cwd.
-uint32_t latech_accel_cvm_build_format(Session *s, const char *ini, const char *dir, uint32_t fresh) {
+uint32_t latech_accel_cvm_build_format(Session *s, const char *ini, const char *dir, uint32_t fresh,
+                                       uint8_t *reused, size_t count) {
+    if (count != 1) return 10;
+    *reused = 0;
     char format[4096];
     if (!private_dir(dir) || snprintf(format, sizeof format, "%s/pdflatex.cvm", dir) >= (int)sizeof format) return 10;
     if (!fresh) {
@@ -601,7 +604,10 @@ uint32_t latech_accel_cvm_build_format(Session *s, const char *ini, const char *
         bool hit = private_file(fd, &st) && st.st_size >= 32 && st.st_size <= CAP &&
                    read(fd, &magic, sizeof magic) == sizeof magic && magic == 0x324d5643;
         if (fd >= 0) close(fd);
-        if (hit) return 0;
+        if (hit) {
+            *reused = 1;
+            return 0;
+        }
     }
     Job *j = calloc(1, sizeof *j);
     if (!j) return 12;

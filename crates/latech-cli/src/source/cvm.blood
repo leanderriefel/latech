@@ -108,8 +108,12 @@ priv fn cvm_document(options: SourceOptions, path: str, output: str, scratch: st
         fail error("CVM could not open the TeX Live indexes or private cache")
     }
     defer latech.accel.cvm_close(move session)
-    let status = latech.accel.cvm_build_format(session, ini, dir, options.fresh)
+    let (status, reused) = latech.accel.cvm_build_format(session, ini, dir, options.fresh)
     if status != 0 { fail error("CVM format capture failed with status $status") }
+    if options.build_status {
+        let action = if reused { "reused" } else { "created" }
+        std.sys.Stdio.eprintln("CVM format $action $fmt_key")
+    }
     let previous: Vec<latech.core.source.GeneratedFile> = []
     let bib: Option<(SeededBib, latech.host.Watched)> = .None
     let inputs: Set<str> = []
@@ -149,7 +153,7 @@ priv fn cvm_document(options: SourceOptions, path: str, output: str, scratch: st
                     stable = false
                 }
                 bib = .Some((next, watched))
-                if options.started.is_some() { std.sys.Stdio.eprintln("CVM ran native BibTeX") }
+                if options.build_status || options.started.is_some() { std.sys.Stdio.eprintln("CVM ran native BibTeX") }
             }
         } else if bib.is_some() {
             std.sys.Fs.remove(with_extension(job, "bbl"))?

@@ -209,6 +209,7 @@ priv fn initialize_source(options: SourceOptions, mut files: latech.host.LocalFi
     if options.build {
         let cache = stock_path(options)
         if !options.fresh && cache is .Some(path) && restore_stock(path, options.trees, init) is .Some(hit) {
+            if options.build_status { std.sys.Stdio.eprintln("Blood format reused") }
             return .Some(hit)
         }
         let started = std.sys.Clock.wall()
@@ -230,6 +231,7 @@ priv fn initialize_source(options: SourceOptions, mut files: latech.host.LocalFi
             }
             inputs
         } else { .None }
+        if options.build_status { std.sys.Stdio.eprintln("Blood format created") }
         return .Some(Captured { format: saved.format, map: latech.core.source.SourceMap.new(), diagnostics: 0, cache: stored })
     }
     let result = capture_file(init, options, .None)?

@@ -173,6 +173,7 @@ priv fn run_passes(options: SourceOptions, source: latech.core.project.InputSnap
                         } else { .None }
                         let (staged, bib_seed) = stage_bibliography(biber, source.path, job.map.generated_files, search, mut next, mut inputs,
                             options, mut notices, mut messages, mut watch, mut bib_watch)?
+                        if options.build_status && !biber { std.sys.Stdio.eprintln("Blood ran native BibTeX") }
                         extra = staged
                         if pre_ctx.is_some() && bib_seed is .Some(info) && bib_watch is .Some(bw) {
                             last_bib = .Some((info, bw))

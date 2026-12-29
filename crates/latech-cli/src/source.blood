@@ -21,6 +21,7 @@ priv struct SourceOptions {
     engine: BuildEngine = .Blood
     no_cache: bool = false
     cvm_eligible: bool = true
+    build_status: bool = false
     relative: Option<str> = .None
     started: Option<u64> = .None
     watch_startup: bool = false
@@ -307,6 +308,7 @@ priv fn source_job_with_warm(command: str, values: [str], move warm: Option<Warm
     let before = std.sys.Clock.wall()
     let options = source_options(command, values)?
     options.started = started
+    options.build_status = command == "build" && std.sys.Env.var("LATECH_BUILD_STATUS") == .Some("1")
     if command == "build" { build_options(mut options)? }
     options.dvi = options.dvi || command == "source-dvi"
     prepare_execution(mut options.execution)?
