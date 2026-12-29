@@ -513,6 +513,10 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
             image = s == "\\includegraphics"
             waiting_url = s == "\\url" || s == "\\href" || image
         }
+        if !eager && s == "[" {
+            let next = argument_start(stack, stack.len())
+            t.bracket_had_content = next > 0 && stack[next-1].text != "]"
+        }
         if t.frozen {
             output += units(s)
             if output > MAX_SOURCE { fail ParseError { message: "Expanded expression exceeds 32768 UTF-16 code units", position: t.pos } }

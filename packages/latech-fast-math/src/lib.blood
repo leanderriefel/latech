@@ -51,6 +51,7 @@ priv struct Token {
     frozen: bool = false
     dots_hint: Dots = .Low
     assigned: bool = false
+    bracket_had_content: bool = false
     substituted: bool = false
     boundary: Boundary = .None
     // Comments and verbatim text need the whitespace that control spaces normalize.

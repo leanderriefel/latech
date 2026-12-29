@@ -972,13 +972,19 @@ differential compatibility; in expressions that require macro expansion, raw
 sizes like KaTeX.
 
 `\rule[shift]{width}{height}` draws a black rule with
-`mathbackground="black"`. A positive shift raises the rule; a negative shift
+`mathbackground="black"`. A positive shift raises the rule. A negative shift
 also sets its `depth`. Rules and explicit spaces accept scripts and scale with
 script and scriptscript styles, and work inside text groups as well as math
 mode. The optional `[shift]` bracket follows KaTeX's loose size matching for
 comments, nested groups, surrounding tokens, and `\relax`, so `\rule[1ptx]`,
 `\rule[1em x]`, `\rule[{{1pt}}]`, and `\rule[1%c`+newline+`pt]` match
-KaTeX; an empty or whitespace-only shift rejects like KaTeX.
+KaTeX. For zero shift, omit the brackets or use `[0pt]`. Fast Math rejects
+`\rule[]{1em}{2pt}` and `\rule[ ]{1em}{2pt}`. An empty width or height
+still means zero, as in `\rule{}{2pt}` and `\rule{1em}{}`.
+
+An expression inside the brackets can disappear during macro expansion.
+For example, Fast Math still treats the shift in `\def\a{}\rule[\a]{1em}{2pt}`
+as zero. KaTeX rejects it.
 
 `\mathllap`, `\mathrlap`, and `\mathclap` overlap their math argument at zero
 width using `<mpadded>` and `lspace` offsets, and also work inside text groups.
@@ -1665,15 +1671,16 @@ The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
 `\def\a#1{\show}\text{a \a x} y` now renders two nonbreaking spaces
-between `a` and `y`, matching KaTeX. The first mismatch occurs at inline
-case 19318. For `\def\a#1{\show #1}\text{a \relax \a x b} y`, Fast Math
+between `a` and `y`, matching KaTeX. The first mismatch occurs at index
+19318 (zero-based). For `\def\a#1{\show #1}\text{a \relax \a x b} y`, Fast Math
 puts one nonbreaking space between `a` and `b`. KaTeX puts two. A separate
 [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
 continued through the full list. Normalized MathML matched for 55,355 of
 56,662 expression and mode pairs. This comparison checks tree structure
 and text. Font attributes can still differ.
 
-Fast Math rejected 5,762 of the 6,367 inputs KaTeX rejected.
+Fast Math rejected 5,809 of the 6,367 expression and mode pairs that KaTeX
+rejected. The remaining 558 still render.
 
 ## Build the local benchmark controller
 

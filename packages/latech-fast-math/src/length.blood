@@ -155,7 +155,10 @@ priv fn rule(mut p: Parser) -> str fails { ParseError } {
     skip(mut p)
     let offset = if eat(mut p, "[") {
         let pos = position(p)
-        in_em(braced_size(expanded_raw(mut p, "]", false, false)?, pos)?, p.spacing)
+        let had_content = p.tokens[p.at-1].bracket_had_content
+        let shift = expanded_raw(mut p, "]", false, false)?
+        if shift == "" && !had_content { fail ParseError { message: "Expected a length with a unit", position: pos } }
+        in_em(braced_size(shift, pos)?, p.spacing)
     } else { 0.0 }
     let grouped = peek(p) == "{"
     let width = em(in_em(read_length(mut p)?, p.spacing))

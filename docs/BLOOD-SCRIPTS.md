@@ -179,14 +179,14 @@ The other seven runtime files matched byte for byte.
 ## Fast Math comparison
 
 Fast Math passed all 88 native package tests and 2,228 feature assertions.
-Compared with `27ce6311`, the 38,972 differential cases retained the same
+Compared with `36e643e3`, the 38,972 differential cases retained the same
 12,468 MathML results and 26,504 errors, including messages and positions.
-The WASM module measures 826,966 bytes with zero imports and six exports.
+The WASM module measures 827,675 bytes with zero imports and six exports.
 The [symbol lookup measurements](PERFORMANCE.md#fast-math-symbol-lookup-on-2026-12-29)
 compare warm renders and fresh Node processes.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md#feature-checks)
-first differs at inline case 19318,
+first differs at index 19318 (zero-based), the inline expression
 `\def\a#1{\show #1}\text{a \relax \a x b} y`. Fast Math emits one
 nonbreaking space between `a` and `b`. KaTeX emits two. A separate
 diagnostic run continued through the full list.
@@ -194,11 +194,27 @@ diagnostic run continued through the full list.
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
 | Normalized MathML by expression and display mode | 55,355 | 1,307 | 56,662 |
-| Both engines reject the input | 5,762 | 605 | 6,367 |
+| Both engines reject the input | 5,809 | 558 | 6,367 |
 
 Fast Math produced a different tree for 872 valid pairs and rejected 435.
 The rejection comparison counts any exception from KaTeX, including 47
 exceptions outside its usual parse errors.
+
+### Empty rule shifts
+
+Fast Math rejects `\rule[]{1pt}{2pt}` at the closing bracket. Omit the
+brackets or write `[0pt]` for zero shift. Empty width and height groups
+still mean zero.
+
+Compared with `36e643e3`, Fast Math rejected 47 more invalid pairs in the
+63,029-pair comparison. All 47 contained `[]` and raised a KaTeX parse
+error. Every other result, error message and position stayed the same.
+
+The parser distinguishes empty brackets from content removed during
+expansion. This preserves the zero shift in `\rule[\def\a{0pt}]{1em}{2pt}`.
+Fast Math can still miss a nonzero shift inside a definition or accept a
+macro that expands to nothing. It still rejects some valid grouped heights
+such as `\rule1em2{pt}`.
 
 ### Text spacing after show
 
