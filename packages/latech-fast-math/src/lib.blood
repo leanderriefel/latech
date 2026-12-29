@@ -64,7 +64,8 @@ priv struct Parser {
     notag: bool = false
     callback: bool = false
     expanded: bool = false
-    spacing: MathSpacing = sized_spacing("normalsize")
+    spacing: MathSpacing = NORMAL_SPACING
+    optional_list: bool = false
     numerators: Map<u64, bool> = []
     style_sensitive: u64 = 0
     protected: u64 = 0

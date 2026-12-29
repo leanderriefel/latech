@@ -82,7 +82,9 @@ priv enum ListPart { Whole, Fenced, Declaration, Size, Denominator }
 priv fn list(mut p: Parser, end: str, depth: u64, font: str, style: u64, part: ListPart = .Whole) -> str fails { ParseError } {
     let numerator = p.numerators.contains(p.at)
     let effective = if numerator { std.num.min(style + 1, 3) } else { style }
+    let saved = std.mem.replace(mut p.optional_list, end == "]")
     let body = math_list(mut p, end, depth, font, effective, part, style)?
+    p.optional_list = saved
     if (part is .Whole | .Fenced) && end != "" && end != "cell" && end != "stack" && end != "equation" && !end.starts_with("CD") {
         p.at += 1
     }
@@ -162,7 +164,7 @@ priv fn math_list(mut p: Parser, end: str, depth: u64, font: str, style: u64, pa
             }
             if spacing(name) && name != ">" {
                 body.push(finish_run(mut pending))
-                body.push(math_space(name, spacing_scale(p.spacing)))
+                body.push(math_space(name, p.spacing))
                 p.at += 1
                 continue
             }
@@ -186,7 +188,7 @@ priv fn math_list(mut p: Parser, end: str, depth: u64, font: str, style: u64, pa
                 if part == .Denominator { fail error(p, "Only one infix fraction is allowed per list") }
                 if p.style_sensitive > start { p.numerators.insert(start, true) }
                 p.at += 1
-                let thickness = if name == "above" { in_em(read_length(mut p, false, true)?, 1) } else { 0.0 }
+                let thickness = if name == "above" { in_em(read_length(mut p, false, true)?, p.spacing) } else { 0.0 }
                 skip(mut p)
                 if script_token(peek(p)) { fail error(p, "Expected a denominator before the script") }
                 let den = list(mut p, end, depth + 1, font, std.num.min(outer + 1, 3), .Denominator)?
@@ -204,8 +206,7 @@ priv fn math_list(mut p: Parser, end: str, depth: u64, font: str, style: u64, pa
                 let face: view str = if next_font != "" { next_font } else { font }
                 let active = if next_style != 4 { next_style } else { style }
                 let saved = p.spacing
-                if size != "" { p.spacing = sized_spacing(name) }
-                else if next_style != 4 { p.spacing.style = active }
+                p.spacing = declared_spacing(saved, name, next_style)
                 let rest = list(mut p, end, depth + 1, face, active, if size == "" { .Declaration } else { .Size })?
                 p.spacing = saved
                 let declared = if next_font != "" {
@@ -357,13 +358,12 @@ priv fn argument(mut p: Parser, depth: u64, font: str, style: u64,
         }
         if dot_command(name) {
             p.at += 1
-            let scale = spacing_scale(p.spacing)
             if scanned {
-                let xml = dots(mut p, name, scale, .Protected)?
+                let xml = dots(mut p, name, .Protected)?
                 if mode == .Scanned && single_element(xml) { return xml }
                 return row(xml)
             }
-            return dots(mut p, name, scale, .Argument)?
+            return dots(mut p, name, .Argument)?
         }
         if scanned && !simple { simple = renderer_command(token) }
     }

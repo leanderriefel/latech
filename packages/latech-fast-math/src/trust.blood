@@ -108,7 +108,7 @@ priv fn graphic_size(value: str, pos: u64) -> f64 fails { ParseError } {
             fail ParseError { message: "Invalid size: '$value' in \\includegraphics", position: pos }
         }
     }
-    in_em(size, 1)
+    in_em(size, NORMAL_SPACING)
 }
 
 priv fn graphic(src: str, options: str, start: u64, pos: u64) -> str fails { ParseError } {

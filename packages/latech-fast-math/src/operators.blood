@@ -194,7 +194,6 @@ priv fn overlay(body: str, slashes: str, font: str) -> str {
 }
 
 priv fn stack_markup(mut p: Parser, name: str, depth: u64, font: str, style: u64) -> str fails { ParseError } {
-    let scale = spacing_scale(p.spacing)
     let label_text = argument(mut p, depth, font, script_style(style), .Protected)?
     skip(mut p)
     let token = peek(p).to_owned()
@@ -203,7 +202,7 @@ priv fn stack_markup(mut p: Parser, name: str, depth: u64, font: str, style: u64
     let base = if eat(mut p, "\\nonumber") || eat(mut p, "\\notag") { "" }
         else if ellipsis {
             p.at += 1
-            dots(mut p, token[1..], scale, .Protected)?
+            dots(mut p, token[1..], .Protected)?
         } else { flat(mut p, depth, font, style)? }
     let tag = if name == "underset" { "munder" } else { "mover" }
     let outer = if name == "stackrel" || (!ordinary && base.starts_with("<mo")) { "mo" } else { "mi" }
@@ -307,7 +306,7 @@ priv fn dots_kind(p: Parser, name: str, next: str) -> Dots {
     if atom_class(next) == "mathord" { .Low } else { .Centered }
 }
 
-priv fn dots(mut p: Parser, name: str, style: u64, context: DotsContext) -> str fails { ParseError } {
+priv fn dots(mut p: Parser, name: str, context: DotsContext) -> str fails { ParseError } {
     let control = p.at - 1
     if !(context is .Protected) {
         skip(mut p)
@@ -316,7 +315,7 @@ priv fn dots(mut p: Parser, name: str, style: u64, context: DotsContext) -> str 
             skip(mut p)
         }
     }
-    let next = if context is .Protected { "" } else { peek(p).to_owned() }
+    let next = if context is .Protected || (p.optional_list && peek(p) == "]") { "" } else { peek(p).to_owned() }
     let kind = if name == "dots" && next == "\\not" && p.tokens[p.at].frozen {
         p.at += 1
         Dots.Centered
@@ -332,8 +331,8 @@ priv fn dots(mut p: Parser, name: str, style: u64, context: DotsContext) -> str 
     let body = "<mo stretchy=\"false\">$glyph</mo>"
     let gap = kind is .Spaced || dots_gap(name, next)
     if context is .Protected {
-        let prefix = if kind is .Integral { math_space("!", style) } else { "" }
-        let tail = if gap { math_space(",", style) } else { "" }
+        let prefix = if kind is .Integral { math_space("!", p.spacing) } else { "" }
+        let tail = if gap { math_space(",", p.spacing) } else { "" }
         return "$prefix$body$tail"
     }
     if kind is .Integral && context is .Argument {
@@ -344,7 +343,7 @@ priv fn dots(mut p: Parser, name: str, style: u64, context: DotsContext) -> str 
     if gap || kind is .Integral {
         p.at -= 1
         p.tokens[p.at].text = if kind is .Integral { "\\cdots" } else { "\\thinspace" }
-        if kind is .Integral { return math_space("!", style) }
+        if kind is .Integral { return math_space("!", p.spacing) }
     }
     body
 }
@@ -374,7 +373,7 @@ priv fn upright(s: str) -> str {
 
 priv fn bmod(space: MathSpacing) -> (str, str) {
     let mu: f64 = if space.style < 2 { 1.0 } else { 5.0 }
-    let gap = space_markup(in_em(Length { value: mu, unit: "mu" }, spacing_scale(space)))
+    let gap = space_markup(in_em(Length { value: mu, unit: "mu" }, space))
     let prefix = "$gap<mo lspace=\"0.22em\" rspace=\"0.22em\">${upright("mod")}</mo>"
     (prefix, gap)
 }

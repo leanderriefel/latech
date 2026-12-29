@@ -71,39 +71,58 @@ priv fn read_length(mut p: Parser, text_mode: bool = false, size_errors: bool = 
     length(literal, pos)?
 }
 
-// MathML inherits spacing through implicit scripts and fractions. Explicit
-// styles select a mathchoice branch and a metric scale for the current size.
+// Implicit scripts inherit MathML spacing. Explicit styles select one of
+// the text, script and scriptscript font sizes for the current declaration.
 @derive(Copy)
 priv struct MathSpacing {
     style: u64 = 1
-    scales: (u64, u64, u64)
+    sizes: (f64, f64, f64)
 }
 
-priv fn sized_spacing(name: str) -> MathSpacing {
-    let scales: (u64, u64, u64) = match name {
-        "tiny" | "sixptsize" => (3, 3, 3)
-        "scriptsize" | "footnotesize" => (2, 3, 3)
-        "small" => (1, 3, 3)
-        "normalsize" | "large" => (1, 2, 3)
-        "Large" => (1, 1, 2)
-        _ => (1, 1, 1)
-    }
-    MathSpacing { scales }
-}
+priv const NORMAL_SPACING: MathSpacing = MathSpacing { sizes: (1.0, 0.7, 0.5) }
 
-priv fn spacing_scale(space: MathSpacing) -> u64 {
+priv fn active_size(space: MathSpacing) -> f64 {
     match space.style {
-        2 => space.scales.1
-        3 => space.scales.2
-        _ => space.scales.0
+        2 => space.sizes.1
+        3 => space.sizes.2
+        _ => space.sizes.0
     }
 }
 
-priv fn in_em(size: Length, style: u64) -> f64 {
-    let mu = size.unit == "mu"
-    let scale: f64 = if style == 2 { if mu { 1.171 } else { 10.0 / 7.0 } }
-        else if style == 3 { if mu { 1.472 } else { 2.0 } } else { 1.0 }
-    size.value * unit_scale(size.unit) * scale
+priv fn declared_spacing(space: MathSpacing, name: str, style: u64) -> MathSpacing {
+    if style < 4 { return MathSpacing { style, ..space } }
+    let sizes: (f64, f64, f64) = match name {
+        "tiny" => (0.5, 0.5, 0.5)
+        "sixptsize" => (0.6, 0.5, 0.5)
+        "scriptsize" => (0.7, 0.5, 0.5)
+        "footnotesize" => (0.8, 0.6, 0.5)
+        "small" => (0.9, 0.6, 0.5)
+        "normalsize" => NORMAL_SPACING.sizes
+        "large" => (1.2, 0.8, 0.6)
+        "Large" => (1.44, 1.0, 0.7)
+        "LARGE" => (1.728, 1.2, 1.0)
+        "huge" => (2.074, 1.44, 1.2)
+        "Huge" => (2.488, 2.074, 1.728)
+        _ => return space
+    }
+    if space.sizes.0 == sizes.0 && active_size(space) == sizes.0 { return space }
+    MathSpacing { sizes }
+}
+
+priv fn quad(size: f64) -> f64 {
+    if size >= 0.9 { 1.0 } else if size >= 0.7 { 1.171 } else { 1.472 }
+}
+
+priv fn in_em(size: Length, space: MathSpacing) -> f64 {
+    let active = active_size(space)
+    let text = space.sizes.0
+    let scale = match size.unit {
+        "mu" => quad(active) / 18.0
+        "em" => quad(text) * (text / active)
+        "ex" => unit_scale("ex") * (text / active)
+        _ => unit_scale(size.unit) / active
+    }
+    size.value * scale
 }
 
 priv fn em(value: f64) -> str {
@@ -132,23 +151,23 @@ priv fn space_markup(w: f64) -> str {
     if value != "" { "<mtext>$value</mtext>" } else { "<mspace width=\"${em(w)}\"></mspace>" }
 }
 
-priv fn rule(mut p: Parser, style: u64) -> str fails { ParseError } {
+priv fn rule(mut p: Parser) -> str fails { ParseError } {
     skip(mut p)
     let offset = if eat(mut p, "[") {
         let pos = position(p)
-        in_em(braced_size(expanded_raw(mut p, "]", false, false)?, pos)?, style)
+        in_em(braced_size(expanded_raw(mut p, "]", false, false)?, pos)?, p.spacing)
     } else { 0.0 }
     let grouped = peek(p) == "{"
-    let width = em(in_em(read_length(mut p)?, style))
+    let width = em(in_em(read_length(mut p)?, p.spacing))
     if !grouped && peek(p) == "{" { fail error(p, "Invalid size: '{'") }
     let height = if !grouped && eat(mut p, "\\>") {
-        em(in_em(Length { value: 4.0, unit: "mu" }, style))
+        em(in_em(Length { value: 4.0, unit: "mu" }, p.spacing))
     } else {
         if !grouped && peek(p).starts_with("\\") {
             let control = size_command(peek(p).to_owned(), false)
             fail error(p, "Invalid size: '$control'")
         }
-        em(in_em(read_length(mut p)?, style))
+        em(in_em(read_length(mut p)?, p.spacing))
     }
     let depth = if offset < 0.0 { " depth=\"${em(-offset)}\"" } else { "" }
     let shift = em(offset)
@@ -190,9 +209,9 @@ priv fn genfrac(mut p: Parser, depth: u64, font: str, style: u64) -> str fails {
     let a = argument(mut p, depth, font, small, .Simple)?
     if !grouped { group_replacement(mut p)? }
     let b = argument(mut p, depth, font, small, .Simple)?
+    let width = in_em(thickness, p.spacing)
     p.spacing.style = saved
     if blank { return fraction(a, b, (left, right), forced, false) }
-    let width = in_em(thickness, forced)
     fraction(a, b, (left, right), forced, width <= 0.0, em(width))
 }
 
@@ -240,7 +259,7 @@ priv fn genfrac_style(mut p: Parser, depth: u64) -> u64 fails { ParseError } {
     4
 }
 
-priv fn linebreak(mut p: Parser, style: u64) -> str fails { ParseError } {
+priv fn linebreak(mut p: Parser) -> str fails { ParseError } {
     let attr = ""
     if eat(mut p, "[") {
         let pos = position(p)
@@ -254,7 +273,7 @@ priv fn linebreak(mut p: Parser, style: u64) -> str fails { ParseError } {
                 fail ParseError { message: "Invalid size: '$literal'", position }
             }
         }
-        attr = " height=\"${em(in_em(size, style))}\""
+        attr = " height=\"${em(in_em(size, p.spacing))}\""
     }
     "<mspace linebreak=\"newline\"$attr></mspace>"
 }
@@ -270,23 +289,25 @@ priv fn spacing(name: str) -> bool {
     }
 }
 
-priv fn math_space(name: str, style: u64) -> str {
+priv fn math_space(name: str, space: MathSpacing, text: bool = false) -> str {
     let width: f64 = match name {
         "quad" => 1.0
         "qquad" => 2.0
-        "enskip" => 0.5
+        "enskip" | "enspace" => 0.5
         _ => 0.0
     }
-    if width > 0.0 { return space_markup(in_em(Length { value: width, unit: "em" }, style)) }
-    let mu: f64 = match name {
-        ":" | ">" | "medspace" => 4.0
-        ";" | "thickspace" => 5.0
-        "!" | "negthinspace" => -3.0
-        "negmedspace" => -4.0
-        "negthickspace" => -5.0
-        _ => 3.0
+    if width != 0.0 { return space_markup(in_em(Length { value: width, unit: "em" }, space)) }
+    let value: f64 = match name {
+        ">" => 4.0
+        ":" | "medspace" => if text { 0.2222 } else { 4.0 }
+        ";" | "thickspace" => if text { 0.2777 } else { 5.0 }
+        "!" | "negthinspace" => if text { -0.1667 } else { -3.0 }
+        "negmedspace" => if text { -0.2222 } else { -4.0 }
+        "negthickspace" => if text { -0.277 } else { -5.0 }
+        _ => if text { 0.1667 } else { 3.0 }
     }
-    space_markup(in_em(Length { value: mu, unit: "mu" }, style))
+    let unit = if text && name != ">" { "em" } else { "mu" }
+    space_markup(in_em(Length { value, unit }, space))
 }
 
 priv fn size_command(control: str, text: bool) -> str {

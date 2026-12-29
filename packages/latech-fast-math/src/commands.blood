@@ -70,14 +70,13 @@ priv fn label(s: str) -> str {
 }
 
 priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style: u64, simple: bool) -> Atom fails { ParseError } {
-    if name == "\\" { return plain(linebreak(mut p, style)?) }
+    if name == "\\" { return plain(linebreak(mut p)?) }
     if name == "verb" { return plain(verb(mut p, pos)?) }
     if name == "plim" || name == "varlimsup" || name == "varliminf" || name == "varinjlim" || name == "varprojlim" {
         return limit_op(name)
     }
-    let scale = spacing_scale(p.spacing)
-    if spacing(name) || (scale > 1 && name == ",") {
-        return plain(math_space(name, scale))
+    if spacing(name) || name == "enspace" || (name == "," && quad(active_size(p.spacing)) != 1.0) {
+        return plain(math_space(name, p.spacing))
     }
     let xml = lookup(SYMBOLS, name)
     if xml != "" { return plain(variant(xml, font)) }
@@ -117,7 +116,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
         "kern" | "mkern" | "mskip" | "hskip" => {
             let length = read_length(mut p)?
             if peek(p) == "\\ " { p.tokens[p.at].substituted = true }
-            return plain(space_markup(in_em(length, scale)))
+            return plain(space_markup(in_em(length, p.spacing)))
         }
         "hspace" | "@hspace" | "@hspacer" => {
             skip(mut p)
@@ -150,9 +149,9 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
             p.tokens[i].text = "\\relax"
             let w = read_length(mut p)?
             if p.at == i { p.at += 1 }
-            return plain("$prefix${space_markup(in_em(w, scale))}")
+            return plain("$prefix${space_markup(in_em(w, p.spacing))}")
         }
-        "rule" => return plain(rule(mut p, scale)?)
+        "rule" => return plain(rule(mut p)?)
         "genfrac" => return plain(genfrac(mut p, next, font, style)?)
         "frac" | "tfrac" | "dfrac" | "cfrac" | "binom" | "dbinom" | "tbinom" => {
             let binom = name.ends_with("binom")
@@ -213,7 +212,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
             return plain(math_class(class, body))
         }
         "char" | "@char" => return plain(codepoint(mut p, name == "@char", font)?)
-        n if dot_command(n) => return plain(dots(mut p, name, scale, .List)?)
+        n if dot_command(n) => return plain(dots(mut p, name, .List)?)
         "overset" | "underset" | "stackrel" => return plain(stack_markup(mut p, name, next, font, style)?)
         "html@mathml" => {
             let _ = flat(mut p, next, font, style)?
