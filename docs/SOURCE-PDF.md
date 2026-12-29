@@ -2,9 +2,9 @@
 
 `source-pdf` executes actual TeX source, retains its shipped boxes and paints
 their positioned glyphs, rules, raster images, and imported PDF pages into a
-deterministic PDF. It uses the native Rust tokenizer, expansion engine, TFM
-interpreter, Type1 reader, and PDF writer.
-It never calls an external TeX engine or font library. No dependency was added.
+deterministic PDF. The Blood implementation includes the tokenizer, expansion engine,
+TFM interpreter, Type 1 reader and PDF writer. It runs without an external
+TeX engine or font library.
 
 Source paragraphs now use optimal TeX line breaking and genuine horizontal and
 vertical mode transitions, with font-aware automatic hyphenation and captured
@@ -38,11 +38,13 @@ For a directory, Latech chooses `main.tex` or the only top-level `.tex` file.
 If there is no `main.tex` and several files remain, name the main file explicitly.
 
 Latech reads installed sources, metrics and fonts without launching TeX or
-downloading packages. It looks
-for the installation in `--texlive-root`, then `LATECH_TEXLIVE_ROOT`, then
-a TeX Live `bin/<platform>` directory on `PATH`. The root must contain
-`texmf-var` and `texmf-dist` with their `ls-R` indexes. Use `-I directory`
-for project resources. In an installation, text and image searches prefer
+downloading packages. It checks `--texlive-root`, then `LATECH_TEXLIVE_ROOT`,
+then TeX Live's `bin/<platform>` on `PATH`. An explicit installation root
+must contain `texmf-var` and `texmf-dist` with their `ls-R` indexes. On
+Linux it also recognizes Debian's split installation under `/var/lib/texmf`
+and `/usr/share/texlive/texmf-dist`. Use `-I directory` for project resources.
+
+In an installation, text and image searches prefer
 LaTeX over generic TeX and follow `ls-R` order within each namespace. For
 example, `ot1.cmap` resolves to the same file as in the local pdfLaTeX run.
 Standalone `--texmf-tree` roots still report ambiguous matches. Font
@@ -50,19 +52,48 @@ resources retain the stricter lookup rules in both modes.
 Only the installed trees participate in the stock
 kernel capture. To choose a saved format, pass `--format saved.ltf`.
 
-The first build executes `pdflatex.ini` in the native engine. It can take
-about a minute on a desktop. Later builds reuse a per-user snapshot.
-Latech checks the format, engine identity, tree order, indexes and captured
-file contents before reuse. Run `latech build paper.tex --fresh` after adding
-unindexed overrides or changing search precedence. A missing or unreadable
-cache triggers a fresh capture. If the cache cannot be saved, the job
-continues in memory.
+### Choose a build engine
+
+```sh
+latech build paper.tex --engine auto
+latech build paper.tex --engine blood --no-cache
+latech build paper.tex --dvi -o paper.dvi
+```
+
+`--engine` overrides `LATECH_ENGINE` for one invocation.
+
+- `auto` is the Linux default. For standard PDF builds it tries the
+  workspace's native CVM accelerator. If CVM fails or the generated files
+  still change after three passes, Latech retries the document with Blood.
+- `blood` selects the portable engine. It is the default on other platforms.
+  Automatic mode uses it directly for DVI, saved formats, daemon jobs,
+  `--verbose`, `--biber` and custom pass or token limits.
+- `cvm` requires an eligible Linux PDF build. It reports an error if it
+  cannot complete the job. Use this mode to check CVM compatibility.
+
+CVM stages its passes in a private temporary directory. A normal build
+leaves existing auxiliary files alone and reads a supplied BBL. Use
+`--bibtex` to rebuild and publish the BBL and BLG alongside the PDF.
+Set `LATECH_TIMINGS=1` to see which passes resumed a preamble, when
+CVM ran BibTeX and why it retried with Blood.
+
+### Format and project caches
+
+The first stock PDF build executes `pdflatex.ini`. A DVI build uses
+`latex.ini`. The two engines keep separate formats. CVM keys its format
+by the executable, initializer, TeX tree indexes and LaTeX kernel.
+Blood checks the format, engine identity, tree order, indexes and
+captured inputs. Use `--fresh` after changing the installation or adding
+unindexed overrides. It rebuilds the stock format and skips project caches.
+Use `--no-cache` to skip persistent preamble, auxiliary and finished-result
+reuse while retaining the installed format. Neither flag prevents the
+engine from sharing work across passes of the same build.
 
 The default location is `%LOCALAPPDATA%/Latech/Cache` on Windows,
 `~/Library/Caches/latech` on macOS and `$XDG_CACHE_HOME/latech` or
 `~/.cache/latech` elsewhere. Set `LATECH_CACHE_DIR` to an absolute path
 to move it. An empty value disables disk caching. Keep this location private.
-On Linux, automatic format reuse requires an unprivileged process, a mode
+On Linux, automatic Blood format reuse requires an unprivileged process, a mode
 0700 format directory and a mode 0600 regular file with one link. On macOS,
 use an explicit `--format` to reuse a saved snapshot.
 
@@ -80,11 +111,12 @@ only. The Linux project output cache remains separate.
 
 ### Preamble reuse and timings
 
-During a multi-pass `latech build`, Latech can resume the TeX interpreter
+During a multi-pass `latech build --engine blood`, Latech can resume the interpreter
 near `\begin{document}`. The literal text suggests where to take a snapshot.
 TeX still processes every token under the active category codes. All
-passes share one UTC job clock. The snapshot and generated auxiliary files
-last for this build only. Editing the body starts a new TeX job.
+passes share one UTC job clock. A new build can reuse a saved preamble and
+auxiliary files after a body edit. Set `LATECH_PREAMBLE_CACHE=0` to
+disable persistent preamble and auxiliary reuse.
 
 Before resuming, Latech checks the preamble's input requests in order
 against the next pass. These include unsuccessful lookups, file contents
@@ -110,7 +142,7 @@ a finished result.
 ### Reuse finished builds
 
 On Linux, set `LATECH_BUILD_CACHE=1` as an unprivileged user to let
-`latech build` save a successful PDF and its messages in the private
+`latech build --engine blood` save a successful PDF and its messages in the private
 `results` directory under the cache root. Treat these files as private
 project data. The directory uses mode 0700 and each entry uses mode
 0600. A new result for the same source path replaces the previous one.

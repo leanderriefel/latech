@@ -230,10 +230,12 @@ the inline preview blank. Fast Math matched KaTeX’s normalized MathML for
 [all 160 expression and mode pairs](docs/PERFORMANCE.md#fast-math-in-browsers)
 in the same three browsers. The earlier timings covered 102 pairs.
 
-**Build a paper.** With TeX Live 2026 on your path, run `latech build paper.tex`.
-Latech prepares LaTeX from the installed sources once, then reuses a local
-snapshot. It resolves references and runs classic BibTeX or BibLaTeX's Biber
-backend in memory. The default build writes only the PDF. [Build options and cache behavior](docs/SOURCE-PDF.md#build-a-paper)
+**Build a paper.** With TeX Live installed, run `latech build paper.tex`.
+Latech prepares LaTeX from the installed sources, resolves references and
+runs the bibliography processor when needed. The default build writes
+only the PDF. On Linux, standard PDF builds try the native CVM accelerator
+first and retry with Blood if CVM declines the job. See
+[engine selection and cache options](docs/SOURCE-PDF.md#choose-a-build-engine).
 
 Latech can save TeX Live 2026's unmodified `pdflatex.ini` as a reusable format.
 Use `make-format pdflatex.ini --pdftex-compat --texlive-root <directory>` with the
@@ -311,45 +313,54 @@ See [CFF coverage and local usage](docs/CFF.md).
 
 ## Run locally
 
-Rust 1.92.0 is pinned. Every Rust workspace dependency is a local Latech crate.
-The compiler, font reader, PDF writer, JSON codec and LSP transport use the
-Rust standard library. The TypeScript package build uses `tsc`.
-The native `compile` profile needs no TeX distribution, external fonts, network
-or helper server. `source-pdf` consumes explicitly supplied font data and uses
-the same native execution and rendering code without external engines.
+Install [Blood](https://github.com/anomalyco/blood) 0.0.23 and Clang/LLD 21.
+From the repository root, build the release CLI and try the bundled article
+compiler. These examples need no TeX installation.
+
+```sh
+mkdir -p target
+blood build --release latech.cli.main -o target/latech
+target/latech compile examples/project/main.tex -o target/project.pdf
+target/latech check examples/document.tex
+target/latech syntax examples/document.tex
+target/latech math examples/math.tex -o target/math.svg --display
+```
 
 With TeX Live installed, build the [two-page research paper](examples/research-paper/main.tex).
 Its sections, figure and bibliography live in separate files.
 
-```powershell
-cargo run -p latech-cli --release -- build examples/research-paper -o target/paper.pdf
+```sh
+target/latech build examples/research-paper -o target/paper.pdf
 ```
 
-The following examples use the bundled article compiler.
+<details>
+<summary>More CLI examples</summary>
 
-```powershell
-cargo build --workspace --locked
-cargo run -p latech-cli --release -- compile examples/project/main.tex -o target/project.pdf
-cargo run -p latech-cli --release -- compile examples/kernel/main.tex -o target/kernel.pdf
-cargo run -p latech-cli --release -- compile examples/boxes/main.tex -o target/native-boxes.pdf
-cargo run -p latech-cli --release -- compile examples/execution/main.tex -o target/execution.pdf
-cargo run -p latech-cli --release -- compile examples/expansion/main.tex -o target/expansion.pdf
-cargo run -p latech-cli --release -- compile examples/splitting/main.tex -o target/splitting.pdf
-cargo run -p latech-cli --release -- compile examples/measurements/main.tex -o target/measurements.pdf
-cargo run -p latech-cli -- check examples/document.tex
-cargo run -p latech-cli -- syntax examples/document.tex
-cargo run -p latech-cli -- expand examples/macros.tex
-cargo run -p latech-cli -- expand examples/kernel/main.tex --latex
-cargo run -p latech-cli -- run-format examples/format/init.tex examples/format/main.tex
-cargo run -p latech-cli -- run-format examples/format/init.tex examples/format/pages.tex
-cargo run -p latech-cli -- trace examples/document.tex
-cargo run -p latech-cli -- math examples/math.tex -o target/math.svg --display
-cargo run -p latech-cli -- math examples/math.tex -o target/math.png --display --size 96
-cargo run -p latech-cli -- glyph é -o target/eacute.png --size 96
-cargo run -p latech-cli -- type1-glyph conformance/fixtures/type1/cmr10.pfb g -o target/type1-g.png --size 128
-cargo run -p latech-cli -- tokens examples/hello.tex
-cargo run -p latech-cli -- check examples/broken.tex
+```sh
+target/latech compile examples/kernel/main.tex -o target/kernel.pdf
+target/latech compile examples/boxes/main.tex -o target/native-boxes.pdf
+target/latech compile examples/execution/main.tex -o target/execution.pdf
+target/latech compile examples/expansion/main.tex -o target/expansion.pdf
+target/latech compile examples/splitting/main.tex -o target/splitting.pdf
+target/latech compile examples/measurements/main.tex -o target/measurements.pdf
+target/latech expand examples/macros.tex
+target/latech expand examples/kernel/main.tex --latex
+target/latech run-format examples/format/init.tex examples/format/main.tex
+target/latech run-format examples/format/init.tex examples/format/pages.tex
+target/latech trace examples/document.tex
+target/latech math examples/math.tex -o target/math.png --display --size 96
+target/latech glyph é -o target/eacute.png --size 96
+target/latech type1-glyph conformance/fixtures/type1/cmr10.pfb g -o target/type1-g.png --size 128
+target/latech tokens examples/hello.tex
 ```
+
+To see recoverable diagnostics, run `target/latech check examples/broken.tex`.
+
+</details>
+
+Run `target/latech build --help` for engine and cache options. For the
+remaining commands, put `target` on your `PATH` or use `target/latech` in
+place of `latech`.
 
 Without `-o`, the compiler replaces the input extension with `.pdf`. Execution
 and rendering failures before publication leave existing outputs untouched.
@@ -412,7 +423,7 @@ capture at `\dump`, then prints executed tokens and semantic shipout summaries
 from a restored job. It does not serialize source pages to PDF. Ordinary `initex`
 fails explicitly if shipped pages would otherwise be discarded. The portable
 `examples/format` pair needs no external fonts or
-TeX installation. Rust callers can reuse a `TexFormat` for independent jobs.
+TeX installation. Blood callers can reuse a `TexFormat` for independent jobs.
 The `pages.tex` example executes a real output routine, reports two semantic
 pages and expands a deferred write at shipout; it produces no source-profile PDF.
 Large jobs can request an explicit finite budget with
@@ -449,9 +460,10 @@ See [publication and recovery](docs/SOURCE-PDF.md#geometry-publication-and-limit
 | `latech-wasm` | Safe owned-buffer ABI for math rendering, virtual-project PDF compilation, and editor analysis |
 | `packages/latech-math` | TypeScript API, typed errors and source maps, browser/Node loaders, local demo |
 
-Core has no filesystem or process access. Unsafe blocks are absent. Native crates forbid unsafe Rust; WASM export-name
-attributes use narrow lint allowances required by Rust 2024. The public compiler API accepts a parsed font, so persistent callers can
-reuse its immutable metrics. No new third-party dependencies were introduced.
+The [Blood workspace](workspace.blood) separates the core interpreter from
+host file access. Linux builds also link the workspace's
+[native accelerator](crates/latech-accel/package.blood) through Blood's FFI.
+The browser modules use the portable engine.
 
 ## Editor connection
 
