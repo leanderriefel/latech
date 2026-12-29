@@ -17,6 +17,42 @@ and [ec91cc55](BLOOD-BENCHMARKS-ec91cc55.md) ([samples](../benchmarks/blood-ec91
 The [parser](../benchmarks/parser-877f57ea.tsv) and
 [layout](../benchmarks/layout-4f873bc2.tsv) samples cover individual components.
 
+## TeX source snapshots on 2026-12-29
+
+Blood copies large source strings at their actual length when it starts a
+job from a saved format or preamble. The format reader can keep a validated
+UTF-8 decompression buffer as the source text. The expander packs each
+macro substitution into one word and can reuse a finished caller's space
+when forwarding an argument.
+
+These Linux x86-64 measurements compare `0022443b` with the same CLI after
+the [TeX changes](https://github.com/leanderriefel/latech/commit/8cc9c8e79efdf2d25a9fdd2757d6889e19290377).
+Each row shows medians per complete build. Allocated bytes include memory
+released during the build. Peak RSS records the largest resident set.
+
+| Example | Previous bytes | New bytes | Reduction | Allocation count | Peak RSS, KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `research-paper` | 274,576,614 | 253,586,507 | 7.64% | 292,462 → 292,332 | 97,748 → 95,376 |
+| `lost-sample` | 291,108,995 | 273,834,463 | 5.93% | 327,461 → 327,252 | 106,440 → 105,716 |
+| `hello` | 107,909,390 | 92,501,084 | 14.28% | 60,772 → 60,719 | 70,252 → 67,152 |
+
+Both Blood 0.0.23 release builds ran on one logical CPU of an AMD EPYC-Rome.
+Each process used `build --engine blood --no-cache`, the same stock pdfLaTeX
+snapshot, a fixed UTC job clock and a fresh output path. The preamble and
+finished PDF caches were off and the token limit was 512 million.
+The first binary to run alternated across pairs. Blood counted allocations
+in five pairs per example. GNU time measured peak RSS in seven separate
+pairs per example without allocation profiling. All PDFs and diagnostics matched
+within each example, including the three-pass paper with native BibTeX.
+On both builds the ACM example warned about missing Libertine, Inconsolata
+and newtxmath packages, and epstopdf reported disabled shell escape.
+
+The memory result depends on the command. Seven pairs of single-pass
+`source-pdf` jobs on Hello produced identical PDF and AUX bytes, with median
+peak RSS of 39,092 and 39,104 KiB respectively. The saving on a two-pass
+build did not carry over to that case. No elapsed time claim follows from
+these measurements.
+
 ## CVM preamble reuse on 2026-12-29
 
 The stock LaTeX kernel stores a creation timestamp before opening the main
