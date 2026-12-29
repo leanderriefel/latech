@@ -1628,15 +1628,13 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-The first mismatch occurs in inline mode at case 7422. For
-`\text{a}\space\text{b}`, Fast Math emits three `mtext` nodes and KaTeX emits one.
+The first mismatch occurs at case 8496 in inline mode. Fast Math requires
+a grouped argument for `\rm` in `\frac\rm{b}`, which KaTeX accepts.
 A separate [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list. Normalized MathML matched for 53,629 of
-56,662 expression and mode pairs. Compared with `91247928`, the
-`\genfrac` delimiter fix recovered 18 pairs without losing any matches.
-KaTeX rejected all 6,367 inputs expected to fail.
-Fast Math rejected the same 5,393 inputs as the frozen build at `9becb5e5`,
-with identical messages and positions.
+continued through the full list. Normalized MathML matched for 54,335 of
+56,662 expression and mode pairs. Both renderers combine the text in
+`\text{a}\space\text{b}` into one `mtext` element with a nonbreaking space.
+Fast Math rejected 5,397 of the 6,367 inputs KaTeX rejected.
 
 ## Build the local benchmark controller
 

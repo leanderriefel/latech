@@ -180,25 +180,33 @@ The other seven runtime files matched byte for byte.
 
 Fast Math passed all 88 native tests and 2,228 feature assertions.
 The rebuilt WASM module matched all 38,972 differential results from
-the frozen package at `9becb5e5`. The 12,468 successful renders had
+`a4fb8e8a`. The 12,468 successful renders had
 identical MathML and the 26,504 rejections had identical messages and
-positions. The module measures 816,401 bytes and retains zero imports and
-the same six exports and signatures.
+positions. The module measures 817,429 bytes and retains zero imports and
+the same six exports.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md#feature-checks)
-stops in inline mode at case 7422. For `\text{a}\space\text{b}`, Fast Math
-emits three `mtext` nodes and KaTeX emits one. A diagnostic run continued
-through the full list.
+stops in inline mode at case 8496. Fast Math rejects `\frac\rm{b}` at
+position 5 because it expects a group after `\rm`. KaTeX accepts the input.
+A diagnostic run continued through the full list.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 53,629 | 3,033 | 56,662 |
-| Both engines reject the input | 5,393 | 974 | 6,367 |
+| Normalized MathML by expression and display mode | 54,335 | 2,327 | 56,662 |
+| Both engines reject the input | 5,397 | 970 | 6,367 |
 
-Of the 3,033 failures, 1,812 returned different trees and 1,221 failed
-before a tree comparison. Fast Math rejected the same 5,393 inputs as
-`9becb5e5` with identical messages and positions. It accepted the other
-974 inputs that KaTeX rejected.
+Of the 2,327 valid pairs that still differ, Fast Math produced a different
+tree for 1,106 and rejected 1,221. Compared with `a4fb8e8a`, 706 valid pairs
+changed and all 706 now match. Ten involved adjacent text or a nonbreaking
+space. The other 696 involved spaces around `\show`, `\expandafter` or
+`\noexpand`, including spaces from the calling expression.
+
+Fast Math preserved the messages and positions of all 5,393 previous
+rejections and rejected four more invalid inputs. Of the 970 invalid
+inputs it still accepts, five produced different markup. An XML parser
+accepted every changed MathML string.
+
+### Earlier comparisons through `f952c828`
 
 Compared with `91247928`, the `\genfrac` delimiter fix recovered 18 pairs
 with no losses. Only those 18 outputs changed, adding 1,260 bytes in total.
