@@ -42,6 +42,7 @@ struct CvmNode {
             Glue glue;
             CvmNode *leader;
             int placement;
+            bool mu;
         };
         int32_t penalty;
         struct MathAtom *atom;

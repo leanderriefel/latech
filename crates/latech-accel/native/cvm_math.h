@@ -102,6 +102,19 @@ static int math_font(VM *v, int style, int family) {
 static int32_t math_param(VM *v, int style, int index) {
     return v->font[math_font(v, style, 2)].param[index];
 }
+static int32_t math_mu(VM *v, int32_t amount, int64_t mu) {
+    int64_t fraction = (mu % 65536 + 65536) % 65536;
+    int64_t value = (mu - fraction) / 65536 * amount + fraction * amount / 65536;
+    if (value <= -1073741824 || value >= 1073741824) fail(v, ARITH);
+    return value;
+}
+static CvmNode *math_glue(VM *v, Glue g, int style) {
+    int64_t mu = math_param(v, style, 6) / 18;
+    g.width = math_mu(v, g.width, mu);
+    if (!g.grow) g.stretch = math_mu(v, g.stretch, mu);
+    if (!g.reduce) g.shrink = math_mu(v, g.shrink, mu);
+    return glue_node(v, g);
+}
 static int32_t math_rule(VM *v, int style) {
     return v->font[math_font(v, style, 3)].param[8];
 }
@@ -381,7 +394,7 @@ static CvmNode *math_box(VM *v, CvmList list, int style, bool penalties) {
     int prev = -1;
     for (CvmNode *p = list.first; p; p = p->next) {
         if (p->kind != L_MATH) {
-            append(&out, duplicate(v, p));
+            append(&out, p->kind == L_GLUE && p->mu ? math_glue(v, p->glue, style) : duplicate(v, p));
             if (is_box(p)) prev = 0;
             continue;
         }
@@ -401,14 +414,7 @@ static CvmNode *math_box(VM *v, CvmList list, int style, bool penalties) {
         if ((unsigned)type > 7) fail(v, BAD);
         if (prev >= 0 && style < 2) {
             int space = spaces[prev][type] - '0';
-            if (space) {
-                Glue g = glue_at(v, MUPARAM + space - 1);
-                int64_t mu = math_param(v, style, 6) / 18;
-                g.width = checked(v, g.width * mu / 65536);
-                g.stretch = checked(v, g.stretch * mu / 65536);
-                g.shrink = checked(v, g.shrink * mu / 65536);
-                append(&out, glue_node(v, g));
-            }
+            if (space) append(&out, math_glue(v, glue_at(v, MUPARAM + space - 1), style));
         }
         math_typeset(v, &out, a, style);
         if (penalties && (type == 2 || type == 3) && p->next && p->next->kind != L_PENALTY &&
@@ -511,6 +517,13 @@ static bool math_command(VM *v, int code) {
         m->decoration = code;
         m->operand = code == 37 ? 0 : bounded(v, code == 2 ? 32768 : 1 << 24);
         break;
+    case 13: {
+        if (m->pending || m->forced >= 0 || m->decoration) fail(v, BAD);
+        CvmNode *skip = glue_node(v, glue(v, true));
+        skip->mu = true;
+        append_current(v, skip);
+        break;
+    }
     case 14: math_add(v, bounded(v, 1 << 27) >> 12, (CvmList){}); break;
     case 25: {
         int left = scan_delimiter(v);
