@@ -64,7 +64,7 @@ followed by another valid frame, while invalid framing ends the connection.
 | --- | --- |
 | Diagnostics | Immediate raw syntax/lint diagnostics; a later compiler error for candidate article documents. Compiler trace notes appear as `relatedInformation`. |
 | Hover and completion | Built-in and shared math command descriptions, document macro references, and local/imported definitions; command, environment, and label name completion. Custom macros and environments require a prior definition. Imports must be visible in every known inclusion order. Completion is suppressed inside comments and verbatim regions. |
-| Definition, references, prepare rename, rename | Best-effort macros, labels, and environments across literal connected dependencies, plus input/package filename navigation. Rename returns versioned edits for open files and unversioned edits for unopened files; ambiguous or uncertain bindings are refused. |
+| Definition, references, prepare rename, rename | Best-effort macros, labels, and environments across literal connected dependencies, plus input/package filename navigation. Rename returns versioned edits for open files and unversioned edits for unopened files. [Input aliases](#input-aliases-and-rename) can prevent a macro rename. |
 | Document links | Filename ranges link directly to resolved local inputs, classes, and packages. |
 | Document and workspace symbols | Sections, [Beamer frame titles](#beamer-frame-titles), macro and environment definitions, and labels. [Workspace search](#workspace-symbols) also finds citation keys in open buffers and local workspace files. |
 | Selection and folding ranges | Raw syntax nesting and multiline regions; section folds end before the next heading of the same or higher level. Selection chains are capped at 64 nested ranges plus the document root. |
@@ -670,6 +670,118 @@ the included document. Limits are 128 files, 8 MiB source, 32 edge depth, and 25
 file instances. The graph does not scan directories or discover an unopened root;
 open a main article to establish the project context.
 
+### Input aliases and rename
+
+In plain TeX, `\let\saved=\input{defs}\saved{chapter}` reads `chapter.tex`
+through the alias. The filename link still points to `defs.tex`. TeX takes
+`\input` as the source of the assignment and never reads that file.
+
+For a top-level macro in a multi-file project, the server checks each
+root that reaches the declaration and contains a literal `\let` or
+`\csname` command in its input tree. If a recognized assignment makes
+the read order uncertain, both `prepareRename` and `rename` return
+`null`. Definitions, references and filename links still follow the
+literal source. Labels and group-local macros keep their usual rename
+rules. A second root that shares only an unrelated child does not
+inherit the refusal.
+
+The check follows direct assignments through literal inputs. A copy
+keeps the meaning it had at assignment time. For example,
+`\let\copy=\let` alone permits rename. After `\let\let=\relax`,
+`\copy\saved=\input` still consumes `\input`. The server declines
+rename if an assignment copies or replaces `\input`, has an unresolved
+expanded target or runs out of operands. A child can take the missing
+operand from its parent.
+
+The scanner restores local bindings when a group ends. It recognizes
+braces, plain TeX `\bgroup` and `\egroup`, `\begingroup` and
+`\endgroup`, inline and display math, and `\left` and `\right`.
+For example, after `\let\op=\let$x\let\op=\relax$`, `\op` again means
+`\let`. The scanner distinguishes math shifts from quoted and escaped
+dollars and follows direct copies of group commands. It declines rename
+for unmatched groups, nesting beyond 128 groups and unsupported group
+boundaries such as `\middle`.
+
+Whitespace can supply a token. A blank line produces `\par`, even
+at the start of an input file or after a line ending in a backslash.
+A comment consumes its own line ending. The server declines rename
+when a blank line interrupts an operand or could execute a rebound
+`\par`. It also declines if a quote could consume a space after a
+control symbol. In `\noexpand\string\let`, TeX suppresses `\string`
+and the assignment still runs.
+
+A backtick can introduce a character code. After `\let\s=\endinput`,
+the assignment ``\count255=`\s`` stores 115, the code of `s`.
+It never runs `\endinput`. The same backtick in ordinary text
+leaves `\s` free to run. The scanner cannot always tell these uses
+apart. It declines rename when the next character or single-character
+command could change the read order or when the edit could change
+the character code. A comment can separate the backtick and its
+operand, even across files. The check also applies inside expanded
+lists. For example, ``\message{\number`\s}`` prints the character
+code. The scanner can decline a safe rename when it encounters a
+backtick in a nested `\unexpanded` list.
+
+The check assumes the usual TeX endline character. A backslash at
+the end of a physical line names the same control symbol in LF, CRLF
+and CR files, including across inputs. Trailing ASCII spaces disappear
+before TeX reads that symbol. A tab or a comment after the backslash
+can change its meaning. The server keeps the original source positions
+for navigation and edits.
+
+TeX applies `\endinput` when it next needs a physical line. Suppose
+`pre.tex` contains `\let\stop=\endinput` and `defs.tex` starts with
+`A` on line one and `\def\TeX{B}` on line two. In
+`\input{pre}\stop\input{defs}\TeX`, TeX reads `A` and resumes the
+caller. The server declines to rename `\TeX` because TeX skips the
+declaration. If line one opens another file, the pending stop follows
+that input and TeX can resume on line two of `defs.tex`.
+After `\let\endinput=\relax`, the scanner continues past `\endinput`.
+
+The braces around a token list can change how a binding behaves.
+In `\uppercase{\let\op=\let}`, TeX removes the outer braces and
+runs the assignment in the surrounding scope. In
+`\uppercase{{\let\op=\let}}`, the inner braces make it local.
+The scanner follows one such list for `\uppercase`, `\lowercase`
+or a directly executed `\unexpanded`. It declines rename for nested
+replays or an assignment that needs tokens beyond the list.
+
+The scanner checks that a literal definition still defines a macro.
+With `\let\s=\endinput`, `\def\unused{\s}` stores the token, but
+`\edef\unused{\s}` expands it immediately. The same distinction
+applies to `\gdef` and `\xdef`. Commands such as `\message`, `\mark`
+and `\immediate\write16` expand their lists without running assignments
+inside them. A plain `\write16{\s}` can wait until TeX ships the page.
+The server declines rename when it sees a possible deferred stop.
+It does not predict later changes to token meanings at shipout.
+
+With `\let\!=\immediate`, the space in `\! \write16{\s}` ends
+the prefix, so the write stays deferred. Without that space, or with
+a comment that consumes the line ending directly after `\!`, the write
+runs immediately. TeX ignores spaces after a control word such as
+`\immediate` or its control-word alias.
+
+This check can decline a safe rename for every top-level macro in a
+root. The scanner records whether a definition takes arguments or
+stores commands, math shifts or paragraph tokens. A call to such a
+macro can change which commands run, so the server declines rename.
+It also declines on unsupported token readers such as
+`\afterassignment`, `\futurelet`, `\chardef`, `\font`, `\toks` and
+`\detokenize`. These commands can consume or store tokens that
+would otherwise run.
+
+The scanner uses raw editor tokens, simple literal names and a single
+`\expandafter` before an assignment. It does not execute macro bodies,
+evaluate conditionals or follow changes to category codes or
+`\endlinechar`. Format-specific active characters such as plain TeX's
+form feed can introduce commands the scanner misses. A rename can still
+change the output when the graph misses an input. For example, a child
+can consume the parent's `\let` in `\let\input{defs}`. The editor
+then sees an assignment target and can miss the link entirely.
+The graph can also stop at a literal `\endinput` that TeX only copies
+with `\let`. A file read both before and after a definition can bind
+the same use differently on each visit.
+
 ### Label lists and ranges
 
 Go to Definition, hover, references and completion understand individual
@@ -757,11 +869,10 @@ generated/pseudo/stream inputs, frozen initialization-snapshot sources,
 untraced commands, and dynamic rename remain outside execution-based
 navigation.
 
-Scoped/conditional inputs, macro-generated filenames, uncertain category changes,
-`\let` and constructed names are not treated as proven cross-file bindings.
-Navigation remains conservative and rename is unavailable when the connected
-analysis is incomplete or multiple bindings could apply. Local source scopes still
-resolve through the recoverable syntax tree. Imported completion covers macros,
+Scoped or conditional inputs, macro-generated filenames, category changes,
+`\let` and constructed names can make cross-file bindings uncertain.
+The server declines renames for known gaps in the project graph. Local
+scopes still resolve through the recoverable syntax tree. Imported completion covers macros,
 environments and literal labels. In a reference list such as `\cref{fig:a,sec:me}`
 only the active key changes. The other keys and separators stay intact.
 A framed session with the installed MIT thesis sample resolved chapter and

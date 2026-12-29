@@ -267,13 +267,18 @@ priv fn read_order(p: Project, file: str, target: str, declaration: u64, user: s
     true
 }
 
-priv fn visible(p: Project, members: [str], target: str, declaration: u64, user: str, offset: u64) -> bool {
+priv fn child_files(p: Project, members: [str]) -> Set<str> {
     let children: Set<str> = []
     for file in members {
         if p.links.get_view(file) is .Some(edges) {
             for edge in edges.view_of() { let _ = children.insert(edge.target.clone()) }
         }
     }
+    children
+}
+
+priv fn visible(p: Project, members: [str], target: str, declaration: u64, user: str, offset: u64) -> bool {
+    let children = child_files(p, members)
     let arrived = false
     for root in members {
         if children.contains(root) { continue }
@@ -411,6 +416,432 @@ priv fn replacement_name(kind: latech.core.syntax.SymbolKind, raw: str) -> Optio
     .Some(raw.clone())
 }
 
+@derive(Copy, Eq)
+priv enum InputMeaning {
+    Assign, Define { global: bool, expand: bool }, Global, ExpandAfter, Quote, NoExpand, Relax, Construct, EndConstruct,
+    Replay, Unexpanded, ExpandList, Write, Immediate, Marks,
+    Input, EndInput, OpenGroup, CloseGroup, MathShift, Unknown, Other
+}
+
+@derive(Copy, Eq)
+priv enum InputGroupKind { Ordinary, Inline, Display }
+
+priv struct InputGroup {
+    priv kind: InputGroupKind
+    priv bindings: Map<str, InputMeaning> = []
+}
+
+priv struct InputOrder {
+    priv renamed: str
+    priv groups: Vec<InputGroup> = []
+    priv bindings: Map<str, InputMeaning> = []
+    priv visits: u64 = 0
+    priv reached: bool = false
+    priv has_assignment: bool = false
+    priv uncertain: bool = false
+}
+
+@derive(Copy)
+priv struct InputCursor {
+    priv index: u64 = 0
+    priv stop: Option<u64> = .None
+    priv pending_definition: Option<u64> = .None
+}
+
+priv fn meaning(order: InputOrder, name: str) -> InputMeaning {
+    let i = order.groups.len()
+    while i > 0 {
+        i -= 1
+        if order.groups[i].bindings.lookup(name) is .Some(value) { return value }
+    }
+    if order.bindings.lookup(name) is .Some(value) { return value }
+    input_primitive(name)
+}
+
+priv fn input_primitive(name: str) -> InputMeaning {
+    match name {
+        "\\let" => .Assign
+        "\\def" | "\\gdef" | "\\edef" | "\\xdef" => .Define {
+            global: name is "\\gdef" | "\\xdef", expand: name is "\\edef" | "\\xdef"
+        }
+        "\\uppercase" | "\\lowercase" => .Replay
+        "\\unexpanded" => .Unexpanded
+        "\\message" | "\\errmessage" | "\\special" | "\\mark" => .ExpandList
+        "\\marks" => .Marks
+        "\\write" => .Write
+        "\\immediate" => .Immediate
+        "\\expanded" | "\\scantokens" | "\\showtokens" | "\\patterns" | "\\hyphenation" |
+        "\\pdfextension" | "\\pdfliteral" | "\\pdfinfo" | "\\pdfcatalog" | "\\pdfnames" |
+        "\\pdfoutline" | "\\pdfobj" | "\\pdfxform" | "\\pdfannot" | "\\pdfstartlink" => .Unknown
+        "\\global" => .Global
+        "\\expandafter" => .ExpandAfter
+        "\\input" => .Input
+        "\\endinput" => .EndInput
+        "\\endcsname" => .EndConstruct
+        "\\string" | "\\meaning" => .Quote
+        "\\noexpand" => .NoExpand
+        "\\relax" => .Relax
+        "\\csname" => .Construct
+        "{" | "\\begingroup" | "\\bgroup" | "\\left" => .OpenGroup
+        "}" | "\\endgroup" | "\\egroup" | "\\right" => .CloseGroup
+        "$" => .MathShift
+        "\\globaldefs" | "\\middle" | "\\eqno" | "\\leqno" |
+        "\\chardef" | "\\mathchardef" | "\\countdef" | "\\dimendef" | "\\skipdef" | "\\muskipdef" | "\\toksdef" |
+        "\\font" | "\\read" | "\\readline" | "\\detokenize" | "\\toks" | "\\output" | "\\errhelp" |
+        "\\everypar" | "\\everymath" | "\\everydisplay" | "\\everyhbox" | "\\everyvbox" | "\\everyjob" |
+        "\\everycr" | "\\everyeof" => .Unknown
+        _ => if latech.core.syntax.reads_token(name) { .Unknown } else { .Other }
+    }
+}
+
+priv fn bind_input(mut order: InputOrder, move name: str, value: InputMeaning, global: bool) {
+    if global || order.groups.is_empty() {
+        for group in mut order.groups { let _ = group.bindings.remove(name) }
+        order.bindings.insert(move name, value)
+    } else {
+        order.groups[order.groups.len()-1].bindings.insert(move name, value)
+    }
+}
+
+@derive(Copy, Eq)
+priv enum OperandSpace { Skip, Immediate, KeepSpace, Stored }
+
+priv fn input_spelling(doc: Document, token: latech.core.lexer.Token) -> view str from { doc } {
+    if token.kind == .Command {
+        // TeX trims trailing ASCII spaces before appending the endline character.
+        let at = token.span.start + 1
+        while at < doc.text.len() && doc.text.byte(at) == ' ' { at += 1 }
+        if at == doc.text.len() || doc.text.byte(at) is '\r' | '\n' { return "\\\r" }
+    }
+    doc.text[token.span.start..token.span.end]
+}
+
+@derive(Copy, Eq)
+priv enum InputSpace { Ignored, Space, Paragraph }
+
+priv fn input_space(doc: Document, index: u64, stop: Option<u64>) -> InputSpace {
+    let span = doc.syntax.tokens[index].span
+    // The last line can produce a paragraph. A single whitespace token can also cover later lines.
+    if stop is .Some(end) && end < span.end { span.end = end + 1 }
+    let bytes: view str = doc.text[..span.end]
+    let at = span.start
+    let space = InputSpace.Ignored
+    if at > 0 {
+        let previous = doc.syntax.tokens[index-1]
+        let last = bytes.byte(at-1)
+        // An escaped line ending belongs to the command. CRLF can straddle two raw tokens.
+        if last == '\r' {
+            if bytes.byte(at) == '\n' { at += 1 }
+        } else if last != '\n' {
+            if previous.kind != .Comment && !(previous.kind == .Command &&
+                (std.text.is_ascii_alpha(last) || last is ' ' | '\t')) { space = .Space }
+            at = latech.core.lexer.comment_end(bytes, at)
+            if at == span.end { return space }
+            at += 1
+            if bytes.byte(at-1) == '\r' && at < span.end && bytes.byte(at) == '\n' { at += 1 }
+        }
+    }
+    if at < span.end && (span.end == doc.text.len() || latech.core.lexer.comment_end(bytes, at) < span.end) {
+        return .Paragraph
+    }
+    space
+}
+
+priv fn next_operand(doc: Document, mut cursor: InputCursor, space: OperandSpace) -> Option<view str> from { doc } {
+    while cursor.index < doc.syntax.tokens.len() {
+        let token = doc.syntax.tokens[cursor.index]
+        if cursor.stop is .Some(end) && token.span.start > end { break }
+        cursor.index += 1
+        if token.kind == .Comment { continue }
+        if token.kind != .Whitespace { return .Some(input_spelling(doc, token)) }
+        let gap = input_space(doc, cursor.index-1, cursor.stop)
+        if gap == .Paragraph {
+            if space == .Stored { return .Some(doc.text[token.span.start..token.span.end]) }
+            return .None
+        }
+        if gap == .Space {
+            if space == .Immediate { return .None }
+            if space == .KeepSpace { return .Some(" ") }
+        }
+    }
+    .None
+}
+
+priv fn shift_math(doc: Document, mut cursor: InputCursor, mut order: InputOrder) -> bool {
+    let depth = order.groups.len()
+    let kind = if depth == 0 { InputGroupKind.Ordinary } else { order.groups[depth-1].kind }
+    // In $a$$b$ the middle shifts close one inline group and open the next.
+    if kind != .Inline {
+        let next = cursor
+        let double = next_operand(doc, mut next, .Immediate) is .Some(part) && meaning(order, part) == .MathShift
+        if double { cursor = next }
+        if kind == .Ordinary {
+            order.groups.push(InputGroup { kind: if double { .Display } else { .Inline } })
+            return true
+        }
+        if !double { return false }
+    }
+    order.groups.truncate(depth-1)
+    true
+}
+
+priv fn static_name(doc: Document, mut cursor: InputCursor, order: InputOrder) -> Option<str> {
+    let part = next_operand(doc, mut cursor, .Immediate)?
+    if doc.syntax.tokens[cursor.index-1].kind != .Text ||
+        meaning(order, next_operand(doc, mut cursor, .Immediate)?) != .EndConstruct { return .None }
+    .Some("\\$part")
+}
+
+// A backtick can be punctuation or introduce a character code. Only the latter consumes the token.
+priv fn uncertain_character(order: InputOrder, spelling: str, action: InputMeaning) -> bool {
+    (spelling.len() <= 2 || !std.text.is_ascii_alpha(spelling.byte(1))) &&
+        (spelling == order.renamed || !(action is .Other | .Relax))
+}
+
+priv fn ends_in_backtick(doc: Document, token: latech.core.lexer.Token) -> bool {
+    token.kind == .Text && doc.text.byte(token.span.end-1) == '`'
+}
+
+@derive(Copy, Eq)
+priv enum ListMode { Store, Expand, Defer }
+
+// A list argument can expand commands without executing assignments or opening groups.
+priv fn scan_list(doc: Document, mut cursor: InputCursor, order: InputOrder, mode: ListMode,
+                  definition: bool) -> Option<InputMeaning> {
+    let value = InputMeaning.Other
+    let depth: u64 = if definition { 0 } else { 1 }
+    let possible_character = false
+    while next_operand(doc, mut cursor, .Stored) is .Some(part) {
+        if possible_character && part is "{" | "}" { return .None }
+        if part == "{" { depth += 1 }
+        else if part == "}" {
+            if depth == 0 { return .None }
+            depth -= 1
+            if depth == 0 { return .Some(value) }
+        } else if depth == 0 || doc.syntax.tokens[cursor.index-1].kind is .Command | .MathShift | .Active | .Whitespace {
+            // A call can consume arguments or run a command rebound since this definition.
+            value = .Unknown
+            if depth == 0 || mode == .Store { continue }
+            let action = if doc.syntax.tokens[cursor.index-1].kind == .Whitespace {
+                meaning(order, "\\par")
+            } else { meaning(order, part) }
+            if possible_character && uncertain_character(order, part, action) { return .None }
+            match action {
+                .EndInput => {
+                    if mode == .Defer { return .None }
+                    cursor.stop = .Some(latech.core.lexer.comment_end(doc.text, doc.syntax.tokens[cursor.index-1].span.start))
+                }
+                .Quote | .NoExpand => {
+                    let operand = next_operand(doc, mut cursor, .Immediate)?
+                    if operand is "{" | "}" || meaning(order, operand) == .Input { return .None }
+                }
+                .Unexpanded => {
+                    if next_operand(doc, mut cursor, .Skip)? != "{" { return .None }
+                    let start = doc.syntax.tokens[cursor.index-1].span.end
+                    let _ = scan_list(doc, mut cursor, order, .Store, false)?
+                    if doc.text[start..doc.syntax.tokens[cursor.index-1].span.start].contains("`") { return .None }
+                }
+                .Input | .ExpandAfter | .Construct | .Unknown => return .None
+                _ => ()
+            }
+        }
+        possible_character = depth > 0 && mode != .Store && ends_in_backtick(doc, doc.syntax.tokens[cursor.index-1])
+    }
+    .None
+}
+
+priv fn scan_assignment(doc: Document, mut cursor: InputCursor, mut order: InputOrder, action: InputMeaning,
+                        global: bool, expanded: bool) -> bool {
+    let target = next_operand(doc, mut cursor, .Skip) ?? return false
+    let name = if expanded {
+        match meaning(order, target) {
+            .Construct => static_name(doc, mut cursor, order) ?? return false
+            .Relax => target.to_owned()
+            _ => return false
+        }
+    } else { target.to_owned() }
+    if name == "\\input" { return false }
+    let value = if action == .Assign {
+        let first = next_operand(doc, mut cursor, .Skip) ?? return false
+        let source = if first == "=" { next_operand(doc, mut cursor, .Skip) ?? return false } else { first }
+        let copied = meaning(order, source)
+        if copied == .Input { return false }
+        copied
+    } else {
+        let .Define { expand, .. } = action else { return false }
+        let body = scan_list(doc, mut cursor, order, if expand { .Expand } else { .Store }, true) ?? return false
+        if input_primitive(name) == .Other { body } else { InputMeaning.Unknown }
+    }
+    bind_input(mut order, move name, value, global || action is .Define { global: true, .. })
+    true
+}
+
+priv fn scan_until(doc: Document, mut cursor: InputCursor, mut order: InputOrder, limit: u64, replay: bool) -> bool {
+    // Only executed prefixes count. A preceding token can itself be a quoted or copied operand.
+    let global = false
+    let expanded = false
+    let possible_character = false
+    while cursor.index < doc.syntax.tokens.len() {
+        let token = doc.syntax.tokens[cursor.index]
+        if token.span.start >= limit || (cursor.stop is .Some(end) && token.span.start > end) { break }
+        cursor.index += 1
+        if token.kind == .Comment { continue }
+        if token.kind == .Whitespace {
+            let gap = input_space(doc, cursor.index-1, cursor.stop)
+            if gap != .Ignored { possible_character = false }
+            if gap == .Paragraph && !(meaning(order, "\\par") is .Other | .Relax) { return false }
+            continue
+        }
+        let action = InputMeaning.Other
+        if token.kind is .Command | .Active | .OpenBrace | .CloseBrace | .MathShift {
+            let spelling = input_spelling(doc, token)
+            action = meaning(order, spelling)
+            if possible_character && uncertain_character(order, spelling, action) { return false }
+            possible_character = false
+            if action == .Construct {
+                if replay { return false }
+                let name = static_name(doc, mut cursor, order) ?? return false
+                action = meaning(order, name)
+                if action is .Construct | .Input { return false }
+            }
+            if action == .NoExpand {
+                let operand = next_operand(doc, mut cursor, .Immediate) ?? return false
+                action = meaning(order, operand)
+                // TeX suppresses expandable commands only. An unexpandable assignment still runs.
+                if action is .Quote | .EndInput | .ExpandAfter | .NoExpand | .Unexpanded { action = .Relax }
+                else if action is .Construct | .Input { return false }
+            }
+        }
+        if expanded && !(action is .Assign | .Define { .. }) { return false }
+        if global && !(action is .Assign | .Define { .. } | .ExpandAfter | .Global) { return false }
+        let last = cursor.index - 1
+        match action {
+            .Global => { global = true; continue }
+            .ExpandAfter => { if replay { return false }; expanded = true; continue }
+            .Assign | .Define { .. } => {
+                if action is .Define { global: forced, .. } && cursor.pending_definition == .Some(last) {
+                    if !global && !forced && !order.groups.is_empty() { return false }
+                    cursor.pending_definition = .None
+                }
+                if !scan_assignment(doc, mut cursor, mut order, action, global, expanded) { return false }
+            }
+            .Replay | .Unexpanded => {
+                if replay || next_operand(doc, mut cursor, .Skip) != .Some("{") { return false }
+                let end = cursor
+                if scan_list(doc, mut end, order, .Store, false).is_none() { return false }
+                // Case conversion returns the contents without the argument braces. Only inner braces group.
+                let closing = doc.syntax.tokens[end.index-1].span.start
+                if !scan_until(doc, mut cursor, mut order, closing, true) || cursor.index != end.index-1 { return false }
+                cursor.index = end.index
+                if cursor.stop.is_some() { cursor.stop = .Some(latech.core.lexer.comment_end(doc.text, closing)) }
+            }
+            .Immediate | .Write | .Marks | .ExpandList => {
+                if action == .Immediate {
+                    let command = next_operand(doc, mut cursor, .KeepSpace) ?? return false
+                    // A space token ends \immediate. A following \write stays deferred.
+                    if command == " " { continue }
+                    if meaning(order, command) != .Write { return false }
+                }
+                if action != .ExpandList {
+                    let number = next_operand(doc, mut cursor, .Skip) ?? return false
+                    for i in 0..number.len() { if !std.text.is_ascii_digit(number.byte(i)) { return false } }
+                }
+                if next_operand(doc, mut cursor, .Skip) != .Some("{") { return false }
+                let mode = if action == .Write { ListMode.Defer } else { ListMode.Expand }
+                if scan_list(doc, mut cursor, order, mode, false).is_none() { return false }
+            }
+            .OpenGroup => order.groups.push(InputGroup { kind: .Ordinary })
+            .CloseGroup => {
+                if order.groups.is_empty() || order.groups[order.groups.len()-1].kind != .Ordinary { return false }
+                order.groups.truncate(order.groups.len()-1)
+            }
+            .MathShift => if !shift_math(doc, mut cursor, mut order) { return false }
+            .EndInput => cursor.stop = .Some(latech.core.lexer.comment_end(doc.text, doc.syntax.tokens[last].span.start))
+            .Quote => {
+                let quoted = next_operand(doc, mut cursor, .Immediate) ?? return false
+                if meaning(order, quoted) == .Input { return false }
+            }
+            .Unknown => return false
+            _ => ()
+        }
+        if order.groups.len() > 128 { return false }
+        let consumed = doc.syntax.tokens[cursor.index-1]
+        possible_character = ends_in_backtick(doc, consumed) &&
+            (action != .Assign || consumed.span.end > consumed.span.start + 1)
+        global = false
+        expanded = false
+    }
+    !global && !expanded && !possible_character
+}
+
+priv fn has_input_assignment(doc: Document) -> bool {
+    if !doc.text.contains("\\let") && !doc.text.contains("\\csname") { return false }
+    for token in doc.syntax.tokens {
+        if token.kind == .Command && doc.text[token.span.start..token.span.end] is "\\let" | "\\csname" { return true }
+    }
+    false
+}
+
+priv fn scan_reads(p: Project, docs: Documents, file: str, target: Site, depth: u64, pending_end: bool,
+                   mut order: InputOrder) -> bool {
+    if depth > 32 || order.visits >= 256 { return false }
+    order.visits += 1
+    let doc = p.document(docs, file) ?? return false
+    order.has_assignment = order.has_assignment || has_input_assignment(doc)
+    let cursor = InputCursor {}
+    if pending_end { cursor.stop = .Some(latech.core.lexer.comment_end(doc.text, 0)) }
+    if file == target.uri {
+        order.reached = true
+        let before = token_index(doc, doc.syntax.symbols[target.symbol].span)
+        if preceding_token(doc, mut before) is .Some(token) &&
+            input_primitive(doc.text[token.span.start..token.span.end]) is .Define { .. } {
+            cursor.pending_definition = .Some(before)
+        }
+    }
+    if p.links.get_view(file) is .Some(edges) {
+        for edge in edges.view_of() {
+            if edge.bibliography { continue }
+            // The braces around a literal filename do not open a TeX group.
+            let opening = doc.text[..edge.span.start].rfind("{") ?? return false
+            if !order.uncertain {
+                order.uncertain = !scan_until(doc, mut cursor, mut order, opening, false)
+                if cursor.stop is .Some(end) && (opening >= end || !doc.text[opening..end].contains("}")) {
+                    order.uncertain = true
+                }
+            }
+            // TeX applies a pending \endinput to whichever file needs the next physical line.
+            if !scan_reads(p, docs, edge.target, target, depth+1, cursor.stop.is_some(), mut order) { return false }
+            cursor.stop = .None
+        }
+    }
+    if !order.uncertain {
+        order.uncertain = !scan_until(doc, mut cursor, mut order, doc.text.len(), false) || cursor.pending_definition.is_some()
+        if file == target.uri && cursor.stop is .Some(end) && doc.syntax.symbols[target.symbol].span.start >= end {
+            order.uncertain = true
+        }
+    }
+    if depth == 0 && !order.groups.is_empty() { order.uncertain = true }
+    !(order.uncertain && order.reached && order.has_assignment)
+}
+
+priv fn safe_input_order(p: Project, docs: Documents, members: [str], target: Site) -> bool {
+    let has_let = for file in members {
+        let doc = p.document(docs, file) ?? return false
+        if has_input_assignment(doc) { break true }
+    } else { false }
+    if !has_let { return true }
+    let target_doc = p.document(docs, target.uri) ?? return false
+    let children = child_files(p, members)
+    let reached = false
+    for root in members {
+        if children.contains(root) { continue }
+        let order = InputOrder { renamed: target_doc.syntax.symbols[target.symbol].name.clone() }
+        if !scan_reads(p, docs, root, target, 0, false, mut order) { return false }
+        reached = reached || order.reached
+    }
+    reached
+}
+
 priv fn symbol_action(p: Project, docs: Documents, uri: str, doc: Document, at: u64, req: latech.lsp.wire.Request) -> Option<latech.json.Value> {
     let method = req.method
     if method == "textDocument/definition" && p.links.get_view(uri) is .Some(edges) {
@@ -432,6 +863,8 @@ priv fn symbol_action(p: Project, docs: Documents, uri: str, doc: Document, at: 
         if def.kind == .MacroDefinition && (target.text.byte(def.span.start) != '\\' || binding_category(target, def.span) == "Control sequence alias") {
             return .None
         }
+        if members.len() > 1 && def.kind == .MacroDefinition && def.scope == target.syntax.root &&
+            !safe_input_order(p, docs, members, site) { return .None }
         if method == "textDocument/prepareRename" { return .Some(doc.range(doc.syntax.symbols[index].span)?.to_json()) }
         replacement = replacement_name(def.kind, string(req.params, "newName")?.to_owned())?
     }
