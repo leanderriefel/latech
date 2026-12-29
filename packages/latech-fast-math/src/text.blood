@@ -113,11 +113,23 @@ priv fn accent_space_tail(mut p: Parser) {
     }
 }
 
+// A shown character ends the whitespace owned by \relax. Only restore
+// a gap within plain text, where neither neighbor can consume spaces.
+priv fn plain_show_gap(p: Parser, control: u64) -> bool {
+    if !alphanumeric(peek(p)) { return false }
+    let end = p.at
+    while end > control + 1 && p.tokens[end-1].assignment == .None { end -= 1 }
+    if end == control + 1 || p.tokens[end-1].assignment != .Show { return false }
+    let start = control
+    while start > 0 && space(p.tokens[start-1].text) && p.tokens[start-1].assignment == .None { start -= 1 }
+    start > 0 && alphanumeric(p.tokens[start-1].text)
+}
+
 priv fn text_argument(mut p: Parser, depth: u64, font: TextFont = TextFont {}, rest: bool = false, wrap: bool = true) -> str fails { ParseError } {
     check_depth(p, depth)?
     if !rest { skip(mut p) }
     let braced = rest || eat(mut p, "{")
-    let assigned = !rest && braced && p.tokens[p.at-1].assigned
+    let assignment = if !rest && braced { p.tokens[p.at-1].assignment } else { Assignment.None }
     let parts: Vec<str> = []
     let run = ""
     let fragment_only = false
@@ -138,7 +150,7 @@ priv fn text_argument(mut p: Parser, depth: u64, font: TextFont = TextFont {}, r
         }
         if space(s) || s == "~" {
             if s != "~" {
-                while space(peek(p)) && !p.tokens[p.at].assigned { p.at += 1 }
+                while space(peek(p)) && p.tokens[p.at].assignment == .None { p.at += 1 }
             }
             run.push("&#160;")
         } else if s == "{" {
@@ -175,6 +187,7 @@ priv fn text_argument(mut p: Parser, depth: u64, font: TextFont = TextFont {}, r
                 let control = p.at-1
                 while space(peek(p)) && (!p.tokens[control].substituted ||
                         p.tokens[control].expansion == p.tokens[p.at].expansion) { p.at += 1 }
+                if assignment == .Show && name == "relax" && plain_show_gap(p, control) { run.push("&#160;") }
             }
             let glyph = lookup(TEXT_CONTROLS, name)
             if name == "relax" || name == "nonumber" || name == "notag" {
@@ -299,7 +312,7 @@ priv fn text_argument(mut p: Parser, depth: u64, font: TextFont = TextFont {}, r
     flush_text(mut parts, mut run, font)
     if parts.is_empty() {
         if !wrap { return "" }
-        if rest || assigned || text_face(font) != "" { return EMPTY_ROW.clone() }
+        if rest || assignment != .None || text_face(font) != "" { return EMPTY_ROW.clone() }
         return "<mtext></mtext>"
     }
     // Only a bare empty group inherits the legacy top-level text spelling.

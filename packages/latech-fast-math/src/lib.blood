@@ -45,12 +45,15 @@ priv const APPLY: str = "<mo lspace=\"0\" rspace=\"0.166667em\">⁡</mo>"
 @derive(Copy, Eq)
 priv enum Boundary { None, Argument, LastArgument, End }
 
+@derive(Copy, Eq)
+priv enum Assignment { None, Show, Other }
+
 priv struct Token {
     text: str
     pos: u64
     frozen: bool = false
     dots_hint: Dots = .Low
-    assigned: bool = false
+    assignment: Assignment = .None
     bracket_had_content: bool = false
     substituted: bool = false
     boundary: Boundary = .None
@@ -87,6 +90,10 @@ priv fn letter(b: u8) -> bool {
 
 priv fn digit(s: str) -> bool {
     s.len() == 1 && s.byte(0) >= '0' && s.byte(0) <= '9'
+}
+
+priv fn alphanumeric(s: str) -> bool {
+    s.len() == 1 && (letter(s.byte(0)) || digit(s))
 }
 
 priv fn space(s: str) -> bool {

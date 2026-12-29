@@ -179,24 +179,23 @@ The other seven runtime files matched byte for byte.
 ## Fast Math comparison
 
 Fast Math passed all 88 native package tests and 2,228 feature assertions.
-Compared with `36e643e3`, the 38,972 differential cases retained the same
+Compared with `5bb1fa8f`, the 38,972 differential cases retained the same
 12,468 MathML results and 26,504 errors, including messages and positions.
-The WASM module measures 827,675 bytes with zero imports and six exports.
+The WASM module measures 829,147 bytes with zero imports and six exports.
 The [symbol lookup measurements](PERFORMANCE.md#fast-math-symbol-lookup-on-2026-12-29)
 compare warm renders and fresh Node processes.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md#feature-checks)
-first differs at index 19318 (zero-based), the inline expression
-`\def\a#1{\show #1}\text{a \relax \a x b} y`. Fast Math emits one
-nonbreaking space between `a` and `b`. KaTeX emits two. A separate
-diagnostic run continued through the full list.
+first differs at index 20860 (zero-based), the inline expression
+`\def\a{x}\text{pre \a \boxed{q} post} y`. Fast Math drops the space
+before `post`. A separate diagnostic run continued through the full list.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 55,355 | 1,307 | 56,662 |
+| Normalized MathML by expression and display mode | 55,361 | 1,301 | 56,662 |
 | Both engines reject the input | 5,809 | 558 | 6,367 |
 
-Fast Math produced a different tree for 872 valid pairs and rejected 435.
+Fast Math produced a different tree for 866 valid pairs and rejected 435.
 The rejection comparison counts any exception from KaTeX, including 47
 exceptions outside its usual parse errors.
 
@@ -217,6 +216,33 @@ macro that expands to nothing. It still rejects some valid grouped heights
 such as `\rule1em2{pt}`.
 
 ### Text spacing after show
+
+In `\def\a#1{\show #1}\text{a \relax \a x b} y`, the space after
+`x` survives expansion. Fast Math now emits two nonbreaking spaces
+between `a` and `b`. Only the space immediately after `\relax` belongs
+to the control word.
+
+Compared with `5bb1fa8f`, six more pinned pairs matched KaTeX. The three
+expressions use `\a x b`, `\a{x} b` and `\a x y b` in both modes. All
+other pinned results stayed identical, including the 47 empty rule shifts.
+Separate, overlapping comparisons gained 52 matches in 44,496 boundary
+pairs and 116 in 48,198 pairs with text controls, macros and malformed
+input. Both retained every previous match. All outputs and diagnostics
+for invalid inputs stayed identical.
+
+The fix covers one `\show` in braced text. The shown character and
+the nearest text on either side must be ASCII letters or digits.
+Fast Math skips the correction when a macro stores the space in an
+expanded definition or a consumed brace shifts the group boundary.
+Escaped spaces and repeated controls can still differ from KaTeX.
+
+The length parser still reports the error at `b` in this example.
+The zero-based offset is 19 for `\kern` and 20 for `\hskip`.
+
+```tex
+\text{\kern\show%
+ b}
+```
 
 When `\show` consumes the closing brace in `\text{a \show} y`, the spaces
 on either side stay separate. Fast Math now renders the same two nonbreaking

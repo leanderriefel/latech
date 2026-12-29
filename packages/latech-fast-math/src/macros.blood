@@ -79,7 +79,7 @@ priv fn balanced_with_close(mut stack: Vec<Token>, end: u64, close: str) -> (Vec
             discard_comment(mut stack)
             if space(top(stack)) && !result.is_empty() && space(result[result.len()-1].text) {
                 let i = stack.len()-1
-                stack[i].assigned = true
+                stack[i].assignment = .Other
             }
             continue
         }
@@ -618,7 +618,7 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
             continue
         }
         if s == "\\noexpand" || s == "\\show" {
-            mark_assigned(mut result, openings)
+            mark_assigned(mut result, openings, s == "\\show")
             trim_stack(mut stack, t.expansion)
             if stack.is_empty() { continue }
             let next = pop_token(mut stack, env.end)?
@@ -632,7 +632,10 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
                     trim_stack(mut stack, next.expansion)
                 } else if space(top(stack)) {
                     let tail = stack.len()-1
-                    stack[tail].assigned = true
+                    // A stored replacement or a displaced closing brace can
+                    // move this space into another text group.
+                    let local = !eager && env.shifted == 0 && alphanumeric(next.text)
+                    stack[tail].assignment = if local { .Show } else { .Other }
                 }
             } else if next.text == "}" {
                 stack.push(move next)
@@ -764,10 +767,13 @@ priv fn select_argument(mut env: Expansion, mut stack: Vec<Token>, name: str, po
     stack.append_move(move selected)
 }
 
-priv fn mark_assigned(mut tokens: Vec<Token>, openings: Vec<u64>) {
+priv fn mark_assigned(mut tokens: Vec<Token>, openings: Vec<u64>, show: bool = false) {
     if !openings.is_empty() {
         let i = openings[openings.len()-1]
-        if i < tokens.len() && tokens[i].text == "{" { tokens[i].assigned = true }
+        if i < tokens.len() && tokens[i].text == "{" {
+            let single_show = show && tokens[i].assignment == .None
+            tokens[i].assignment = if single_show { .Show } else { .Other }
+        }
     }
 }
 
@@ -915,7 +921,8 @@ priv fn protect_arguments(mut env: Expansion, mut stack: Vec<Token>, control: st
                 }
             }
             stack.insert(i, Token { text: "}", pos, boundary: .End }) ?? return
-            stack.insert(i+2, Token { text: "{", pos, boundary, assigned: boundary_control || t == "\\nonumber" || t == "\\notag" }) ?? return
+            let assigned = boundary_control || t == "\\nonumber" || t == "\\notag"
+            stack.insert(i+2, Token { text: "{", pos, boundary, assignment: if assigned { .Other } else { .None } }) ?? return
             if boundary_control { break }
         }
     }

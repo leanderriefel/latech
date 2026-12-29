@@ -1395,10 +1395,18 @@ followed by the remaining visible tokens. Parameterized macros follow the same
 boundary behavior, including nested parameterized definitions and argument-
 consuming forms such as `\def\a#1{#1\show}\hphantom{\a x} y`,
 `\def\a#1{\show}\hphantom{\a x} y`, and
-`\def\a#1{\show #1}\text{a \a x b} y`; the latter keeps both separate
-text spaces. Separate text space tokens produced by expansion stay distinct
-instead of collapsing into one, while a leading space before a text argument
-still merges normally. When a macro expansion ends in `\show`, `\expandafter`,
+`\def\a#1{\show #1}\text{a \a x b} y`. The last example keeps two
+nonbreaking spaces between `a` and `b`. So does
+`\def\a#1{\show #1}\text{a \relax \a x b} y`. The space after `\relax`
+belongs to the control word. The space after `x` belongs to the text.
+This also works with a braced argument such as `\a{x}`.
+
+The `\relax` case covers a single `\show` in a braced text group when the
+shown character and the text on both sides are ASCII letters or digits.
+Escaped spaces, comments and repeated expansion controls can still
+produce different spacing from KaTeX.
+
+When a macro expansion ends in `\show`, `\expandafter`,
 or `\noexpand` after `\rule` and its arguments follow, the parser interleaves
 the boundary control with rule size parsing like KaTeX:
 `\def\a#1{#1\show}\text{a \a \rule{0pt}{0pt} b} y` renders the rule, while
@@ -1672,10 +1680,10 @@ checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
 `\def\a#1{\show}\text{a \a x} y` now renders two nonbreaking spaces
 between `a` and `y`, matching KaTeX. The first mismatch occurs at index
-19318 (zero-based). For `\def\a#1{\show #1}\text{a \relax \a x b} y`, Fast Math
-puts one nonbreaking space between `a` and `b`. KaTeX puts two. A separate
+20860 (zero-based). In `\def\a{x}\text{pre \a \boxed{q} post} y`,
+Fast Math drops the space before `post`. A separate
 [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list. Normalized MathML matched for 55,355 of
+continued through the full list. Normalized MathML matched for 55,361 of
 56,662 expression and mode pairs. This comparison checks tree structure
 and text. Font attributes can still differ.
 
