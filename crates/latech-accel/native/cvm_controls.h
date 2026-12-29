@@ -352,9 +352,15 @@ static bool raw_object_stream(const Byte *data, size_t size) {
     if (!dict) return false;
     const Byte *end = data + size;
     const Byte *p = dict + 2;
+    // A PDF comment may separate the dictionary and the stream keyword.
+    // Keep inherited fonts when that boundary is ambiguous.
+    const Byte *comment = memchr(p, '%', end - p);
     while ((p = memmem(p, end - p, "stream", 6))) {
-        if (strchr(">\t\n\f\r ", p[-1]) && (p + 6 == end || strchr("\t\n\f\r ", p[6])))
-            return true;
+        if (strchr(">\t\n\f\r ", p[-1]) && (p + 6 == end || strchr("\t\n\f\r ", p[6]))) {
+            const Byte *before = p;
+            while (before > dict + 2 && strchr("\t\n\f\r ", before[-1])) before--;
+            if ((before[-2] == '>' && before[-1] == '>') || (comment && comment < p)) return true;
+        }
         p += 6;
     }
     return false;
