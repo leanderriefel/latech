@@ -77,6 +77,13 @@ leaves existing auxiliary files alone and reads a supplied BBL. Use
 Set `LATECH_TIMINGS=1` to see which passes resumed a preamble, when
 CVM ran BibTeX and why it retried with Blood.
 
+### Type 1 fonts in CVM
+
+CVM embeds a subset of supported Computer Modern and CM-Super Type 1
+programs. It keeps the glyphs used by the document, `.notdef`, hints and
+all font subroutines. For composite programs that use `seac` or a font
+layout the subsetter cannot verify, CVM keeps the full program.
+
 ### Format and project caches
 
 The first stock PDF build executes `pdflatex.ini`. A DVI build uses
@@ -3105,7 +3112,9 @@ bodies. Bitstream Charter declares its reader and assignment helper in
 the helpers use `def`. The reader rejects unknown binary procedures. It
 does not run a PostScript interpreter to discover their behavior.
 
-The PDF embeds the original Type1 bytes. It preserves TFM glyph positions,
+The Blood PDF writer subsets Type 1 programs, keeping the original
+charstrings of the retained glyphs. [CVM also supports Type 1
+subsetting](#type-1-fonts-in-cvm). Both preserve TFM glyph positions,
 sizes, kerning and glue independently of the program's PDF widths. Different
 logical texts for one outline receive distinct PDF codes. More than 256 such
 keys use additional font banks sharing the program. Reused program bindings
