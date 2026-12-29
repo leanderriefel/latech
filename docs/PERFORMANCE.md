@@ -17,6 +17,46 @@ and [ec91cc55](BLOOD-BENCHMARKS-ec91cc55.md) ([samples](../benchmarks/blood-ec91
 The [parser](../benchmarks/parser-877f57ea.tsv) and
 [layout](../benchmarks/layout-4f873bc2.tsv) samples cover individual components.
 
+## Command completion on 2026-12-29
+
+Typing a backslash can bring up every command in scope. In the
+[research paper](../examples/research-paper), that meant 875 suggestions
+and a 200,708-byte JSON response. The server locates the command with a
+binary search, sorts the names and writes each suggestion directly
+into the reply. All suggestions share the same replacement range.
+
+| Median over 28 pairs | `7ec11d25` | `33e74c7b` | Faster pairs |
+| --- | ---: | ---: | ---: |
+| First backslash | 2.621 ms | 1.634 ms | 28/28 |
+| Same request after navigation and citation queries | 2.191 ms | 1.357 ms | 28/28 |
+| Cursor after the backslash in an existing command | 2.026 ms | 1.313 ms | 28/28 |
+| Two-character prefix `\r` | 144.6 µs | 132.7 µs | 21/28 |
+| One match for `\ref` | 71.6 µs | 76.9 µs | 7/28 |
+
+A Python client opened the root and two chapters in each fresh Blood
+0.0.23 release server. Client and server shared logical CPU 6 on a Linux
+x86-64 AMD EPYC-Rome virtual machine. Two warmup pairs preceded the
+measured pairs. Build order alternated. Timings run from sending a request
+through receipt of the complete body and exclude client JSON parsing
+and display. Each session returned 36 identical response and notification
+bodies for the same request order. Long lists benefited most.
+The request for a single match was slower in this session.
+
+Two separate runs checked shorter lists and late positions in a file.
+Each used 18 alternating pairs after two warmup pairs.
+
+- For each of ten command prefixes, the client sent ten requests.
+  We averaged the ten median times in each session. The median of
+  these averages fell from 101.2 to 87.6 µs. The new server was
+  faster in 16 pairs.
+  Repeated requests for `\ref` alone were close at 63.7 and 63.1 µs.
+  All 152 response and notification bodies per session matched.
+- Adding 600 paragraphs and a citation to the main file brought it to
+  641 lines. Near the end of the file, label completion fell from
+  117.7 to 95.0 µs and the six matches for `\re` took 118.6 µs,
+  down from 141.2 µs. Both were faster in 17 pairs. Citation completion
+  split evenly across the pairs. All 81 bodies per session matched.
+
 ## Fast Math symbol lookup on 2026-12-29
 
 Fast Math looks up commands and Unicode symbols in 25 sorted tables.

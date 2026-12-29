@@ -78,6 +78,15 @@ server sends full tokens when the previous result ID is unavailable. The cache
 holds up to 64 results and up to 8 MiB of token data across documents. Full
 replies near the JSON node limit omit the result ID.
 
+## Command suggestions
+
+Type a backslash to [list commands in scope](PERFORMANCE.md#command-completion-on-2026-12-29).
+Accepting a suggestion replaces the whole command, including letters
+after the cursor. A local definition can supply the details for an
+existing name. Each name appears once. If more than 2,048 commands
+match, the server returns the first 2,048 in sorted order and sets
+`isIncomplete` so the client can ask again as you type.
+
 ## Document declarations
 
 The editor recognizes the `New`, `Renew`, `Provide`, and `Declare` forms of
