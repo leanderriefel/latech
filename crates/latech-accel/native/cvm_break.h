@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-enum { CVM_BOX, CVM_GLUE, CVM_KERN, CVM_PENALTY, CVM_HYPHEN, CVM_MATH_GLUE };
+enum { CVM_BOX, CVM_GLUE, CVM_KERN, CVM_PENALTY, CVM_HYPHEN, CVM_MATH_GLUE, CVM_EXPLICIT_HYPHEN };
 typedef struct {
     int kind;
     int32_t width, stretch, shrink, grow, reduce, penalty;
@@ -70,6 +70,9 @@ static int64_t cvm_break_width(VM *v, const T *shape, int line) {
 static bool cvm_discardable(int kind) {
     return kind == CVM_GLUE || kind == CVM_MATH_GLUE || kind == CVM_KERN || kind == CVM_PENALTY;
 }
+static bool cvm_hyphen_break(int kind) {
+    return kind == CVM_HYPHEN || kind == CVM_EXPLICIT_HYPHEN;
+}
 
 static int cvm_break_pass(VM *v, const CvmItem *items, int n, int *ends, const CvmWidths *prefix,
                           CvmWidths margin, int threshold, bool automatic, bool final) {
@@ -93,7 +96,7 @@ static int cvm_break_pass(VM *v, const CvmItem *items, int n, int *ends, const C
         }
     for (int i = 0;; i++) {
         bool last = i == n;
-        bool hyphen = !last && items[i].kind == CVM_HYPHEN;
+        bool hyphen = !last && cvm_hyphen_break(items[i].kind);
         int penalty = -10000;
         if (!last) {
             switch (items[i].kind) {
@@ -108,6 +111,9 @@ static int cvm_break_pass(VM *v, const CvmItem *items, int n, int *ends, const C
             case CVM_HYPHEN:
                 if (!automatic) continue;
                 penalty = items[i].penalty ? items[i].penalty : p[19].val;
+                break;
+            case CVM_EXPLICIT_HYPHEN:
+                penalty = p[20].val;
                 break;
             case CVM_PENALTY:
                 penalty = items[i].penalty;
@@ -164,7 +170,7 @@ static int cvm_break_pass(VM *v, const CvmItem *items, int n, int *ends, const C
                     tail = id;
                 }
                 if (!rescue && b > threshold) continue;
-                bool flagged = from.end >= 0 && items[from.end].kind == CVM_HYPHEN;
+                bool flagged = from.end >= 0 && cvm_hyphen_break(items[from.end].kind);
                 int64_t cost = from.cost;
                 if (!rescue)
                     cost += cvm_break_demerits(p, b, fitness, from.fitness, penalty, flagged, hyphen, last);

@@ -875,6 +875,7 @@ static void layout_character(VM *v, Byte code) {
     if (sf) *factor = sf > 1000 && *factor < 1000 ? 1000 : sf;
     CvmList *list = &v->layout->nest->nodes;
     CvmNode *prev = list->last;
+    if (prev && prev->kind == L_DISC && !prev->glyph.len) prev = prev->prev;
     if (is_glyph(prev) && prev->glyph.font == id) {
         int32_t value;
         int pair = cvm_pair(v, id, prev->glyph.code, code, &value);
@@ -887,6 +888,7 @@ static void layout_character(VM *v, Byte code) {
                 lig->glyph.chars[prev->glyph.len] = code;
                 lig->glyph.len = prev->glyph.len + 1;
             }
+            if (list->last != prev) take_last(list);
             take_last(list);
             p = lig;
         } else if (pair == 2) {
@@ -897,6 +899,8 @@ static void layout_character(VM *v, Byte code) {
         }
     }
     append_current(v, p);
+    if (v->layout->nest->mode == L_PAR && code == v->font[id].hyphen)
+        append_current(v, node(v, L_DISC));
 }
 static void start_paragraph(VM *v, bool indent) {
     bool starting = !horizontal(v);
@@ -976,7 +980,7 @@ static bool break_paragraph(VM *v) {
         else if (p->kind == L_PENALTY) {
             item.kind = CVM_PENALTY;
             item.penalty = p->penalty;
-        } else if (p->kind == L_DISC) item.kind = CVM_HYPHEN;
+        } else if (p->kind == L_DISC) item.kind = p->glyph.len ? CVM_HYPHEN : CVM_EXPLICIT_HYPHEN;
         if (v->im->eq[PARAM + 67].val > 1) {
             FontAdjustment *a = expansion_capacity(v, p, &item.expand, &item.contract);
             if (a) {
@@ -986,7 +990,7 @@ static bool break_paragraph(VM *v) {
         }
         if (v->im->eq[PARAM + 68].val > 1) {
             item.left = margin_width(v, p, false);
-            item.right = p->kind == L_DISC ? protrusion(v, p, true) : margin_width(v, p, true);
+            item.right = item.kind == CVM_HYPHEN ? protrusion(v, p, true) : margin_width(v, p, true);
         }
         items[i++] = item;
     }
@@ -1009,10 +1013,10 @@ static bool break_paragraph(VM *v) {
             } else if (p->kind != L_DISC) append(&row, p);
             i++;
         }
-        bool broken = i < n && items[i].kind == CVM_HYPHEN;
+        bool broken = i < n && cvm_hyphen_break(items[i].kind);
         if (i < n) {
             CvmNode *p = take_first(&nodes);
-            if (broken) {
+            if (items[i].kind == CVM_HYPHEN) {
                 p->kind = L_CHAR;
                 append(&row, p);
             }
