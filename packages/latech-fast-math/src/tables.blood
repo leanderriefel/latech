@@ -281,7 +281,7 @@ priv fn table(mut p: Parser, start: u64, depth: u64, font: str) -> str fails { P
                 cell = flat(mut p, depth + 1, "", style)?
                 if matrix && !stretched { cell = "$STRUT<mrow>$cell</mrow>" }
             } else {
-                cell = list(mut p, if kind == "equation" { "equation" } else { "cell" }, depth, cell_font, style, false)?
+                cell = list(mut p, if kind == "equation" { "equation" } else { "cell" }, depth, cell_font, style)?
             }
             if aligned {
                 if col % 2 == 0 {
@@ -342,7 +342,7 @@ priv fn substack(mut p: Parser, depth: u64, font: str) -> str fails { ParseError
     let group = eat(mut p, "{")
     let body = ""
     while true {
-        let cell = if group { list(mut p, "stack", depth, font, 2, false)? } else if eat(mut p, "\\relax") { "" }
+        let cell = if group { list(mut p, "stack", depth, font, 2)? } else if eat(mut p, "\\relax") { "" }
             else { argument(mut p, depth, font, 2, .Simple)? }
         let done = !group || eat(mut p, "}")
         if !done { p.at += 1 }

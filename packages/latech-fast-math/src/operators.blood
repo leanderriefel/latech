@@ -44,12 +44,12 @@ priv fn operator_name(mut p: Parser, name: str, depth: u64, style: u64) -> Atom 
     skip(mut p)
     let limits = if movable { Limits.Movable } else { Limits.Side }
     let value = if eat(mut p, "{") {
-        list(mut p, "}", depth, "normal", style, false)?
+        list(mut p, "}", depth, "normal", style)?
     } else if peek(p).starts_with("\\") && peek(p) != "\\verb" {
         // A control must form a complete label without taking the next token as an argument.
         let token = p.tokens[p.at].clone()
         let label = Parser { tokens: [token], end: position(p), options: p.options, expanded: p.expanded }
-        let xml = list(mut label, "", depth, "normal", style, false) ?? fail error(p, "Expected a text group")
+        let xml = list(mut label, "", depth, "normal", style) ?? fail error(p, "Expected a text group")
         p.at += 1
         xml
     } else {
@@ -80,19 +80,22 @@ priv struct ClassArgument {
 
 priv fn class_prefix(token: str) -> bool {
     if token is "{" | "\\relax" | "\\mathnormal" { return true }
-    token.starts_with("\\") && lookup(FONTS, token[1..]) != ""
+    if !token.starts_with("\\") { return false }
+    let face = lookup(FONTS, token[1..])
+    face != "" && face != "boldsymbol"
 }
 
 // Braces and fonts can hide an inner class. They still count as the first
 // token when \@binrel inspects its base, so leave the parser at that token.
 priv fn nested_class(mut p: Parser) -> bool {
     let start = p.at
+    skip(mut p)
     while class_prefix(peek(p)) {
         p.at += 1
         skip(mut p)
     }
     let nested = peek(p) is "\\@binrel" | "\\html@mathml" | "\\mathord" | "\\mathbin" | "\\mathrel" |
-        "\\mathopen" | "\\mathclose" | "\\mathpunct"
+        "\\mathopen" | "\\mathclose" | "\\mathpunct" | "\\boldsymbol" | "\\bm"
     p.at = start
     nested
 }
@@ -107,7 +110,7 @@ priv fn class_argument(mut p: Parser, depth: u64, font: str, style: u64, binrel:
     }
     let head = peek(p).to_owned()
     let nested = nested_class(mut p)
-    let xml = if grouped { list(mut p, "}", depth + 1, font, style, false)? }
+    let xml = if grouped { list(mut p, "}", depth + 1, font, style)? }
         else { argument(mut p, depth, font, style, if binrel { .Scanned } else { .Primitive })? }
     ClassArgument { head, xml, nested }
 }
@@ -149,9 +152,9 @@ priv fn math_class(name: str, arg: ClassArgument) -> str {
     "<$tag$attr>${arg.xml}</$tag>"
 }
 
-priv fn bold(body: str) -> str {
+priv fn bold(body: str, nested: bool) -> str {
     let content = unwrap(body)
-    if is_character(content) {
+    if is_character(content) && !nested && !content.contains("̸") {
         if content.starts_with("<mo") && (content == "<mo>⋅</mo>" || content.contains("┌") ||
            content.contains("┐") || content.contains("└") || content.contains("┘")) {
             return "<mi${content[3..content.len()-5]}</mi>"
@@ -167,7 +170,18 @@ priv fn bold(body: str) -> str {
     "<$tag>$content</$tag>"
 }
 
-priv fn overlay(body: str, slashes: str) -> str {
+priv fn negation(font: str, slashes: str = "̸") -> str {
+    let face = if font == "boldsymbol" { "bold" } else { "normal" }
+    "<mi mathvariant=\"$face\">$slashes</mi>"
+}
+
+priv fn is_negation(xml: str) -> bool {
+    if !(xml.starts_with("<mi ") || xml.starts_with("<mrow>")) || !xml.contains("̸") { return false }
+    let node = unwrap(xml)
+    node == negation("") || node == negation("boldsymbol")
+}
+
+priv fn overlay(body: str, slashes: str, font: str) -> str {
     let content = unwrap(body)
     if slashes == "̸" && is_character(content) {
         let i = if content.starts_with("<mn") {
@@ -176,7 +190,7 @@ priv fn overlay(body: str, slashes: str) -> str {
         } else { content.len() - 5 }
         return "${content[..i]}̸${content[i..]}"
     }
-    "<mi mathvariant=\"normal\">$slashes</mi>$body"
+    "${negation(font, slashes)}$body"
 }
 
 priv fn stack_markup(mut p: Parser, name: str, depth: u64, font: str, style: u64) -> str fails { ParseError } {

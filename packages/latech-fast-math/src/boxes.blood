@@ -59,7 +59,8 @@ priv fn braket(mut p: Parser, name: str, depth: u64, font: str, style: u64) -> s
     skip(mut p)
     if peek(p) == "" { fail error(p, "Incomplete macro or argument") }
     if peek(p) == "\\frac" || peek(p) == "\\sqrt" || peek(p) == "\\mathop" { fail error(p, "Expected a math argument") }
-    let body = flat(mut p, depth, font, style)?
+    let part = if name is "Bra" | "Ket" { ListPart.Fenced } else { ListPart.Whole }
+    let body = flat(mut p, depth, font, style, .Scanned, part)?
     let pipe = lookup(ASCII, "|")
     let ordinary = "<mi mathvariant=\"normal\">∣</mi>"
     let value = body.replace(pipe, ordinary).replace(lookup(SYMBOLS, "|"), "<mi mathvariant=\"normal\">∥</mi>")

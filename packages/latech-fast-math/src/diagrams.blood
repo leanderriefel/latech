@@ -1,7 +1,7 @@
 namespace latech.fast_math
 
 priv fn diagram_label(mut p: Parser, direction: str, depth: u64) -> str fails { ParseError } {
-    let value = list(mut p, "CD$direction", depth, "", 0, false)?
+    let value = list(mut p, "CD$direction", depth, "", 0)?
     if !eat(mut p, direction) {
         let end = p.at
         while end > 0 && space(p.tokens[end - 1].text) { end -= 1 }
@@ -56,7 +56,7 @@ priv fn diagram(mut p: Parser, start: u64, depth: u64) -> str fails { ParseError
         let columns: u64 = 0
         body.push("<mtr>")
         while true {
-            let item = list(mut p, "CD", depth, "", 0, false)?
+            let item = list(mut p, "CD", depth, "", 0)?
             let pos = position(p)
             let connector = eat(mut p, "@")
             if objects || (columns > 0 && connector) {

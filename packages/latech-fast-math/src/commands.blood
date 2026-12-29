@@ -168,7 +168,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
         "sqrt" => {
             skip(mut p)
             if eat(mut p, "[") {
-                let index = row(list(mut p, "]", next, font, 3, false)?)
+                let index = row(list(mut p, "]", next, font, 3)?)
                 let body = argument(mut p, next, font, style, .Simple)?
                 return plain("<mroot>$body$index</mroot>")
             }
@@ -178,7 +178,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
         "left" => {
             let left = delimit(mut p)?
             p.fences += 1
-            let body = list(mut p, "\\right", next, font, style, false)?
+            let body = list(mut p, "\\right", next, font, style, .Fenced)?
             p.fences -= 1
             let right = delimit(mut p)?
             return plain(fenced(left, body, right))
@@ -250,7 +250,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
                 if peek(p) == "" || space(peek(p)) || peek(p) == "\\sqrt" || script_token(peek(p)) {
                     fail error(p, "Expected a group for \\mathchoice")
                 }
-                let value = if eat(mut p, "{") { list(mut p, "}", next, font, i, false)? }
+                let value = if eat(mut p, "{") { list(mut p, "}", next, font, i)? }
                     else { argument(mut p, next, font, i, .Primitive)? }
                 if i == style { choice = value }
             }
@@ -262,9 +262,10 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
     }
     let face = lookup(FONTS, name)
     if face != "" || name == "mathnormal" {
+        let nested = face == "boldsymbol" && nested_class(mut p)
         let body = argument(mut p, next, face, style, .Simple)?
         if face == "boldsymbol" {
-            return plain(bold(body))
+            return plain(bold(body, nested))
         }
         return plain(move body)
     }
@@ -307,7 +308,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
     if arrow != "" {
         skip(mut p)
         let small = script_style(style)
-        let below = if eat(mut p, "[") { label(row(list(mut p, "]", next, font, small, false)?)) } else { "" }
+        let below = if eat(mut p, "[") { label(row(list(mut p, "]", next, font, small)?)) } else { "" }
         let above = label(argument(mut p, next, font, small, .Simple)?)
         let tag = if below != "" { "munderover" } else { "mover" }
         return plain("<$tag><mo stretchy=\"true\" minsize=\"3.0em\">$arrow</mo>$below$above</$tag>")
