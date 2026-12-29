@@ -557,6 +557,11 @@ math list or group, and `\displaystyle`, `\textstyle`, `\scriptstyle`, and
 `\scriptscriptstyle` set the style of the rest of the list or group. Group a
 declaration to scope it, as in `{\bf x}y`.
 
+When a command scans a single token as an argument, a font declaration
+can fill that argument by itself. In `\frac\rm{b}`, the numerator is
+empty and the denominator keeps its original style. Use `\frac{\rm a}{b}`
+to apply the declaration to the numerator text.
+
 Text font commands such as `\textbf{a b}`, `\textit{...}`, `\texttt{...}`,
 `\textsf{...}`, `\emph{...}`, and `\textnormal{...}` accept the same plain text
 groups as `\text`; `\hbox{...}` is also available as a plain text group. Spaces
@@ -1628,10 +1633,10 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-The first mismatch occurs at case 8496 in inline mode. Fast Math requires
-a grouped argument for `\rm` in `\frac\rm{b}`, which KaTeX accepts.
+The first mismatch occurs at case 10708 in inline mode. Fast Math rejects
+`\sout\enskip`, which KaTeX accepts.
 A separate [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list. Normalized MathML matched for 54,335 of
+continued through the full list. Normalized MathML matched for 54,751 of
 56,662 expression and mode pairs. Both renderers combine the text in
 `\text{a}\space\text{b}` into one `mtext` element with a nonbreaking space.
 Fast Math rejected 5,397 of the 6,367 inputs KaTeX rejected.

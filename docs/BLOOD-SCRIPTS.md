@@ -180,23 +180,30 @@ The other seven runtime files matched byte for byte.
 
 Fast Math passed all 88 native tests and 2,228 feature assertions.
 The rebuilt WASM module matched all 38,972 differential results from
-`a4fb8e8a`. The 12,468 successful renders had
+`08039fac`. The 12,468 successful renders had
 identical MathML and the 26,504 rejections had identical messages and
-positions. The module measures 817,429 bytes and retains zero imports and
+positions. The module measures 816,163 bytes and retains zero imports and
 the same six exports.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md#feature-checks)
-stops in inline mode at case 8496. Fast Math rejects `\frac\rm{b}` at
-position 5 because it expects a group after `\rm`. KaTeX accepts the input.
+stops in inline mode at case 10708. Fast Math rejects `\sout\enskip` at
+position 5. KaTeX accepts the input.
 A diagnostic run continued through the full list.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 54,335 | 2,327 | 56,662 |
+| Normalized MathML by expression and display mode | 54,751 | 1,911 | 56,662 |
 | Both engines reject the input | 5,397 | 970 | 6,367 |
 
-Of the 2,327 valid pairs that still differ, Fast Math produced a different
-tree for 1,106 and rejected 1,221. Compared with `a4fb8e8a`, 706 valid pairs
+Of the 1,911 valid pairs that still differ, Fast Math produced a different
+tree for 1,106 and rejected 805. Compared with `08039fac`, 416 previously
+rejected pairs now match. All involve a font declaration as a single-token
+argument. Native and WASM produced identical MathML for all 416. All 6,367
+invalid cases kept the same output or the same error and position.
+
+### Text spacing through `08039fac`
+
+Compared with `a4fb8e8a`, 706 valid pairs
 changed and all 706 now match. Ten involved adjacent text or a nonbreaking
 space. The other 696 involved spaces around `\show`, `\expandafter` or
 `\noexpand`, including spaces from the calling expression.
