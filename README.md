@@ -139,7 +139,8 @@ On 2026-12-29, [Latech `b070e31f`](https://github.com/leanderriefel/latech/commi
 matched pdfLaTeX pixel for pixel on all nine pages at 144 dpi. All 124
 links and 14 bookmarks matched. [REVTeX text extraction](docs/DOCUMENT-MATRIX.md#revtex-text-extraction)
 and [the per-page font lists in Beamer and REVTeX](docs/BENCHMARKS.md#gallery-method-and-output-checks)
-differed.
+differed. A later [CVM font update](docs/SOURCE-PDF.md#font-lists-for-pages-and-forms)
+matched pdfLaTeX's font lists on all nine pages.
 
 **Editor.** PDF exports run once by default. To [resolve references and
 citations](docs/LSP-SOURCE.md#export-the-research-paper), set

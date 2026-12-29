@@ -130,6 +130,21 @@ and keeps every original code for each retained name. If the encoding
 uses a different layout or has duplicate or out-of-order codes, CVM
 leaves the encoding unchanged.
 
+### Font lists for pages and forms
+
+CVM lists the fonts used by each page and each native `\pdfxform`.
+Pages can share a font program even when their font lists differ.
+To inspect just the first page, run
+`pdffonts -f 1 -l 1 paper.pdf`.
+
+A raw PDF literal can refer to a font first typeset on a later page.
+CVM keeps possible references, including names with PDF escapes. A
+string that looks like a font selection can leave extra fonts in the
+list. A form or Type 3 glyph in a raw `\pdfobj` stream can inherit its
+caller’s fonts. When CVM sees a possible raw stream it keeps all fonts
+available on every page and form. This includes raw objects containing
+the text `stream`. Native PNG and JPEG images do not trigger this fallback.
+
 ### Format and project caches
 
 The first stock PDF build executes `pdflatex.ini`. A DVI build uses

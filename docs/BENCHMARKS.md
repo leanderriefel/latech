@@ -188,6 +188,14 @@ remaining page. In REVTeX, both PDFs embedded 15 fonts. Latech listed
 all 15 on both pages. pdfLaTeX listed 15 on the first page and 10 on the
 second. These resource lists affect the structure digest.
 
+After this run, CVM at `4019e0f6` began [listing fonts separately for each page and
+form](SOURCE-PDF.md#font-lists-for-pages-and-forms). Rebuilding the same
+four sources matched pdfLaTeX's font lists and rendered pixels at 144 dpi
+on all nine pages. The new dictionaries added 186 bytes to Beamer and
+162 bytes to REVTeX. The two single-page PDFs were byte-identical to
+the previous Latech output. The gallery PDFs, sizes and times above
+still describe `b070e31f`.
+
 XeLaTeX and LuaLaTeX produced different pixels and links from Latech on
 every project. The ACM installation lacked Libertine, Inconsolata and
 NewTX Math. Latech and pdfLaTeX used Computer Modern while XeLaTeX and
