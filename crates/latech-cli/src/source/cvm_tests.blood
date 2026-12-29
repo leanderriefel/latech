@@ -48,7 +48,7 @@ test "CVM builds real documents, reuses passes and falls back without publishing
                 assert warm.stderr.contains("preamble resumed: true") && warm.stdout.contains("1 pass)")
             }
             let old = std.sys.Fs.read(pdf)?
-            let fallback = "examples/pulse-logger/main.tex"
+            let fallback = "examples/thermal-ring/main.tex"
             assert run_with_syntax(["build", fallback.clone(), "--engine", "cvm", "-o", pdf.clone()]) == 1
             assert Recording.take().stderr.contains("CVM failed")
             assert std.sys.Fs.read(pdf)? == old
