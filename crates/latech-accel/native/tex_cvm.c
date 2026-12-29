@@ -2362,9 +2362,14 @@ static void convert(VM *v, Eq e, int mode) {
     case Fontname:
         font_name(v, font_id(v));
         break;
-    case JobName:
-        text(v, v->host ? v->host->jobname : "texput");
+    case JobName: {
+        const char *name = v->host ? v->host->jobname : "texput";
+        bool quote = strchr(name, ' ') != NULL;
+        if (quote) put(v, '"');
+        text(v, name);
+        if (quote) put(v, '"');
         break;
+    }
     case Revision:
         text(v, e.val == 3   ? v->timestamp
                 : e.val == 0 ? ".6"

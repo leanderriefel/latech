@@ -67,7 +67,9 @@ priv fn jobname<P>(e: TexEngine<P>) -> str {
     let backslash = if (try path.rfind("\\")) is .Ok(pos) { pos + 1 } else { 0 }
     let base: view str = path[std.num.max(slash, backslash)..]
     let end = base.rfind(".") ?? base.len()
-    base[..end]
+    let stem = base[..end]
+    // Quote the stem so TeX scans \jobname.aux as one filename.
+    if stem.contains(" ") { "\"$stem\"" } else { stem }
 }
 
 pub fn TexEngine.set_max_print_line<P>(mut e: TexEngine<P>, width: u64) fails { latech.core.source.CompileError } {
