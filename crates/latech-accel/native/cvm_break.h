@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-enum { CVM_BOX, CVM_GLUE, CVM_KERN, CVM_PENALTY, CVM_HYPHEN };
+enum { CVM_BOX, CVM_GLUE, CVM_KERN, CVM_PENALTY, CVM_HYPHEN, CVM_MATH_GLUE };
 typedef struct {
     int kind;
     int32_t width, stretch, shrink, grow, reduce, penalty;
@@ -68,7 +68,7 @@ static int64_t cvm_break_width(VM *v, const T *shape, int line) {
 }
 
 static bool cvm_discardable(int kind) {
-    return kind == CVM_GLUE || kind == CVM_KERN || kind == CVM_PENALTY;
+    return kind == CVM_GLUE || kind == CVM_MATH_GLUE || kind == CVM_KERN || kind == CVM_PENALTY;
 }
 
 static int cvm_break_pass(VM *v, const CvmItem *items, int n, int *ends, const CvmWidths *prefix,
@@ -234,7 +234,7 @@ static int cvm_break_lines(VM *v, const CvmItem *items, int n, int *ends) {
         if (item.kind != CVM_HYPHEN && item.kind != CVM_PENALTY) w.width += item.width;
         w.expand += item.expand;
         w.contract += item.contract;
-        if (item.kind == CVM_GLUE) {
+        if (item.kind == CVM_GLUE || item.kind == CVM_MATH_GLUE) {
             w.stretch[item.grow & 3] += item.stretch;
             w.shrink += item.shrink;
         }

@@ -1,5 +1,6 @@
 #pragma once
 #include "cvm_pages.h"
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -94,7 +95,12 @@ static unsigned pdf_be16(const uint8_t *p) {
 }
 
 typedef struct {
+    char name[128], program[256], vector[128], encoding[256];
+} PdfBinding;
+
+typedef struct {
     char name[256];
+    PdfBinding binding;
     int32_t first_size;
     int32_t widths[256];
     uint8_t present[256], used[256];
@@ -167,41 +173,49 @@ static int pdf_stream(PdfWriter *pdf, size_t id, const uint8_t *data, size_t len
     return !out->failed || pdf_error(pdf, "out of memory writing PDF stream");
 }
 
+static uint8_t *pdf_read_file(int fd, size_t *len, size_t limit) {
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || (uint64_t)st.st_size > limit) {
+        close(fd);
+        return NULL;
+    }
+    *len = st.st_size;
+    uint8_t *bytes = malloc(*len + 1);
+    size_t used = 0;
+    while (bytes && used < *len) {
+        ssize_t got = read(fd, bytes + used, *len - used);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) break;
+        used += (size_t)got;
+    }
+    close(fd);
+    if (used != *len) {
+        free(bytes);
+        return NULL;
+    }
+    bytes[used] = 0;
+    return bytes;
+}
+
+static int pdf_indexed_fd(PdfWriter *pdf, const char *name) {
+    char path[4096];
+    return pdf->options.indexed_open(pdf->options.index, name, path, sizeof path);
+}
+
 static uint8_t *pdf_font_file(PdfWriter *pdf, const char *name, const char *ext, size_t *len) {
     char path[4096];
-    for (size_t i = 0; i <= pdf->options.dir_count; i++) {
-        int fd;
-        if (i == pdf->options.dir_count) {
-            char file[4096];
-            if (!pdf->options.indexed_open || snprintf(file, sizeof file, "%s.%s", name, ext) >= (int)sizeof file) break;
-            fd = pdf->options.indexed_open(pdf->options.index, file, path, sizeof path);
-        } else {
-            const char *dir = pdf->options.dirs[i];
-            if (!dir || snprintf(path, sizeof path, "%s/%s.%s", dir, name, ext) >= (int)sizeof path) continue;
-            fd = open(path, O_RDONLY | O_NONBLOCK);
-        }
-        if (fd < 0) continue;
-        struct stat st;
-        if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > UINT32_MAX) {
-            close(fd);
-            break;
-        }
-        *len = st.st_size;
-        uint8_t *bytes = malloc(*len);
-        size_t used = 0;
-        while (bytes && used < *len) {
-            ssize_t got = read(fd, bytes + used, *len - used);
-            if (got < 0 && errno == EINTR) continue;
-            if (got <= 0) break;
-            used += (size_t)got;
-        }
-        close(fd);
-        if (used == *len) return bytes;
-        free(bytes);
-        break;
+    int fd = -1;
+    for (size_t i = 0; i < pdf->options.dir_count; i++) {
+        const char *dir = pdf->options.dirs[i];
+        if (!dir || snprintf(path, sizeof path, "%s/%s.%s", dir, name, ext) >= (int)sizeof path) continue;
+        fd = open(path, O_RDONLY | O_NONBLOCK);
+        if (fd >= 0) break;
     }
-    pdf_error(pdf, "cannot read %s.%s from the font search path", name, ext);
-    return NULL;
+    if (fd < 0 && pdf->options.indexed_open && snprintf(path, sizeof path, "%s.%s", name, ext) < (int)sizeof path)
+        fd = pdf_indexed_fd(pdf, path);
+    uint8_t *bytes = fd < 0 ? NULL : pdf_read_file(fd, len, UINT32_MAX);
+    if (!bytes) pdf_error(pdf, "cannot read %s.%s from the font search path", name, ext);
+    return bytes;
 }
 
 static int pdf_tfm(PdfFont *font, const uint8_t *p, size_t n) {
@@ -707,14 +721,91 @@ static void pdf_name(PdfBuffer *out, const char *name) {
     }
 }
 
+static bool pdf_has_extension(const char *file, const char *suffix) {
+    const char *dot = strrchr(file, '.');
+    return dot && dot != file && !strcmp(dot, suffix);
+}
+
+// The generated pdftex.map binds TFM names to Type 1 programs. Accept direct
+// downloads and literal ReEncodeFont vectors, never arbitrary PostScript.
+static bool pdf_map_entry(PdfFont *font, const char *entry) {
+    PdfBinding *b = &font->binding;
+    if (*b->program) return false;
+    int end = 0;
+    sscanf(entry, " %127s <%255[A-Za-z0-9_.-] %n", b->name, b->program, &end);
+    if (!end) {
+        sscanf(entry, " %127s \" %127[A-Za-z0-9_.-] ReEncodeFont \" <%255[A-Za-z0-9_.-] <%255[A-Za-z0-9_.-] %n",
+               b->name, b->vector, b->encoding, b->program, &end);
+        if (!end || !isalpha((unsigned char)b->vector[0]) || !pdf_has_extension(b->encoding, ".enc")) return false;
+    }
+    return !entry[end] && pdf_has_extension(b->program, ".pfb");
+}
+
+static int pdf_font_map(PdfWriter *pdf) {
+    if (!pdf->options.indexed_open || !pdf->fonts) return 1;
+    int fd = pdf_indexed_fd(pdf, "pdftex.map");
+    if (fd < 0) return 1;
+    size_t size;
+    char *map = (char *)pdf_read_file(fd, &size, 16 << 20);
+    if (!map || memchr(map, 0, size)) {
+        free(map);
+        return pdf_error(pdf, "cannot read pdftex.map");
+    }
+    char *rest = map, *line;
+    while ((line = strsep(&rest, "\n"))) {
+        size_t n = strcspn(line, " \t\r");
+        if (!n || n >= sizeof pdf->font->name || strchr("%;#*", *line)) continue;
+        for (size_t i = 0; i < pdf->fonts; i++) {
+            PdfFont *font = &pdf->font[i];
+            if (strncmp(line, font->name, n) || font->name[n]) continue;
+            if (strlen(line) > 65535 || !pdf_map_entry(font, line + n)) {
+                free(map);
+                return pdf_error(pdf, "unsupported or duplicate pdftex.map entry for %s", font->name);
+            }
+        }
+    }
+    free(map);
+    return 1;
+}
+
+static bool pdf_reencode(PdfWriter *pdf, const PdfBinding *binding, PdfType1 *f) {
+    int fd = pdf_indexed_fd(pdf, binding->encoding);
+    if (fd < 0) return false;
+    size_t size;
+    uint8_t *bytes = pdf_read_file(fd, &size, 1 << 20);
+    if (!bytes) return false;
+    PdfPostScript ps = {.p = bytes, .end = bytes + size};
+    bool ok = pdf_token(&ps) && ps.token[0] == '/' && !strcmp(ps.token + 1, binding->vector) &&
+              type1_word(&ps, "[");
+    for (unsigned i = 0; ok && i < 256; i++) {
+        ok = pdf_token(&ps) && ps.token[0] == '/' && ps.token[1];
+        if (ok) strcpy(f->glyph[i], ps.token + 1);
+    }
+    ok = ok && type1_word(&ps, "]") && type1_word(&ps, "def") && !pdf_token(&ps);
+    free(bytes);
+    return ok;
+}
+
 static int pdf_embed(PdfWriter *pdf, const PdfFont *font, size_t id) {
     size_t n;
-    uint8_t *bytes = pdf_font_file(pdf, font->name, "pfb", &n);
-    if (!bytes) return 0;
+    const PdfBinding *binding = &font->binding;
+    uint8_t *bytes;
+    if (*binding->program) {
+        int fd = pdf_indexed_fd(pdf, binding->program);
+        if (fd < 0 || !(bytes = pdf_read_file(fd, &n, UINT32_MAX)))
+            return pdf_error(pdf, "cannot read mapped font %s", binding->program);
+    } else {
+        bytes = pdf_font_file(pdf, font->name, "pfb", &n);
+        if (!bytes) return 0;
+    }
     PdfType1 f = {};
-    if (!pdf_pfb(&f, bytes, n)) {
+    if (!pdf_pfb(&f, bytes, n) || (*binding->name && strcmp(f.name, binding->name))) {
         free(bytes);
-        return pdf_error(pdf, "invalid or unsupported Type 1 program %s.pfb", font->name);
+        return pdf_error(pdf, "invalid or mismatched Type 1 program for %s", font->name);
+    }
+    if (*binding->encoding && !pdf_reencode(pdf, binding, &f)) {
+        free(bytes);
+        return pdf_error(pdf, "invalid or missing encoding %s for %s", binding->encoding, font->name);
     }
     PdfBuffer *out = &pdf->out;
     uint8_t *plain = malloc(f.lengths[1]);
@@ -736,8 +827,16 @@ static int pdf_embed(PdfWriter *pdf, const PdfFont *font, size_t id) {
         pdf_decimal(out, pdf_ratio(advance, size, 10000, NULL), 10);
         pdf_put(out, " ");
     }
-    // Character codes already refer to the embedded program's built-in encoding.
     pdf_printf(out, "] /FontDescriptor %zu 0 R", id + 1);
+    if (*binding->encoding) {
+        pdf_put(out, " /Encoding << /Type /Encoding /Differences [");
+        for (unsigned c = first; c <= last; c++) {
+            if (!font->used[c]) continue;
+            if (c == first || !font->used[c - 1]) pdf_printf(out, " %u", c);
+            pdf_name(out, f.glyph[c]);
+        }
+        pdf_put(out, "] >>");
+    }
     bool custom = false;
     for (size_t j = pdf->attribute_count; j; j--) {
         const uint8_t *name = pdf->attributes[j - 1].name;
@@ -954,7 +1053,7 @@ static int pdf_finish(PdfWriter *pdf) {
     for (size_t i = 0; i < pdf->fonts; i++) pdf_printf(out, " /F%zu %zu 0 R", i + 1, font_base + 4 * i);
     pdf_put(out, " >>\nendobj\n");
     size_t info = 0;
-    if (!pdf_catalog(pdf, &count, &info)) return 0;
+    if (!pdf_catalog(pdf, &count, &info) || !pdf_font_map(pdf)) return 0;
     for (size_t i = 0; i < pdf->fonts; i++) {
         if (!pdf_embed(pdf, &pdf->font[i], font_base + 4 * i)) return 0;
     }

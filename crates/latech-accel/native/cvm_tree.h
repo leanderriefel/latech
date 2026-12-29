@@ -55,7 +55,8 @@ static bool tree_add(TreeIndex *index, const char *root) {
             line += 2;
             if (!strncmp(line, "tex/latex/", 10) || !strncmp(line, "tex/generic/", 12) ||
                 !strncmp(line, "tex/plain/", 10) || !strncmp(line, "fonts/tfm/", 10) ||
-                !strncmp(line, "fonts/type1/", 12) || !strncmp(line, "fonts/enc/", 10)) dir = line;
+                !strncmp(line, "fonts/type1/", 12) || !strncmp(line, "fonts/enc/", 10) ||
+                !strncmp(line, "fonts/map/pdftex/", 17)) dir = line;
             continue;
         }
         if (!dir || strchr(line, '/')) continue;

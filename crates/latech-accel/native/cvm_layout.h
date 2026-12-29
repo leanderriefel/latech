@@ -907,8 +907,10 @@ static void start_paragraph(VM *v, bool indent) {
     }
 }
 static void discretionary_breaks(VM *v, CvmList *list) {
+    bool math = false;
     for (CvmNode *space = list->first; space; space = space->next) {
-        if (space->kind != L_GLUE) continue;
+        if (space->kind == L_MATH) math = !math;
+        if (math || space->kind != L_GLUE) continue;
         CvmNode *p = space->next;
         while (p && (p->kind == L_WHATSIT || (is_glyph(p) && !v->im->eq[LC + p->glyph.chars[0]].val)))
             p = p->next;
@@ -960,11 +962,13 @@ static void end_paragraph(VM *v) {
     CvmItem *items = layout_alloc(v, n * sizeof *items);
     int *ends = layout_alloc(v, (n + 1) * sizeof *ends);
     int i = 0;
+    bool math = false;
     for (CvmNode *p = nodes.first; p; p = p->next) {
         CvmItem item = {.kind = CVM_BOX, .width = p->kind == L_WHATSIT ? 0 : p->w};
+        if (p->kind == L_MATH) math = !math;
         if (p->kind == L_GLUE) {
             Glue g = p->glue;
-            item = (CvmItem){.kind = CVM_GLUE, .width = g.width, .stretch = g.stretch, .shrink = g.shrink,
+            item = (CvmItem){.kind = math ? CVM_MATH_GLUE : CVM_GLUE, .width = g.width, .stretch = g.stretch, .shrink = g.shrink,
                              .grow = g.grow, .reduce = g.reduce};
         } else if (p->kind == L_KERN) item.kind = CVM_KERN;
         else if (p->kind == L_PENALTY) {

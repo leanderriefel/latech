@@ -1,5 +1,6 @@
 typedef struct MathAtom {
     int type, code, decoration, left, right;
+    enum { OP_DISPLAY_LIMITS, OP_LIMITS, OP_NO_LIMITS } limits;
     CvmList body, sub, sup;
 } MathAtom;
 typedef struct MathList {
@@ -104,12 +105,12 @@ static int32_t math_param(VM *v, int style, int index) {
 static int32_t math_rule(VM *v, int style) {
     return v->font[math_font(v, style, 3)].param[8];
 }
-static CvmNode *math_box(VM *, CvmList, int);
+static CvmNode *math_box(VM *, CvmList, int, bool);
 
 static CvmNode *math_fraction(VM *v, CvmList numerator, CvmList denominator, int style, int32_t thickness) {
     int smaller = style < 3 ? style + 1 : 3;
-    CvmNode *a = math_box(v, numerator, smaller);
-    CvmNode *b = math_box(v, denominator, smaller);
+    CvmNode *a = math_box(v, numerator, smaller, false);
+    CvmNode *b = math_box(v, denominator, smaller, false);
     int32_t width = a->w > b->w ? a->w : b->w;
     int64_t axis = math_param(v, style, 22), rule = math_rule(v, style);
     int64_t t = thickness < 0 ? rule : thickness;
@@ -252,16 +253,70 @@ static CvmNode *math_decorate(VM *v, MathAtom *a, CvmNode *base, int style) {
     }
     return pack(v, row, false, false, 0, 0);
 }
+static int64_t math_half(int64_t x) {
+    return x / 2 + (x % 2 > 0);
+}
+
+static CvmNode *math_limits(VM *v, CvmNode *body, CvmNode *sup, CvmNode *sub, int style, int64_t italic) {
+    const int32_t *spacing = v->font[math_font(v, style, 3)].param;
+    if (body->shift) body = pack(v, (CvmList){body, body}, false, false, 0, 0);
+    int32_t width = body->w;
+    if (sup && sup->w > width) width = sup->w;
+    if (sub && sub->w > width) width = sub->w;
+    int64_t height = body->h, depth = body->d;
+    CvmList column = {};
+    if (sup) {
+        int64_t gap = (int64_t)spacing[11] - sup->d;
+        if (gap < spacing[9]) gap = spacing[9];
+        height += gap + spacing[13] + sup->h + sup->d;
+        sup->shift = checked(v, math_half((int64_t)width - sup->w) + math_half(italic));
+        append(&column, math_kern(v, spacing[13]));
+        append(&column, sup);
+        append(&column, math_kern(v, gap));
+    }
+    body->shift = checked(v, math_half((int64_t)width - body->w));
+    append(&column, body);
+    if (sub) {
+        int64_t gap = (int64_t)spacing[12] - sub->h;
+        if (gap < spacing[10]) gap = spacing[10];
+        depth += gap + spacing[13] + sub->h + sub->d;
+        sub->shift = checked(v, math_half((int64_t)width - sub->w) - math_half(italic));
+        append(&column, math_kern(v, gap));
+        append(&column, sub);
+        append(&column, math_kern(v, spacing[13]));
+    }
+    CvmNode *box = pack(v, column, true, false, 0, 0);
+    box->w = width;
+    box->h = checked(v, height);
+    box->d = checked(v, depth);
+    return box;
+}
+
 static void math_typeset(VM *v, CvmList *out, MathAtom *a, int style) {
     CvmNode *base;
     int64_t italic = 0;
+    bool op = a->type == 1 && a->code != -2;
+    bool stacked = op && (a->limits == OP_LIMITS || (a->limits == OP_DISPLAY_LIMITS && !style));
     if (a->code == -2) base = math_fraction(v, a->body, a->sub, style, a->type);
-    else if (a->code < 0) base = math_box(v, a->body, style);
+    else if (a->code < 0) base = math_box(v, a->body, style, false);
     else {
         int id = math_font(v, style, (a->code >> 8) & 15);
-        base = make_glyph(v, id, a->code & 255);
+        T ch = a->code & 255;
+        if (op && !style) {
+            CvmPairFont *t = &cvm_shaping_get(v)->fonts[id];
+            if (!t->info) cvm_pair_load(v, t, id);
+            if (!cvm_pair_glyph(t, ch)) fail(v, FILE_ERROR);
+            const Byte *info = t->info + (ch - t->first) * 4;
+            if ((info[2] & 3) == 2 && cvm_pair_glyph(t, info[3])) ch = info[3];
+        }
+        base = make_glyph(v, id, ch);
         if (!base) fail(v, FILE_ERROR);
-        italic = glyph(v, id, a->code & 255)[3];
+        italic = (int32_t)glyph(v, id, ch)[3];
+        if (op) {
+            base = pack(v, (CvmList){base, base}, false, false, 0, 0);
+            if (stacked) base->w = checked(v, (int64_t)base->w + italic);
+            base->shift = checked(v, math_half((int64_t)base->h - base->d) - math_param(v, style, 22));
+        }
     }
     if (a->decoration) {
         if (italic && a->decoration != 2) {
@@ -272,21 +327,38 @@ static void math_typeset(VM *v, CvmList *out, MathAtom *a, int style) {
         }
         base = math_decorate(v, a, base, style);
     }
-    append(out, base);
-    if (a->code == -2) return;
+    if (a->code == -2) {
+        append(out, base);
+        return;
+    }
     int small = style < 2 ? 2 : 3;
-    CvmNode *sup = a->sup.first ? math_box(v, a->sup, small) : NULL;
-    CvmNode *sub = a->sub.first ? math_box(v, a->sub, small) : NULL;
+    CvmNode *sup = a->sup.first ? math_box(v, a->sup, small, false) : NULL;
+    CvmNode *sub = a->sub.first ? math_box(v, a->sub, small, false) : NULL;
+    if (stacked) {
+        append(out, math_limits(v, base, sup, sub, style, italic));
+        return;
+    }
+    append(out, base);
     if (italic && !sub) append(out, math_kern(v, italic));
     if (!sup && !sub) return;
     int64_t ex = math_param(v, style, 5);
     int64_t up = math_param(v, style, style ? 14 : 13);
     int64_t down = math_param(v, style, sup ? 17 : 16);
+    if (op) {
+        int64_t rise = (int64_t)base->h - base->shift - math_param(v, small, 18);
+        int64_t drop = (int64_t)base->d + base->shift + math_param(v, small, 19);
+        if (rise > up) up = rise;
+        if (drop > down) down = drop;
+    }
     if (sup && up < sup->d + ex / 4) up = sup->d + ex / 4;
     if (sub && !sup && down < sub->h - 4 * ex / 5) down = sub->h - 4 * ex / 5;
     if (sup && sub) {
         int64_t gap = 4LL * math_rule(v, style) - (up - sup->d + down - sub->h);
-        if (gap > 0) down += gap;
+        if (gap > 0) {
+            down += gap;
+            int64_t correction = 4 * ex / 5 - (up - sup->d);
+            if (correction > 0) up += correction, down -= correction;
+        }
         append(out, math_kern(v, italic));
     }
     if (sup) {
@@ -301,7 +373,7 @@ static void math_typeset(VM *v, CvmList *out, MathAtom *a, int style) {
     }
     append(out, math_kern(v, v->im->eq[DPARAM + 11].val));
 }
-static CvmNode *math_box(VM *v, CvmList list, int style) {
+static CvmNode *math_box(VM *v, CvmList list, int style, bool penalties) {
     enter(v);
     static const char *spaces[] = {"01230001", "11030001", "22002002", "33003003",
                                    "00000000", "01230001", "11011111", "11231011"};
@@ -339,6 +411,11 @@ static CvmNode *math_box(VM *v, CvmList list, int style) {
             }
         }
         math_typeset(v, &out, a, style);
+        if (penalties && (type == 2 || type == 3) && p->next && p->next->kind != L_PENALTY &&
+            !(p->next->kind == L_MATH && p->next->atom && p->next->atom->type == 3)) {
+            int32_t penalty = v->im->eq[PARAM + (type == 2 ? 21 : 22)].val;
+            if (penalty < 10000) append(&out, penalty_node(v, penalty));
+        }
         if (!type && a->code >= 0 && !a->sup.first && !a->sub.first && p->next &&
             p->next->kind == L_MATH && p->next->atom) {
             MathAtom *next = p->next->atom;
@@ -391,7 +468,7 @@ static void math_close(VM *v, CvmNest *n) {
         push_nest(v, L_PAR);
         return;
     }
-    CvmNode *box = math_box(v, m->eqno ? m->equation : body, !m->display);
+    CvmNode *box = math_box(v, m->eqno ? m->equation : body, !m->display, !m->display);
     if (!m->display) {
         int32_t surround = v->im->eq[DPARAM + 12].val;
         CvmNode *start = node(v, L_MATH);
@@ -404,7 +481,7 @@ static void math_close(VM *v, CvmNest *n) {
     }
     int32_t width = v->im->eq[DPARAM + 3].val;
     CvmList row = {};
-    CvmNode *num = m->eqno ? math_box(v, body, 1) : NULL;
+    CvmNode *num = m->eqno ? math_box(v, body, 1, false) : NULL;
     int64_t left = ((int64_t)width - box->w) / 2;
     if (num && m->eqno == 17) {
         append(&row, num);
@@ -449,6 +526,13 @@ static bool math_command(VM *v, int code) {
         m->closed = true;
         back(v, ch(2, '}'));
         break;
+    case 27: case 28: case 31: {
+        CvmNode *last = n->nodes.last;
+        if (m->pending || m->forced >= 0 || m->decoration || !last || last->kind != L_MATH ||
+            !last->atom || last->atom->code < -1 || last->atom->type != 1) fail(v, BAD);
+        last->atom->limits = code == 27 ? OP_LIMITS : code == 28 ? OP_NO_LIMITS : OP_DISPLAY_LIMITS;
+        break;
+    }
     case 3: case 5 ... 11: {
         static const int classes[] = {0,0,0,2,0,5,7,1,4,0,6,3};
         m->forced = classes[code];
