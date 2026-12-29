@@ -79,7 +79,11 @@ the largest allowed value.
 Profiles permit at most 64 include directories, 16 search trees, 256 output
 grants, and 64 KiB of path and binding strings. Each string has a 4096-byte
 limit. Native decode, source, expansion, page and provider limits remain in
-force. Automatic reports retain up to 64 compiler warnings and eight
+force.
+
+## Compiler warning limits
+
+Automatic reports retain up to 64 compiler warnings and eight
 related locations per diagnostic. If more warnings remain, the server adds
 an omission notice. The server reports any fatal error even when the
 warnings fill the quota.
