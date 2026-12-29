@@ -38,10 +38,9 @@ Keep these instructions current when the owner changes a preference. Preserve
 decisions across sessions in the repository. Keep machine-specific evidence,
 private inputs, credentials and transient process details out of Git.
 
-- Keep three worker slots in addition to the Astra coordinator. Assign all
-  new work to Astra, including verification and review. When a running Neon
-  assignment finishes or reaches its usage limit, give the slot to Astra
-  immediately. Never start or resume a Neon worker, even after a quota reset.
+- Keep three Astra worker slots in addition to the Astra coordinator.
+  Use Astra for every assignment, including verification and review.
+  Never start or resume a Neon worker, even after a quota reset.
   Follow the [worker settings](.agents/pstack/preferences.md#worker-settings).
 - Refill each free slot immediately with independent work. Start the next
   assignment while the coordinator verifies the previous result. Give workers
