@@ -17,6 +17,36 @@ and [ec91cc55](BLOOD-BENCHMARKS-ec91cc55.md) ([samples](../benchmarks/blood-ec91
 The [parser](../benchmarks/parser-877f57ea.tsv) and
 [layout](../benchmarks/layout-4f873bc2.tsv) samples cover individual components.
 
+## Skipping conditional branches in CVM on 2026-12-29
+
+CVM can now scan consecutive tokens in a skipped macro branch without
+returning to the input stack for each token. Parameter substitution, outer
+commands and token limits still use the ordinary scanner when needed.
+Profiling the [Beamer slides](../examples/charging-slides/main.tex) found
+11.6 million skipped tokens in 32.7 million token reads across two passes.
+
+The table compares `8e866408` and `db6c7add` on those five slides. Each cell
+shows median wall time in milliseconds with the observed range. The last
+column counts pairs where the new build finished first.
+
+| CPU placement | Previous (ms) | New (ms) | Faster pairs |
+| --- | ---: | ---: | ---: |
+| Pinned to CPU 6 | 497.7 (465.8–553.2) | 465.1 (431.5–521.9) | 14/16 |
+| OS scheduling | 481.3 (463.6–502.3) | 471.3 (447.9–517.0) | 10/16 |
+
+Each pair alternated build order within its CPU group on a shared Linux
+x86-64 VM with eight AMD EPYC-Rome vCPUs. Blood 0.0.23 release builds ran
+as fresh CLI processes with a fixed job clock and `--engine cvm --no-cache`.
+Both reused their stock format and resumed the preamble on pass two.
+All 64 PDFs were byte-identical. The median time saved per pair was
+23.8 ms pinned and 8.6 ms under OS scheduling. The latter result varied
+too much to establish a consistent gain. Separate body edits also showed
+no clear improvement.
+
+The two releases agreed byte for byte on 22 documents covering 62 pages.
+Seven conditional examples at token budgets from 0 through 80 also
+produced the same status, token count and output in all 567 comparisons.
+
 ## Native PDF streams on 2026-12-29
 
 The native encoder can store a run of literal bytes inside a compressed
