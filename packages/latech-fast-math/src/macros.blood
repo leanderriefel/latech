@@ -623,7 +623,8 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
                     env.shifted += 1
                     if next.boundary == .End { trim_stack(mut stack) }
                     if !stack.is_empty() { close_phantom(mut env, mut result, openings, t.pos)? }
-                } else if space(next.text) {
+                }
+                if space(next.text) {
                     trim_stack(mut stack, next.expansion)
                 } else if space(top(stack)) {
                     let tail = stack.len()-1
