@@ -309,8 +309,10 @@ priv fn run_source_pass(context: SourceContext, snapshot: SourceSnapshot, mut fi
     let outcome: Result<latech.pdf.SourceExecution, latech.core.project.ProjectError> = files.with_provider { mut provider =>
         if preamble is .Some(saved) {
             let client = provider
-            let engine = saved.state.resume(move client)
-            return try latech.pdf.execute_source(mut engine)
+            if move saved.state.resume(context.format, move client) is .Some(engine) {
+                return try latech.pdf.execute_source(mut engine)
+            }
+            preamble = .None
         }
         if capture && profile.backend is .Native && (try snapshot.text.find(r"\begin{document}")) is .Ok(offset) {
             let client = provider.record()

@@ -13,11 +13,12 @@ priv fn snapshot_text(text: str) -> str {
     std.text.Builder.from_str(text).finish()
 }
 
-priv fn fork_source_map(map: latech.core.source.SourceMap) -> latech.core.source.SourceMap {
+priv fn fork_source_map(map: latech.core.source.SourceMap, format_files: u64 = 0) -> latech.core.source.SourceMap {
     let sources: Vec<latech.core.source.SourceFile> = Vec.with_capacity(map.sources.len())
     for file in map.sources {
+        let text = if sources.len() < format_files { "" } else { snapshot_text(file.text) }
         sources.push(latech.core.source.SourceFile {
-            path: file.path.clone(), text: snapshot_text(file.text), span: file.span, included_from: file.included_from
+            path: file.path.clone(), text, span: file.span, included_from: file.included_from
         })
     }
     latech.core.source.SourceMap {
@@ -35,13 +36,14 @@ priv fn fork_source_map(map: latech.core.source.SourceMap) -> latech.core.source
 // A plain clone fills the definition vector exactly. The first new command
 // after the preamble would then move every saved macro. Leave the same
 // bounded headroom as the format loader for commands defined in the body.
-priv fn fork_state(s: State) -> State {
+priv fn fork_state(s: State, copy_format_body: bool = true) -> State {
     let count = s.definitions.len()
     let definitions: Vec<Macro> = Vec.with_capacity(count + std.num.min(count / 8, 2048))
     for m in s.definitions { definitions.push(m.clone()) }
+    let format_body: Vec<PackedToken> = if copy_format_body { s.format_body.clone() } else { [] }
     State {
         definitions, glyphs: s.glyphs.clone(), hyphenation: s.hyphenation.clone(), packed: s.packed.clone(),
-        fonts: s.fonts.clone(), format_body: s.format_body.clone(), format_replacements: s.format_replacements.clone(),
+        fonts: s.fonts.clone(), format_body, format_replacements: s.format_replacements.clone(),
         borrowed: s.borrowed.clone(), outer_definitions: s.outer_definitions, free_definitions: s.free_definitions.clone(),
         base: s.base.clone(), byte_categories: s.byte_categories, live_numbers: s.live_numbers.clone(),
         controls: s.controls.clone(), dispatch: s.dispatch.clone(), par_id: s.par_id, groups: s.groups.clone(),
@@ -49,11 +51,11 @@ priv fn fork_state(s: State) -> State {
     }
 }
 
-// Only the provider type changes. Keep the current input position, expansion
-// tree, pending replay, output buffers, counters and budgets exactly as read.
-priv fn fork_preamble<P, Q>(e: TexEngine<P>, move provider: Q) -> TexEngine<Q> {
+// Preserve input, expansion and replay state, output buffers, counters and
+// budgets even when the loaded format supplies part of the snapshot.
+priv fn fork_preamble<P, Q>(e: TexEngine<P>, move provider: Q, format_files: Option<u64> = .None) -> TexEngine<Q> {
     TexEngine {
-        provider: move provider, source_map: fork_source_map(e.source_map), clock: e.clock,
+        provider: move provider, source_map: fork_source_map(e.source_map, format_files ?? 0), clock: e.clock,
         observed: fork_clock(e.observed), input: e.input.clone(),
         mode: e.mode, limits: e.limits, interaction: e.interaction, recovery_enabled: e.recovery_enabled,
         diagnostic_reports: e.diagnostic_reports, errors_since_paragraph: e.errors_since_paragraph,
@@ -76,13 +78,17 @@ priv fn fork_preamble<P, Q>(e: TexEngine<P>, move provider: Q) -> TexEngine<Q> {
         streams: e.streams.clone(), em: e.em, ex: e.ex, builders: e.builders.clone(), typeset: e.typeset,
         paragraph_stats: e.paragraph_stats.clone(), box_output: e.box_output.clone(), font_output: e.font_output.clone(),
         page: e.page.clone(), pdftex: e.pdftex, output_lock: e.output_lock, pdf: e.pdf.clone(), pdf_budget: e.pdf_budget,
-        latex: e.latex.clone(), random: e.random.clone(), state: fork_state(e.state), alignment: e.alignment.clone()
+        latex: e.latex.clone(), random: e.random.clone(), state: fork_state(e.state, format_files.is_none()), alignment: e.alignment.clone()
     }
 }
 
 /// Call only between engine steps. The caller must validate the provider's
 /// prefix journal before resuming the snapshot with a new provider.
 pub fn TexEngine.capture_preamble<P>(e: TexEngine<P>) -> Option<TexPreamble> {
+    snapshot(e, .None)
+}
+
+priv fn snapshot<P>(e: TexEngine<P>, format_files: Option<u64>) -> Option<TexPreamble> {
     if !e.typeset || e.finished || e.cancelled.is_some() || e.recovery_enabled || e.scanner.is_some()
         || e.input.len() != 1 || e.input[0].index != e.source_map.main_source || e.input[0].pseudo.is_some()
         || e.page.in_output || e.expanding_output || !e.alignment.frames.is_empty() || e.defining_tokens
@@ -90,7 +96,7 @@ pub fn TexEngine.capture_preamble<P>(e: TexEngine<P>) -> Option<TexPreamble> {
         || !e.source_map.recovered_errors.is_empty() {
         return .None
     }
-    .Some(TexPreamble { saved: Box.new(fork_preamble(e, ())) })
+    .Some(TexPreamble { saved: Box.new(fork_preamble(e, (), format_files)) })
 }
 
 pub fn TexPreamble.resume<P: latech.core.project.InputProvider>(preamble: TexPreamble, move provider: P)
@@ -126,4 +132,37 @@ pub fn TexPreamble.update_root(mut preamble: TexPreamble, text: str) -> bool {
     if saved[0].source_map.replace_main(latech.core.source.SourceText.utf8(text)).is_none() { return false }
     saved[0].input_bytes = charge
     true
+}
+
+/// A loaded format already owns the immutable token arena and source text.
+/// Only this type may omit them. Resume requires the original format identity.
+pub struct TexFormatPreamble {
+    priv snapshot: TexPreamble
+    priv identity: str
+}
+
+pub fn TexEngine.capture_format_preamble<P>(e: TexEngine<P>, format: TexFormat) -> Option<TexFormatPreamble> {
+    let identity = format.stored_identity()?
+    let count = format.map.sources.len()
+    if e.source_map.main_source != count || count >= e.source_map.sources.len()
+        || e.state.format_body != format.state.format_body { return .None }
+    for i in 0..count {
+        if e.source_map.sources[i].text != format.map.sources[i].text { return .None }
+    }
+    .Some(TexFormatPreamble { snapshot: snapshot(e, .Some(count))?, identity })
+}
+
+pub fn TexFormatPreamble.update_root(mut preamble: TexFormatPreamble, text: str) -> bool {
+    preamble.snapshot.update_root(text)
+}
+
+pub fn TexFormatPreamble.resume<P: latech.core.project.InputProvider>(preamble: TexFormatPreamble,
+    format: TexFormat, move provider: P) -> Option<TexEngine<P>> {
+    if !(format.stored is .Some(id) && id == preamble.identity) { return .None }
+    let engine = preamble.snapshot.resume(move provider)
+    engine.state.format_body = format.state.format_body.clone()
+    for i in 0..format.map.sources.len() {
+        engine.source_map.sources[i].text = snapshot_text(format.map.sources[i].text)
+    }
+    .Some(move engine)
 }

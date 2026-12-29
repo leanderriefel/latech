@@ -1,7 +1,7 @@
 namespace latech.lsp
 
 priv struct SourcePreamble {
-    priv state: latech.core.tex.TexPreamble
+    priv state: latech.core.tex.TexFormatPreamble
     priv inputs: latech.core.input_journal.PrefixInputs
 }
 
@@ -53,7 +53,8 @@ priv fn capture_source_pass(context: SourceContext, snapshot: SourceSnapshot, pr
         error => fail latech.core.project.ProjectError { error, source_map: Box.new(engine.take_source_map()) }
     }
     let retain = snapshot.task is .Pdf || engine.execution_token_count() > latech.core.tex.MAX_TOKEN_BUDGET
-    if move engine.provider.journal.finish() is .Some(inputs) && retain && move engine.capture_preamble() is .Some(state) {
+    if move engine.provider.journal.finish() is .Some(inputs) && retain
+        && move engine.capture_format_preamble(context.format) is .Some(state) {
         preamble = .Some(SourcePreamble { state, inputs })
     }
     latech.pdf.execute_source(mut engine)?
