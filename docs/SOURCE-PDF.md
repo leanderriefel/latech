@@ -124,6 +124,12 @@ programs. It keeps the glyphs used by the document, `.notdef`, hints and
 all font subroutines. For composite programs that use `seac` or a font
 layout the subsetter cannot verify, CVM keeps the full program.
 
+For a subset with a recognized 256-entry encoding array, CVM also removes
+entries for discarded glyphs. It checks glyph names after re-encoding
+and keeps every original code for each retained name. If the encoding
+uses a different layout or has duplicate or out-of-order codes, CVM
+leaves the encoding unchanged.
+
 ### Format and project caches
 
 The first stock PDF build executes `pdflatex.ini`. A DVI build uses
