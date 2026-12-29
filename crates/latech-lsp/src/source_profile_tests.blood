@@ -2,10 +2,10 @@ namespace latech.lsp
 
 test "profile updates validate paths, resources, backend, paper and tokens before replacing a live revision" {
     let settings = SourceSettings {}
-    let params = json_input(r#"{"settings":{"latech":{"sourceDiagnostics":{"rootUri":"file:///dir/a.tex","format":"file:///dir/a%20b.fmt","includeDirectories":["/root"],"managedOutputs":["abc.aux"],"fontMap":{"cmr":"file:///a%20b"},"paper":{"offsetXSp":-5},"backend":"dvips","psHeaders":{"abc":"path"},"maxTokens":16000000}}}}"#)
+    let params = json_input(r#"{"settings":{"latech":{"sourceDiagnostics":{"rootUri":"file:///dir/a.tex","format":"file:///dir/a%20b.fmt","includeDirectories":["/root"],"managedOutputs":["abc.aux"],"fontMap":{"cmr":"file:///a%20b"},"paper":{"offsetXSp":-5},"backend":"dvips","psHeaders":{"abc":"path"},"maxTokens":32000000}}}}"#)
     assert settings.configure(params)?
     assert settings.profile is .Some(profile) && profile.format == "/dir/a b.fmt" && profile.font_map.get_view("cmr") is .Some(path) && path == "/a b" && profile.paper.offset_x_sp == -5
-    for extra in [r#""eps":{}"#, r#""backend":"wrong""#, r#""maxTokens":1.5"#, r#""maxTokens":0"#, r#""maxTokens":16000001"#,
+    for extra in [r#""eps":{}"#, r#""backend":"wrong""#, r#""maxTokens":1.5"#, r#""maxTokens":0"#, r#""maxTokens":32000001"#,
                   r#""paper":{"widthSp":"1"}"#, r#""includeDirectories":["relative"]"#, r#""unknown":true"#] {
         let bad = json_input("{\"settings\":{\"latech\":{\"sourceDiagnostics\":{\"rootUri\":\"file:///dir/a.tex\",\"format\":\"/a\",$extra}}}}")
         assert (try settings.configure(bad)).is_err()

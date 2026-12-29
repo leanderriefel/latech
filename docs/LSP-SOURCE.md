@@ -70,9 +70,11 @@ settings leave the previous profile active and send `window/logMessage`.
 Superseded document generations cannot publish diagnostics or completion events.
 The worker checks for superseded generations during TeX execution and stops
 stale jobs at [token checkpoints](EDITOR.md#compiler-diagnostics).
-Automatic diagnostics use `maxTokens`, an integer from 1 through 16,000,000.
+Automatic diagnostics use `maxTokens`, an integer from 1 through 32,000,000.
 The default is 2,000,000 tokens. [PDF commands](#compile-a-source-pdf) use
-the same budget unless you set `maxPdfTokens`.
+the same budget unless you set `maxPdfTokens`. If TeX exhausts the budget,
+the error names the setting for that operation, its effective value and
+the largest allowed value.
 
 Profiles permit at most 64 include directories, 16 search trees, 256 output
 grants, and 64 KiB of path and binding strings. Each string has a 4096-byte
@@ -201,6 +203,12 @@ Only the final pass is rendered and published. If the files still change
 at the pass limit, or if TeX or BibTeX reports an error, the command leaves
 previous outputs intact. Each pass gets the full `maxPdfTokens` budget.
 Automatic diagnostics still run once with `maxTokens`.
+
+To check the paper on each edit, also set `"maxTokens": 32000000` in
+`sourceDiagnostics`. With the 2025-11-01 LaTeX kernel, a fresh copy reached
+two pages at this setting and exhausted the budget at 16,000,000 tokens.
+A higher budget allows more work per edit. The single diagnostic pass
+does not run BibTeX or resolve references through reruns.
 
 With the 2025-11-01 LaTeX kernel on Linux, a clean export of the paper
 needed three passes. Its two-page PDF matched both `latech build` and

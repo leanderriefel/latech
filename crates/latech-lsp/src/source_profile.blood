@@ -90,6 +90,9 @@ priv fn paper_options(value: latech.json.Value) -> latech.pdf.SourcePdfOptions f
     paper
 }
 
+priv const MAX_DIAGNOSTIC_TOKENS: u64 = 32_000_000
+priv const MAX_PDF_TOKENS: u64 = 160_000_000
+
 priv fn profile_limit(value: latech.json.Value, key: str, fallback: u64, limit: u64) -> u64 fails { PathError } {
     let .Some(raw) = value.get(key) else { return fallback }
     let count = raw.as_u64() ?? 0
@@ -131,8 +134,8 @@ pub fn SourceProfile.decode(value: latech.json.Value, revision: u64) -> SourcePr
         "dvips" => .Dvips { headers: resource_map(value, "psHeaders", mut bytes)?, eps: resource_map(value, "eps", mut bytes)? },
         _ => fail PathError { message: "sourceDiagnostics backend must be native or dvips" },
     }
-    let tokens = profile_limit(value, "maxTokens", latech.core.tex.MAX_TOKEN_BUDGET, 16_000_000)?
-    let pdf_tokens = profile_limit(value, "maxPdfTokens", tokens, 160_000_000)?
+    let tokens = profile_limit(value, "maxTokens", latech.core.tex.MAX_TOKEN_BUDGET, MAX_DIAGNOSTIC_TOKENS)?
+    let pdf_tokens = profile_limit(value, "maxPdfTokens", tokens, MAX_PDF_TOKENS)?
     let pdf_passes = profile_limit(value, "maxPdfPasses", 1, latech.pdf.MAX_SOURCE_PASSES)?
     SourceProfile { revision, root_uri, root, format, roots, trees, managed, tokens, pdf_tokens, pdf_passes,
         paper, backend, font_map, encodings, unicode_map }
@@ -188,8 +191,12 @@ priv struct SourceOverlay {
     priv generation: u64
 }
 
+@derive(Copy)
+priv enum SourceTask { Diagnostics, Pdf }
+
 priv struct SourceSnapshot {
     priv profile: Option<SourceProfile>
+    priv task: SourceTask = .Diagnostics
     priv path: str
     priv text: str
     priv overlays: Vec<SourceOverlay> = []
@@ -260,12 +267,16 @@ priv fn run_source(context: SourceContext, snapshot: SourceSnapshot, mut files: 
         let map = latech.core.source.SourceMap.new()
         fail latech.core.project.ProjectError { error: map.error(map.main_origin(), "source profile is absent"), source_map: Box.new(move map) }
     }
+    let (tokens, key, limit) = match snapshot.task {
+        .Diagnostics => (profile.tokens, "maxTokens", MAX_DIAGNOSTIC_TOKENS)
+        .Pdf => (profile.pdf_tokens, "maxPdfTokens", MAX_PDF_TOKENS)
+    }
     let outcome: Result<latech.pdf.SourceExecution, latech.core.project.ProjectError> = files.with_provider { mut provider =>
         let client = provider
         let engine = context.format.start_job_with_provider(snapshot.text, profile.root, move client) catch {
             failure => return .Err(latech.core.project.ProjectError { error: failure, source_map: Box.new(context.format.source_map().to_owned()) }),
         }
-        engine.set_execution_token_budget(profile.tokens) catch {
+        engine.set_execution_token_budget(tokens) catch {
             failure => return .Err(latech.core.project.ProjectError { error: failure, source_map: Box.new(engine.take_source_map()) }),
         }
         engine.enable_source_typesetting() catch {
@@ -273,7 +284,15 @@ priv fn run_source(context: SourceContext, snapshot: SourceSnapshot, mut files: 
         }
         try latech.pdf.execute_source(mut engine)
     }
-    outcome?
+    match move outcome {
+        .Ok(output) => output
+        .Err(failure) => {
+            if failure.error.message == "TeX token budget exceeded" {
+                failure.error.message.push(" (sourceDiagnostics.$key = $tokens, maximum $limit)")
+            }
+            fail failure
+        }
+    }
 }
 
 priv fn clipped_message(text: str, limit: u64) -> str {

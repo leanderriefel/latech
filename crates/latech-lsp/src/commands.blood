@@ -58,11 +58,12 @@ priv fn command_submit(worker: Worker, docs: Documents, settings: SourceSettings
     }
     let key = target.uri.as_str().to_owned()
     let selected: Option<SourceProfile> = if settings.profile is .Some(profile) && key == profile.root_uri {
-        .Some(SourceProfile { tokens: profile.pdf_tokens, ..profile.clone() })
+        .Some(profile.clone())
     } else { .None }
     let .Some(snapshot) = source_snapshot(docs, key, move selected) else {
         return .Some(error_response(req.id, .InvalidParams, "source document is not open"))
     }
+    snapshot.task = .Pdf
     let bytes = target.snapshot_bytes
     enqueue(worker, req.id, "", 0, bytes, .Compile(PdfJob { target, snapshot }), 8)
 }
