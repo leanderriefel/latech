@@ -5,13 +5,20 @@ priv fn lookup(table: [(str, str)], key: str) -> str {
 }
 
 priv fn lookup_entry(table: [(str, str)], key: str) -> Option<str> {
+    if key.is_empty() { return .None }
+    let first = key.byte(0)
     let lo: u64 = 0
     let hi = table.len()
     while lo < hi {
         let mid = (lo + hi) / 2
         let pair = table[mid]
-        if pair.0 == key { return .Some(pair.1.clone()) }
-        if pair.0 < key { lo = mid + 1 } else { hi = mid }
+        let initial = pair.0.byte(0)
+        let order = if initial == first { pair.0.cmp(key) } else { initial.cmp(first) }
+        match order {
+            .Less => lo = mid + 1
+            .Greater => hi = mid
+            .Equal => return .Some(pair.1.clone())
+        }
     }
     .None
 }
