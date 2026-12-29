@@ -71,6 +71,50 @@ static void type1_remove_id(uint8_t *data, size_t n) {
     }
 }
 
+// ReEncodeFont can move a glyph or give it several codes. Match the names
+// kept in CharStrings, including every alias in the original encoding.
+static size_t type1_compact_encoding(uint8_t *bytes, size_t n, const PdfType1 *f, const PdfFont *font) {
+    PdfPostScript ps = {.p = bytes, .end = bytes + n};
+    while (pdf_token(&ps) && strcmp(ps.token, "/Encoding")) {}
+    static const char *const init[] = {
+        "256", "array", "0", "1", "255", "{", "1", "index", "exch", "/.notdef", "put", "}", "for",
+    };
+    for (const uint8_t *p = ps.p; p < ps.end; p++)
+        if (*p == '(' || *p == '%' || (*p < 32 && *p != '\n' && *p != '\r' && *p != '\t')) return n;
+    for (size_t i = 0; i < sizeof init / sizeof *init; i++)
+        if (!type1_word(&ps, init[i])) return n;
+
+    struct { const uint8_t *start, *end; } rows[256];
+    uint8_t *dst = (uint8_t *)ps.p;
+    size_t count = 0;
+    int previous = -1;
+    const uint8_t *start = ps.p;
+    while (type1_word(&ps, "dup")) {
+        int code = type1_count(&ps);
+        if (code <= previous || code > 255 || !pdf_token(&ps) || ps.token[0] != '/' || !ps.token[1]) return n;
+        previous = code;
+        bool keep = !strcmp(ps.token, "/.notdef");
+        for (unsigned c = 0; c < 256 && !keep; c++)
+            keep = font->used[c] && !strcmp(f->glyph[c], ps.token + 1);
+        if (!type1_word(&ps, "put")) return n;
+        if (keep) {
+            rows[count].start = start;
+            rows[count++].end = ps.p;
+        }
+        start = ps.p;
+    }
+    if (strcmp(ps.token, "readonly") || !type1_word(&ps, "def") || !type1_word(&ps, "currentdict") ||
+        !type1_word(&ps, "end") || !type1_word(&ps, "currentfile") || !type1_word(&ps, "eexec") ||
+        ps.end - ps.p != 1 || *ps.p != '\n') return n;
+    for (size_t i = 0; i < count; i++) {
+        size_t len = rows[i].end - rows[i].start;
+        memmove(dst, rows[i].start, len);
+        dst += len;
+    }
+    memmove(dst, start, ps.end - start);
+    return n - (start - dst);
+}
+
 static bool type1_subset(PdfType1 *f, const PdfFont *font, uint8_t *bytes, uint8_t *plain) {
     size_t *len = f->lengths;
     if (len[1] < 4 || strlen(f->name) + 7 >= sizeof f->name) return false;
@@ -133,7 +177,7 @@ static bool type1_subset(PdfType1 *f, const PdfFont *font, uint8_t *bytes, uint8
     for (int i = 0; i < 6; i++, hash /= 26) name[i] = f->name[i] = 'A' + hash % 26;
     name[6] = f->name[6] = '+';
     size_t trailer = len[0] + len[1];
-    len[0] += 7;
+    len[0] = type1_compact_encoding(bytes, len[0] + 7, f, font);
     len[1] -= tail - dst;
     type1_codec(bytes + len[0], plain, len[1], true);
     memmove(bytes + len[0] + len[1], bytes + trailer, len[2]);
