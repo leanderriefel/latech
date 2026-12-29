@@ -16,7 +16,7 @@ static void math_begin(VM *v, bool group, bool display) {
     CvmNest *parent = v->layout->nest;
     if (display && parent->mode == L_PAR) {
         v->layout->last_line = NULL;
-        end_paragraph(v);
+        break_paragraph(v);
     }
     CvmNest *n = push_nest(v, group ? L_FIELD : L_FORMULA);
     layout_group(v, n);
@@ -48,6 +48,7 @@ static void math_begin(VM *v, bool group, bool display) {
             set(v, DPARAM + 15, (Eq){}, false);
         }
         list(v, v->im->eq[TPARAM + (display ? 6 : 5)].val, false);
+        if (display && n->parent == &v->layout->outer) build_contributions(v);
     }
 }
 static MathAtom *math_add(VM *v, int code, CvmList body) {
@@ -357,7 +358,7 @@ static void math_typeset(VM *v, CvmList *out, MathAtom *a, int style) {
     int64_t ex = math_param(v, style, 5);
     int64_t up = math_param(v, style, style ? 14 : 13);
     int64_t down = math_param(v, style, sup ? 17 : 16);
-    if (op) {
+    if (is_box(base)) {
         int64_t rise = (int64_t)base->h - base->shift - math_param(v, small, 18);
         int64_t drop = (int64_t)base->d + base->shift + math_param(v, small, 19);
         if (rise > up) up = rise;
@@ -453,7 +454,6 @@ static CvmList math_list(VM *v, CvmNest *n) {
 static void math_close(VM *v, CvmNest *n) {
     MathList *m = n->formula;
     CvmList body = math_list(v, n);
-    v->display = n->parent->formula && n->parent->formula->display;
     if (n->mode == L_FIELD) {
         MathAtom *a = math_add(v, -1, body);
         if (m->paired) {

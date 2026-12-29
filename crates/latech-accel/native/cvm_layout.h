@@ -59,7 +59,7 @@ typedef struct CvmNest {
     T level, slot, math_level;
     int mode;
     int32_t amount, shift, maxdepth, prevdepth, spacefactor, prevgraf;
-    bool global, exact, vtop, math, center;
+    bool global, exact, vtop, math, display, center;
     struct CvmAlignment *alignment;
     struct MathList *formula;
 } CvmNest;
@@ -216,6 +216,7 @@ static CvmNest *push_nest(VM *v, int mode) {
     n->mode = mode;
     n->parent = parent;
     n->math = v->math_mode;
+    n->display = v->display;
     v->math_mode = false;
     v->layout->nest = n;
     eq[L_PREV].val = L_IGNORE;
@@ -229,6 +230,7 @@ static CvmNest *pop_nest(VM *v) {
     Eq *eq = v->im->eq;
     v->layout->nest = parent;
     v->math_mode = n->math;
+    v->display = n->display;
     eq[L_PREV].val = parent->prevdepth;
     eq[L_SPACE].val = parent->spacefactor;
     eq[L_GRAF].val = parent->prevgraf;
@@ -745,9 +747,9 @@ static CvmNode *top_skip(VM *v, CvmNode *p, int index) {
     g.width = g.width > p->h ? checked(v, (int64_t)g.width - p->h) : 0;
     return glue_node(v, g);
 }
-static void build_page(VM *v) {
+static void build_contributions(VM *v) {
     Layout *l = v->layout;
-    if (l->nest != &l->outer) return;
+    CvmNest *start = l->nest;
     CvmPage *s = &l->state;
     CvmList *queue = &l->outer.nodes;
     while (queue->first) {
@@ -789,11 +791,14 @@ static void build_page(VM *v) {
         append(&l->page, p);
         if (s->started && page_break(s, p, penalty)) {
             fire_page(v);
-            if (l->nest != &l->outer) return;
+            if (l->nest != start) return;
         } else page_add(s, p);
     }
     page_dimensions(v, s);
     update_last(v);
+}
+static void build_page(VM *v) {
+    if (v->layout->nest == &v->layout->outer) build_contributions(v);
 }
 static CvmNode *split_box(VM *v) {
     T slot = BOXES + bounded(v, 32768);
@@ -894,7 +899,8 @@ static void layout_character(VM *v, Byte code) {
     append_current(v, p);
 }
 static void start_paragraph(VM *v, bool indent) {
-    if (!horizontal(v)) {
+    bool starting = !horizontal(v);
+    if (starting) {
         CvmNest *n = v->layout->nest;
         if (n->mode == L_OUTER || n->nodes.first)
             append_current(v, glue_node(v, glue_at(v, GPARAM + 2)));
@@ -906,6 +912,7 @@ static void start_paragraph(VM *v, bool indent) {
         p->w = v->im->eq[DPARAM + 16].val;
         append_current(v, p);
     }
+    if (starting && v->layout->nest->parent == &v->layout->outer) build_contributions(v);
 }
 static void discretionary_breaks(VM *v, CvmList *list) {
     bool math = false;
@@ -945,15 +952,9 @@ static void discretionary_breaks(VM *v, CvmList *list) {
     }
 }
 #include "cvm_microtype.h"
-static void end_paragraph(VM *v) {
-    CvmNest *nest = v->layout->nest;
-    if (nest->mode != L_PAR) {
-        if (!horizontal(v)) normal_paragraph(v);
-        return;
-    }
-    CvmList nodes = nest->nodes;
-    pop_nest(v);
-    if (!nodes.first) return;
+static bool break_paragraph(VM *v) {
+    CvmList nodes = pop_nest(v)->nodes;
+    if (!nodes.first) return false;
     if (nodes.last->kind == L_GLUE) take_last(&nodes);
     append(&nodes, penalty_node(v, 10000));
     append(&nodes, glue_node(v, glue_at(v, GPARAM + 14)));
@@ -1043,6 +1044,14 @@ static void end_paragraph(VM *v) {
         }
     }
     eq[L_GRAF].val = lines;
+    return true;
+}
+static void end_paragraph(VM *v) {
+    if (v->layout->nest->mode != L_PAR) {
+        if (!horizontal(v)) normal_paragraph(v);
+        return;
+    }
+    if (!break_paragraph(v)) return;
     normal_paragraph(v);
     build_page(v);
 }
@@ -1202,7 +1211,7 @@ static void layout_closed(VM *v) {
     if (n->mode == L_OUTPUT) {
         if (v->im->eq[BOXES + 255].val) fail(v, BAD);
         prepend(&v->layout->outer.nodes, n->nodes);
-        build_page(v);
+        build_contributions(v);
         return;
     }
     if (n->mode != L_HORIZONTAL && n->mode != L_VERTICAL) fail(v, UNSUPPORTED);
