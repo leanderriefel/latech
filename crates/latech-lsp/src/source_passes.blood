@@ -1,6 +1,12 @@
 namespace latech.lsp
 
+priv struct PdfPreamble {
+    priv state: latech.core.tex.TexPreamble
+    priv inputs: latech.core.input_journal.PrefixInputs
+}
+
 priv struct PdfPasses {
+    priv preamble: Option<PdfPreamble> = .None
     priv base: latech.host.LocalFiles
     priv passes: latech.pdf.SourcePasses
     priv lookup: Option<latech.host.bibtex.BibliographyLookup> = .None
@@ -38,22 +44,62 @@ priv fn stage_bibliography(mut state: PdfPasses, profile: SourceProfile, generat
     files.overlay_source_text(bbl, move text)?
 }
 
+priv fn capture_pdf_pass(context: SourceContext, snapshot: SourceSnapshot, profile: SourceProfile, offset: u64,
+    move client: latech.core.input_journal.Recording<latech.host.Provider>, mut preamble: Option<PdfPreamble>)
+    -> latech.pdf.SourceExecution fails { latech.core.project.ProjectError } {
+    let engine = start_source(context, snapshot.text, profile.root, profile.pdf_tokens, move client)?
+    latech.pdf.execute_preamble(mut engine, offset) catch {
+        error => fail latech.core.project.ProjectError { error, source_map: Box.new(engine.take_source_map()) }
+    }
+    if move engine.provider.journal.finish() is .Some(inputs) && move engine.capture_preamble() is .Some(state) {
+        preamble = .Some(PdfPreamble { state, inputs })
+    }
+    latech.pdf.execute_source(mut engine)?
+}
+
+priv fn run_pdf_pass(context: SourceContext, snapshot: SourceSnapshot, profile: SourceProfile,
+    mut files: latech.host.LocalFiles, mut preamble: Option<PdfPreamble>, number: u64)
+    -> latech.pdf.SourceExecution needs { std.sys.Fs, std.tasks.Tasks } fails { latech.core.project.ProjectError } {
+    let outcome: Result<latech.pdf.SourceExecution, latech.core.project.ProjectError> =
+        if number == 1 && profile.backend is .Native && (try snapshot.text.find(r"\begin{document}")) is .Ok(offset) {
+            files.with_provider { mut provider =>
+                let client = provider.record()
+                try capture_pdf_pass(context, snapshot, profile, offset, move client, mut preamble)
+            }
+        } else if preamble is .Some(saved) {
+            files.with_provider { mut provider =>
+                let client = provider
+                let engine = saved.state.resume(move client)
+                try latech.pdf.execute_source(mut engine)
+            }
+        } else {
+            return run_source(context, snapshot, mut files)?
+        }
+    source_result(move outcome, profile.pdf_tokens, "maxPdfTokens", MAX_PDF_TOKENS)?
+}
+
 priv fn execute_pdf_passes(job: PdfJob, profile: SourceProfile, context: SourceContext, runner: Runner, serial: u64,
     mut files: latech.host.LocalFiles, mut history: latech.host.BuildInputs)
     -> latech.pdf.SourceExecution needs { std.sys.Fs, std.tasks.Tasks } fails { CommandError } {
-    let reruns: Option<PdfPasses> = if profile.pdf_passes > 1 {
-        let passes = latech.pdf.SourcePasses.new(.Some(profile.pdf_passes)) catch { e => fail invalid_command(e.message) }
-        let base = files.for_pass([]) catch { e => fail invalid_command(e.message) }
-        .Some(PdfPasses { base, passes })
-    } else { .None }
-    let number: u64 = 0
-    loop {
-        number += 1
+    if profile.pdf_passes == 1 {
         check_command(runner, serial, false)?
         let output = run_source(context, job.snapshot, mut files) catch { e => fail compile_failure(job.target.uri, e, true) }
         check_command(runner, serial, false)?
         if output.diagnostics != 0 { fail command_failure("source execution reported ${output.diagnostics} TeX diagnostics") }
-        let .Some(state) = move reruns else { return move output }
+        return move output
+    }
+    let passes = latech.pdf.SourcePasses.new(.Some(profile.pdf_passes)) catch { e => fail invalid_command(e.message) }
+    let base = files.for_pass([]) catch { e => fail invalid_command(e.message) }
+    let state = PdfPasses { base, passes }
+    let number: u64 = 0
+    loop {
+        number += 1
+        check_command(runner, serial, false)?
+        let output = run_pdf_pass(context, job.snapshot, profile, mut files, mut state.preamble, number) catch {
+            e => fail compile_failure(job.target.uri, e, true)
+        }
+        check_command(runner, serial, false)?
+        if output.diagnostics != 0 { fail command_failure("source execution reported ${output.diagnostics} TeX diagnostics") }
         output.map.generated_files = state.passes.effective(output.map.generated_files, path_equal)
         let stable = state.passes.stable(number, output.map.generated_files, path_equal) catch { e => fail command_failure(e.message) }
         if stable {
@@ -72,8 +118,8 @@ priv fn execute_pdf_passes(job: PdfJob, profile: SourceProfile, context: SourceC
             latech.core.project.InputError { message } => fail command_failure("BibTeX failed: $message")
             _ => ?
         }
+        if state.preamble is .Some(saved) && !files.matches_prefix(saved.inputs) { state.preamble = .None }
         history.start_pass(files)
         state.passes.retain(move output.map.generated_files)
-        reruns = .Some(move state)
     }
 }

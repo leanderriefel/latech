@@ -17,6 +17,49 @@ and [ec91cc55](BLOOD-BENCHMARKS-ec91cc55.md) ([samples](../benchmarks/blood-ec91
 The [parser](../benchmarks/parser-877f57ea.tsv) and
 [layout](../benchmarks/layout-4f873bc2.tsv) samples cover individual components.
 
+## LSP PDF exports on 2026-12-29
+
+The [research paper](LSP-SOURCE.md#export-the-research-paper) took about
+half a second less to export when the server reused the TeX preamble
+within one `latech.compile` command. Both builds ran three passes and
+processed the bibliography twice. The single-pass control was slower.
+
+| Export | Before (`33e74c7b`) | After (`4cf81f8f`) | Median change |
+| --- | ---: | ---: | ---: |
+| First export, no AUX or OUT | 1,719 ms (1,639–1,875) | 1,161 ms (1,151–1,259) | −32.4% |
+| Unsaved body edit, previous AUX and OUT | 1,718 ms (1,665–1,795) | 1,130 ms (1,041–1,260) | −34.2% |
+| First export with `maxPdfPasses: 1` | 773 ms (749–802) | 833 ms (819–898) | +7.8% |
+
+Each row gives the median and range of six release pairs with alternating
+server order. All six pairs in each row moved in the same direction.
+Median peak server memory rose from 140 to 171 MiB through the first
+three-pass export and from 151 to 187 MiB through the edit. These process
+high-water marks include automatic diagnostics. Single-pass exports skip
+capture. The cause of their regression remains open.
+
+The Python client used framed stdio on a shared eight-CPU Linux x86-64
+AMD EPYC-Rome VM with Blood 0.0.23 and TeX Live 2025. Each side started
+a fresh server with the same saved format and warm OS file cache.
+The [source profile](LSP-SOURCE.md#export-the-research-paper) allowed
+32 million tokens for both analysis and export, with a six-pass limit
+except in the control. After the first export the client changed
+“A short paragraph” to “Our short paragraph” in memory and removed the PDF.
+Timing began after `latech/sourceDiagnosticsComplete` and covered sending
+the command through decoding the response. It excludes server startup,
+format creation and automatic analysis.
+
+First-export median server CPU time fell from 1,700 to 1,140 ms.
+A separate file trace showed that validation still reopened the packages
+on both reruns. The server avoided repeating TeX execution for those
+inputs. It still processed the body and painted the final pages.
+
+Every pair matched on PDF, AUX and OUT bytes, diagnostics and the complete
+command response. Each three-pass export returned 73 warnings and 239 log
+messages with matching locations. Separate documents that checked for
+the AUX or BBL in the preamble saw each file appear on a later pass.
+The server also preserved prior output on cancellation, profile changes,
+token exhaustion and failure to stabilize within two passes.
+
 ## Command completion on 2026-12-29
 
 Typing a backslash can bring up every command in scope. In the
