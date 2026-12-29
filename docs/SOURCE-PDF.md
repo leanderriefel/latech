@@ -72,8 +72,10 @@ latech build paper.tex --dvi -o paper.dvi
   cannot complete the job. Use this mode to check CVM compatibility.
 
 CVM stages its passes in a private temporary directory. A normal build
-leaves existing auxiliary files alone and reads a supplied BBL. Use
-`--bibtex` to rebuild and publish the BBL and BLG alongside the PDF.
+leaves existing auxiliary files alone and reads a supplied BBL. This
+includes [REVTeX jobs](#build-a-journal-article) that create a notes
+database for BibTeX. Use `--bibtex` to rebuild and publish the BBL and
+BLG alongside the PDF.
 Set `LATECH_TIMINGS=1` to see which passes resumed a preamble, when
 CVM ran BibTeX and why it retried with Blood.
 
@@ -272,8 +274,27 @@ The [thermal ring article](../examples/thermal-ring/main.tex) uses
 equations, a ruled table and a diagram drawn with the original LaTeX
 `picture` fonts. LaTeX constructs lines and circles from pieces of
 `LINE10` and `LCIRCLE10` or their thick variants. Latech paints those
-shapes without adding stray letters to the extracted text. The
-[pulse detector preprint](../examples/pulse-logger/main.tex) uses
+shapes without adding stray letters to the extracted text.
+
+On Linux, this article completes with `--engine cvm`. CVM keeps
+`mainNotes.bib` in its temporary directory and passes it to native BibTeX
+along with `references.bib`. If a project already has a file at the
+generated database path, CVM reports the conflict and preserves the file.
+To check the engine and pass count, run the following command twice.
+
+```sh
+LATECH_TIMINGS=1 latech build examples/thermal-ring --engine cvm
+```
+
+With a fresh cache, the first build took three passes and two BibTeX runs.
+The next build took one pass and produced the same PDF bytes. Editing the
+year in `references.bib` produced a PDF identical to a clean CVM build
+of the edited paper. Both pages matched the [published
+reference](showcase/thermal-ring/pdflatex.pdf) at 72 and 144 dpi.
+The 11 links and 19 named destinations also matched. Extracted text
+agreed with the Blood build.
+
+The [pulse detector preprint](../examples/pulse-logger/main.tex) uses
 `elsarticle` with two affiliations and `\biboptions{round}`. The citation
 appears as `(1)` once the generated options file has been read.
 
