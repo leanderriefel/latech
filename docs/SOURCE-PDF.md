@@ -134,6 +134,8 @@ leaves the encoding unchanged.
 
 CVM lists the fonts used by each page and each native `\pdfxform`.
 Pages can share a font program even when their font lists differ.
+When a page and a form refer to the same set of embedded fonts, CVM
+can also share their font dictionary, including for escaped PDF names.
 To inspect just the first page, run
 `pdffonts -f 1 -l 1 paper.pdf`.
 
@@ -142,8 +144,10 @@ CVM keeps possible references, including names with PDF escapes. A
 string that looks like a font selection can leave extra fonts in the
 list. A form or Type 3 glyph in a raw `\pdfobj` stream can inherit its
 caller’s fonts. When CVM sees a possible raw stream it keeps all fonts
-available on every page and form. This includes raw objects containing
-the text `stream`. Native PNG and JPEG images do not trigger this fallback.
+available on every page and form. A string such as `(upstream)` does
+not trigger this fallback. A separate `stream` word after a closing
+dictionary can still do so, even in a string. Native PNG and JPEG
+images do not trigger it.
 
 ### Format and project caches
 
