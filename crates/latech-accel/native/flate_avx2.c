@@ -40,6 +40,7 @@ AVX2 uint32_t latech_accel_adler(const uint8_t *p, size_t n) {
 
 typedef struct {
     uint8_t *p;
+    uint8_t *fixed;
     uint32_t bits;
     unsigned used;
 } Writer;
@@ -125,23 +126,44 @@ static inline AVX2 unsigned equal_prefix(const uint8_t *a, const uint8_t *b, uns
     return i;
 }
 
-static size_t stored(const uint8_t *src, size_t n, uint8_t *dst) {
-    uint8_t *p = dst;
+static void stored(Writer *w, const uint8_t *src, size_t n, bool final) {
     do {
         unsigned len = n > 65535 ? 65535 : (unsigned)n;
-        *p++ = n == len;
-        *p++ = (uint8_t)len;
-        *p++ = (uint8_t)(len >> 8);
-        *p++ = (uint8_t)~len;
-        *p++ = (uint8_t)(~len >> 8);
+        put(w, final && n == len, 3);
+        if (w->used) *w->p++ = (uint8_t)w->bits;
+        w->used = w->bits = 0;
+        *w->p++ = (uint8_t)len;
+        *w->p++ = (uint8_t)(len >> 8);
+        *w->p++ = (uint8_t)~len;
+        *w->p++ = (uint8_t)(~len >> 8);
         if (len) {
-            memcpy(p, src, len);
-            p += len;
+            memcpy(w->p, src, len);
+            w->p += len;
             src += len;
         }
         n -= len;
     } while (n);
-    return (size_t)(p - dst);
+}
+
+static inline void begin_fixed(Writer *w) {
+    w->fixed = w->p;
+    put(w, 2, 3);
+}
+
+static inline void literals(Writer *w, const uint8_t *src, size_t n) {
+    // End code, stored header, worst-case padding, LEN/NLEN and next fixed header.
+    enum { overhead = 7 + 3 + 7 + 32 + 3 };
+    if (n > overhead) {
+        size_t extra = 0;
+        for (size_t i = 0; i < n; ++i) extra += src[i] >= 144;
+        if (extra > overhead + 40 * ((n - 1) / 65535)) {
+            code(w, 256);
+            stored(w, src, n, false);
+            begin_fixed(w);
+            return;
+        }
+    }
+    for (size_t i = 0; i < n; ++i) code(w, src[i]);
 }
 
 // One-based positions distinguish offset zero from an empty hash chain.
@@ -160,8 +182,8 @@ AVX2 uint64_t latech_accel_zlib(const uint8_t *src, size_t n, uint8_t *dst, size
             return 0;
         }
         Writer w = {.p = dst + 2};
-        put(&w, 3, 3);
-        size_t i = 0;
+        begin_fixed(&w);
+        size_t i = 0, start = 0;
         if (level <= 6) {
             while (i + 4 <= n) {
                 unsigned h = hash4(src + i);
@@ -169,13 +191,15 @@ AVX2 uint64_t latech_accel_zlib(const uint8_t *src, size_t n, uint8_t *dst, size
                 head[h] = (uint32_t)i + 1;
                 size_t at = candidate - 1;
                 if (!candidate || i - at > 32768 || memcmp(src + at, src + i, 4)) {
-                    code(&w, src[i++]);
+                    ++i;
                     continue;
                 }
                 unsigned limit = n - i > 258 ? 258 : (unsigned)(n - i);
                 unsigned len = 4 + equal_prefix(src + at + 4, src + i + 4, limit - 4);
+                literals(&w, src + start, i - start);
                 match(&w, len, (unsigned)(i - at));
                 i += len;
+                start = i;
             }
         } else {
             while (i + 4 <= n) {
@@ -201,22 +225,29 @@ AVX2 uint64_t latech_accel_zlib(const uint8_t *src, size_t n, uint8_t *dst, size
                     candidate = previous[at & 32767];
                 }
                 if (!distance) {
-                    code(&w, src[i++]);
+                    ++i;
                     continue;
                 }
+                literals(&w, src + start, i - start);
                 match(&w, best, distance);
                 i += best;
+                start = i;
             }
         }
-        while (i < n)
-            code(&w, src[i++]);
+        literals(&w, src + start, n - start);
         code(&w, 256);
         if (w.used) *w.p++ = (uint8_t)w.bits;
+        // Fixed blocks start on a byte boundary after the zlib header or stored data.
+        *w.fixed |= 1;
         size = (size_t)(w.p - dst);
         free(previous);
         free(head);
     }
-    if (!size || size > n + 2 + 5 * ((n + 65534) / 65535)) size = 2 + stored(src, n, dst + 2);
+    if (!size || size > n + 2 + 5 * ((n + 65534) / 65535)) {
+        Writer w = {.p = dst + 2};
+        stored(&w, src, n, true);
+        size = (size_t)(w.p - dst);
+    }
     uint32_t sum = latech_accel_adler(src, n);
     dst[size++] = (uint8_t)(sum >> 24);
     dst[size++] = (uint8_t)(sum >> 16);
