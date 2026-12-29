@@ -43,7 +43,9 @@ slice separately. The portable APIs are `scan_group` and `copy_tokens`.
 - `latech.accel.encode_zlib(bytes, level)` returns an RFC 1950 stream.
   Level zero uses stored blocks. Levels 1 through 6 use one hash candidate.
   Levels 7 through 9 search up to 4, 12 or 32 candidates respectively.
-  The encoder uses fixed Huffman codes and stores incompressible data.
+  The encoder can switch from fixed Huffman codes to stored blocks for
+  expensive runs of literals in the same stream. It accounts for block
+  headers, padding and lengths before switching and keeps the match history.
   Output can be larger than Blood's dynamic Huffman output. Allocation
   failure in the C matcher falls back to Blood's encoder.
 

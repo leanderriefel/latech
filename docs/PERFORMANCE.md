@@ -17,6 +17,36 @@ and [ec91cc55](BLOOD-BENCHMARKS-ec91cc55.md) ([samples](../benchmarks/blood-ec91
 The [parser](../benchmarks/parser-877f57ea.tsv) and
 [layout](../benchmarks/layout-4f873bc2.tsv) samples cover individual components.
 
+## Native PDF streams on 2026-12-29
+
+The native encoder can store a run of literal bytes inside a compressed
+stream when fixed Huffman codes would cost more. This helps with Type 1
+fonts, where a compressible header can precede a large block of binary data.
+
+Compared with `0a856ab1`, the 16 PDFs in a local comparison used 71,989
+fewer bytes in total. Of 238 Flate streams, 106 shrank and none grew.
+All streams decoded to the same bytes. Poppler and MuPDF each produced
+identical before and after pixels at 144 dpi on all 35 pages. Text, links,
+page boxes, destinations and outlines also matched.
+
+| Project | Previous bytes | New bytes | Bytes saved |
+| --- | ---: | ---: | ---: |
+| PGFPlots | 82,020 | 78,853 | 3,167 |
+| Beamer | 94,842 | 92,279 | 2,563 |
+| ACM | 185,726 | 179,336 | 6,390 |
+| REVTeX | 197,679 | 190,161 | 7,518 |
+
+Both release builds used Blood 0.0.23, a fixed job clock and
+`--engine cvm --no-cache` on Linux. Scalar and AVX2 builds of the
+encoder agreed on all 238 streams and 1,460 additional inputs and
+compression levels. Both code paths ran on the same x86-64 host.
+
+An earlier build showed a possible Beamer slowdown. It did not recur
+in an independent repeat or in 32 alternating pairs with the integrated
+build, half pinned to one logical CPU. Timings varied even between runs
+of the same binary. These measurements establish the size reduction
+only. The [gallery](showcase/README.md) records its own measured revision.
+
 ## TeX source snapshots on 2026-12-29
 
 Blood copies large source strings at their actual length when it starts a
