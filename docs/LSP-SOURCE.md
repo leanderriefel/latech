@@ -133,8 +133,8 @@ Run `latech.compile` with the open root's URI and an absolute PDF output path.
 If the command reports `TeX token budget exceeded`, you can raise its limit
 without increasing the work on every edit. For example, add
 `"maxPdfTokens": 32000000` to `sourceDiagnostics` to allow 32 million tokens
-per explicit export of the configured root. Automatic diagnostics can still
-report a budget error when the export succeeds.
+per TeX pass during export of the configured root. Automatic diagnostics can
+still report a budget error when the export succeeds.
 
 For native PDF export, include the indexed trees containing `pdftex.map`
 and the font files in `texmfTrees`. In a standard TeX Live installation,
@@ -146,6 +146,7 @@ Set overrides in the same `sourceDiagnostics` object. The
 | Setting | Value |
 | --- | --- |
 | `maxPdfTokens` | Optional integer from 1 through 160,000,000. Defaults to `maxTokens`. All other resource limits still apply. |
+| `maxPdfPasses` | Optional integer from 1 through 16. The default is one pass. Higher values enable [automatic reruns and native BibTeX](#export-the-research-paper). |
 | `fontMap` | Object mapping a TeX font name, metric path, or `@<id>` to a Type1 PFB. |
 | `encodings` | Optional object mapping the same font keys to explicit Type1 encoding files. |
 | `unicodeMap` | Optional object mapping the same font keys to [UTF-8 glyph lists](SOURCE-PDF.md#font-bindings-and-text). Each line maps a glyph name to Unicode, for example `uniondisplay;22C3`. |
@@ -174,30 +175,37 @@ outside the configured profile use the article compiler.
 
 ### Export the research paper
 
-The [research paper](../examples/research-paper/main.tex) needs a bibliography
-and settled references. The editor runs one TeX pass per export. In the
-example directory, prepare the files with the CLI first. Set `FORMAT` to the
-absolute path of the saved format and `TEXLIVE_ROOT` to the installation root.
+Open [main.tex](../examples/research-paper/main.tex) and use its document URI
+as `rootUri` in the [source profile](#source-kernel-diagnostics-and-pdf-compilation).
+Keep the saved format and both TeX Live trees. Add these settings to
+`sourceDiagnostics` and run `latech.compile` once.
 
-```sh
-latech source-pdf main.tex --format "$FORMAT" --texlive-root "$TEXLIVE_ROOT" \
-  --managed-output main.aux --managed-output main.out --bibtex \
-  --max-tokens 32000000 -o main.pdf
+```json
+{
+  "managedOutputs": ["main.aux", "main.out"],
+  "maxPdfTokens": 32000000,
+  "maxPdfPasses": 6
+}
 ```
 
-Open `main.tex` and use its document URI as `rootUri` in the
-[source profile](#source-kernel-diagnostics-and-pdf-compilation). Select the
-same format and TeX Live trees used for the CLI build.
-Set `managedOutputs` to `["main.aux", "main.out"]` and `maxPdfTokens` to
-`32000000`. Leave `maxTokens` unset for the default diagnostic limit.
-Run `latech.compile` to export the current buffer. Repeat the CLI step on
-saved sources after changes that require another bibliography or reference
-pass.
+With `maxPdfPasses` above one, the command feeds generated files back into
+TeX in memory until they stop changing. When the AUX requests BibTeX,
+Latech first looks for a supplied BBL in open buffers and on disk. If none
+exists, it runs native BibTeX against the selected databases and style,
+including unsaved edits.
+The generated BBL stays in memory. To use an edited database when you
+already have a BBL, move the BBL aside and close its buffer before exporting.
+This mode does not run Biber.
 
-With the 2025-11-01 LaTeX kernel on Linux, this export exceeded 16 million
-tokens. At 32 million tokens the PDF, AUX and OUT files matched the CLI
-byte for byte. Both pages matched pdfLaTeX at 144 dpi. Other documents and
-format versions can require a different budget.
+Only the final pass is rendered and published. If the files still change
+at the pass limit, or if TeX or BibTeX reports an error, the command leaves
+previous outputs intact. Each pass gets the full `maxPdfTokens` budget.
+Automatic diagnostics still run once with `maxTokens`.
+
+With the 2025-11-01 LaTeX kernel on Linux, a clean export of the paper
+needed three passes. Its two-page PDF matched both `latech build` and
+`latech source-pdf --bibtex` byte for byte, including all seven links.
+The AUX and OUT files also matched `source-pdf`.
 
 ### Export with dvips
 

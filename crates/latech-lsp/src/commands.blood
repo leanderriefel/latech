@@ -131,9 +131,8 @@ priv fn compile_source_pdf(job: PdfJob, context: SourceContext, runner: Runner, 
     -> Compiled needs { std.sys.Fs, std.tasks.Tasks } fails { CommandError } {
     let .Some(profile) = job.snapshot.profile else { fail invalid_command("missing source profile") }
     let (files, _) = source_files(job.snapshot) catch { e => fail invalid_command(e.message) }
-    let output = run_source(context, job.snapshot, mut files) catch { e => fail compile_failure(job.target.uri, e, true) }
-    check_command(runner, serial, false)?
-    if output.diagnostics != 0 { fail command_failure("source execution reported ${output.diagnostics} TeX diagnostics") }
+    let history = latech.host.BuildInputs.new(files, .None)
+    let output = execute_pdf_passes(job, profile, context, runner, serial, mut files, mut history)?
     output.check_backend(profile.backend) catch { e => fail command_failure(e.message.clone()) }
     let paint = latech.pdf.SourcePaintOptions {
         paper: profile.paper, backend: profile.backend.clone(), font_map: profile.font_map.clone(),
@@ -172,7 +171,6 @@ priv fn compile_source_pdf(job: PdfJob, context: SourceContext, runner: Runner, 
     let origin = output.map.main_origin()
     output.map.binary_sources.push(latech.core.source.BinarySource {
         path: context.path.clone(), byte_len: context.bytes, loaded_from: origin })
-    let history = latech.host.BuildInputs.new(files, .None)
     let outputs = validate_command_outputs(job, output.map, mut history) catch { e => fail invalid_command(e.message) }
     Compiled { pages: output.pages.pages().len(), pdf: painted.pdf, map: output.map, outputs }
 }

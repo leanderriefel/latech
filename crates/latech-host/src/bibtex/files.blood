@@ -16,10 +16,20 @@ priv fn disk_bytes(path: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails 
 pub fn read_input(path: str, name: [u8], kind: latech.core.bibtex.Kind, limit: u64,
     overlays: Option<view latech.host.LocalFiles>, mut inputs: Set<str>) -> latech.core.bibtex.InputFile
     needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    read_selected(path, name, kind, limit, overlays, .None, mut inputs)?
+}
+
+priv fn read_selected(path: str, name: [u8], kind: latech.core.bibtex.Kind, limit: u64,
+    overlays: Option<view latech.host.LocalFiles>, editor: Option<view latech.host.LocalFiles>,
+    mut inputs: Set<str>) -> latech.core.bibtex.InputFile needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let bound = std.num.min(limit, latech.core.bibtex.MAX_INPUT_BYTES)
     if overlays is .Some(files) && files.overlay_path(path) is .Some(key) && files.overlay_text(key) is .Some(text) {
         if !(kind is .Aux || (kind is .Database && files.is_previous_output(key))) {
-            fail latech.core.project.InputError { message: "bibliography database or style conflicts with a staged file: $key" }
+            let conflict = latech.core.project.InputError { message: "bibliography database or style conflicts with a staged file: $key" }
+            let .Some(open) = editor else { fail conflict }
+            let .Some(original) = open.overlay_text(key) else { fail conflict }
+            if !original.as_bytes().eq(text.as_bytes()) { fail conflict }
+            let _ = inputs.insert(key.clone())
         }
         let count = std.num.min(text.len(), bound + 1)
         return latech.core.bibtex.InputFile.new(key, text.as_bytes()[..count]).with_name(name)
@@ -33,7 +43,7 @@ pub fn read_input(path: str, name: [u8], kind: latech.core.bibtex.Kind, limit: u
 
 priv fn resolve_input(lookup: BibliographyLookup, root: str, reference: latech.core.bibtex.Reference, kind: latech.core.bibtex.Kind,
     limit: u64, overlays: Option<view latech.host.LocalFiles>, mut inputs: Set<str>, staged_only: bool,
-    mut watch: Option<latech.host.Watched>)
+    editor: Option<view latech.host.LocalFiles>, mut watch: Option<latech.host.Watched>)
     -> Result<latech.core.bibtex.InputFile, latech.core.bibtex.ResolveError> needs { std.sys.Fs } {
     let requested = kind.requested_name(reference.name) catch { error => return .Err(error) }
     let name = requested.view_of().to_str() ?? return .Err(latech.core.bibtex.ResolveError { message: "invalid bibliography filename" })
@@ -44,14 +54,15 @@ priv fn resolve_input(lookup: BibliographyLookup, root: str, reference: latech.c
     if staged_only && !(overlays is .Some(files) && files.is_overlay(path)) {
         return .Err(latech.core.bibtex.ResolveError { message: "$name was not staged" })
     }
-    let file = read_input(path, requested, kind, limit, overlays, mut inputs) catch {
+    let file = read_selected(path, requested, kind, limit, overlays, editor, mut inputs) catch {
         latech.core.project.InputError { message } => return .Err(latech.core.bibtex.ResolveError { message, host: true })
     }
     .Ok(file)
 }
 
 priv fn prepare(auxiliary: str, lookup: BibliographyLookup, overlays: Option<view latech.host.LocalFiles>,
-    min_crossrefs: u64, mut watch: Option<latech.host.Watched>, observe: (str, str, [u8]) -> ()) -> PreparedBibliography
+    editor: Option<view latech.host.LocalFiles>, min_crossrefs: u64, mut watch: Option<latech.host.Watched>,
+    observe: (str, str, [u8]) -> ()) -> PreparedBibliography
     needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let name = if overlays.is_some() {
         std.path.file_name_in(std.path.host_flavor(), auxiliary) ?? fail latech.core.project.InputError { message: "AUX path has no filename" }
@@ -66,7 +77,7 @@ priv fn prepare(auxiliary: str, lookup: BibliographyLookup, overlays: Option<vie
     let main = read_input(path, name, .Aux, latech.core.bibtex.MAX_INPUT_BYTES, overlays, mut inputs)?
     observe(name, path, main.bytes)
     let job = latech.core.bibtex.prepare_job(main, min_crossrefs) { reference, kind, limit =>
-        let result = resolve_input(lookup, root, reference, kind, limit, overlays, mut inputs, false, mut watch)
+        let result = resolve_input(lookup, root, reference, kind, limit, overlays, mut inputs, false, editor, mut watch)
         if result is .Ok(file) {
             let requested = std.text.from_utf8_lossy(file.name())
             observe(requested, file.path, file.bytes)
@@ -77,17 +88,23 @@ priv fn prepare(auxiliary: str, lookup: BibliographyLookup, overlays: Option<vie
         status: job.status, inputs }
 }
 
+pub fn prepare_editor_bibliography(auxiliary: str, lookup: BibliographyLookup, overlays: latech.host.LocalFiles,
+    editor: latech.host.LocalFiles) -> PreparedBibliography needs { std.sys.Fs } fails { latech.core.project.InputError } {
+    let watch: Option<latech.host.Watched> = .None
+    prepare(auxiliary, lookup, .Some(overlays), .Some(editor), 2, mut watch) { _, _, _ => () }?
+}
+
 pub fn prepare_bibliography_observed(auxiliary: str, lookup: BibliographyLookup, overlays: latech.host.LocalFiles,
     min_crossrefs: u64, observe: (str, str, [u8]) -> ()) -> PreparedBibliography
     needs { std.sys.Fs } fails { latech.core.project.InputError } {
     let watch: Option<latech.host.Watched> = .None
-    prepare(auxiliary, lookup, .Some(overlays), min_crossrefs, mut watch, observe)?
+    prepare(auxiliary, lookup, .Some(overlays), .None, min_crossrefs, mut watch, observe)?
 }
 
 pub fn prepare_bibliography_watched(auxiliary: str, lookup: BibliographyLookup, overlays: latech.host.LocalFiles,
     min_crossrefs: u64, mut watch: Option<latech.host.Watched>) -> PreparedBibliography
     needs { std.sys.Fs } fails { latech.core.project.InputError } {
-    prepare(auxiliary, lookup, .Some(overlays), min_crossrefs, mut watch) { _, _, _ => () }?
+    prepare(auxiliary, lookup, .Some(overlays), .None, min_crossrefs, mut watch) { _, _, _ => () }?
 }
 
 pub fn prepare_bibliography(auxiliary: str, lookup: BibliographyLookup, overlays: latech.host.LocalFiles,
@@ -98,7 +115,7 @@ pub fn prepare_bibliography(auxiliary: str, lookup: BibliographyLookup, overlays
 pub fn write_bibliography(job: FileJob) -> Publication needs { std.sys.Fs } fails { latech.core.project.InputError, latech.host.PublicationError } {
     let lookup = BibliographyLookup.new(job.include_directories, job.texmf_trees)?
     let watch: Option<latech.host.Watched> = .None
-    let result = prepare(job.auxiliary, lookup, .None, job.min_crossrefs, mut watch) { _, _, _ => () }?
+    let result = prepare(job.auxiliary, lookup, .None, .None, job.min_crossrefs, mut watch) { _, _, _ => () }?
     publish_bibliography(move result, job.output, job.auxiliary)?
 }
 
@@ -130,7 +147,7 @@ pub fn bibliography_requested_watched(auxiliary: str, overlays: latech.host.Loca
     let inputs: Set<str> = []
     let requested = false
     let _ = latech.core.bibtex.read_aux(main) { reference, limit =>
-        let result = resolve_input(lookup, root, reference, .Aux, limit, .Some(overlays), mut inputs, true, mut watch)
+        let result = resolve_input(lookup, root, reference, .Aux, limit, .Some(overlays), mut inputs, true, .None, mut watch)
         if result is .Err(_) { watch = .None }
         if result is .Ok(file) && (std.path.extension(file.path) ?? "").eq_ignore_ascii_case("aux") && has_data(file.bytes) {
             requested = true
