@@ -69,7 +69,7 @@ typedef struct {
     int root;
     CvmFile files[FILES_MAX];
     char names[FILES_MAX][4096];
-    Output aux, toc, bookmarks, nav, snm, spl;
+    Output aux, toc, bookmarks, nav, snm, spl, notes;
     Output *stream[16];
 } Job;
 
@@ -100,7 +100,7 @@ static CvmFile open_file(Job *j, const char *path) {
 }
 
 static Output *generated(Job *j, const uint8_t *name, size_t n) {
-    Output *all[] = {&j->aux, &j->nav, &j->snm, &j->bookmarks, &j->toc, &j->spl};
+    Output *all[] = {&j->aux, &j->nav, &j->snm, &j->bookmarks, &j->toc, &j->spl, &j->notes};
     for (unsigned i = 0; i < sizeof all / sizeof *all; i++) {
         if (!all[i]->path) continue;
         const char *base = strrchr(all[i]->path, '/');
@@ -177,7 +177,9 @@ static CvmFile resolve(void *ctx, const uint8_t *name, size_t n, const char *suf
     }
     if (out) {
         const char *path = out->temp[0] ? out->temp : out->path;
-        return map_file(j, out->path, open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));
+        int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+        if (fd >= 0 || out != &j->notes || out->temp[0] || errno != ENOENT)
+            return map_file(j, out->path, fd);
     }
     char path[4096];
     for (unsigned k = 0; k < 2; k++) {
@@ -335,7 +337,7 @@ static int compile_pass(Job *j, const char *format, const char *input, const cha
     j->paths = 1;
     for (unsigned i = 0; i < count; i++) j->path[j->paths++] = dirs[i];
     Output pdf = {.path = output_path};
-    Output *outputs[] = {&pdf, &j->aux, &j->toc, &j->bookmarks, &j->nav, &j->snm, &j->spl};
+    Output *outputs[] = {&pdf, &j->aux, &j->toc, &j->bookmarks, &j->nav, &j->snm, &j->spl, &j->notes};
     const size_t output_count = sizeof outputs / sizeof outputs[0];
     const char *base = strrchr(input, '/');
     base = base ? base + 1 : input;
@@ -359,10 +361,12 @@ static int compile_pass(Job *j, const char *format, const char *input, const cha
     snprintf(bookmarks, sizeof bookmarks, "%s%s%s.out", prefix, sep, jobname);
     snprintf(toc, sizeof toc, "%s%s%s.toc", prefix, sep, jobname);
     snprintf(j->bbl, sizeof j->bbl, "%s%s%s.bbl", prefix, sep, jobname);
-    char spl[4096];
+    char spl[4096], notes[4096];
     if (j->scratch) {
         snprintf(spl, sizeof spl, "%s/%s.spl", prefix, jobname);
         j->spl.path = spl;
+        if (snprintf(notes, sizeof notes, "%s/%sNotes.bib", prefix, jobname) >= (int)sizeof notes) return 11;
+        j->notes.path = notes;
     }
     j->aux.path = aux;
     j->toc.path = toc;
@@ -463,7 +467,7 @@ static int compile_pass(Job *j, const char *format, const char *input, const cha
     }
     rc = 21;
     if (!finish(&j->aux) || !finish(&j->toc) || !finish(&j->bookmarks) ||
-        !finish(&j->nav) || !finish(&j->snm) || !finish(&j->spl) || !stage(&pdf) ||
+        !finish(&j->nav) || !finish(&j->snm) || !finish(&j->spl) || !finish(&j->notes) || !stage(&pdf) ||
         fwrite(doc.data, 1, doc.len, pdf.file) != doc.len || !finish(&pdf)) {
         if (!j->quiet) fprintf(stderr, "compile: cannot stage outputs for %s\n", pdf.path);
         goto done;
