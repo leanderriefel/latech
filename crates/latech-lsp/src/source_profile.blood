@@ -262,6 +262,33 @@ priv fn source_files(snapshot: SourceSnapshot) -> (latech.host.LocalFiles, Sourc
     (files, overlays)
 }
 
+priv fn start_source<P: latech.core.project.InputProvider>(context: SourceContext, text: str, root: str,
+    tokens: u64, move provider: P) -> latech.core.tex.TexEngine<P> fails { latech.core.project.ProjectError } {
+    let engine = context.format.start_job_with_provider(text, root, move provider) catch {
+        error => fail latech.core.project.ProjectError { error, source_map: Box.new(context.format.source_map().to_owned()) }
+    }
+    engine.set_execution_token_budget(tokens) catch {
+        error => fail latech.core.project.ProjectError { error, source_map: Box.new(engine.take_source_map()) }
+    }
+    engine.enable_source_typesetting() catch {
+        error => fail latech.core.project.ProjectError { error, source_map: Box.new(engine.take_source_map()) }
+    }
+    engine
+}
+
+priv fn source_result(move outcome: Result<latech.pdf.SourceExecution, latech.core.project.ProjectError>,
+    tokens: u64, key: str, limit: u64) -> latech.pdf.SourceExecution fails { latech.core.project.ProjectError } {
+    match move outcome {
+        .Ok(output) => output
+        .Err(failure) => {
+            if failure.error.message == "TeX token budget exceeded" {
+                failure.error.message.push(" (sourceDiagnostics.$key = $tokens, maximum $limit)")
+            }
+            fail failure
+        }
+    }
+}
+
 priv fn run_source(context: SourceContext, snapshot: SourceSnapshot, mut files: latech.host.LocalFiles)
     -> latech.pdf.SourceExecution needs { std.sys.Fs, std.tasks.Tasks } fails { latech.core.project.ProjectError } {
     let .Some(profile) = snapshot.profile else {
@@ -274,26 +301,12 @@ priv fn run_source(context: SourceContext, snapshot: SourceSnapshot, mut files: 
     }
     let outcome: Result<latech.pdf.SourceExecution, latech.core.project.ProjectError> = files.with_provider { mut provider =>
         let client = provider
-        let engine = context.format.start_job_with_provider(snapshot.text, profile.root, move client) catch {
-            failure => return .Err(latech.core.project.ProjectError { error: failure, source_map: Box.new(context.format.source_map().to_owned()) }),
-        }
-        engine.set_execution_token_budget(tokens) catch {
-            failure => return .Err(latech.core.project.ProjectError { error: failure, source_map: Box.new(engine.take_source_map()) }),
-        }
-        engine.enable_source_typesetting() catch {
-            failure => return .Err(latech.core.project.ProjectError { error: failure, source_map: Box.new(engine.take_source_map()) }),
+        let engine = start_source(context, snapshot.text, profile.root, tokens, move client) catch {
+            failure => return .Err(move failure)
         }
         try latech.pdf.execute_source(mut engine)
     }
-    match move outcome {
-        .Ok(output) => output
-        .Err(failure) => {
-            if failure.error.message == "TeX token budget exceeded" {
-                failure.error.message.push(" (sourceDiagnostics.$key = $tokens, maximum $limit)")
-            }
-            fail failure
-        }
-    }
+    source_result(move outcome, tokens, key, limit)?
 }
 
 priv fn clipped_message(text: str, limit: u64) -> str {
