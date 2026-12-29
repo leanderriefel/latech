@@ -622,6 +622,18 @@ priv fn after_name(scan: Scan, next: u64) -> u64 {
     significant(scan, token_after(scan, end))
 }
 
+priv fn parameter_options(mut scan: Scan, start: u64) -> u64 {
+    let next = start
+    for part in 0..2 {
+        if spelling(scan, next) != "[" { break }
+        let close = mate(scan, next) ?? return scan.tokens.len()
+        // The second option is a default value, read when the command runs.
+        if part == 1 { scan.flags[next] |= BODY }
+        next = significant(scan, close + 1)
+    }
+    next
+}
+
 priv fn protect_decl(mut scan: Scan, index: u64, decl: Declaration) {
     let start = declaration_start(scan, index, decl)
     if start >= scan.tokens.len() { return }
@@ -637,10 +649,7 @@ priv fn protect_decl(mut scan: Scan, index: u64, decl: Declaration) {
         scan.flags[next] |= BODY
         next = significant(scan, (mate(scan, next) ?? return) + 1)
     } else {
-        for _ in 0..2 {
-            if spelling(scan, next) != "[" { break }
-            next = significant(scan, (mate(scan, next) ?? return) + 1)
-        }
+        next = parameter_options(mut scan, next)
     }
     let count: u64 = if decl is .Environment | .DocumentEnvironment { 2 } else { 1 }
     for _ in 0..count {
@@ -656,16 +665,106 @@ priv fn template_count(command: str) -> u64 {
         "\\everyeof" | "\\everyjob" | "\\everypar" | "\\everymath" | "\\everydisplay" | "\\everycr" |
         "\\output" | "\\errhelp" | "\\mark" | "\\patterns" | "\\hyphenation" => 1
         "\\BeforeBeginEnvironment" | "\\AfterEndEnvironment" | "\\AtBeginEnvironment" | "\\AtEndEnvironment" |
-        "\\NewEnviron" | "\\RenewEnviron" | "\\newcolumntype" | "\\newminted" => 2
-        "\\defbeamertemplate" | "\\setbeamertemplate" | "\\setbeamercolor" | "\\setbeamerfont" => 3
+        "\\NewEnviron" | "\\RenewEnviron" | "\\newcolumntype" | "\\newminted" |
+        "\\setbeamercolor" | "\\setbeamerfont" => 2
+        "\\addtobeamertemplate" => 3
         "\\pgfkeys" | "\\pgfkeysalso" | "\\pgfqkeys" | "\\tikzset" | "\\pgfplotsset" |
         "\\pgfplotstablestyles" | "\\pgfplotstablestyle" | "\\IncludeInRelease" | "\\StartIncludeInRelease" => 4
         _ => 0
     }
 }
 
+@derive(Copy)
+priv struct TemplateArgs {
+    required: u64 = 0
+    optional: bool = false
+}
+
+priv fn template_name(scan: Scan, open: u64, close: u64) -> str {
+    let first = significant(scan, open + 1)
+    if spelling(scan, open) == "[" && spelling(scan, first) == "{" && mate(scan, first) is .Some(end) &&
+        significant(scan, end + 1) == close {
+        return scan.source[scan.tokens[first].span.end..scan.tokens[end].span.start].trim()
+    }
+    scan.source[scan.tokens[open].span.end..scan.tokens[close].span.start].trim()
+}
+
+// A named selection consumes the arguments of the chosen definition.
+// In particular a zero-argument choice leaves the next group live.
+priv fn protect_template(mut scan: Scan, i: u64, command: str, start: u64, mut choices: Map<(str, str), TemplateArgs>) {
+    let next = start
+    if command == "\\defbeamertemplate" && spelling(scan, next).starts_with("<") {
+        loop {
+            if next >= scan.tokens.len() || scan.tokens[next].kind != .Text { return }
+            let mode = spelling(scan, next)
+            next = significant(scan, next + 1)
+            if mode.ends_with(">") || mode.ends_with(">*") { break }
+        }
+    }
+    if spelling(scan, next) == "*" { next = significant(scan, next + 1) }
+    if spelling(scan, next) != "{" { return }
+    let end = mate(scan, next) ?? return
+    let name = template_name(scan, next, end)
+    scan.flags[next] |= BODY
+    next = significant(scan, end + 1)
+    if command == "\\setbeamertemplate" {
+        if spelling(scan, next) == "{" { scan.flags[next] |= BODY; return }
+        if spelling(scan, next) != "[" { return }
+        let close = mate(scan, next) ?? return
+        let option = template_name(scan, next, close)
+        scan.flags[next] |= BODY
+        let key = (name, option)
+        let args = if (try choices.get(key)) is .Ok(exact) { exact }
+            else if (try choices.get((key.0.clone(), "*"))) is .Ok(fallback) { fallback }
+            else if (key.0 is "footline" | "headline") && key.1 == "text line" { TemplateArgs { required: 1 } }
+            else { return }
+        next = significant(scan, close + 1)
+        if args.optional && spelling(scan, next) == "[" {
+            scan.flags[next] |= BODY
+            next = significant(scan, (mate(scan, next) ?? return) + 1)
+        }
+        for _ in 0..args.required {
+            if spelling(scan, next) != "{" { return }
+            scan.flags[next] |= BODY
+            next = significant(scan, (mate(scan, next) ?? return) + 1)
+        }
+        return
+    }
+    let parent = command == "\\defbeamertemplateparent"
+    let option: str = "*"
+    if parent && spelling(scan, next) == "[" {
+        let close = mate(scan, next) ?? return
+        option = template_name(scan, next, close)
+        scan.flags[next] |= BODY
+        next = significant(scan, close + 1)
+    }
+    if spelling(scan, next) != "{" { return }
+    let close = mate(scan, next) ?? return
+    if !parent { option = template_name(scan, next, close) }
+    scan.flags[next] |= BODY
+    next = significant(scan, close + 1)
+    let args = TemplateArgs {}
+    if spelling(scan, next) == "[" {
+        let count = mate(scan, next) ?? return
+        let digits = template_name(scan, next, count)
+        if digits.len() == 1 && digits.byte(0) >= '1' && digits.byte(0) <= '9' {
+            args.optional = spelling(scan, significant(scan, count + 1)) == "["
+            args.required = (digits.byte(0) - '0').to_u64() - (if args.optional { 1 } else { 0 })
+        }
+        next = parameter_options(mut scan, next)
+    }
+    if spelling(scan, next) != "{" { return }
+    scan.flags[next] |= BODY
+    next = significant(scan, (mate(scan, next) ?? return) + 1)
+    if scan.flags[i] & (TEMPLATE | OPAQUE) == 0 { choices.insert((name, option), args) }
+    if !parent && spelling(scan, next) == "[" {
+        let action = significant(scan, (mate(scan, next) ?? return) + 1)
+        if spelling(scan, action) == "{" { scan.flags[action] |= BODY }
+    }
+}
+
 @overflow(wrap)
-priv fn protect(source: str, b: [u8], mut scan: Scan, i: u64) {
+priv fn protect(source: str, b: [u8], mut scan: Scan, i: u64, mut choices: Map<(str, str), TemplateArgs>) {
     let token_span = scan.tokens[i].span
     let cmd_len = token_span.end - token_span.start
     if cmd_len <= 1 { return }
@@ -718,6 +817,10 @@ priv fn protect(source: str, b: [u8], mut scan: Scan, i: u64) {
         }
         return
     }
+    if command is "\\defbeamertemplate" | "\\defbeamertemplateparent" | "\\setbeamertemplate" {
+        protect_template(mut scan, i, command, next, mut choices)
+        return
+    }
     let groups = template_count(command)
     if next_ext || c1 == '@' {
         let full = extended(source, token_span)
@@ -744,6 +847,7 @@ priv fn prepare(source: str, mut scan: Scan) {
     pair_delimiters(source, mut scan)
     let b: [u8] = source
     let body_end: u64 = 0
+    let choices: Map<(str, str), TemplateArgs> = []
     let n = scan.tokens.len()
     let i: u64 = 0
     while i < n {
@@ -753,7 +857,7 @@ priv fn prepare(source: str, mut scan: Scan) {
             body_end = std.num.max(body_end, mate(scan, i) ?? n)
         }
         if scan.tokens[i].kind == .Command && f & READ == 0 {
-            protect(source, b, mut scan, i)
+            protect(source, b, mut scan, i, mut choices)
         }
         i += 1
     }
