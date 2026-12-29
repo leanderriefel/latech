@@ -101,10 +101,11 @@ typedef struct Layout {
     T stacks;
     CvmNode *last_line;
     int32_t page_height, link_x, link_y, link_level;
-    T object_count;
+    T object_count, first_glyph_map, last_glyph_map;
     CvmPage state;
     CvmMarks marks[32768];
     const char *names[FONTS];
+    bool no_builtin_unicode[FONTS];
     T end_token, mark_count;
     bool immediate, expanding_output;
 } Layout;
@@ -1289,7 +1290,7 @@ static void layout_extra(VM *v, int code) {
     case 48: layout_box(v, scan_box(v), L_SHIP, false, 0); break;
     case 49: layout_special(v, false); break;
     case PDF_LITERAL_CODE: layout_special(v, true); break;
-    case P_OBJ ... P_REFXFORM: control(v, code); break;
+    case P_OBJ ... P_NO_BUILTIN_UNICODE: control(v, code); break;
     case 51: layout_character(v, bounded(v, 256)); break;
     case 71:
     case 72:
@@ -1388,6 +1389,7 @@ static void layout_init(VM *v, bool load) {
         {"fontcharwd", Internal, 15}, {"fontcharht", Internal, 16},
         {"fontchardp", Internal, 17}, {"fontcharic", Internal, 18},
         {"pdflinkmargin", Alias, DPARAM + 36}, {"pdffontattr", Unsupported, P_FONTATTR},
+        {"pdfnobuiltintounicode", Unsupported, P_NO_BUILTIN_UNICODE},
         {"pdfximage", Unsupported, P_XIMAGE}, {"pdfrefximage", Unsupported, P_REFXIMAGE},
         {"pdflastximage", Internal, 22}, {"pdflastobj", Internal, 12}, {"pdflastlink", Internal, 21},
         {"pdflastxpos", Internal, 13}, {"pdflastypos", Internal, 14},

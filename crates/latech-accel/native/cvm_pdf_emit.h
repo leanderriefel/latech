@@ -104,6 +104,9 @@ typedef struct {
     int32_t first_size;
     int32_t widths[256];
     uint8_t present[256], used[256];
+    size_t id, attribute_size;
+    const uint8_t *attributes;
+    bool auto_unicode;
 } PdfFont;
 
 typedef struct {
@@ -118,6 +121,7 @@ typedef struct {
         size_t length, size;
     } attributes[1024];
     size_t attribute_count;
+    CvmGlyph *const *glyphs;
     PdfFont *font;
     char *error;
     size_t error_cap;
@@ -612,7 +616,31 @@ static int pdf_agl(const char *name, char hex[32]) {
     return 0;
 }
 
-static const char *pdf_unicode(const char *name, char hex[32]) {
+#include "cvm_pdf_ams.h"
+
+typedef enum { PDF_GENERIC, PDF_PICTURE, PDF_MSAM, PDF_MSBM } PdfUnicodeKind;
+
+static bool pdf_ams_design(const char *size) {
+    return (size[0] >= '5' && size[0] <= '9' && !size[1]) || !strcmp(size, "10");
+}
+
+static PdfUnicodeKind pdf_unicode_kind(const char *face) {
+    if (!strcmp(face, "LCIRCLE10") || !strcmp(face, "LCIRCLEW10") ||
+        !strcmp(face, "LINE10") || !strcmp(face, "LINEW10")) return PDF_PICTURE;
+    if (!strncmp(face, "MSAM", 4) && pdf_ams_design(face + 4)) return PDF_MSAM;
+    if (!strncmp(face, "MSBM", 4) && pdf_ams_design(face + 4)) return PDF_MSBM;
+    return PDF_GENERIC;
+}
+
+static const char *pdf_builtin_unicode(PdfUnicodeKind kind, const char *name, char hex[32]) {
+    if (kind == PDF_PICTURE && name[0] == 'a' && name[1] && !name[1 + strspn(name + 1, "0123456789")])
+        return "";
+    if (kind == PDF_MSAM || kind == PDF_MSBM) {
+        const PdfAmsGlyph *glyph = kind == PDF_MSAM ? pdf_msam : pdf_msbm;
+        for (; glyph->name; glyph++)
+            if (!strcmp(name, glyph->name)) return glyph->hex;
+    }
+
     // Match pdftex_text in latech-pdf, including decomposed ff/fi/fl ligatures.
     static const struct { const char *name, *hex; } special[] = {
         {"ff", "00660066"}, {"fi", "00660069"}, {"fl", "0066006C"},
@@ -680,7 +708,35 @@ static const char *pdf_unicode(const char *name, char hex[32]) {
     return NULL;
 }
 
-static int pdf_cmap(PdfWriter *pdf, const PdfType1 *f, const PdfFont *font, size_t id, bool picture) {
+static const char *pdf_glyph_override(const PdfWriter *pdf, const char *name) {
+    for (const CvmGlyph *g = pdf->glyphs[cvm_glyph_bucket(name)]; g; g = g->next) {
+        if (strcmp(g->name, name)) continue;
+        return g->name + strlen(name) + 1;
+    }
+    return NULL;
+}
+
+static const char *pdf_unicode(const PdfWriter *pdf, PdfUnicodeKind kind, const PdfFont *font,
+                               const char *name, char hex[32]) {
+    const char *tfm = font->name;
+    const char *dest = NULL;
+    char key[sizeof "tfm:/" + sizeof font->name + 128];
+    if (pdf->glyphs) {
+        snprintf(key, sizeof key, "tfm:%s/%.*s", tfm, (int)strcspn(name, "."), name);
+        dest = pdf_glyph_override(pdf, key);
+        if (dest && *dest) return dest;
+    }
+    // A stock TFM-specific entry also takes precedence over a generic job entry.
+    if (!dest && kind == PDF_MSAM && !strcmp(name, "diamond") && !strncmp(tfm, "msam", 4) && pdf_ams_design(tfm + 4))
+        return "2662";
+    if (pdf->glyphs) {
+        dest = pdf_glyph_override(pdf, strchr(key, '/') + 1);
+        if (dest && *dest) return dest;
+    }
+    return pdf_builtin_unicode(kind, name, hex);
+}
+
+static int pdf_cmap(PdfWriter *pdf, const PdfType1 *f, const PdfFont *font, size_t id, PdfUnicodeKind kind) {
     PdfBuffer map = {};
     pdf_put(&map, "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
                   "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
@@ -695,10 +751,7 @@ static int pdf_cmap(PdfWriter *pdf, const PdfType1 *f, const PdfFont *font, size
         for (unsigned i = start; i < end; i++) {
             if (!font->used[i]) continue;
             char hex[32];
-            const char *name = f->glyph[i];
-            const char *dest = pdf_unicode(name, hex);
-            if (picture && name[0] == 'a' && name[1] && !name[1 + strspn(name + 1, "0123456789")])
-                dest = "";
+            const char *dest = pdf_unicode(pdf, kind, font, f->glyph[i], hex);
             if (!dest) {
                 cvm_pages_free(&map);
                 return pdf_error(pdf, "no Unicode mapping for %s slot %u /%s", font->name, i, f->glyph[i]);
@@ -789,7 +842,29 @@ static bool pdf_reencode(PdfWriter *pdf, const PdfBinding *binding, PdfType1 *f)
     return ok;
 }
 
-static int pdf_embed(PdfWriter *pdf, const PdfFont *font, size_t id) {
+// The first painted size selects the policy for a shared Type 1 resource.
+// Resolve explicit maps before reserving an object for an automatic map.
+static void pdf_font_policy(const PdfWriter *pdf, const CvmPageStream *stream, PdfFont *font) {
+    font->auto_unicode = !stream->omit_auto_unicode;
+    for (const CvmFontExclusion *f = stream->exclusions; f; f = f->next) {
+        if (font->first_size == f->size && !strcmp(font->name, f->name)) {
+            font->auto_unicode = false;
+            break;
+        }
+    }
+    for (size_t j = pdf->attribute_count; j; j--) {
+        const uint8_t *name = pdf->attributes[j - 1].name;
+        size_t len = pdf->attributes[j - 1].length;
+        if (len != strlen(font->name) || memcmp(name, font->name, len)) continue;
+        font->attributes = name + len;
+        font->attribute_size = pdf->attributes[j - 1].size;
+        if (memmem(font->attributes, font->attribute_size, "/ToUnicode", 10)) font->auto_unicode = false;
+        break;
+    }
+}
+
+static int pdf_embed(PdfWriter *pdf, const PdfFont *font) {
+    size_t id = font->id;
     size_t n;
     const PdfBinding *binding = &font->binding;
     uint8_t *bytes;
@@ -811,12 +886,20 @@ static int pdf_embed(PdfWriter *pdf, const PdfFont *font, size_t id) {
         return pdf_error(pdf, "invalid or missing encoding %s for %s", binding->encoding, font->name);
     }
     PdfBuffer *out = &pdf->out;
-    bool picture = !strcmp(f.name, "LCIRCLE10") || !strcmp(f.name, "LCIRCLEW10") ||
-                   !strcmp(f.name, "LINE10") || !strcmp(f.name, "LINEW10");
+    PdfUnicodeKind kind = pdf_unicode_kind(f.name);
     uint8_t *plain = malloc(f.lengths[1]);
-    if (plain) {
-        type1_subset(&f, font, bytes, plain);
-        free(plain);
+    bool subset = plain && type1_subset(&f, font, bytes, plain);
+    free(plain);
+    // Overrides and disabled maps can bypass the usual glyph lookup. Only
+    // a successful subset has already checked every referenced CharString.
+    if (!subset && (pdf->glyphs || !font->auto_unicode)) {
+        char hex[32];
+        for (unsigned i = 0; i < 256; i++) {
+            if (font->used[i] && !pdf_builtin_unicode(kind, f.glyph[i], hex)) {
+                free(bytes);
+                return pdf_error(pdf, "unverified Type 1 glyph for %s slot %u /%s", font->name, i, f.glyph[i]);
+            }
+        }
     }
     unsigned first = 0, last = 255;
     while (first < 255 && !font->used[first]) first++;
@@ -842,17 +925,11 @@ static int pdf_embed(PdfWriter *pdf, const PdfFont *font, size_t id) {
         }
         pdf_put(out, "] >>");
     }
-    bool custom = false;
-    for (size_t j = pdf->attribute_count; j; j--) {
-        const uint8_t *name = pdf->attributes[j - 1].name;
-        size_t len = pdf->attributes[j - 1].length, size = pdf->attributes[j - 1].size;
-        if (len != strlen(font->name) || memcmp(name, font->name, len)) continue;
+    if (font->attributes) {
         pdf_put(out, " ");
-        pdf_append(out, name + len, size);
-        custom = memmem(name + len, size, "/ToUnicode", 10) != NULL;
-        break;
+        pdf_append(out, font->attributes, font->attribute_size);
     }
-    if (!custom) pdf_printf(out, " /ToUnicode %zu 0 R", id + 3);
+    if (font->auto_unicode) pdf_printf(out, " /ToUnicode %zu 0 R", id + 3);
     pdf_put(out, " >>\nendobj\n");
     pdf_object(pdf, id + 1);
     pdf_put(out, "<< /Type /FontDescriptor /FontName ");
@@ -866,7 +943,7 @@ static int pdf_embed(PdfWriter *pdf, const PdfFont *font, size_t id) {
     snprintf(fields, sizeof fields, " /Length1 %zu /Length2 %zu /Length3 %zu", len[0], len[1], len[2]);
     int ok = pdf_stream(pdf, id + 2, bytes, len[0] + len[1] + len[2], fields);
     free(bytes);
-    return ok && pdf_cmap(pdf, &f, font, id + 3, picture);
+    return ok && (!font->auto_unicode || pdf_cmap(pdf, &f, font, id + 3, kind));
 }
 
 #include "cvm_pdf_controls.h"
@@ -1041,12 +1118,11 @@ static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *con
     return 1;
 }
 
-static int pdf_finish(PdfWriter *pdf) {
+static int pdf_finish(PdfWriter *pdf, const CvmPageStream *stream) {
     PdfBuffer *out = &pdf->out;
     for (size_t i = 3; i < pdf->base - 1; i++)
         if (pdf->annotations[i] || pdf->forms[i]) return pdf_error(pdf, "missing object %zu", i);
-    size_t font_base = pdf->base + 2 * pdf->pages;
-    size_t count = font_base + 4 * pdf->fonts;
+    size_t count = pdf->base + 2 * pdf->pages;
     pdf_object(pdf, 2);
     pdf_printf(out, "<< /Type /Pages /Count %zu /Kids [", pdf->pages);
     for (size_t i = 0; i < pdf->pages; i++) pdf_printf(out, "%zu 0 R ", pdf->base + 2 * i);
@@ -1055,12 +1131,18 @@ static int pdf_finish(PdfWriter *pdf) {
     pdf_put(out, " >>\nendobj\n");
     pdf_object(pdf, pdf->base - 1);
     pdf_put(out, "<<");
-    for (size_t i = 0; i < pdf->fonts; i++) pdf_printf(out, " /F%zu %zu 0 R", i + 1, font_base + 4 * i);
+    for (size_t i = 0; i < pdf->fonts; i++) {
+        PdfFont *font = &pdf->font[i];
+        pdf_font_policy(pdf, stream, font);
+        font->id = count;
+        pdf_printf(out, " /F%zu %zu 0 R", i + 1, font->id);
+        count += font->auto_unicode ? 4 : 3;
+    }
     pdf_put(out, " >>\nendobj\n");
     size_t info = 0;
     if (!pdf_catalog(pdf, &count, &info) || !pdf_font_map(pdf)) return 0;
     for (size_t i = 0; i < pdf->fonts; i++) {
-        if (!pdf_embed(pdf, &pdf->font[i], font_base + 4 * i)) return 0;
+        if (!pdf_embed(pdf, &pdf->font[i])) return 0;
     }
     if (out->failed) return pdf_error(pdf, "out of memory writing PDF objects");
     size_t xref = out->len;
@@ -1080,13 +1162,14 @@ static int cvm_pdf_emit(const CvmPageStream *stream, const CvmPdfOptions *option
     if (!doc) return pdf_error(&pdf, "missing PDF destination");
     *doc = (CvmPdfDocument){};
     if (options) pdf.options = *options;
+    if (stream) pdf.glyphs = stream->glyphs;
     if (pdf.options.dir_count && !pdf.options.dirs) return pdf_error(&pdf, "missing PDF font directories");
 #if defined(__x86_64__)
     if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("bmi")) pdf.options.compression = 0;
 #endif
     PdfBuffer content = {};
     pdf_put(&pdf.out, CVM_PDF_HEADER);
-    int ok = pdf_pages(&pdf, stream, &content) && pdf_finish(&pdf);
+    int ok = pdf_pages(&pdf, stream, &content) && pdf_finish(&pdf, stream);
     if (ok) *doc = (CvmPdfDocument){pdf.out.data, pdf.out.len, pdf.pages, pdf.fonts};
     else cvm_pages_free(&pdf.out);
     pdf_controls_free(&controls);

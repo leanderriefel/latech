@@ -20,14 +20,53 @@ typedef enum {
     CVM_FORM_BEGIN, CVM_FORM_END, CVM_FORM_REF, CVM_DEST_FIT
 } CvmSpecialKind;
 
+// Job mappings accompany the native PDF writer without changing the LCVP wire format.
+typedef struct CvmGlyph {
+    struct CvmGlyph *next;
+    char name[]; // NUL-terminated name, then UTF-16BE hex. Empty hex clears an override.
+} CvmGlyph;
+
+enum { CVM_GLYPH_BUCKETS = 1024 };
+
+static inline unsigned cvm_glyph_bucket(const char *name) {
+    unsigned h = 0;
+    while (*name) h = h * 31 + (unsigned char)*name++;
+    return h % CVM_GLYPH_BUCKETS;
+}
+
+typedef struct CvmFontExclusion {
+    struct CvmFontExclusion *next;
+    int32_t size;
+    char name[];
+} CvmFontExclusion;
+
 typedef struct CvmPageStream {
     uint8_t *data;
     size_t len, cap;
     int failed;
+    int omit_auto_unicode;
+    CvmGlyph **glyphs;
+    CvmFontExclusion *exclusions;
 } CvmPageStream;
 
 static inline void cvm_pages_free(CvmPageStream *s) {
     if (!s) return;
+    while (s->exclusions) {
+        CvmFontExclusion *next = s->exclusions->next;
+        free(s->exclusions);
+        s->exclusions = next;
+    }
+    if (s->glyphs) {
+        for (unsigned i = 0; i < CVM_GLYPH_BUCKETS; i++) {
+            CvmGlyph *g = s->glyphs[i];
+            while (g) {
+                CvmGlyph *next = g->next;
+                free(g);
+                g = next;
+            }
+        }
+        free(s->glyphs);
+    }
     free(s->data);
     *s = (CvmPageStream){0};
 }

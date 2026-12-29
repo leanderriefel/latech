@@ -45,6 +45,12 @@ static void control(VM *v, int code) {
     T mark = v->nb;
     CvmNode *p;
     switch (code) {
+    case P_NO_BUILTIN_UNICODE: {
+        T id = font_id(v);
+        if (!id) fail(v, BAD);
+        l->no_builtin_unicode[id] = true;
+        return;
+    }
     case P_FONTATTR: {
         T id = font_id(v);
         if (!id) fail(v, BAD);
@@ -234,10 +240,131 @@ static void ship_control(VM *v, CvmNode *p, CvmNode *b, int32_t x, int32_t y, in
     default: control_record(v, p, p->io.stream, x, y); break;
     }
 }
+// Scalar form accepts an arbitrary number of hex digits. A space inside the
+// trimmed value instead selects a sequence of UTF-16 code units.
+static bool glyph_hex(VM *v, T start) {
+    Byte *p = v->buf + start, *end = v->buf + v->nb;
+    while (p < end && *p == ' ') p++;
+    while (p < end && end[-1] == ' ') end--;
+    if (p == end) return false;
+    bool sequence = memchr(p, ' ', end - p) != NULL, high = false;
+    T value = 0, digits = 0, utf8 = 0;
+    v->nb = start;
+    for (; p < end; p++) {
+        Byte c = *p;
+        if (c == ' ') continue;
+        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) return false;
+        if (value <= 0x10ffff) value = value * 16 + (c <= '9' ? c - '0' : c - 'A' + 10);
+        if (!sequence) continue;
+        put(v, c);
+        if (++digits % 4) continue;
+        bool low = value >= 0xdc00 && value <= 0xdfff;
+        if (high != low) return false;
+        high = value >= 0xd800 && value <= 0xdbff;
+        if (!high) utf8 += low ? 4 : value < 0x80 ? 1 : value < 0x800 ? 2 : 3;
+        value = 0;
+    }
+    if (sequence) {
+        if (high || digits % 4) return false;
+        if (utf8 > 1024) fail(v, UNSUPPORTED);
+        return true;
+    }
+    if (value > 0x10ffff) {
+        static const Byte warning[] = "ToUnicode: value out of range [0,10FFFF]\n";
+        emit(v, warning, sizeof warning - 1);
+        return true;
+    }
+    if (value >= 0xd800 && value <= 0xdfff) return false;
+    if (value > 0xffff) {
+        value -= 0x10000;
+        T lead = 0xd800 + (value >> 10);
+        hex_byte(v, lead >> 8);
+        hex_byte(v, lead);
+        value = 0xdc00 + (value & 1023);
+    }
+    hex_byte(v, value >> 8);
+    hex_byte(v, value);
+    return true;
+}
+
+static void glyph_to_unicode(VM *v) {
+    T mark = v->nb;
+    full_group(v, true);
+    put(v, 0);
+    const char *name = (const char *)v->buf + mark;
+    T start = mark + strlen(name) + 1;
+    v->nb = start;
+    full_group(v, true);
+    put(v, 0);
+    v->nb = start + strlen((const char *)v->buf + start);
+    if (!*name || !strcmp(name, ".notdef") || !glyph_hex(v, start)) {
+        static const Byte warning[] = "ToUnicode: invalid glyph mapping\n";
+        emit(v, warning, sizeof warning - 1);
+        v->nb = mark;
+        return;
+    }
+    put(v, 0);
+    Layout *l = v->layout;
+    T size = v->nb - mark;
+    l->special_bytes += size + sizeof(CvmGlyph);
+    if (l->special_bytes > 16u * 1024 * 1024) fail(v, CAPACITY);
+    // Pool offsets survive preamble capture without putting thousands of
+    // definitions in the checkpoint's box graph.
+    T id = reserve_words(v, 2 + (size + 3) / 4);
+    T *pool = v->im->pool;
+    pool[id] = 0;
+    pool[id + 1] = size;
+    memcpy(pool + id + 2, name, size);
+    if (l->last_glyph_map >= id) fail(v, FORMAT);
+    if (l->last_glyph_map) pool[l->last_glyph_map] = id;
+    else l->first_glyph_map = id;
+    l->last_glyph_map = id;
+    v->nb = mark;
+}
+
+static void finish_glyph_maps(VM *v) {
+    CvmPageStream *s = v->pages;
+    const T *pool = v->im->pool;
+    if (!s->glyphs) {
+        s->glyphs = calloc(CVM_GLYPH_BUCKETS, sizeof *s->glyphs);
+        if (!s->glyphs) fail(v, CAPACITY);
+    }
+    for (T id = v->layout->first_glyph_map; id; id = pool[id]) {
+        T used = v->im->used;
+        if (id >= used || used - id < 3 || (pool[id] && pool[id] <= id)) fail(v, FORMAT);
+        T size = pool[id + 1];
+        const char *name = (const char *)(pool + id + 2);
+        if (size < 3 || size > 4ull * (used - id - 2) || name[size - 1] || !memchr(name, 0, size - 1))
+            fail(v, FORMAT);
+        CvmGlyph *g = malloc(sizeof *g + size);
+        if (!g) fail(v, CAPACITY);
+        memcpy(g->name, name, size);
+        unsigned bucket = cvm_glyph_bucket(g->name);
+        g->next = s->glyphs[bucket];
+        s->glyphs[bucket] = g;
+    }
+}
+
 static void finish_controls(VM *v) {
     Layout *l = v->layout;
     CvmPageStream *s = v->pages;
     if (l->link) fail(v, BAD);
+    // pdfTeX reads the final value of \pdfgentounicode after the last shipout.
+    s->omit_auto_unicode = (int32_t)v->im->eq[PARAM + 70].val <= 0;
+    if (!s->omit_auto_unicode) {
+        if (l->first_glyph_map) finish_glyph_maps(v);
+        for (T id = 1; id <= v->im->nfonts; id++) {
+            if (!l->no_builtin_unicode[id]) continue;
+            T *name = v->im->pool + v->font[id].name;
+            CvmFontExclusion *f = malloc(sizeof *f + *name + 1);
+            if (!f) fail(v, CAPACITY);
+            f->size = v->font[id].size;
+            memcpy(f->name, name + 1, *name);
+            f->name[*name] = 0;
+            f->next = s->exclusions;
+            s->exclusions = f;
+        }
+    }
     if (!s->len || (!l->object_count && !l->controls.first)) return;
     // Insert the job records before the first page's drawing commands. The
     // writer can then allocate page and font IDs above the explicit objects.

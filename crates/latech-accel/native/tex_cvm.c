@@ -57,7 +57,7 @@ enum { BAD = 1, LIMIT, DEPTH_ERROR, CAPACITY, UNDEFINED, ARITH, FORMAT, FILE_ERR
 enum {
     PDF_LITERAL_CODE = 79, P_OBJ, P_REFOBJ, P_CATALOG, P_INFO, P_NAMES, P_DEST, P_STARTLINK,
     P_ENDLINK, P_OUTLINE, P_SAVEPOS, P_COLORSTACK, P_SAVE, P_RESTORE, P_SETMATRIX, P_XIMAGE,
-    P_REFXIMAGE, P_FONTATTR, P_XFORM, P_REFXFORM
+    P_REFXIMAGE, P_FONTATTR, P_XFORM, P_REFXFORM, P_NO_BUILTIN_UNICODE
 };
 enum { GLOBAL = 1, LONG = 2, OUTER = 4, PROTECTED = 8 };
 enum {
@@ -3121,6 +3121,10 @@ extra:
         break;
     }
     case Patterns: {
+        if (e.val == 2 && v->layout) {
+            glyph_to_unicode(v);
+            break;
+        }
         group_start(v);
         T start = v->nt;
         tmp(v, v->im->patterns);
