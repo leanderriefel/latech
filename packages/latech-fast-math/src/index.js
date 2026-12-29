@@ -22,33 +22,50 @@ function allocate(size) {
   return pointer;
 }
 
+// The dense corpus fits in 1 KiB of input but needs more than 1 KiB of MathML.
+// Reserve one reusable block. Nested renders from trust callbacks and
+// larger requests use temporary allocations.
+const inputSize = 1024;
+const outputSize = 2048;
+let workspace = 0;
+let inUse = false;
+
 export function renderToString(source, options) {
   if (typeof source !== "string") throw new TypeError("Expected a TeX expression string");
   // TextEncoder replaces lone surrogates. Pass those strings losslessly to
   // Blood so it can diagnose the original code unit at its source position.
   const utf16 = /[\uD800-\uDFFF]/u.test(source);
-  const input = utf16 ? new Uint8Array(source.length * 2) : encoder.encode(source);
-  if (utf16) {
-    const view = new DataView(input.buffer);
-    for (let i = 0; i < source.length; i++) view.setUint16(2 * i, source.charCodeAt(i), true);
-  }
   const trust = options?.trust;
   const callback = typeof trust === "function";
   const flags = Number(options?.displayMode === true) | (trust === true ? 2 : 0) |
     (callback ? 4 : 0) | (utf16 ? 8 : 0);
   const decisions = [];
-  const size = Math.max(input.length, 1);
-  const ptr = allocate(size);
+  // Each UTF-16 code unit needs at most three UTF-8 bytes.
+  const size = Math.max(source.length * (utf16 ? 2 : 3), 1);
+  const reuse = !inUse && size <= inputSize;
+  const ptr = reuse ? (workspace ||= allocate(inputSize + outputSize)) : allocate(size);
+  if (reuse) inUse = true;
   try {
-    new Uint8Array(wasm.memory.buffer, ptr, size).set(input);
-    let capacity = 1024;
+    let written;
+    if (utf16) {
+      const view = new DataView(wasm.memory.buffer, ptr, size);
+      for (let i = 0; i < source.length; i++) view.setUint16(2 * i, source.charCodeAt(i), true);
+      written = source.length * 2;
+    } else {
+      const input = new Uint8Array(wasm.memory.buffer, ptr, size);
+      written = encoder.encodeInto(source, input).written;
+    }
+    let capacity = outputSize;
     for (;;) {
       const sizeOut = capacity + decisions.length;
-      const out = allocate(sizeOut);
+      const shared = reuse && sizeOut <= outputSize;
+      const out = shared ? ptr + inputSize : allocate(sizeOut);
       let length;
       try {
-        new Uint8Array(wasm.memory.buffer, out + capacity, decisions.length).set(decisions);
-        length = wasm.latech_render(ptr, input.length, flags, out + capacity, decisions.length, out, capacity) >>> 0;
+        if (decisions.length) {
+          new Uint8Array(wasm.memory.buffer, out + capacity, decisions.length).set(decisions);
+        }
+        length = wasm.latech_render(ptr, written, flags, out + capacity, decisions.length, out, capacity) >>> 0;
         if (length === 0) throw new Error("Fast Math rendering failed");
         if (length <= capacity) {
           const result = decoder.decode(new Uint8Array(wasm.memory.buffer, out, length));
@@ -61,12 +78,13 @@ export function renderToString(source, options) {
           throw new ParseError(message, position);
         }
       } finally {
-        wasm.blood_free(out, sizeOut);
+        if (!shared) wasm.blood_free(out, sizeOut);
       }
       capacity = length;
     }
   } finally {
-    wasm.blood_free(ptr, size);
+    if (reuse) inUse = false;
+    else wasm.blood_free(ptr, size);
   }
 }
 
