@@ -387,8 +387,17 @@ There is no automatic PDF preview or watcher process; the server accepts client
 `workspace/didChangeWatchedFiles` notifications.
 
 The root configured in a [source profile](LSP-SOURCE.md#compile-a-source-pdf)
-uses that profile's native format and explicit paint resources. Changing,
-disabling, or reloading the profile before publication returns `-32801`
+uses that profile's saved format. For native PDF export, include both the
+TeX Live tree containing `fonts/map/pdftex/.../pdftex.map` and the tree
+containing the font programs in `texmfTrees`. These are usually `texmf-var`
+and `texmf-dist`. The command resolves fonts through the same
+[font bindings](SOURCE-PDF.md#font-bindings-and-text) as the CLI.
+Explicit `fontMap`, `encodings` and `unicodeMap` entries take precedence.
+The result lists the loaded resources in `binarySources`. A missing required
+resource fails the command before publication. Automatic diagnostics skip
+font painting. The editor does not support dvips PDF export.
+
+Changing, disabling, or reloading the profile before publication returns `-32801`
 (`ContentModified`). An ordinary edit keeps the accepted command's buffer
 snapshot.
 
