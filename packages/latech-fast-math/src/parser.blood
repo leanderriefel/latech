@@ -128,6 +128,7 @@ priv fn math_list(mut p: Parser, end: str, depth: u64, font: str, style: u64, de
     let start = p.at
     let body = ""
     let pending = Run {}
+    let previous_atom = start
     let slashes = ""
     while true {
         next_math_token(mut p)?
@@ -218,6 +219,13 @@ priv fn math_list(mut p: Parser, end: str, depth: u64, font: str, style: u64, de
                 break
             }
         }
+        if p.expanded {
+            // Frozen output keeps copies of the same text token in separate runs.
+            if token == "\\text" && pending.kind == .Text && p.tokens[previous_atom].pos == position(p) {
+                body.push(finish_run(mut pending))
+            }
+            previous_atom = p.at
+        }
         let atom = if script_token(token) && slashes != "" {
                 body.push(finish_run(mut pending))
                 for _ in 1..slashes.len()/2 { body.push("<mi mathvariant=\"normal\"≯</mi>") }
@@ -245,7 +253,6 @@ priv fn math_list(mut p: Parser, end: str, depth: u64, font: str, style: u64, de
             slashes.push("̸")
             continue
         }
-        if token == "\\text" && p.expanded && pending.kind == .Text { body.push(finish_run(mut pending)) }
         let parts = if scripted || atom.limits != .None {
             read_scripts(mut p, atom.limits, depth, font, style)?
         } else { Scripts {} }
