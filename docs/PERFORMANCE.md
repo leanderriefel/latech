@@ -17,6 +17,64 @@ and [ec91cc55](BLOOD-BENCHMARKS-ec91cc55.md) ([samples](../benchmarks/blood-ec91
 The [parser](../benchmarks/parser-877f57ea.tsv) and
 [layout](../benchmarks/layout-4f873bc2.tsv) samples cover individual components.
 
+## LSP preamble memory on 2026-12-29
+
+Peak memory on opening the [research paper](LSP-SOURCE.md#export-the-research-paper)
+fell from **109.2 to 99.0 MiB**. A separate allocation trace showed that
+saving the preamble allocated 32.8 MiB in 17 ms, including 10.3 MiB for
+copies of tokens and source text already in the loaded format. The server
+now checks those values at capture and restores them from the same format
+on each resume. A format identity mismatch forces a fresh job.
+
+| Server memory in MiB | Before (`ab0fb87d`) | After (`cba42819`) |
+| --- | ---: | ---: |
+| Open paper, peak | 109.2 (108.6–109.4) | 99.0 (98.8–99.0) |
+| Open paper, resident | 99.1 (98.6–99.2) | 88.7 (88.6–88.8) |
+| First body edit, peak | 111.5 (111.1–111.6) | 101.3 (101.2–101.4) |
+| After 24 edits, peak | 114.7 (114.3–117.9) | 104.8 (104.6–105.0) |
+| After 24 edits, resident | 114.0 (113.6–117.3) | 104.2 (103.9–104.3) |
+| First three-pass export, peak | 206.8 (206.6–206.9) | 186.3 (186.1–186.4) |
+| Edited export, peak | 216.8 (216.3–217.1) | 201.6 (201.5–201.7) |
+
+| Time in ms | Before | After |
+| --- | ---: | ---: |
+| Open paper | 712 (651–746) | 707 (687–789) |
+| First body edit | 322 (312–355) | 322 (311–345) |
+| Repeated body edits | 323 (312–336) | 319 (305–332) |
+| First unsaved chapter edit | 319 (293–338) | 314 (300–327) |
+| Repeated chapter edits | 320 (307–336) | 312 (301–326) |
+| Small article edit after export | 194 (185–201) | 197 (192–208) |
+| Paper edit after export | 325 (316–337) | 317 (307–334) |
+| One-pass export | 552 (511–610) | 524 (512–545) |
+| First three-pass export | 879 (853–921) | 867 (829–923) |
+| Three-pass export after edit | 830 (783–865) | 824 (758–870) |
+
+These are medians (ranges) for six alternating pairs of fresh release
+servers per case using the [setup below](#automatic-lsp-diagnostics-on-2026-12-29).
+Diagnostic times include the 150 ms debounce. The first body and chapter
+edits followed open directly, before any export. Repeated edits
+use each session’s median for edits two and three. The 24-edit sessions
+changed the body 12 times, replaced the title six times, then changed the
+body six more times. Peak is the server’s high-water mark through each
+reply. Resident memory is sampled at completion.
+
+Memory fell in all six paper pairs. Opening time varied too much to claim
+a speedup. In six separate pairs, median user-mode instructions rose from
+3.161 to 3.166 billion on open and from 4.715 to 4.722 billion for the
+edited export. The first body edit stayed near 870 million. Five of six
+small article edits took longer despite similar instruction counts.
+
+The longer first replacement in the 24-edit sessions took 311 ms (302–339)
+before and 321 ms (307–338) after. Ten follow-up pairs split evenly, with
+paired changes from −37 to +22 ms. Median minor page faults fell from
+about 26,882 to 24,249 on open and rose from 3,391 to 3,395 on the first edit.
+
+Complete framed replies and PDF, AUX and OUT files matched byte for byte.
+Automatic exports needed three passes before and after the edit. The CLI
+reproduced the same files. Checks covered changed inputs, a truncated
+and restored format, macro lookahead, unsaved chapter errors, navigation
+and budget recovery.
+
 ## Automatic LSP diagnostics on 2026-12-29
 
 On the [research paper](LSP-SOURCE.md#export-the-research-paper), automatic
