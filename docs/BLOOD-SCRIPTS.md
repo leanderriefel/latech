@@ -179,25 +179,49 @@ The other seven runtime files matched byte for byte.
 ## Fast Math comparison
 
 Fast Math passed all 88 native package tests and 2,228 feature assertions.
-Compared with `5bb1fa8f`, the 38,972 differential cases retained the same
+Compared with `a6bc0d21`, the 38,972 differential cases retained the same
 12,468 MathML results and 26,504 errors, including messages and positions.
-The WASM module measures 829,147 bytes with zero imports and six exports.
+The WASM module measures 830,281 bytes with zero imports and six exports.
 The [symbol lookup measurements](PERFORMANCE.md#fast-math-symbol-lookup-on-2026-12-29)
 compare warm renders and fresh Node processes.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md#feature-checks)
-first differs at index 20860 (zero-based), the inline expression
-`\def\a{x}\text{pre \a \boxed{q} post} y`. Fast Math drops the space
-before `post`. A separate diagnostic run continued through the full list.
+first differs at index 21066 (zero-based). In
+`\def\a#1#2{#1#2\show}\text{q \a x \rule[ 1pt ]{1em}{2pt} r} y`,
+Fast Math omits the text `2pt` after the rule. A separate diagnostic run
+continued through the full list.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 55,361 | 1,301 | 56,662 |
+| Normalized MathML by expression and display mode | 55,377 | 1,285 | 56,662 |
 | Both engines reject the input | 5,809 | 558 | 6,367 |
 
-Fast Math produced a different tree for 866 valid pairs and rejected 435.
+Fast Math produced a different tree for 850 valid pairs and rejected 435.
 The rejection comparison counts any exception from KaTeX, including 47
 exceptions outside its usual parse errors.
+
+### Text spacing after boxed
+
+In `\def\a{x}\text{pre \a \boxed{q} post} y`, Fast Math now keeps the
+space before `post`. Compared with `a6bc0d21`, 16 more pinned pairs match
+KaTeX, including index 20860. All other pinned results stayed identical.
+A separate comparison of 9,546 pairs with boxes and expansion controls
+gained 720 matches and lost none. The 638 earlier `\show` cases kept
+their exact output in both native and installed WASM builds.
+
+The lexer records which spaces belong to the text before macros can hide
+the preceding token. For `\def\a#1{\boxed{#1}}`, the control word in
+`\text{\a\alpha b}` consumes the space before `b`. In
+`\text{\a{\alpha} b}`, the closing brace separates the space from `\alpha`.
+Likewise, `\text{\boxed{x}\show\alpha b}` has no gap, while
+`\text{\boxed{x}\show\# b}` keeps one.
+
+The correction applies in text mode when an ordinary space starts a run
+that leads directly to an ASCII letter or digit in the same source.
+It skips synthetic argument ends and expressions where `\show` consumes
+a brace or comment marker, or an alias captures an argument end.
+Comments, escaped whitespace and gaps across expansions can still
+produce different spacing from KaTeX.
 
 ### Empty rule shifts
 
@@ -222,7 +246,7 @@ In `\def\a#1{\show #1}\text{a \relax \a x b} y`, the space after
 between `a` and `b`. Only the space immediately after `\relax` belongs
 to the control word.
 
-Compared with `5bb1fa8f`, six more pinned pairs matched KaTeX. The three
+In `a6bc0d21`, six more pinned pairs matched KaTeX than in `5bb1fa8f`. The three
 expressions use `\a x b`, `\a{x} b` and `\a x y b` in both modes. All
 other pinned results stayed identical, including the 47 empty rule shifts.
 Separate, overlapping comparisons gained 52 matches in 44,496 boundary
@@ -232,6 +256,9 @@ for invalid inputs stayed identical.
 
 The fix covers one `\show` in braced text. The shown character and
 the nearest text on either side must be ASCII letters or digits.
+A local definition or a color declaration can still suppress the space.
+For example, Fast Math joins `a` and `b` in both
+`\text{a\relax\show x b\def\y{y}}` and `\text{\color{red}a\relax\show x b}`.
 Fast Math skips the correction when a macro stores the space in an
 expanded definition or a consumed brace shifts the group boundary.
 Escaped spaces and repeated controls can still differ from KaTeX.

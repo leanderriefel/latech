@@ -57,6 +57,7 @@ priv struct Token {
     bracket_had_content: bool = false
     substituted: bool = false
     boundary: Boundary = .None
+    text_gap: bool = false
     // Comments and verbatim text need the whitespace that control spaces normalize.
     escaped_space: u8 = 0
     expansion: u64 = 0
@@ -120,7 +121,12 @@ priv fn lex(s: str, origin: u64) -> (Vec<Token>, u64) fails { ParseError } {
             s.byte(start+1)
         } else { 0 }
         let text = if escaped_space != 0 { "\\ " } else { s[start..i].clone() }
-        tokens.push(Token { text, pos, escaped_space })
+        // Expansion can remove the control word that owns the following space.
+        let text_gap = if first == ' ' && !tokens.is_empty() {
+            let prev = tokens[tokens.len()-1]
+            !space(prev.text) && !control_word(prev.text) && prev.escaped_space == 0
+        } else { false }
+        tokens.push(Token { text, pos, escaped_space, text_gap })
         pos += if first == '\\' && i > start + 1 && s.byte(start + 1) >= 128 {
             if i - start == 5 { 3 } else { 2 }
         } else if width == 4 { 2 } else if width > 1 { 1 } else { i - start }

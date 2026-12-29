@@ -314,7 +314,17 @@ and `\text\vdots`, including inside text-font and box commands such as
 `\textbf\,` and `\fbox\tiny`. `\boxed` and `\verb` work inside braced text
 groups. `\boxed` also accepts one unbraced math token inside text, so
 `\text{\boxed x}`, `\text{a\boxed\alpha b}`, and `\textbf{\boxed x}` match
-KaTeX; a control-word token consumes following spaces like TeX. Inside text groups, `\\` (and `\\\relax` from `\newline`) starts a new line
+KaTeX. A control word consumes the spaces that follow it.
+
+In `\text{\boxed{q} post}`, the space before `post` survives. This also
+works after a single character or control symbol, as in `\text{\boxed\# b}`.
+For `\def\a#1{\boxed{#1}}`, `\text{\a\alpha b}` has no space before `b`,
+while `\text{\a{\alpha} b}` keeps one. The correction covers a run that
+starts with an ordinary space and leads directly to an ASCII letter or
+digit in the same source. Spaces before commands or at the end of a
+group can still disappear.
+
+Inside text groups, `\\` (and `\\\relax` from `\newline`) starts a new line
 and emits `<mspace linebreak="newline"></mspace>`. An immediately following
 bracket size adds a `height` attribute, as in `\text{a\\[1em]b}`; it accepts
 the same signed decimal lengths and units as `\kern`, including negative
@@ -1401,8 +1411,11 @@ nonbreaking spaces between `a` and `b`. So does
 belongs to the control word. The space after `x` belongs to the text.
 This also works with a braced argument such as `\a{x}`.
 
-The `\relax` case covers a single `\show` in a braced text group when the
-shown character and the text on both sides are ASCII letters or digits.
+The `\relax` correction requires a single `\show` in braced text and ASCII
+letters or digits for the shown character and both neighbors. Those
+conditions alone do not guarantee a space. For example, Fast Math still
+joins `a` and `b` in `\text{a\relax\show x b\def\y{y}}` and
+`\text{\color{red}a\relax\show x b}`.
 Escaped spaces, comments and repeated expansion controls can still
 produce different spacing from KaTeX.
 
@@ -1680,10 +1693,10 @@ checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
 `\def\a#1{\show}\text{a \a x} y` now renders two nonbreaking spaces
 between `a` and `y`, matching KaTeX. The first mismatch occurs at index
-20860 (zero-based). In `\def\a{x}\text{pre \a \boxed{q} post} y`,
-Fast Math drops the space before `post`. A separate
+21066 (zero-based). In `\def\a#1#2{#1#2\show}\text{q \a x \rule[ 1pt ]{1em}{2pt} r} y`,
+Fast Math omits the text `2pt` after the rule. A separate
 [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list. Normalized MathML matched for 55,361 of
+continued through the full list. Normalized MathML matched for 55,377 of
 56,662 expression and mode pairs. This comparison checks tree structure
 and text. Font attributes can still differ.
 

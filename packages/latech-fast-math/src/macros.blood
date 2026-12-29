@@ -20,6 +20,7 @@ priv struct Expansion {
     work: u64 = 0
     end: u64
     shifted: u64 = 0
+    consumed_boundary: bool = false
 }
 
 priv fn top(stack: Vec<Token>) -> view str {
@@ -292,6 +293,7 @@ priv fn define(mut env: Expansion, mut stack: Vec<Token>, kind: str, global: boo
             } else if boundary != .None && t.text == "}" {
                 // A scanned argument ends with an EOF token. Its alias ends the current argument too.
                 m.body.push(Token { boundary: .End, ..t.clone() })
+                env.consumed_boundary = true
                 if !future && boundary == .LastArgument { env.shifted += 1 }
             } else {
                 m.expandable = expandable_command(t.text)
@@ -623,6 +625,7 @@ priv fn expand_tokens(mut env: Expansion, move stack: Vec<Token>, eager: bool) -
             if stack.is_empty() { continue }
             let next = pop_token(mut stack, env.end)?
             if s == "\\show" {
+                if next.text is "{" | "}" | "%" { env.consumed_boundary = true }
                 if next.text == "}" {
                     env.shifted += 1
                     if next.boundary == .End { trim_stack(mut stack) }
@@ -742,7 +745,12 @@ priv fn expand(move tokens: Vec<Token>, end: u64) -> Vec<Token> fails { ParseErr
             definition_prefix(t.text) || t.text == "\\noexpand" || t.text == "\\show" ||
             t.text == "\\nonumber" || t.text == "\\notag" ||
             t.text == "\\expandafter" || t.text == "\\bra@set" || t.text == "\\bra@ket" || lookup(BUILTINS, t.text[1..]) != "") {
-            return expand_tokens(mut env, move tokens, false)?
+            let result = expand_tokens(mut env, move tokens, false)?
+            if env.consumed_boundary {
+                // A displaced group or comment can put a source gap in another argument.
+                for token in mut result { token.text_gap = false }
+            }
+            return result
         }
     }
     tokens
