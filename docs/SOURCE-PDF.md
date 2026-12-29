@@ -144,10 +144,11 @@ CVM keeps possible references, including names with PDF escapes. A
 string that looks like a font selection can leave extra fonts in the
 list. A form or Type 3 glyph in a raw `\pdfobj` stream can inherit its
 caller’s fonts. When CVM sees a possible raw stream it keeps all fonts
-available on every page and form. A string such as `(upstream)` does
-not trigger this fallback. A separate `stream` word after a closing
-dictionary can still do so, even in a string. Native PNG and JPEG
-images do not trigger it.
+available on every page and form. A metadata string like
+`<< /Meta <<>> /Note (a stream of text) >>` keeps the per-page lists.
+A literal `>> stream` sequence or a possible PDF comment before
+`stream` can still retain extra fonts. Native PNG and JPEG images
+do not trigger this fallback.
 
 ### Format and project caches
 
