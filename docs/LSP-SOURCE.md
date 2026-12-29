@@ -79,8 +79,21 @@ the largest allowed value.
 Profiles permit at most 64 include directories, 16 search trees, 256 output
 grants, and 64 KiB of path and binding strings. Each string has a 4096-byte
 limit. Native decode, source, expansion, page and provider limits remain in
-force. Reports retain at most 64 compiler notices and
-eight related locations per diagnostic, with explicit omission notices.
+force. Automatic reports retain up to 64 compiler warnings and eight
+related locations per diagnostic. If more warnings remain, the server adds
+an omission notice. The server reports any fatal error even when the
+warnings fill the quota.
+
+Automatic diagnostics skip TeX input boundaries. They also skip LaTeX
+release and class announcements and the initial missing root AUX notice
+when the execution trace identifies the corresponding code in the saved
+format. Other messages, including user writes, package warnings and
+undefined references, still count toward the warning limit.
+`omittedDiagnostics` counts only warnings beyond that limit.
+`logMessageCount` counts the engine's separate log entries.
+The [PDF command](#compile-a-source-pdf) still includes progress messages
+in its `warnings` and `logMessages` arrays.
+
 Each report reuses line offsets for the same source snapshot. Two reads of
 a generated file can have different contents and receive separate indexes.
 The report retains up to 8 MiB of line offsets. Larger indexes can be
@@ -100,6 +113,7 @@ diagnostics, the server sends `latech/sourceDiagnosticsComplete`:
   "succeeded": true,
   "diagnosticsPublished": true,
   "compilerDiagnosticCount": 0,
+  "logMessageCount": 35,
   "pages": 1,
   "omittedDiagnostics": 0
 }

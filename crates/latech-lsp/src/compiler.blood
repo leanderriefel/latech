@@ -183,14 +183,34 @@ priv fn configuration_error(message: str) -> SourceReport {
     SourceReport { diagnostics: [diag] }
 }
 
+priv fn source_progress(map: latech.core.source.SourceMap, notice: latech.core.source.CompileError) -> bool {
+    let message: view str = notice.message
+    if message.starts_with("TeX input: ") { return true }
+    let (macro_name, caller) = if message.starts_with("TeX write: LaTeX2e <") || message.starts_with("TeX write: L3 programming layer <") {
+        ("show@release@info", r"\show@release@info")
+    } else if message.starts_with("TeX write: Document Class: ") {
+        ("typeout", r"\@pr@videpackage")
+    } else if message.starts_with("TeX write: No file ") && message.ends_with(".aux.") {
+        ("@input", r"\document")
+    } else { return false }
+    let main = map.main_origin().span.start
+    let expansion = "while expanding macro \"$macro_name\""
+    for note in notice.notes {
+        if note.span.start >= main || note.message != expansion { continue }
+        if map.source_bytes(note.span) is .Some(bytes) && bytes.eq(caller) { return true }
+    }
+    false
+}
+
 priv fn execution_report(root: Uri, context: SourceContext, map: latech.core.source.SourceMap,
                          error: Option<latech.core.source.CompileError>, pages: u64, reports: u64) -> SourceReport {
     let mode = if context.format.input_mode() == .Unicode { "unicode" } else { "classic-bytes" }
     let result = SourceReport { mode: .String(mode), succeeded: error.is_none() && reports == 0,
-        pages, logs: map.log_messages.len(), omitted: map.warnings.len().saturating_sub(64) }
+        pages, logs: map.log_messages.len() }
     if context.format.stored_identity() is .Some(identity) { result.identity = .String(identity) }
     for warning in map.warnings {
-        if result.diagnostics.len() == 64 { break }
+        if source_progress(map, warning) { continue }
+        if result.diagnostics.len() == 64 { result.omitted += 1; continue }
         let (_, d) = source_diagnostic(root, map, warning, true, true)
         result.diagnostics.push(move d)
     }
