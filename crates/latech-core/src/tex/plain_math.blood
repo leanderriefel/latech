@@ -1,5 +1,23 @@
 namespace latech.core.tex
 
+priv const MATH_COMMAND_DEFINITIONS: [(str, latech.core.tex.latex.Command); 3] = [
+    ("newcommand", .Newcommand), ("renewcommand", .Renewcommand), ("providecommand", .Providecommand)
+]
+
+pub fn TexEngine.new_math(source: str) -> TexEngine<latech.core.project.MemoryFiles> {
+    let e = TexEngine.new(source)
+    for (name, op) in MATH_COMMAND_DEFINITIONS {
+        let id = intern(mut e, name)
+        bind(mut e.state, .Control(id), .Primitive(.Latex(op)), true)
+    }
+    // Bare TeX hides these primitives. In standalone math the layout parser owns them.
+    for name in ["end", "cr", "kern"] {
+        let id = intern(mut e, name)
+        bind(mut e.state, .Control(id), .Token(.Control(id)), true)
+    }
+    e
+}
+
 priv fn install_math_names<P>(mut e: TexEngine<P>) {
     for name in latech.core.math.command_names() {
         let id = intern(mut e, name)
@@ -25,6 +43,9 @@ priv fn plain_tokens(source: str) -> Option<latech.core.tex.plain_math.PlainMath
             .Control(id) => {
                 let name = e.name(id)
                 if name.starts_with("if") { return .None }
+                for (declaration, _) in MATH_COMMAND_DEFINITIONS {
+                    if name == declaration { return .None }
+                }
                 if primitive(name) is .Some(op) {
                     if op is .Math(.Nonscript | .Eqno(_)) { return .None }
                     if !(op is .Math(_) | .ExplicitSpace | .Alignment(_)) { return .None }

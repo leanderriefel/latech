@@ -310,6 +310,10 @@ priv fn resume_after_eof<P>(mut e: TexEngine<P>, i: u64, move frame: InputFrame)
         }
     }
     if e.scanner is .Some(context) && context is .Matching(_) | .Absorbing(_) {
+        if e.latex.optional_scan && context is .Matching(_) {
+            e.input[i] = frame
+            return false
+        }
         fail scanner_eof(e, frame.index, context)
     }
     if frame.resource is .Some(resource) {

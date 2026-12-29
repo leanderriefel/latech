@@ -102,7 +102,7 @@ duplicate labels as errors and hides unresolved references. Each
 
 PDF bytes are returned as an independent `Uint8Array` copy. With `includeLayout`, positioned runs include `xScale` and `yScale` so clients can reproduce stretched glyph geometry. A run's optional `glyphId` selects a physical glyph in the supplied font, while its range identifies the original text. Positioned runs and rules with explicit paint include a three-byte RGB color. When a line's `positioned` flag is true, its explicit runs/rules are authoritative even when its run array is empty; invisible phantom content must not fall back to drawing the plain text. Virtual main-file paths and dependency paths normalize separators and `.`/`..` segments to a common identity; paths escaping the project root fail. Source-format jobs and format capture validate the main path, capture output path, virtual file keys (including canonical duplicates), search roots, managed output grants, and PDF resource-map targets in the TypeScript bridge before uploading job bytes, using the native `ParseError` code `files` and messages. Managed outputs that name the format, main input, or a binary input fail before upload as protected inputs. Virtual files are explicitly supplied; the WASM module cannot read files, make network requests, execute shell commands, or load installed TeX packages. `analyze` returns the recoverable raw-source syntax tree, symbols, lint diagnostics, and the native `mathCommands` registry under ordinary LaTeX category assumptions. Its `mathCommands` array exposes the native command registry without leading backslashes for completion tooling; glyph coverage still depends on the bundled font. It does not replace TeX's category-aware execution tokenizer or promise semantic compiler diagnostics; `compilePdf` runs that compiler separately.
 
-All spans use half-open UTF-8 byte offsets. Editor ranges use zero-based UTF-16 positions. Project source maps include file paths, global byte ranges, and `includedFrom` origins; origins also provide a file-local span. Math macro definitions are prepended to the expression using native `\def`; SVG `data-source-*` attributes and expansion traces refer to that effective source. `sourceMap.inputOffset` is the preamble's UTF-8 byte length, and `macroDefinitions` describes its ranges. Subtract `inputOffset` for spans within the supplied expression. `ParseError.inputSpan` performs that conversion for a math error. Macro definitions are local to each request and do not mutate the options object.
+All spans use half-open UTF-8 byte offsets. Editor ranges use zero-based UTF-16 positions. Project source maps include file paths, global byte ranges, and `includedFrom` origins; origins also provide a file-local span. The renderer prepends the `macros` option to the expression as native `\def` declarations. SVG `data-source-*` attributes and expansion traces refer to that effective source. `sourceMap.inputOffset` is the preamble's UTF-8 byte length, and `macroDefinitions` describes its ranges. Subtract `inputOffset` for spans within the supplied expression. `ParseError.inputSpan` performs that conversion for a math error. Macro definitions are local to each request and do not mutate the options object.
 
 The native ABI accepts up to 1 MiB of request JSON and returns up to 32 MiB of JSON. Binary results have a separate 32 MiB limit, except for `makeSourceFormat`, which can return up to 96 MiB of format bytes. The core applies its own parsing/expansion limits. A trapped native instance is retired and must be recreated. `dispose()` releases retained request/result buffers and supplied fonts, and makes further calls fail explicitly. One validated immutable bundled font is shared by requests for the lifetime of each WASM instance.
 
@@ -199,6 +199,32 @@ For the Firefox worker, the offline runner bundled the module with its
 caller and passed WASM bytes directly. The Firefox page used the default
 module and WASM URLs. These checks cover desktop engines on Windows.
 Safari, mobile devices and the built-in PDF viewers remain untested here.
+
+## Commands in expressions
+
+Both `createLatechMath()` and `createLatechRenderer()` accept command declarations
+inside a formula. This example renders x² + y³. The first argument defaults to
+`2`, and `[3]` overrides it for the second call.
+
+```typescript
+import { createLatechRenderer } from "@latech/math";
+
+const engine = await createLatechRenderer();
+try {
+	const source = String.raw`\newcommand{\pow}[2][2]{#2^{#1}}\pow{x}+\pow[3]{y}`;
+	const { svg, mathml, sourceMap } = engine.renderMath(source);
+	console.log(svg, mathml, sourceMap.expansions);
+} finally {
+	engine.dispose();
+}
+```
+
+`\newcommand` requires a new name. `\renewcommand` replaces an existing command.
+`\providecommand` defines a command only if the name is available. These rules
+also apply to built-in math commands and names supplied through `macros`.
+Definitions last until the enclosing group or the render request ends.
+The renderer accepts up to nine arguments. The first can be optional.
+It runs these declarations without loading a document class or packages.
 
 ## Matrices and aligned equations
 

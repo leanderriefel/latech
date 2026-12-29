@@ -39,7 +39,7 @@ pub fn lay_out_source(source: str, font: latech.core.font.Font, display: bool, o
             .None => {}
         }
     }
-    let engine = latech.core.tex.TexEngine.new(source)
+    let engine = latech.core.tex.TexEngine.new_math(source)
     engine.set_measurement_font_optional(em, ex)?
     let tokens: Vec<latech.core.tex.TexToken> = []
     let capture = latech.core.tex.NativeMathCapture.bare()
