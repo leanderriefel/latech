@@ -96,6 +96,42 @@ The compiler emitted different code for the character loop in each build.
 The profile does not establish how much each change cost. These results
 cover one paper with hundreds of log messages and warnings.
 
+### Reusing line indexes in the export reply
+
+Reusing line indexes cut median one-pass export time by 33%, reversing
+the earlier slowdown. Locations in the same reply now share each source
+snapshot's line starts and UTF-16 counts.
+The server retains up to 64 indexes with at most 4 MiB of index buffers.
+It computes other locations on demand and drops all indexes after the reply.
+
+| Export | Before (`aed89e92`) | After (`5fb58e95`) | Median peak server memory |
+| --- | ---: | ---: | ---: |
+| First, one pass | 834 ms (822–919) | 556 ms (529–620) | 126.9 to 126.8 MiB |
+| First, three passes | 1,168 ms (1,144–1,274) | 865 ms (835–896) | 172.5 to 172.4 MiB |
+| Unsaved edit, three passes | 1,113 ms (1,075–1,220) | 838 ms (789–860) | 188.3 to 188.1 MiB |
+
+Each row gives the median and range of six alternating release pairs.
+The client used the same paper, saved format, two virtual CPUs and timing
+boundaries as the independent run. The archived baseline binary came from
+the same Blood sources as `aed89e92`. All 18 commands finished sooner.
+Peak memory includes earlier diagnostics and exports in the same process.
+Automatic diagnostics after the edit took 617 ms (609–665) before and
+639 ms (620–661) after, with mixed results across pairs.
+
+Six separate one-pass pairs counted a median of 6.174 billion user-mode
+instructions before and 3.184 billion after. In six more pairs, the
+approximate count from PDF publication through the reply fell from
+3.090 billion to 100 million. Almost all the remaining work precedes
+publication. These measurements cover a paper with hundreds of source
+locations per reply.
+
+The complete framed diagnostics and command replies matched byte for
+byte, as did each PDF, AUX and OUT. Both servers returned 239 log messages
+and 85 warnings for one pass or 73 for three passes. The one-pass PDF
+still had unresolved references. Separate checks matched UTF-16 ranges
+after an emoji and an accented character on CRLF lines, links to unsaved
+chapter warnings and errors, and warnings from 75 distinct included files.
+
 ## Command completion on 2026-12-29
 
 Typing a backslash can bring up every command in scope. In the
