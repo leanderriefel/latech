@@ -60,7 +60,7 @@ priv struct Parser {
     notag: bool = false
     callback: bool = false
     expanded: bool = false
-    spacing_style: u64 = 4
+    spacing: MathSpacing = sized_spacing("normalsize")
     numerators: Map<u64, bool> = []
     style_sensitive: u64 = 0
     protected: u64 = 0
@@ -176,10 +176,6 @@ priv fn style_attr(style: u64) -> str {
 }
 
 priv fn script_style(style: u64) -> u64 { if style < 2 { 2 } else { 3 } }
-
-priv fn spacing_style(p: Parser, style: u64) -> u64 {
-    if p.spacing_style < 4 { p.spacing_style } else { style }
-}
 
 priv fn delimit(mut p: Parser) -> str fails { ParseError } {
     skip(mut p)

@@ -48,7 +48,7 @@ priv fn operator_name(mut p: Parser, name: str, depth: u64, style: u64) -> Atom 
     } else if peek(p).starts_with("\\") && peek(p) != "\\verb" {
         // A control must form a complete label without taking the next token as an argument.
         let token = p.tokens[p.at].clone()
-        let label = Parser { tokens: [token], end: position(p), options: p.options, expanded: p.expanded }
+        let label = Parser { tokens: [token], end: position(p), options: p.options, expanded: p.expanded, spacing: p.spacing }
         let xml = list(mut label, "", depth, "normal", style) ?? fail error(p, "Expected a text group")
         p.at += 1
         xml
@@ -111,7 +111,7 @@ priv fn class_argument(mut p: Parser, depth: u64, font: str, style: u64, binrel:
     let head = peek(p).to_owned()
     let nested = nested_class(mut p)
     let xml = if grouped { list(mut p, "}", depth + 1, font, style)? }
-        else { argument(mut p, depth, font, style, if binrel { .Scanned } else { .Primitive })? }
+        else { argument(mut p, depth, font, style, if binrel { .Scanned } else { .Primitive }, .List)? }
     ClassArgument { head, xml, nested }
 }
 
@@ -194,11 +194,8 @@ priv fn overlay(body: str, slashes: str, font: str) -> str {
 }
 
 priv fn stack_markup(mut p: Parser, name: str, depth: u64, font: str, style: u64) -> str fails { ParseError } {
-    let saved = p.spacing_style
-    let scale = spacing_style(p, style)
-    p.spacing_style = scale
+    let scale = spacing_scale(p.spacing)
     let label_text = argument(mut p, depth, font, script_style(style), .Protected)?
-    p.spacing_style = saved
     skip(mut p)
     let token = peek(p).to_owned()
     let ellipsis = token.starts_with("\\") && dot_command(token[1..])
@@ -375,11 +372,12 @@ priv fn upright(s: str) -> str {
     row(name)
 }
 
-priv fn bmod_prefix() -> str {
-    "<mtext> </mtext><mo lspace=\"0.22em\" rspace=\"0.22em\">${upright("mod")}</mo>"
+priv fn bmod(space: MathSpacing) -> (str, str) {
+    let mu: f64 = if space.style < 2 { 1.0 } else { 5.0 }
+    let gap = space_markup(in_em(Length { value: mu, unit: "mu" }, spacing_scale(space)))
+    let prefix = "$gap<mo lspace=\"0.22em\" rspace=\"0.22em\">${upright("mod")}</mo>"
+    (prefix, gap)
 }
-
-priv fn bmod() -> str { "${bmod_prefix()}<mtext> </mtext>" }
 
 priv fn limit_op(name: str) -> Atom {
     if name == "plim" {

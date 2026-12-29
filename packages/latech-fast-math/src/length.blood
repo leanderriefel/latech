@@ -71,6 +71,34 @@ priv fn read_length(mut p: Parser, text_mode: bool = false, size_errors: bool = 
     length(literal, pos)?
 }
 
+// MathML inherits spacing through implicit scripts and fractions. Explicit
+// styles select a mathchoice branch and a metric scale for the current size.
+@derive(Copy)
+priv struct MathSpacing {
+    style: u64 = 1
+    scales: (u64, u64, u64)
+}
+
+priv fn sized_spacing(name: str) -> MathSpacing {
+    let scales: (u64, u64, u64) = match name {
+        "tiny" | "sixptsize" => (3, 3, 3)
+        "scriptsize" | "footnotesize" => (2, 3, 3)
+        "small" => (1, 3, 3)
+        "normalsize" | "large" => (1, 2, 3)
+        "Large" => (1, 1, 2)
+        _ => (1, 1, 1)
+    }
+    MathSpacing { scales }
+}
+
+priv fn spacing_scale(space: MathSpacing) -> u64 {
+    match space.style {
+        2 => space.scales.1
+        3 => space.scales.2
+        _ => space.scales.0
+    }
+}
+
 priv fn in_em(size: Length, style: u64) -> f64 {
     let mu = size.unit == "mu"
     let scale: f64 = if style == 2 { if mu { 1.171 } else { 10.0 / 7.0 } }
@@ -156,10 +184,13 @@ priv fn genfrac(mut p: Parser, depth: u64, font: str, style: u64) -> str fails {
     if !grouped { size_argument(mut p, true, false)? }
     let forced = genfrac_style(mut p, depth)?
     let small = std.num.min(if forced < 4 { forced } else { style } + 1, 3)
+    let saved = p.spacing.style
+    if forced < 4 { p.spacing.style = forced }
     if !grouped { group_replacement(mut p)? }
     let a = argument(mut p, depth, font, small, .Simple)?
     if !grouped { group_replacement(mut p)? }
     let b = argument(mut p, depth, font, small, .Simple)?
+    p.spacing.style = saved
     if blank { return fraction(a, b, (left, right), forced, false) }
     let width = in_em(thickness, forced)
     fraction(a, b, (left, right), forced, width <= 0.0, em(width))

@@ -177,7 +177,10 @@ priv fn table(mut p: Parser, start: u64, depth: u64, font: str) -> str fails { P
     let name = environment(mut p)?
     if name == "CD" {
         if !p.options.display_mode { fail ParseError { message: "{CD} can be used only in display mode.", position: start } }
-        return diagram(mut p, start, depth)?
+        let saved = std.mem.replace(mut p.spacing.style, 0)
+        let body = diagram(mut p, start, depth)?
+        p.spacing.style = saved
+        return body
     }
     let star = name.ends_with("*")
     let kind = if star { name[..name.len()-1].clone() } else { name.clone() }
@@ -249,6 +252,7 @@ priv fn table(mut p: Parser, start: u64, depth: u64, font: str) -> str fails { P
     let pending = ""
     let saved_tag = std.mem.replace(mut p.tag, "")
     let saved_notag = p.notag
+    let saved_style = std.mem.replace(mut p.spacing.style, style)
     while true {
         skip(mut p)
         while peek(p) == "\\hline" || peek(p) == "\\hdashline" {
@@ -329,6 +333,7 @@ priv fn table(mut p: Parser, start: u64, depth: u64, font: str) -> str fails { P
     }
     if display || p.tag == "" { p.tag = saved_tag }
     p.notag = saved_notag
+    p.spacing.style = saved_style
     let cost = std.num.max(width, 1) * row_count
     if cost > p.slots { fail ParseError { message: "Table layout exceeds 262144 slots", position: start } }
     p.slots -= cost
@@ -340,10 +345,11 @@ priv fn table(mut p: Parser, start: u64, depth: u64, font: str) -> str fails { P
 priv fn substack(mut p: Parser, depth: u64, font: str) -> str fails { ParseError } {
     skip(mut p)
     let group = eat(mut p, "{")
+    let saved_style = std.mem.replace(mut p.spacing.style, 2)
     let body = ""
     while true {
         let cell = if group { list(mut p, "stack", depth, font, 2)? } else if eat(mut p, "\\relax") { "" }
-            else { argument(mut p, depth, font, 2, .Simple)? }
+            else { argument(mut p, depth, font, 2, .Simple, .List)? }
         let done = !group || eat(mut p, "}")
         if !done { p.at += 1 }
         let gap = if done { "" } else { row_gap(mut p)? }
@@ -351,5 +357,6 @@ priv fn substack(mut p: Parser, depth: u64, font: str) -> str fails { ParseError
         if !done || cell != "" { body.push("<mtr><mtd style=\"padding:0$bottom;height:0.7em\">$cell</mtd></mtr>") }
         if done { break }
     }
+    p.spacing.style = saved_style
     "<mtable scriptlevel=\"1\" displaystyle=\"false\" style=\"border-spacing:0 0.1em\">$body</mtable>"
 }

@@ -153,12 +153,14 @@ priv fn text_argument(mut p: Parser, depth: u64, font: TextFont = TextFont {}, r
             }
         } else if s == "$$" || s == "\\(" {
             let close = if s == "$$" { "$$" } else { "\\)" }
+            let saved = std.mem.replace(mut p.spacing.style, 1)
             let body = list(mut p, close, depth + 1, "", 1) catch {
                 ParseError { message, position } => {
                     if message == "Unexpected }" { fail ParseError { message: "Expected $close", position: position + 1 } }
                     fail ParseError { message, position }
                 }
             }
+            p.spacing.style = saved
             flush_text(mut parts, mut run, font)
             parts.push("<mstyle scriptlevel=\"0\" displaystyle=\"false\">$body</mstyle>")
         } else if s.starts_with("\\") {
