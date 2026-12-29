@@ -231,6 +231,17 @@ A name assigned to `\relax` counts as undefined. You can define it with
 names beginning with `end`. When `\providecommand` keeps an existing definition,
 it still checks the argument numbers in the unused replacement text.
 
+## Primes and exponents
+
+An exponent immediately after one or more primes shares their
+superscript. For example, `x'^2` renders like `x^{\prime 2}`, and
+`x_i'^{n+1}` keeps the subscript below both the prime and exponent.
+This works in inline and display math, including inside fractions
+and square roots.
+
+Write the caret directly after the last prime. A second exponent
+such as `x'^2^3` still raises a parse error.
+
 ## Matrices and aligned equations
 
 Pass a bare expression to `renderMath`. For a compact matrix with parentheses,
