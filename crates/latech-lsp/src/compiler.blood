@@ -25,6 +25,7 @@ priv struct CompileState {
     priv closed: bool = false
     priv definitions: Option<Definitions> = .None
     priv reset_context: bool = false
+    priv reset_preamble: bool = false
 }
 
 priv struct Compiler {
@@ -52,6 +53,7 @@ priv fn clear_compiler(compiler: Compiler, close: bool, reset: bool = false) {
         queue.pending.clear()
         queue.latest.clear()
         queue.definitions = .None
+        queue.reset_preamble = true
         queue.references.clear()
         queue.texts.clear()
         queue.bytes = 0
@@ -140,11 +142,12 @@ priv fn schedule_diagnostics(out: latech.lsp.wire.Outbound, compiler: Compiler, 
     }
 }
 
-priv enum NextJob { Stop, Reset, Idle, Delay(u64), Ready(CompileJob) }
+priv enum NextJob { Stop, Reset, DropPreamble, Idle, Delay(u64), Ready(CompileJob) }
 
 priv fn next_job(mut state: CompileState, now: u64) -> NextJob {
     if state.closed { return .Stop }
-    if state.reset_context { state.reset_context = false; return .Reset }
+    if state.reset_context { state.reset_context = false; state.reset_preamble = false; return .Reset }
+    if state.reset_preamble { state.reset_preamble = false; return .DropPreamble }
     let deadline = std.u64.MAX
     let selected: Option<str> = .None
     for uri in state.pending.keys_view() {
@@ -170,6 +173,7 @@ priv fn next_job(mut state: CompileState, now: u64) -> NextJob {
 }
 
 priv struct SourceReport {
+    priv preamble: Option<SourcePreamble> = .None
     priv definitions: Option<Definitions> = .None
     priv diagnostics: Vec<Diagnostic> = []
     priv pages: u64 = 0
@@ -234,12 +238,19 @@ priv fn execution_report(job: CompileJob, context: SourceContext, compiler: Comp
     result
 }
 
-priv fn diagnose_source(job: CompileJob, context: SourceContext, compiler: Compiler) -> SourceReport needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn diagnose_source(job: CompileJob, context: SourceContext, compiler: Compiler, move saved: Option<SourcePreamble> = .None)
+    -> SourceReport needs { std.sys.Fs, std.tasks.Tasks } {
     let (files, aliases) = source_files(job.snapshot) catch { e => return configuration_error(e.message) }
-    let output = run_source(context, job.snapshot, mut files) catch {
-        failure => return execution_report(job, context, compiler, aliases, failure.source_map.view(), .Some(failure.error), 0, 0),
+    let preamble: Option<SourcePreamble> = .None
+    if move saved is .Some(entry) && entry.state.update_root(job.snapshot.text) && files.matches_prefix(entry.inputs) {
+        preamble = .Some(move entry)
     }
-    execution_report(job, context, compiler, aliases, output.map, .None, output.pages.pages().len(), output.diagnostics)
+    let report = match try run_source_pass(context, job.snapshot, mut files, mut preamble, true) {
+        .Err(failure) => execution_report(job, context, compiler, aliases, failure.source_map.view(), .Some(failure.error), 0, 0)
+        .Ok(output) => execution_report(job, context, compiler, aliases, output.map, .None, output.pages.pages().len(), output.diagnostics)
+    }
+    report.preamble = move preamble
+    report
 }
 
 priv fn publish_current(out: latech.lsp.wire.Outbound, compiler: Compiler, uri: str, generation: u64,
@@ -293,6 +304,7 @@ priv fn publish_report(out: latech.lsp.wire.Outbound, compiler: Compiler, move r
 
 priv fn run_compiler(compiler: Compiler, out: latech.lsp.wire.Outbound) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let cached: Option<SourceContext> = .None
+    let preamble: Option<SourcePreamble> = .None
     let font: Option<latech.core.font.Font> = .None
     let failed: Option<(u64, str)> = .None
     loop {
@@ -300,7 +312,8 @@ priv fn run_compiler(compiler: Compiler, out: latech.lsp.wire.Outbound) needs { 
         let next = compiler.state.with { mut state => next_job(mut state, now) }
         match move next {
             .Stop => return,
-            .Reset => { cached = .None; failed = .None },
+            .Reset => { cached = .None; failed = .None; preamble = .None },
+            .DropPreamble => { preamble = .None },
             .Idle => { if (try compiler.wake.recv()).is_err() { return } },
             .Delay(ns) => { if compiler.wake.recv_timeout(ns) is .Err(.Closed) { return } },
             .Ready(job) => {
@@ -325,6 +338,7 @@ priv fn run_compiler(compiler: Compiler, out: latech.lsp.wire.Outbound) needs { 
                 }
                 if !(cached is .Some(context) && context.revision == profile.revision) {
                     cached = .None
+                    preamble = .None
                     let loaded = load_context(profile) catch {
                         PathError { message } => {
                             failed = .Some((profile.revision, message.clone()))
@@ -337,7 +351,9 @@ priv fn run_compiler(compiler: Compiler, out: latech.lsp.wire.Outbound) needs { 
                 let active = compile_current(compiler, job.raw.uri.as_str(), job.generation)
                 if !active { continue }
                 if cached is .Some(context) {
-                    let report = diagnose_source(job, context, compiler)
+                    let report = diagnose_source(job, context, compiler, move preamble)
+                    preamble = move report.preamble
+                    report.preamble = .None
                     publish_report(out, compiler, move job.raw, job.generation, .Some(profile.revision), move report)
                 }
             },

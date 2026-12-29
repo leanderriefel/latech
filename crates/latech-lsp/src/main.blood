@@ -332,7 +332,13 @@ priv fn notification(out: latech.lsp.wire.Outbound, worker: Worker, searches: Wo
         _ => return,
     }
     invalidate_compile(compiler, uri.as_str())
-    if settings.profile is .Some(profile) { invalidate_compile(compiler, profile.root_uri) }
+    if settings.profile is .Some(profile) {
+        invalidate_compile(compiler, profile.root_uri)
+        if msg.method == "textDocument/didClose" && profile.root_uri == uri.as_str() {
+            compiler.state.with { mut queue => queue.reset_preamble = true }
+            let _ = compiler.wake.try_send(())
+        }
+    }
     worker.state.with_mutex { mut s =>
         s.project_revision += 1
         if docs.get(uri.as_str()) is .Some(doc) { s.latest.insert(uri.as_str().to_owned(), doc.generation) }

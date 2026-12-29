@@ -1,12 +1,12 @@
 namespace latech.lsp
 
-priv struct PdfPreamble {
+priv struct SourcePreamble {
     priv state: latech.core.tex.TexPreamble
     priv inputs: latech.core.input_journal.PrefixInputs
 }
 
 priv struct PdfPasses {
-    priv preamble: Option<PdfPreamble> = .None
+    priv preamble: Option<SourcePreamble> = .None
     priv base: latech.host.LocalFiles
     priv passes: latech.pdf.SourcePasses
     priv lookup: Option<latech.host.bibtex.BibliographyLookup> = .None
@@ -44,38 +44,19 @@ priv fn stage_bibliography(mut state: PdfPasses, profile: SourceProfile, generat
     files.overlay_source_text(bbl, move text)?
 }
 
-priv fn capture_pdf_pass(context: SourceContext, snapshot: SourceSnapshot, profile: SourceProfile, offset: u64,
-    move client: latech.core.input_journal.Recording<latech.host.Provider>, mut preamble: Option<PdfPreamble>)
+priv fn capture_source_pass(context: SourceContext, snapshot: SourceSnapshot, profile: SourceProfile, offset: u64, tokens: u64,
+    move client: latech.core.input_journal.Recording<latech.host.Provider>, mut preamble: Option<SourcePreamble>)
     -> latech.pdf.SourceExecution fails { latech.core.project.ProjectError } {
-    let engine = start_source(context, snapshot.text, profile.root, profile.pdf_tokens, move client)?
+    let engine = start_source(context, snapshot.text, profile.root, tokens, move client)?
+    if snapshot.task is .Diagnostics { engine.source_map.main_reserve = 1_048_576 }
     latech.pdf.execute_preamble(mut engine, offset) catch {
         error => fail latech.core.project.ProjectError { error, source_map: Box.new(engine.take_source_map()) }
     }
-    if move engine.provider.journal.finish() is .Some(inputs) && move engine.capture_preamble() is .Some(state) {
-        preamble = .Some(PdfPreamble { state, inputs })
+    let retain = snapshot.task is .Pdf || engine.execution_token_count() > latech.core.tex.MAX_TOKEN_BUDGET
+    if move engine.provider.journal.finish() is .Some(inputs) && retain && move engine.capture_preamble() is .Some(state) {
+        preamble = .Some(SourcePreamble { state, inputs })
     }
     latech.pdf.execute_source(mut engine)?
-}
-
-priv fn run_pdf_pass(context: SourceContext, snapshot: SourceSnapshot, profile: SourceProfile,
-    mut files: latech.host.LocalFiles, mut preamble: Option<PdfPreamble>, number: u64)
-    -> latech.pdf.SourceExecution needs { std.sys.Fs, std.tasks.Tasks } fails { latech.core.project.ProjectError } {
-    let outcome: Result<latech.pdf.SourceExecution, latech.core.project.ProjectError> =
-        if number == 1 && profile.backend is .Native && (try snapshot.text.find(r"\begin{document}")) is .Ok(offset) {
-            files.with_provider { mut provider =>
-                let client = provider.record()
-                try capture_pdf_pass(context, snapshot, profile, offset, move client, mut preamble)
-            }
-        } else if preamble is .Some(saved) {
-            files.with_provider { mut provider =>
-                let client = provider
-                let engine = saved.state.resume(move client)
-                try latech.pdf.execute_source(mut engine)
-            }
-        } else {
-            return run_source(context, snapshot, mut files)?
-        }
-    source_result(move outcome, profile.pdf_tokens, "maxPdfTokens", MAX_PDF_TOKENS)?
 }
 
 priv fn execute_pdf_passes(job: PdfJob, profile: SourceProfile, context: SourceContext, runner: Runner, serial: u64,
@@ -95,7 +76,7 @@ priv fn execute_pdf_passes(job: PdfJob, profile: SourceProfile, context: SourceC
     loop {
         number += 1
         check_command(runner, serial, false)?
-        let output = run_pdf_pass(context, job.snapshot, profile, mut files, mut state.preamble, number) catch {
+        let output = run_source_pass(context, job.snapshot, mut files, mut state.preamble, number == 1) catch {
             e => fail compile_failure(job.target.uri, e, true)
         }
         check_command(runner, serial, false)?

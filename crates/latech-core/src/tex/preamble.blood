@@ -97,3 +97,33 @@ pub fn TexPreamble.resume<P: latech.core.project.InputProvider>(preamble: TexPre
     -> TexEngine<P> {
     fork_preamble(preamble.saved.view(), move provider)
 }
+
+priv fn edited_input_bytes(e: TexEngine<()>, text: str) -> Option<u64> {
+    let map = e.source_map
+    let previous = map.file_bytes(map.main_source)
+    let end = e.input[0].next
+    let bytes: [u8] = text
+    if end == 0 || end >= previous.len() || end >= bytes.len() || previous[end - 1] != '\n'
+        || !previous[..end].eq(bytes[..end]) { return .None }
+    let other = e.input_bytes - previous.len()
+    if bytes.len() > MAX_INPUT_BYTES - other { return .None }
+    if bytes.len() != previous.len() {
+        let path = map.sources[map.main_source].path
+        for file in map.binary_sources {
+            if file.path == path { return .None }
+        }
+    }
+    .Some(other + bytes.len())
+}
+
+/// Retarget a saved job only beyond the last physical line the scanner prepared.
+/// The caller must still replay the input journal against the new provider.
+pub fn TexPreamble.update_root(mut preamble: TexPreamble, text: str) -> bool {
+    let map = preamble.saved.view().source_map
+    if map.file_bytes(map.main_source).eq(text) { return true }
+    let .Some(charge) = edited_input_bytes(preamble.saved.view(), text) else { return false }
+    let saved = preamble.saved.view_of_mut()
+    if saved[0].source_map.replace_main(latech.core.source.SourceText.utf8(text)).is_none() { return false }
+    saved[0].input_bytes = charge
+    true
+}
