@@ -343,7 +343,7 @@ priv fn tag(mut p: Parser, name: str, pos: u64, depth: u64) fails { ParseError }
     if p.tag != "" { fail ParseError { message: "Multiple \\tag", position: pos } }
     skip(mut p)
     let literal = name == "tag@literal" || (name == "tag" && eat(mut p, "*"))
-    let label_text = text_argument(mut p, depth, "")?
+    let label_text = text_argument(mut p, depth)?
     if literal {
         p.tag = if label_text == "<mtext></mtext>" { EMPTY_ROW.clone() } else { label_text }
     } else if label_text == "<mtext></mtext>" {

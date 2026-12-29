@@ -194,7 +194,7 @@ priv fn genfrac_style(mut p: Parser, depth: u64) -> u64 fails { ParseError } {
     let at = position(p)
     let i = p.at
     if peek(p) == "{" { i += 1 }
-    let _ = text_argument(mut p, depth + 1, "")?
+    let _ = text_argument(mut p, depth + 1)?
     while i < p.at && p.tokens[i].text == "\\relax" {
         i += 1
         while i < p.at && space(p.tokens[i].text) { i += 1 }

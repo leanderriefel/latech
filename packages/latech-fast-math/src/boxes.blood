@@ -29,7 +29,7 @@ priv fn phantom(mut p: Parser, name: str, depth: u64, font: str, style: u64) -> 
     box
 }
 
-priv fn text_box(mut p: Parser, name: str, depth: u64, face: str = "", text_mode: bool = false) -> str fails { ParseError } {
+priv fn text_box(mut p: Parser, name: str, depth: u64, font: TextFont = TextFont {}, text_mode: bool = false) -> str fails { ParseError } {
     let border = if name == "fcolorbox" { " style=\"border: 0.04em solid ${read_color(mut p)?}\"" } else { "" }
     let color = if name == "colorbox" || name == "fcolorbox" { read_color(mut p)? } else { "" }
     let shift = if name == "raisebox" {
@@ -39,7 +39,7 @@ priv fn text_box(mut p: Parser, name: str, depth: u64, face: str = "", text_mode
         if !grouped { size_argument(mut p, false, text_mode)? }
         "${decimal(size.value)}${size.unit}"
     } else { "" }
-    let arg = text_argument(mut p, depth, face)?
+    let arg = text_argument(mut p, depth, font)?
     if arg == "<mtext></mtext>" { arg = EMPTY_ROW.clone() }
     let body = "<mstyle scriptlevel=\"0\" displaystyle=\"false\">$arg</mstyle>"
     if name == "reflectbox" { return body }

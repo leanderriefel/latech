@@ -88,7 +88,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
     if simple { fail ParseError { message: "Expected a grouped argument for \\${short_name(name)}", position: pos } }
     let next = depth + 1
     check_depth(p, depth)?
-    if is_text(name) { return plain(text_argument(mut p, next, text_face(name, ""))?) }
+    if is_text(name) { return plain(text_argument(mut p, next, text_font(name, TextFont {}))?) }
     if is_text_box(name) { return plain(text_box(mut p, name, next)?) }
     match name {
         "bra" | "ket" | "braket" | "Bra" | "Ket" => {
