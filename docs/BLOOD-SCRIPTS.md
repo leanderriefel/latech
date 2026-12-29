@@ -389,10 +389,10 @@ compares those digests with reports from the same inspection method.
 ### Four-engine run on 2026-12-29
 
 The [gallery](showcase/README.md) measures the default Linux build at
-[`3263a869`](https://github.com/leanderriefel/latech/commit/3263a869b08a1b8d94efddc50aef3199f07e09a5).
+[`b070e31f`](https://github.com/leanderriefel/latech/commit/b070e31f67412f5afa19faa89f68573b4a10279d).
 The release builds of the CLI and runner used Blood 0.0.23
 (build `304e45c1`, store `ce5d0f30`). Their source inputs match tree
-`d81a81442d91497f72dfe45317df219e59ee076c`. The unprivileged runner and
+`b5ee996d894b352ca749d18feb5d784827fdf9ea`. The unprivileged runner and
 its children shared logical CPU 5 at nice level 19 on an eight-vCPU Linux
 x86-64 AMD EPYC-Rome VM. It used TeX Live 2025/Debian and a private
 XeLaTeX format. The [measured ranges](BENCHMARKS.md#complete-gallery-builds)
@@ -400,17 +400,16 @@ cover five rounds in fresh directories. We left `LATECH_BUILD_CACHE` unset.
 
 | File | SHA-256 |
 | --- | --- |
-| Latech | `2f33faf74cafb96f34b640f83c45c18447f8d1a86880d1f04433210b976de59a` |
+| Latech | `52e687ca934f214784a607dafa7ee09ba25d99de1341b32aa1711118e58702aa` |
 | Gallery runner | `d6b5df9808e3d6fa3c58a1d2549f1724e4b617fb2d03cf84612aa5b25ccc16db` |
-| Runner output before adding preview metadata | `994509874982239d88ef0abe15ac11a21c52b72fb55c5bfea95966032074b290` |
-| Published [results.json](showcase/results.json) | `ce0ca8c168a80a60ac02a13424ffba001ea283071d442f043afc5bbac804c779` |
+| Runner output before adding preview metadata | `e48173702290d6c4471ab7526f7252de8cfce55267a6983cf1cb7ab4dc7142cf` |
+| Published [results.json](showcase/results.json) | `ca597f8b5286603aaa6efca5e0ea0622daf0ef37505b148cc2f9bfe73712e192` |
 
-CVM completed PGFPlots, Beamer and ACM in two passes apiece. The REVTeX
-builds tried CVM before Blood ran three passes and two native BibTeX jobs.
-The first REVTeX warmup created the Blood format. The measured rounds
-reused both formats. The separate PGFPlots first use took 4.478 seconds.
-It created a CVM format with a different hash from the warmup and wrote
-the same PDF. The report records both format hashes.
+CVM completed all four projects. PGFPlots, Beamer and ACM each took
+two passes. REVTeX took three passes and two native BibTeX runs. All
+timed rounds reused the CVM format. The separate PGFPlots first use
+took 4.565 seconds. It created a second CVM format and wrote the same
+PDF as the warmup. The report records both format hashes.
 
 All 97 builds succeeded. We checked 277 command records across 16 warmups,
 80 timed builds and one first use. `--verify-run` inspected 81 distinct
@@ -420,11 +419,11 @@ check reproduced all 36 page hashes at 144 dpi and all 16 text digests.
 [Output comparisons](BENCHMARKS.md#gallery-method-and-output-checks)
 cover the remaining differences from pdfLaTeX.
 
-The six source hashes match the [December 27 report](https://github.com/leanderriefel/latech/blob/3263a869b08a1b8d94efddc50aef3199f07e09a5/docs/showcase/results.json).
-Thirteen of 16 engine and document combinations retained every recorded
-PDF observation. Latech changed the Beamer page font lists. XeLaTeX
-changed text and pixels on ACM and REVTeX. The new extractions use curly
-apostrophes in both papers and an en dash in the ACM page range.
+The six sources are unchanged from the [preceding run](https://github.com/leanderriefel/latech/blob/b070e31f67412f5afa19faa89f68573b4a10279d/docs/showcase/results.json).
+Fifteen of the 16 document and engine pairs kept the same PDF observations.
+The second page of the Latech REVTeX PDF now lists 15 fonts instead of 10.
+Its structure digest changed. Text, pixels, links and bookmarks matched
+the earlier Latech build on both pages.
 
 ### Four-engine run on 2026-12-27
 

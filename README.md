@@ -42,11 +42,11 @@ remain open.
 
 ## Verified benchmarks
 
-In five warm rounds on 2026-12-29, Latech finished first every time on
-PGFPlots, Beamer and ACM. pdfLaTeX finished first on REVTeX. The measured
-Latech revision (`3263a869`) retried that paper with Blood. The [current
-CVM build](docs/SOURCE-PDF.md#build-a-journal-article) completes it directly.
-The first PGFPlots build with an empty format cache took 4.478 seconds.
+Latech finished first in all five warm rounds on each of the four gallery
+projects on 2026-12-29. [CVM](docs/SOURCE-PDF.md#choose-a-build-engine)
+completed the [REVTeX paper](docs/SOURCE-PDF.md#build-a-journal-article)
+in three passes with two native BibTeX runs. Its median build took 222 ms.
+The first PGFPlots build with an empty format cache took 4.565 seconds.
 ACM used fallback fonts.
 
 The separate paper and editor tables measure earlier revisions. In the
@@ -58,24 +58,24 @@ Median wall time in milliseconds. **Ratio** divides the competitor’s median by
 
 ### Complete gallery builds
 
-Latech `3263a869` · 2026-12-29 · [Raw samples](docs/showcase/results.json) · [PDFs and method](docs/showcase/README.md#method)
+Latech `b070e31f` · 2026-12-29 · [Raw samples](docs/showcase/results.json) · [PDFs and method](docs/showcase/README.md#method)
 
 | Task | Competitor | Competitor ms | Latech ms | Ratio | Latech wins |
 | --- | --- | ---: | ---: | ---: | ---: |
-| PGFPlots | pdfLaTeX | 1132.27 | 303.76 | 3.728× | 5/5 |
-| PGFPlots | XeLaTeX | 1302.51 | 303.76 | 4.288× | 5/5 |
-| PGFPlots | LuaLaTeX | 1993.21 | 303.76 | 6.562× | 5/5 |
-| Beamer | pdfLaTeX | 1433.32 | 469.70 | 3.052× | 5/5 |
-| Beamer | XeLaTeX | 1583.49 | 469.70 | 3.371× | 5/5 |
-| Beamer | LuaLaTeX | 2333.38 | 469.70 | 4.968× | 5/5 |
-| ACM | pdfLaTeX | 1166.16 | 333.18 | 3.500× | 5/5 |
-| ACM | XeLaTeX | 5888.85 | 333.18 | 17.675× | 5/5 |
-| ACM | LuaLaTeX | 7099.25 | 333.18 | 21.307× | 5/5 |
-| REVTeX | pdfLaTeX | 852.57 | 926.34 | 0.920× | 0/5 |
-| REVTeX | XeLaTeX | 1152.69 | 926.34 | 1.244× | 5/5 |
-| REVTeX | LuaLaTeX | 2402.44 | 926.34 | 2.593× | 5/5 |
+| PGFPlots | pdfLaTeX | 1114.22 | 309.79 | 3.597× | 5/5 |
+| PGFPlots | XeLaTeX | 1302.95 | 309.79 | 4.206× | 5/5 |
+| PGFPlots | LuaLaTeX | 1951.87 | 309.79 | 6.301× | 5/5 |
+| Beamer | pdfLaTeX | 1439.64 | 478.62 | 3.008× | 5/5 |
+| Beamer | XeLaTeX | 1562.41 | 478.62 | 3.264× | 5/5 |
+| Beamer | LuaLaTeX | 2320.33 | 478.62 | 4.848× | 5/5 |
+| ACM | pdfLaTeX | 1169.45 | 336.28 | 3.478× | 5/5 |
+| ACM | XeLaTeX | 5816.89 | 336.28 | 17.298× | 5/5 |
+| ACM | LuaLaTeX | 7102.90 | 336.28 | 21.122× | 5/5 |
+| REVTeX | pdfLaTeX | 866.82 | 222.10 | 3.903× | 5/5 |
+| REVTeX | XeLaTeX | 1159.17 | 222.10 | 5.219× | 5/5 |
+| REVTeX | LuaLaTeX | 2423.03 | 222.10 | 10.910× | 5/5 |
 
-**First use.** With an empty Latech format cache, the PGFPlots paper took 4.48 seconds in a separate build. All timed rounds above used warm formats.
+**First use.** With an empty Latech format cache, the PGFPlots paper took 4.56 seconds in a separate build. All timed rounds above used warm formats.
 
 ### Paper builds and resource use
 
@@ -135,10 +135,10 @@ across identical builds. Editing the body runs TeX again. Use
 `LATECH_TIMINGS=1` to see where time goes.
 
 **Render gallery.** Compare [16 PDFs from four engines](docs/showcase/README.md).
-On 2026-12-29, [Latech `3263a869`](https://github.com/leanderriefel/latech/commit/3263a869b08a1b8d94efddc50aef3199f07e09a5)
+On 2026-12-29, [Latech `b070e31f`](https://github.com/leanderriefel/latech/commit/b070e31f67412f5afa19faa89f68573b4a10279d)
 matched pdfLaTeX pixel for pixel on all nine pages at 144 dpi. All 124
 links and 14 bookmarks matched. [REVTeX text extraction](docs/DOCUMENT-MATRIX.md#revtex-text-extraction)
-and [Beamer’s per-page font lists](docs/BENCHMARKS.md#gallery-method-and-output-checks)
+and [the per-page font lists in Beamer and REVTeX](docs/BENCHMARKS.md#gallery-method-and-output-checks)
 differed.
 
 **Editor.** PDF exports run once by default. To [resolve references and

@@ -1,17 +1,17 @@
 # External benchmarks
 
-Latech finished first in all five rounds on PGFPlots, Beamer and ACM.
-pdfLaTeX finished first in every REVTeX round. Across the four projects,
-Latech finished sooner in 55 of 60 paired comparisons. These results
-apply to the specific documents, fonts and versions tested on this machine.
+Latech finished ahead of pdfLaTeX, XeLaTeX and LuaLaTeX in all 60 paired
+comparisons. Each engine built PGFPlots, Beamer, ACM and REVTeX in five
+warm rounds. These results apply to the documents, fonts and software
+versions tested on this machine.
 
 The [gallery](showcase/README.md) measured Latech
-[`3263a869`](https://github.com/leanderriefel/latech/commit/3263a869b08a1b8d94efddc50aef3199f07e09a5)
+[`b070e31f`](https://github.com/leanderriefel/latech/commit/b070e31f67412f5afa19faa89f68573b4a10279d)
 on 2026-12-29. The separate paper tests measured
 [`a0778e51`](https://github.com/leanderriefel/latech/commit/a0778e51bbafc831c9961260b2d7d85052ba4df8)
 on 2026-12-27. pdfLaTeX finished sooner in all 24 paper pairs. Both runs
 started fresh processes with warm formats and disabled finished PDF reuse.
-The separate first builds with empty format caches took 4.478 seconds for
+The separate first builds with empty format caches took 4.565 seconds for
 the PGFPlots gallery example and 20.891 seconds for the research paper
 on the earlier revision.
 
@@ -25,24 +25,24 @@ Median wall time (minimum–maximum) in milliseconds. **Ratio** divides the comp
 
 ### Complete gallery builds
 
-Latech `3263a869` · 2026-12-29 · [Raw samples](../docs/showcase/results.json) · [PDFs and method](../docs/showcase/README.md#method)
+Latech `b070e31f` · 2026-12-29 · [Raw samples](../docs/showcase/results.json) · [PDFs and method](../docs/showcase/README.md#method)
 
 | Task | Competitor | Competitor ms | Latech ms | Ratio | Latech wins |
 | --- | --- | ---: | ---: | ---: | ---: |
-| PGFPlots | pdfLaTeX | 1132.27 (1077.11–1152.36) | 303.76 (287.93–333.34) | 3.728× | 5/5 |
-| PGFPlots | XeLaTeX | 1302.51 (1286.83–1312.40) | 303.76 (287.93–333.34) | 4.288× | 5/5 |
-| PGFPlots | LuaLaTeX | 1993.21 (1900.13–2014.13) | 303.76 (287.93–333.34) | 6.562× | 5/5 |
-| Beamer | pdfLaTeX | 1433.32 (1361.31–1449.07) | 469.70 (455.39–500.34) | 3.052× | 5/5 |
-| Beamer | XeLaTeX | 1583.49 (1547.60–1653.31) | 469.70 (455.39–500.34) | 3.371× | 5/5 |
-| Beamer | LuaLaTeX | 2333.38 (2254.89–2377.49) | 469.70 (455.39–500.34) | 4.968× | 5/5 |
-| ACM | pdfLaTeX | 1166.16 (1109.57–1193.07) | 333.18 (318.61–353.29) | 3.500× | 5/5 |
-| ACM | XeLaTeX | 5888.85 (5769.05–6112.56) | 333.18 (318.61–353.29) | 17.675× | 5/5 |
-| ACM | LuaLaTeX | 7099.25 (6975.40–7294.78) | 333.18 (318.61–353.29) | 21.307× | 5/5 |
-| REVTeX | pdfLaTeX | 852.57 (820.04–883.49) | 926.34 (900.45–942.65) | 0.920× | 0/5 |
-| REVTeX | XeLaTeX | 1152.69 (1111.56–1208.29) | 926.34 (900.45–942.65) | 1.244× | 5/5 |
-| REVTeX | LuaLaTeX | 2402.44 (2331.70–2422.61) | 926.34 (900.45–942.65) | 2.593× | 5/5 |
+| PGFPlots | pdfLaTeX | 1114.22 (1069.29–1168.39) | 309.79 (305.15–389.79) | 3.597× | 5/5 |
+| PGFPlots | XeLaTeX | 1302.95 (1254.26–1360.90) | 309.79 (305.15–389.79) | 4.206× | 5/5 |
+| PGFPlots | LuaLaTeX | 1951.87 (1883.21–1962.49) | 309.79 (305.15–389.79) | 6.301× | 5/5 |
+| Beamer | pdfLaTeX | 1439.64 (1367.57–1502.10) | 478.62 (464.99–552.12) | 3.008× | 5/5 |
+| Beamer | XeLaTeX | 1562.41 (1550.26–1599.80) | 478.62 (464.99–552.12) | 3.264× | 5/5 |
+| Beamer | LuaLaTeX | 2320.33 (2259.79–2353.95) | 478.62 (464.99–552.12) | 4.848× | 5/5 |
+| ACM | pdfLaTeX | 1169.45 (1112.34–1183.42) | 336.28 (328.15–348.42) | 3.478× | 5/5 |
+| ACM | XeLaTeX | 5816.89 (5629.53–6045.73) | 336.28 (328.15–348.42) | 17.298× | 5/5 |
+| ACM | LuaLaTeX | 7102.90 (6985.29–7533.74) | 336.28 (328.15–348.42) | 21.122× | 5/5 |
+| REVTeX | pdfLaTeX | 866.82 (831.11–953.48) | 222.10 (210.74–265.23) | 3.903× | 5/5 |
+| REVTeX | XeLaTeX | 1159.17 (1147.87–1260.03) | 222.10 (210.74–265.23) | 5.219× | 5/5 |
+| REVTeX | LuaLaTeX | 2423.03 (2369.47–2512.71) | 222.10 (210.74–265.23) | 10.910× | 5/5 |
 
-**First use.** With an empty Latech format cache, the PGFPlots paper took 4.48 seconds in a separate build. All timed rounds above used warm formats.
+**First use.** With an empty Latech format cache, the PGFPlots paper took 4.56 seconds in a separate build. All timed rounds above used warm formats.
 
 ### Paper builds and resource use
 
@@ -152,11 +152,10 @@ includes startup, all passes and writing the PDF. XeLaTeX includes conversion
 from XDV on every pass.
 
 Latech used the default Linux [engine selection](SOURCE-PDF.md#choose-a-build-engine).
-CVM handled PGFPlots, Beamer and ACM in two passes each. On REVTeX the
-CLI tried CVM, then completed the build with Blood in three passes. The
-timings include the fallback and two native BibTeX runs. The reference
-engines also ran BibTeX twice. The first REVTeX warmup created the Blood
-format. All five timed rounds reused it.
+CVM completed PGFPlots, Beamer and ACM in two passes each. REVTeX took
+three passes with two native BibTeX runs. The reference engines also ran
+BibTeX twice on that project. Latech created the CVM format during the
+PGFPlots warmup and reused it throughout the timed rounds.
 
 The runner issued 277 commands across 16 warmups, 80 measured builds and
 one separate first use. Of 81 distinct PDFs, 65 differed in bytes from
@@ -165,16 +164,29 @@ outlines and RGB hashes. Of the 20 timed Latech PDFs, 15 were identical to
 their warmups. Only XMP timestamps and instance IDs changed in the five
 ACM PDFs. We checked the original files before isolating those differences.
 
-The CVM PDFs are larger than the [December 27 gallery files](https://github.com/leanderriefel/latech/tree/3263a869b08a1b8d94efddc50aef3199f07e09a5/docs/showcase).
-PGFPlots grew from 69,226 to 90,646 bytes, Beamer from 65,139 to 102,191
-bytes and ACM from 155,922 to 202,274 bytes. The REVTeX PDF is unchanged.
+Compared with the [earlier gallery](https://github.com/leanderriefel/latech/tree/b070e31f67412f5afa19faa89f68573b4a10279d/docs/showcase)
+measured at `3263a869`, the Latech PDFs changed as follows.
+
+| Document | Previous bytes | Current bytes |
+| --- | ---: | ---: |
+| PGFPlots | 90,646 | 78,853 |
+| Beamer | 102,191 | 92,279 |
+| ACM | 202,274 | 179,336 |
+| REVTeX | 165,909 | 190,161 |
+
+The REVTeX file grew when the build moved from Blood to CVM.
+The [native encoder](PERFORMANCE.md#native-pdf-streams-on-2026-12-29)
+and [Type 1 font encoding](SOURCE-PDF.md#type-1-fonts-in-cvm) reduced
+file sizes in separate comparisons on CVM.
 
 Latech and pdfLaTeX matched pixel for pixel on all nine pages at 144 dpi.
 All 124 links and 14 bookmarks matched.
 [REVTeX text extraction](DOCUMENT-MATRIX.md#revtex-text-extraction) differed.
 The Beamer PDFs embedded the same six fonts. Latech listed all six on
 every page. pdfLaTeX listed two on the title page and five on each
-remaining page. These resource lists affect the structure digest.
+remaining page. In REVTeX, both PDFs embedded 15 fonts. Latech listed
+all 15 on both pages. pdfLaTeX listed 15 on the first page and 10 on the
+second. These resource lists affect the structure digest.
 
 XeLaTeX and LuaLaTeX produced different pixels and links from Latech on
 every project. The ACM installation lacked Libertine, Inconsolata and

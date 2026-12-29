@@ -1,6 +1,6 @@
 # Latech render gallery
 
-Built 2026-12-29 with [Latech `3263a86`](https://github.com/leanderriefel/latech/commit/3263a869b08a1b8d94efddc50aef3199f07e09a5) and three TeX Live engines. Open a preview to inspect its complete PDF. Each project uses identical source files across all four engines.
+Built 2026-12-29 with [Latech `b070e31`](https://github.com/leanderriefel/latech/commit/b070e31f67412f5afa19faa89f68573b4a10279d) and three TeX Live engines. Open a preview to inspect its complete PDF. Each project uses identical source files across all four engines.
 
 [Build times](#build-times) · [Method](#method) · [Raw measurements](results.json)
 
@@ -92,12 +92,14 @@ Median seconds per complete build, with the full range in parentheses. Each cell
 
 | Document | Latech | pdfLaTeX | XeLaTeX | LuaLaTeX |
 | --- | ---: | ---: | ---: | ---: |
-| [PGFPlots](../../examples/charging-curve) | 0.30 (0.29–0.33) | 1.13 (1.08–1.15) | 1.30 (1.29–1.31) | 1.99 (1.90–2.01) |
-| [Beamer](../../examples/charging-slides) | 0.47 (0.46–0.50) | 1.43 (1.36–1.45) | 1.58 (1.55–1.65) | 2.33 (2.25–2.38) |
-| [ACM](../../examples/lost-sample) | 0.33 (0.32–0.35) | 1.17 (1.11–1.19) | 5.89 (5.77–6.11) | 7.10 (6.98–7.29) |
-| [REVTeX](../../examples/thermal-ring) | 0.93 (0.90–0.94) | 0.85 (0.82–0.88) | 1.15 (1.11–1.21) | 2.40 (2.33–2.42) |
+| [PGFPlots](../../examples/charging-curve) | 0.31 (0.31–0.39) | 1.11 (1.07–1.17) | 1.30 (1.25–1.36) | 1.95 (1.88–1.96) |
+| [Beamer](../../examples/charging-slides) | 0.48 (0.46–0.55) | 1.44 (1.37–1.50) | 1.56 (1.55–1.60) | 2.32 (2.26–2.35) |
+| [ACM](../../examples/lost-sample) | 0.34 (0.33–0.35) | 1.17 (1.11–1.18) | 5.82 (5.63–6.05) | 7.10 (6.99–7.53) |
+| [REVTeX](../../examples/thermal-ring) | 0.22 (0.21–0.27) | 0.87 (0.83–0.95) | 1.16 (1.15–1.26) | 2.42 (2.37–2.51) |
 
-**First use.** Starting with an empty Latech format cache, the PGFPlots paper took 4.48 seconds in a separate run. This includes creating the reusable LaTeX format. The reference distribution ships prebuilt formats.
+**Latech was fastest on every timed project.** Its slowest run on each project finished before any of the other engines on that project.
+
+**First use.** Starting with an empty Latech format cache, the PGFPlots paper took 4.56 seconds in a separate run. This includes creating the reusable LaTeX format. The reference distribution ships prebuilt formats.
 
 linux, AMD EPYC-Rome Processor, 8 logical CPUs. Results apply to this machine and these documents. Other fonts, line breaks and graphics backends can change the work each engine does.
 
