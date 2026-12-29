@@ -172,6 +172,33 @@ before publication begins, the command returns `ContentModified` (`-32801`).
 Cancellation before publication also preserves the previous output. Roots
 outside the configured profile use the article compiler.
 
+### Export the research paper
+
+The [research paper](../examples/research-paper/main.tex) needs a bibliography
+and settled references. The editor runs one TeX pass per export. In the
+example directory, prepare the files with the CLI first. Set `FORMAT` to the
+absolute path of the saved format and `TEXLIVE_ROOT` to the installation root.
+
+```sh
+latech source-pdf main.tex --format "$FORMAT" --texlive-root "$TEXLIVE_ROOT" \
+  --managed-output main.aux --managed-output main.out --bibtex \
+  --max-tokens 32000000 -o main.pdf
+```
+
+Open `main.tex` and use its document URI as `rootUri` in the
+[source profile](#source-kernel-diagnostics-and-pdf-compilation). Select the
+same format and TeX Live trees used for the CLI build.
+Set `managedOutputs` to `["main.aux", "main.out"]` and `maxPdfTokens` to
+`32000000`. Leave `maxTokens` unset for the default diagnostic limit.
+Run `latech.compile` to export the current buffer. Repeat the CLI step on
+saved sources after changes that require another bibliography or reference
+pass.
+
+With the 2025-11-01 LaTeX kernel on Linux, this export exceeded 16 million
+tokens. At 32 million tokens the PDF, AUX and OUT files matched the CLI
+byte for byte. Both pages matched pdfLaTeX at 144 dpi. Other documents and
+format versions can require a different budget.
+
 ### Export with dvips
 
 For a document that uses `\usepackage[dvips]{graphicx}`, set `\pdfoutput=0`

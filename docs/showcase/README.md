@@ -194,6 +194,14 @@ Lua font-loader fallback, changed output or a failed build stop a refresh.
 Inspect `partial.json` and the per-build logs for failed warmups. Only a
 complete `results.json` can be published.
 
+For new measurements the runner sets `LATECH_BUILD_STATUS=1` and uses the CLI's
+default engine selection. It checks which engines created or reused their
+formats, counts completed native BibTeX runs and records the format hashes
+in `results.json`. Keep both `warm-cache` and `empty-cache` with the run.
+Replay checks the cache files and requires the same engines, in order, as
+the warmup for each document. The compiler revision check includes the
+native accelerator.
+
 #### Verify and publish locally
 
 Every warmup must match its recorded SHA-256.
@@ -217,8 +225,8 @@ compiler inputs. Review the files before committing.
 
 `--check` compares compiler inputs against the recorded revision. After
 compiler changes, use `--artifacts-only` with both Poppler tools to check
-the published gallery independently of the current compiler. Blood accepts
-the historical `empty-cache` format location and the current
-`empty-cache/formats` layout.
+the published gallery independently of the current compiler. For historical
+runs, the verifier accepts a Blood format in
+`empty-cache` or `empty-cache/formats`.
 
 For other native workloads see [performance notes](../PERFORMANCE.md).
