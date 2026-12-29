@@ -106,6 +106,7 @@ static bool load_cache(Job *j, CvmHost *host) {
     if (host->clock) {
         for (unsigned i = 0; i < CVM_CLOCK_FIELDS; i++)
             if ((h->observed_clock & (1u << i)) && h->clock.registers[i] != host->clock->registers[i]) return false;
+        if (strnlen(h->clock.timestamp, sizeof h->clock.timestamp) != strlen(host->clock->timestamp)) return false;
         if ((h->observed_clock & CVM_CREATION_DATE) &&
             memcmp(h->clock.timestamp, host->clock->timestamp, sizeof h->clock.timestamp)) return false;
     }

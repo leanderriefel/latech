@@ -583,6 +583,7 @@ typedef struct {
     T data_start, relocations;
     char timestamp[sizeof(((CvmClock *)0)->timestamp)];
     uint32_t observed_clock;
+    T startup_stamp, startup_body, creation_reads;
     T capacity, top, at, nt, nb, depth, ns, ncond, na, rec, restricted, custom;
     T rescanned, after, delayed[DEPTH];
     uint64_t remaining;
@@ -639,7 +640,9 @@ static inline void charge(VM *v, T n) {
 }
 
 static inline Eq meaning(VM *v, T t) {
-    return t >= CS ? v->im->eq[t - CS] : (Eq){.op = Character, .val = (int)t};
+    if (t < CS) return (Eq){.op = Character, .val = (int)t};
+    if (t == v->startup_stamp) v->observed_clock |= CVM_CREATION_DATE;
+    return v->im->eq[t - CS];
 }
 
 static inline int cat(T t) {
@@ -2376,7 +2379,10 @@ static void convert(VM *v, Eq e, int mode) {
         break;
     }
     case Revision:
-        if (e.val == 3) v->observed_clock |= CVM_CREATION_DATE;
+        if (e.val == 3) {
+            v->creation_reads++;
+            v->observed_clock |= CVM_CREATION_DATE;
+        }
         text(v, e.val == 3   ? v->timestamp
                 : e.val == 0 ? ".6"
                 : e.val == 1 ? "28"
@@ -2616,6 +2622,23 @@ static T next(VM *v, int mode) {
     }
 }
 
+// The stock LaTeX everyjob hook expands the timestamp into a constant.
+// Treat the first exact copy as storage until its binding is consulted.
+// A second expansion or any lookup (including let and ifx) pins the clock.
+static void startup_date(VM *v, T key, T id) {
+    static const char name[] = "c_sys_timestamp_str";
+    Image *m = v->im;
+    if (v->depth || m->length[key] != sizeof name - 1 ||
+        memcmp(m->name + m->offset[key], name, sizeof name - 1)) return;
+    T *body = m->pool + id;
+    if (body[1] || body[0] != strlen(v->timestamp)) return;
+    for (T i = 0; i < body[0]; i++)
+        if (body[i + 2] != other(v->timestamp[i])) return;
+    v->startup_stamp = key + CS;
+    v->startup_body = id;
+    v->observed_clock &= ~CVM_CREATION_DATE;
+}
+
 static void define(VM *v, int kind, T flags) {
     T key = target(v), start = v->nt, argc = 0, brace = 0;
     v->restricted++;
@@ -2667,6 +2690,8 @@ static void define(VM *v, int kind, T flags) {
     v->restricted--;
     if (brace) tmp(v, brace);
     T id = store(v, start, prefix);
+    if (!v->stack->line && v->creation_reads == 1 && !v->startup_stamp && v->host && v->host->clock)
+        startup_date(v, key, id);
     set(v, key, (Eq){.op = Macro, .val = id, .flags = flags & ~GLOBAL}, (flags | kind) & GLOBAL);
 }
 

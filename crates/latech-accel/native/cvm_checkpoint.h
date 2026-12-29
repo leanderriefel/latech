@@ -10,7 +10,7 @@ typedef struct {
     Glue last_skip;
     BoxSize last_box;
     bool eof[16];
-    T nodes, output;
+    T nodes, output, startup_body;
     Layout layout;
     Typeface font[FONTS];
     Image image;
@@ -122,6 +122,7 @@ static void checkpoint(VM *v, T begin) {
     memcpy(p->eof, v->eof, sizeof v->eof);
     memcpy(p->font, v->font, sizeof p->font);
     p->output = v->out_len;
+    if (!(v->observed_clock & CVM_CREATION_DATE)) p->startup_body = v->startup_body;
     size_t len = pool_offset(p) + 4ull * v->im->used;
     Byte *data = v->host->capture(v->host->context, f->pos + 10, len, v->observed_clock);
     if (!data) goto done;
@@ -156,6 +157,13 @@ static void resume_preamble(VM *v, const Byte *src, size_t n) {
     v->im = &p->image;
     for (T i = 0; i < v->im->count; i++) v->outer |= (v->im->eq[i].flags & OUTER) != 0;
     v->im->pool = (T *)((Byte *)p + pool_offset(p));
+    if (p->startup_body) {
+        T id = p->startup_body;
+        size_t len = h->clock ? strlen(h->clock->timestamp) : 0;
+        if (!len || id >= v->im->used || len + 2 > v->im->used - id || v->im->pool[id] != len)
+            fail(v, FORMAT);
+        for (T i = 0; i < len; i++) v->im->pool[id + 2 + i] = other(h->clock->timestamp[i]);
+    }
     v->remaining = p->remaining;
     memcpy(v->timestamp, p->timestamp, sizeof v->timestamp);
     v->custom = v->rebuild = true;
