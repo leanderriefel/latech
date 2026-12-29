@@ -257,6 +257,9 @@ priv fn run_source(context: SourceContext, snapshot: SourceSnapshot, mut files: 
         engine.set_execution_token_budget(profile.tokens) catch {
             failure => return .Err(latech.core.project.ProjectError { error: failure, source_map: Box.new(engine.take_source_map()) }),
         }
+        engine.enable_source_typesetting() catch {
+            failure => return .Err(latech.core.project.ProjectError { error: failure, source_map: Box.new(engine.take_source_map()) }),
+        }
         try latech.pdf.execute_source(mut engine)
     }
     outcome?
@@ -516,13 +519,29 @@ priv fn preceding_token(doc: Document, mut end: u64) -> Option<latech.core.lexer
     .None
 }
 
-priv fn prefer_literal_binding(doc: Document, raw: latech.core.source.Span, target: Option<latech.core.source.Span>) -> bool {
+priv fn token_index(doc: Document, raw: latech.core.source.Span) -> u64 {
     let low: u64 = 0
     let high = doc.syntax.tokens.len()
     while low < high {
         let mid = low + (high - low) / 2
         if doc.syntax.tokens[mid].span.start < raw.start { low = mid + 1 } else { high = mid }
     }
+    low
+}
+
+priv fn execution_site(doc: Document, raw: latech.core.source.Span) -> ExecutedSite {
+    let span = raw
+    if doc.text.byte(raw.start) != '\\' {
+        let before = token_index(doc, raw)
+        if preceding_token(doc, mut before) is .Some(token) && token.span.slice(doc.text) == .Some("\\csname") {
+            span = token.span
+        }
+    }
+    ExecutedSite { revision: doc.generation, span }
+}
+
+priv fn prefer_literal_binding(doc: Document, raw: latech.core.source.Span, target: Option<latech.core.source.Span>) -> bool {
+    let low = token_index(doc, raw)
     let token = preceding_token(doc, mut low) ?? return false
     if doc.text.byte(raw.start) != '\\' && token.span.slice(doc.text) == .Some("\\csname") {
         // Keep the literal name between \csname and \endcsname selected.
@@ -673,9 +692,10 @@ priv fn resolve_executed_call(compiler: Compiler, docs: Documents, uri: str, at:
     let index = doc.symbol_at(at)?
     let symbol = doc.syntax.symbols[index]
     if symbol.kind != .MacroReference { return .None }
+    let here = execution_site(doc, symbol.span)
     let resolved: Option<ResolvedTarget> = compiler.state.with { state =>
         if state.definitions is .Some(defs) && state.latest.lookup(defs.root_uri) == .Some(defs.generation) {
-            match defs.calls.lookup(ExecutedSite { revision: doc.generation, span: symbol.span }) {
+            match defs.calls.lookup(here) {
                 .Some(.Ambiguous) => .Some(.Ambiguous),
                 .Some(.Bound(name_id, .Open(site))) => {
                     if defs.names.get_cloned(name_id.to_u64()) is .Some(name) {
@@ -773,7 +793,7 @@ priv struct StaticRefCandidate {
 
 priv enum DynamicRefLookup {
     Ambiguous
-    Matched(TargetSite, Option<u32>, Option<ClosedTargetFile>, Vec<ExecutedSite>)
+    Matched(TargetSite, Option<ClosedTargetFile>, Vec<ExecutedSite>)
     NoDynamic
 }
 
@@ -795,7 +815,7 @@ priv fn collect_static_macro_refs(p: Project, docs: Documents, uri: str, index: 
     let rows: Vec<StaticRefCandidate> = []
     for file in members {
         let other = p.document(docs, file)?
-        let open_rev: Option<u64> = if docs.get(file) is .Some(open_doc) { .Some(open_doc.generation) } else { .None }
+        let open = docs.get(file).is_some()
         for i in 0..other.syntax.symbols.len() {
             let s = other.syntax.symbols[i]
             if definition_kind(s.kind) != .Some(.MacroDefinition) { continue }
@@ -803,8 +823,8 @@ priv fn collect_static_macro_refs(p: Project, docs: Documents, uri: str, index: 
             let .Some(bound) = resolve_site(p, docs, members, file, i) else { continue }
             if bound != site { continue }
             let range = other.range(s.span)?
-            let open_call: Option<ExecutedSite> = if s.kind == .MacroReference && open_rev is .Some(rev) {
-                .Some(ExecutedSite { revision: rev, span: s.span })
+            let open_call: Option<ExecutedSite> = if s.kind == .MacroReference && open {
+                .Some(execution_site(other, s.span))
             } else { .None }
             rows.push(StaticRefCandidate { uri: file.clone(), range, open_call })
         }
@@ -826,8 +846,7 @@ priv fn append_open_call_locations(docs: Documents, calls: [ExecutedSite], mut o
     }
 }
 
-priv fn filter_contradicted_static(compiler: Compiler, target_site: TargetSite, name_filter: Option<u32>,
-                                   move candidates: Vec<StaticRefCandidate>) -> (Vec<RefLocation>, bool) {
+priv fn untraced_references(compiler: Compiler, move candidates: Vec<StaticRefCandidate>) -> (Vec<RefLocation>, bool) {
     compiler.state.with { state =>
         let .Some(defs) = state.definitions else {
             return ([RefLocation { uri: c.uri, range: c.range } for c in move candidates], false)
@@ -838,20 +857,11 @@ priv fn filter_contradicted_static(compiler: Compiler, target_site: TargetSite, 
         let kept: Vec<RefLocation> = []
         let removed = false
         for c in move candidates {
-            let contradicted = false
-            if c.open_call is .Some(call_site) {
-                match defs.calls.lookup(call_site) {
-                    .Some(.Ambiguous) => contradicted = true,
-                    .Some(.Bound(n, site)) => {
-                        if site != target_site || (name_filter is .Some(expected) && n != expected) {
-                            contradicted = true
-                        }
-                    },
-                    _ => (),
-                }
+            if c.open_call is .Some(call_site) && defs.calls.lookup(call_site) is .Some(.Ambiguous | .Bound(_, _)) {
+                removed = true
+                continue
             }
-            if contradicted { removed = true }
-            else { kept.push(RefLocation { uri: c.uri, range: c.range }) }
+            kept.push(RefLocation { uri: c.uri, range: c.range })
         }
         (kept, removed)
     }
@@ -880,7 +890,8 @@ priv fn source_references(compiler: Compiler, project: Project, docs: Documents,
     let index = doc.symbol_at(at)?
     let symbol = doc.syntax.symbols[index]
     if !(symbol.kind is .MacroReference | .MacroDefinition) { return .None }
-    let here = ExecutedSite { revision: doc.generation, span: symbol.span }
+    let here = if symbol.kind == .MacroReference { execution_site(doc, symbol.span) }
+        else { ExecutedSite { revision: doc.generation, span: symbol.span } }
     let lookup: Option<DynamicRefLookup> = compiler.state.with { state =>
         let .Some(defs) = state.definitions else { return .None }
         if state.latest.lookup(defs.root_uri) != .Some(defs.generation) { return .None }
@@ -908,7 +919,7 @@ priv fn source_references(compiler: Compiler, project: Project, docs: Documents,
                             matched.push(call)
                         }
                     }
-                    return .Some(.Matched(target_site, .Some(name_id), move closed_file, move matched))
+                    return .Some(.Matched(target_site, move closed_file, move matched))
                 },
                 .Unavailable => return .Some(.NoDynamic),
             }
@@ -921,13 +932,13 @@ priv fn source_references(compiler: Compiler, project: Project, docs: Documents,
             }
         }
         if !matched.is_empty() {
-            return .Some(.Matched(def_target, .None, .None, move matched))
+            return .Some(.Matched(def_target, .None, move matched))
         }
         .Some(.NoDynamic)
     }
     match move lookup? {
         .Ambiguous => .Some(.Array([])),
-        .Matched(target_site, name_filter, closed_file, matched_calls) => {
+        .Matched(target_site, closed_file, matched_calls) => {
             let (target_uri, target_span, target_range): (str, latech.core.source.Span, Range) = match target_site {
                 .Open(exec) => {
                     if exec.revision == doc.generation {
@@ -961,7 +972,7 @@ priv fn source_references(compiler: Compiler, project: Project, docs: Documents,
             if project.document(docs, target_uri) is .Some(target_doc) &&
                 find_macro_definition_index(target_doc, target_span) is .Some(def_idx) &&
                 collect_static_macro_refs(project, docs, target_uri, def_idx, include_declaration) is .Some((_, static_candidates)) {
-                let (filtered, _) = filter_contradicted_static(compiler, target_site, name_filter, move static_candidates)
+                let (filtered, _) = untraced_references(compiler, move static_candidates)
                 rows.append_move(move filtered)
             }
             .Some(sort_and_dedup_refs(move rows))
@@ -970,7 +981,7 @@ priv fn source_references(compiler: Compiler, project: Project, docs: Documents,
             let (site, static_candidates) = collect_static_macro_refs(project, docs, uri, index, include_declaration)?
             let target_doc = docs.get(site.uri)?
             let def_span = target_doc.syntax.symbols[site.symbol].span
-            let def_target = TargetSite.Open(ExecutedSite { revision: target_doc.generation, span: def_span })
+            let def_target = TargetSite.Open(execution_site(target_doc, def_span))
             let extra_calls: Vec<ExecutedSite> = compiler.state.with { state =>
                 let found: Vec<ExecutedSite> = []
                 if state.definitions is .Some(defs) && state.latest.lookup(defs.root_uri) == .Some(defs.generation) {
@@ -982,7 +993,7 @@ priv fn source_references(compiler: Compiler, project: Project, docs: Documents,
                 }
                 found
             }
-            let (filtered, removed) = filter_contradicted_static(compiler, def_target, .None, move static_candidates)
+            let (filtered, removed) = untraced_references(compiler, move static_candidates)
             if extra_calls.is_empty() && !removed { return .None }
             let rows: Vec<RefLocation> = move filtered
             append_open_call_locations(docs, extra_calls.view_of(), mut rows)

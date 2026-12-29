@@ -644,7 +644,9 @@ character operands and ambiguous renames remain outside this raw analysis.
 
 With a [source diagnostics profile](LSP-SOURCE.md), Go to Definition, hover,
 and Find References can also use the last successful execution of the current
-root document. For example, after `\def\suffix{ice}` and
+root document. The server typesets the document in memory, so the trace
+includes calls in ordinary paragraphs and section headings.
+For example, after `\def\suffix{ice}` and
 `\expandafter\def\csname serv\suffix\endcsname{}`, a direct call to
 `\service` jumps to the defining `\csname` token, hovers with the resolved
 `\service` name, file basename, 1-based line, and a bounded definition-line
@@ -670,6 +672,12 @@ call site or an open definition site returns all unambiguous executed call
 sites across open buffers that resolved to that definition (plus the
 declaration site when `includeDeclaration` is true), deduplicated with
 compatible raw-source matches and sorted deterministically.
+
+For a literal call such as `\csname service\endcsname` in the chapter,
+you can select either `service` or `\csname`. Hover highlights the selected
+part. Find References lists the executed call once, at the opening
+`\csname`. If repeated inputs bind that call to different definitions,
+both selections report the ambiguity.
 
 Each open input at either end must match exactly one current open buffer. A
 closed target must remain unopened and match the exact size and content hash
