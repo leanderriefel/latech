@@ -49,6 +49,13 @@ category-aware execution. Source-kernel diagnostics follow the existing 150 ms
 debounce. Initialization-snapshot locations are identified as frozen context,
 without linking their old ranges to potentially changed files on disk.
 
+For a warning or error in a chapter, the root diagnostic marks the input
+command. Its `relatedInformation` links to the chapter's UTF-16 range.
+If one open buffer supplied that text, the link uses its exact `didOpen`
+URI, including symlinks and percent escapes. If several open buffers
+refer to the same file with identical text, the root diagnostic remains
+visible and the server omits the ambiguous links.
+
 The diagnostic and explicit command workers each own a decoded format and
 its immutable search indexes. Their `Rc` graphs stay on their respective threads.
 The first source job on each worker loads and checks the native snapshot.

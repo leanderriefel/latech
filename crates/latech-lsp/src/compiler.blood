@@ -159,7 +159,10 @@ priv fn next_job(mut state: CompileState, now: u64) -> NextJob {
     for (uri, id) in job.inputs {
         let data = release_revision(mut state, id, true) ?? continue
         if uri == key { root = .Some((id, move data)) }
-        else { overlays.push(SourceOverlay { path: file_uri_path(uri) ?? continue, text: data, generation: id }) }
+        else {
+            let path = file_uri_path(uri) ?? continue
+            overlays.push(SourceOverlay { uri: Uri.parse(uri) ?? continue, path, text: data, generation: id })
+        }
     }
     let .Some((root_revision, text)) = move root else { return .Idle }
     let snapshot = SourceSnapshot { profile: job.profile, path: file_uri_path(key) ?? key.clone(), text, overlays }
@@ -202,37 +205,41 @@ priv fn source_progress(map: latech.core.source.SourceMap, notice: latech.core.s
     false
 }
 
-priv fn execution_report(root: Uri, context: SourceContext, map: latech.core.source.SourceMap,
+priv fn execution_report(job: CompileJob, context: SourceContext, compiler: Compiler, aliases: SourceOverlays,
+                         map: latech.core.source.SourceMap,
                          error: Option<latech.core.source.CompileError>, pages: u64, reports: u64) -> SourceReport {
     let mode = if context.format.input_mode() == .Unicode { "unicode" } else { "classic-bytes" }
     let result = SourceReport { mode: .String(mode), succeeded: error.is_none() && reports == 0,
         pages, logs: map.log_messages.len() }
     if context.format.stored_identity() is .Some(identity) { result.identity = .String(identity) }
+    let (bindings, open) = source_bindings(map, job.snapshot.overlays, aliases, job.root_revision)
     for warning in map.warnings {
         if source_progress(map, warning) { continue }
         if result.diagnostics.len() == 64 { result.omitted += 1; continue }
-        let (_, d) = source_diagnostic(root, map, warning, true, true)
+        let (_, d) = source_diagnostic(job.raw.uri, map, warning, true, true, open)
         result.diagnostics.push(move d)
     }
     if result.omitted > 0 {
         result.diagnostics.push(Diagnostic { range: zero_range(), severity: .Some(.Warning), code: .Some(.String("C0002")),
             source: .Some("latech source kernel"), message: "${result.omitted} further source compiler notices omitted by the diagnostic quota" })
     }
-    if error is .Some(e) { let (_, d) = source_diagnostic(root, map, e, false, true); result.diagnostics.push(move d) }
+    if error is .Some(e) {
+        let (_, d) = source_diagnostic(job.raw.uri, map, e, false, true, open)
+        result.diagnostics.push(move d)
+    }
+    if result.succeeded {
+        let first = context.format.source_map().expansions.len()
+        result.definitions = collect_definitions(map, first, compiler, job, bindings)
+    }
     result
 }
 
 priv fn diagnose_source(job: CompileJob, context: SourceContext, compiler: Compiler) -> SourceReport needs { std.sys.Fs, std.tasks.Tasks } {
     let (files, aliases) = source_files(job.snapshot) catch { e => return configuration_error(e.message) }
     let output = run_source(context, job.snapshot, mut files) catch {
-        failure => return execution_report(job.raw.uri, context, failure.source_map.view(), .Some(failure.error), 0, 0),
+        failure => return execution_report(job, context, compiler, aliases, failure.source_map.view(), .Some(failure.error), 0, 0),
     }
-    let report = execution_report(job.raw.uri, context, output.map, .None, output.pages.pages().len(), output.diagnostics)
-    if report.succeeded {
-        let first = context.format.source_map().expansions.len()
-        report.definitions = collect_definitions(output.map, first, compiler, job, aliases)
-    }
-    report
+    execution_report(job, context, compiler, aliases, output.map, .None, output.pages.pages().len(), output.diagnostics)
 }
 
 priv fn publish_current(out: latech.lsp.wire.Outbound, compiler: Compiler, uri: str, generation: u64,

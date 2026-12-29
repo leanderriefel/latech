@@ -186,6 +186,7 @@ priv struct SourceContext {
 }
 
 priv struct SourceOverlay {
+    priv uri: Uri
     priv path: str
     priv text: str
     priv generation: u64
@@ -209,7 +210,7 @@ priv fn source_snapshot(docs: Documents, root: str, move profile: Option<SourceP
         if uri == root { continue }
         let path = file_uri_path(uri) ?? continue
         let .Some(other) = docs.get(uri) else { continue }
-        result.overlays.push(SourceOverlay { path, text: other.text.clone(), generation: other.generation })
+        result.overlays.push(SourceOverlay { uri: Uri.parse(uri) ?? continue, path, text: other.text.clone(), generation: other.generation })
     }
     .Some(result)
 }
@@ -303,9 +304,11 @@ priv fn clipped_message(text: str, limit: u64) -> str {
     "$prefix…"
 }
 
-priv fn execution_location(root: Uri, map: latech.core.source.SourceMap, span: latech.core.source.Span) -> Option<Location> {
+priv fn execution_location(root: Uri, map: latech.core.source.SourceMap, span: latech.core.source.Span,
+                           open: Map<u64, Option<Uri>> = []) -> Option<Location> {
     let (file, local) = map.locate_display(span)?
     let uri = if map.is_main_source(file) { root.clone() }
+        else if open.lookup(map.source_index(span)?) is .Some(target) { target? }
         else if file.path.starts_with("latech:") { Uri.parse(file.path) ?? return .None }
         else { Uri.parse(output_uri(file.path)) ?? return .None }
     let index = latech.core.source.LineIndex.new(file.text)
@@ -313,12 +316,12 @@ priv fn execution_location(root: Uri, map: latech.core.source.SourceMap, span: l
 }
 
 priv fn source_diagnostic(root: Uri, map: latech.core.source.SourceMap, error: latech.core.source.CompileError,
-                          warning: bool, anchor: bool) -> (Uri, Diagnostic) {
+                          warning: bool, anchor: bool, open: Map<u64, Option<Uri>> = []) -> (Uri, Diagnostic) {
     let main = map.main_origin().span
     let primary = if error.span.start < main.start { main } else { error.span }
     let info: Vec<DiagnosticRelatedInformation> = []
     if anchor {
-        if execution_location(root, map, primary) is .Some(loc) && loc.uri != root {
+        if execution_location(root, map, primary, open) is .Some(loc) && loc.uri != root {
             info.push(DiagnosticRelatedInformation { location: loc,
                 message: if warning { "warning in included source" } else { "error in included source" } })
         }
@@ -330,18 +333,19 @@ priv fn source_diagnostic(root: Uri, map: latech.core.source.SourceMap, error: l
         }
     }
     let frozen: u64 = 0
+    let unlinked: u64 = 0
     for note in error.notes {
         if info.len() >= 8 { break }
         if note.span.start < main.start { frozen += 1; if frozen == 128 { break }; continue }
-        let .Some(location) = execution_location(root, map, note.span) else { continue }
+        let .Some(location) = execution_location(root, map, note.span, open) else { unlinked += 1; continue }
         if location.uri.as_str().len() <= 4096 {
             info.push(DiagnosticRelatedInformation { location, message: clipped_message(note.message, 1024) })
         }
     }
     let message = clipped_message(error.message, 4096)
     if frozen > 0 { message.push("\n$frozen related locations refer to immutable initialization snapshots in the selected format.") }
-    if error.notes.len() > info.len() + frozen { message.push("\nFurther related execution context omitted by the diagnostic quota.") }
-    let location = execution_location(root, map, primary) ?? Location { uri: root.clone(), range: zero_range() }
+    if error.notes.len() > info.len() + frozen + unlinked { message.push("\nFurther related execution context omitted by the diagnostic quota.") }
+    let location = execution_location(root, map, primary, open) ?? Location { uri: root.clone(), range: zero_range() }
     if anchor && location.uri != root { location = Location { uri: root.clone(), range: zero_range() } }
     let diagnostic = Diagnostic { range: location.range, severity: .Some(if warning { .Warning } else { .Error }),
         code: .Some(.String(if warning { "C0002" } else { "C0001" })), source: .Some("latech source kernel"), message }
@@ -456,7 +460,8 @@ priv fn physical_target_site(map: latech.core.source.SourceMap, bindings: Map<u6
 // Compare each read once. Repeated inputs can share a buffer or closed disk snapshot,
 // while generated text, streams, pseudo-inputs and format snapshots never resolve to disk.
 priv fn source_bindings(map: latech.core.source.SourceMap, overlays: [SourceOverlay],
-                        selected: SourceOverlays, root_revision: u64) -> Map<u64, SourceBinding> {
+                        selected: SourceOverlays, root_revision: u64) -> (Map<u64, SourceBinding>, Map<u64, Option<Uri>>) {
+    let open: Map<u64, Option<Uri>> = []
     let bindings: Map<u64, SourceBinding> = []
     bindings.insert(map.main_source, .Open(root_revision))
     let raw_sources: Set<u64> = []
@@ -472,10 +477,11 @@ priv fn source_bindings(map: latech.core.source.SourceMap, overlays: [SourceOver
             let input = overlays[k]
             if file.span.end - file.span.start == input.text.len() && file.text == input.text {
                 bindings.insert(i, .Open(input.generation))
-            }
+                open.insert(i, .Some(input.uri.clone()))
+            } else { open.insert(i, .None) }
             continue
         }
-        if selected.open.contains(key) { continue }
+        if selected.open.contains(key) { open.insert(i, .None); continue }
         if raw_sources.contains(i) || file.span.end - file.span.start != file.text.len() { continue }
         if file.path.starts_with("latech:") || !std.path.is_abs_in(std.path.host_flavor(), file.path) { continue }
         if conflicted_keys.contains(key) { continue }
@@ -501,14 +507,13 @@ priv fn source_bindings(map: latech.core.source.SourceMap, overlays: [SourceOver
         }
         for idx in drop { let _ = bindings.remove(idx) }
     }
-    bindings
+    (bindings, open)
 }
 
 priv fn collect_definitions(map: latech.core.source.SourceMap, first: u64, compiler: Compiler,
-                            job: CompileJob, selected: SourceOverlays) -> Option<Definitions> {
+                            job: CompileJob, bindings: Map<u64, SourceBinding>) -> Option<Definitions> {
     let root = map.main_source()?
     let generation = job.generation
-    let bindings = source_bindings(map, job.snapshot.overlays, selected, job.root_revision)
     let result = Definitions { root_uri: job.raw.uri.as_str().to_owned(), generation }
     let closed_ids: Map<u64, u32> = []
     let name_ids: Map<u32, u32> = []
