@@ -565,11 +565,17 @@ can fill that argument by itself. In `\frac\rm{b}`, the numerator is
 empty and the denominator keeps its original style. Use `\frac{\rm a}{b}`
 to apply the declaration to the numerator text.
 
-Text font commands such as `\textbf{a b}`, `\textit{...}`, `\texttt{...}`,
-`\textsf{...}`, `\emph{...}`, and `\textnormal{...}` accept the same plain text
-groups as `\text`; `\hbox{...}` is also available as a plain text group. Spaces
-in bold, italic, monospace, and sans-serif text become separate text runs so
-the browser applies the variant to each part. Text groups accept common text
+Text commands inherit the enclosing family, weight and shape. For example,
+`\textsf{\textbf{\textit{x}}}` produces a sans-serif bold italic run.
+In `\textit{a \text{b} c}`, only the outer letters are italic. A declaration
+such as `\rm` applies to the rest of its group. An empty declaration
+`\text{\rm}` produces an empty `mrow`. Bare `\text{}` keeps its empty `mtext`.
+
+Text font commands and `\hbox{...}` accept the same plain text groups as
+`\text`. Spaces in bold, italic, monospace and sans-serif text become
+separate text runs so the browser applies the variant to each part.
+
+Text groups accept common text
 symbols including `\textcopyright`, `\textregistered`, `\textdegree`,
 `\textsterling`, `\textdollar`, `\textendash`, `\textemdash`, the curly quote
 commands, `\textless`, `\textgreater`, `\textbar`, `\textbardbl`, `\copyright`,
@@ -1636,10 +1642,11 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-The first mismatch occurs at case 10822 in inline mode. Fast Math emits
-an empty `mtext` for `\text{\rm}`, where KaTeX leaves the math element empty.
+The first mismatch occurs at inline case 10912. For
+`\bra@set{\{}{\mid}{}{\}}\bf x`, KaTeX groups the closing brace and the
+variable together. Fast Math leaves them as siblings.
 A separate [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list. Normalized MathML matched for 55,239 of
+continued through the full list. Normalized MathML matched for 55,263 of
 56,662 expression and mode pairs. Both renderers combine the text in
 `\text{a}\space\text{b}` into one `mtext` element with a nonbreaking space.
 Fast Math rejected 5,756 of the 6,367 inputs KaTeX rejected.

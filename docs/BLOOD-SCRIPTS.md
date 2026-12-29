@@ -179,23 +179,42 @@ The other seven runtime files matched byte for byte.
 ## Fast Math comparison
 
 Fast Math passed all 88 native package tests and 2,228 feature assertions.
-The 38,972 differential cases from `88376971` kept the same outcomes.
-All 12,468 successful renders had identical MathML. All 26,504 rejections
-kept their positions. In 40 cases the parser now reports `Unexpected \right`
-instead of asking for a grouped argument to `\right`. The module measures
-818,725 bytes and retains zero imports and the same six exports.
+Compared with `0c13e84d`, the 38,972 differential cases retained the same
+12,468 MathML results and 26,504 errors, including messages and positions.
+The WASM module measures 818,795 bytes with zero imports and six exports.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md#feature-checks)
-stops at case 10822. For inline `\text{\rm}`, Fast Math emits an empty
-`mtext` element where KaTeX leaves the math element empty. A diagnostic
-run continued through the full list.
+first differs at inline case 10912. In `\bra@set{\{}{\mid}{}{\}}\bf x`,
+KaTeX groups the closing brace and the variable in one row. Fast Math
+emits them as siblings. A diagnostic run continued through the full list.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 55,239 | 1,423 | 56,662 |
+| Normalized MathML by expression and display mode | 55,263 | 1,399 | 56,662 |
 | Both engines reject the input | 5,756 | 611 | 6,367 |
 
-Fast Math produced a different tree for 966 valid pairs and rejected 457.
+Fast Math produced a different tree for 942 valid pairs and rejected 457.
+The rejection comparison counts any exception from KaTeX, including 47
+exceptions outside its usual parse errors.
+
+### Text font declarations
+
+Compared with `0c13e84d`, 24 more expression and mode pairs matched.
+All 34 changed MathML results matched the reference, including attributes.
+Ten already agreed after normalization. Native and WASM agreed on all
+63,029 pairs. Every previous match and rejection held.
+
+A separate manual check compared text content and `mathvariant` in 2,600
+expressions. It nested two commands from `\text`, `\textit`, `\textup`,
+`\textbf`, `\textmd`, `\textsf`, `\textrm`, `\texttt`, `\textnormal` and `\emph`. Each pair
+wrapped `A` or `a--b`, either alone or with one of `\rm`, `\it`, `\tt`, `\bf`,
+`\sf` and `\cal` in the outer or inner group. All 2,600 matched KaTeX.
+
+### Single-token arguments through `0c13e84d`
+
+The 38,972 differential cases from `88376971` kept the same outcomes.
+In 40 cases the parser reported `Unexpected \right` instead of asking
+for a grouped argument to `\right`. Error positions stayed the same.
 Compared with `88376971`, the single-token argument change recovered 348
 valid pairs and corrected another 140 trees. For example, `\sout\enskip x`
 now strikes only the space. Fast Math rejected 359 more invalid inputs.
