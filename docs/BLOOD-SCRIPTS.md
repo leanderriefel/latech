@@ -179,25 +179,39 @@ The other seven runtime files matched byte for byte.
 ## Fast Math comparison
 
 Fast Math passed all 88 native package tests and 2,228 feature assertions.
-Compared with `0c13e84d`, the 38,972 differential cases retained the same
+Compared with `54cd67ac`, the 38,972 differential cases retained the same
 12,468 MathML results and 26,504 errors, including messages and positions.
-The WASM module measures 818,795 bytes with zero imports and six exports.
+The WASM module measures 820,006 bytes with zero imports and six exports.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md#feature-checks)
-first differs at inline case 10912. In `\bra@set{\{}{\mid}{}{\}}\bf x`,
-KaTeX groups the closing brace and the variable in one row. Fast Math
-emits them as siblings. A diagnostic run continued through the full list.
+first differs at inline case 12502, `\substack\bmod`. Around the operator,
+Fast Math emits hair spaces in `mtext` where KaTeX uses `mspace`.
+A diagnostic run continued through the full list.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 55,263 | 1,399 | 56,662 |
+| Normalized MathML by expression and display mode | 55,285 | 1,377 | 56,662 |
 | Both engines reject the input | 5,756 | 611 | 6,367 |
 
-Fast Math produced a different tree for 942 valid pairs and rejected 457.
+Fast Math produced a different tree for 920 valid pairs and rejected 457.
 The rejection comparison counts any exception from KaTeX, including 47
 exceptions outside its usual parse errors.
 
-### Text font declarations
+### Declaration scope in sets and fractions
+
+Compared with `54cd67ac`, 22 more pairs matched KaTeX. All 28 changed
+outputs matched after normalization. Native and WASM produced the same
+result or error on all 63,029 pairs. Every prior match and rejection held.
+
+A separate manual check covered 2,704 combinations of expressions and
+display modes. It varied declarations inside sets and bra-ket notation,
+infix fractions, nested bold symbols and negation. All normalized trees
+matched, including 1,472 that differed before. Normalization skips
+attributes. Comparing token text and `mathvariant` separately, 2,288
+matched. The other 416 involved explicit italics or the font of an inner
+vertical bar. Neither comparison lost a previous match.
+
+### Text font declarations through `54cd67ac`
 
 Compared with `0c13e84d`, 24 more expression and mode pairs matched.
 All 34 changed MathML results matched the reference, including attributes.

@@ -1184,6 +1184,10 @@ same way. The internal helper control names such as `\@braketbar` and
 `\@braketmed` are not exposed as standalone user commands, while `\bra@ket`
 and `\bra@set` keep their documented internal helper behavior.
 
+In `\Set{\bf x+y\over z}`, the bold declaration applies to the numerator.
+The denominator and the text after the set keep the surrounding font.
+This scope also applies inside `\set`, `\Bra`, `\Ket` and `\Braket`.
+
 ## Macro tools, aliases, and color shortcuts
 
 `\TextOrMath{text}{math}` selects its first argument inside a text group and
@@ -1642,13 +1646,12 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-The first mismatch occurs at inline case 10912. For
-`\bra@set{\{}{\mid}{}{\}}\bf x`, KaTeX groups the closing brace and the
-variable together. Fast Math leaves them as siblings.
-A separate [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list. Normalized MathML matched for 55,263 of
-56,662 expression and mode pairs. Both renderers combine the text in
-`\text{a}\space\text{b}` into one `mtext` element with a nonbreaking space.
+The first mismatch occurs at inline case 12502. For `\substack\bmod`,
+Fast Math puts hair spaces in `mtext` around the operator. KaTeX uses
+`mspace`. A separate [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
+continued through the full list. Normalized MathML matched for 55,285 of
+56,662 expression and mode pairs. This comparison checks tree structure
+and text. Font attributes can still differ.
 Fast Math rejected 5,756 of the 6,367 inputs KaTeX rejected.
 
 ## Build the local benchmark controller
