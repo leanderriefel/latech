@@ -17,6 +17,70 @@ and [ec91cc55](BLOOD-BENCHMARKS-ec91cc55.md) ([samples](../benchmarks/blood-ec91
 The [parser](../benchmarks/parser-877f57ea.tsv) and
 [layout](../benchmarks/layout-4f873bc2.tsv) samples cover individual components.
 
+## Automatic LSP diagnostics on 2026-12-29
+
+On the [research paper](LSP-SOURCE.md#export-the-research-paper), automatic
+diagnostics after an unsaved body edit took **325 ms** instead of 620 ms.
+All six root edits and all six chapter edits finished sooner. Opening
+the paper took 10 ms longer at the median and raised peak server memory
+from 74.7 to 109.2 MiB. The small article saw little change.
+
+| Time to `latech/sourceDiagnosticsComplete` | Before (`e675449d`) | After (`ab86e518`) |
+| --- | ---: | ---: |
+| Paper, open | 673 ms (654–693) | 683 ms (677–703) |
+| Paper, edit after export | 620 ms (606–660) | 325 ms (306–349) |
+| Paper with unsaved chapter, open | 663 ms (648–691) | 687 ms (671–715) |
+| Edit chapter without exporting | 634 ms (607–657) | 318 ms (305–320) |
+| Small article, open | 226 ms (220–235) | 229 ms (223–245) |
+| Small article, edit after export | 193 ms (191–196) | 190 ms (186–198) |
+
+The table gives medians and ranges for six alternating pairs of fresh
+release servers per case on an AMD EPYC-Rome Linux VM. Each server used
+the same two virtual CPUs, Blood 0.0.23, TeX Live 2025 inputs, saved
+format and a limit of 32 million tokens. A framed stdio client timed each
+notification from sending the open or change through decoding the
+completion message, including the 150 ms debounce. The root edit changed
+“A short paragraph” to “Our short paragraph” after the first export,
+keeping its AUX and OUT. The chapter edit moved two warnings in an
+unsaved CRLF buffer. The small article changed “Hello” to “Welcome”.
+
+A separate instrumented baseline spent 326 of 475 ms after the debounce
+executing 11.94 million preamble tokens on the root edit. The small
+article spent 1 ms on 5,283 tokens. The native diagnostics worker can keep
+one snapshot for preambles exceeding two million tokens. Reuse requires
+identical physical lines through TeX's last read, including lookahead,
+and matching results for every recorded input query. The source map allows
+1 MiB of growth. A change beyond that reserve or a length change after a
+root file-size query starts a fresh job. A hit still runs the body and
+rebuilds diagnostics and definitions with the original resource limits.
+
+In six separate pairs, median user-mode instructions rose from 3.130 to
+3.162 billion on open and fell from 2.961 billion to 860 million on the
+root edit. Median peak memory through the chapter edit rose from 78.0 to
+111.5 MiB. Through the second paper export it rose from 188.3 to
+216.4 MiB. The small article stayed near 100 MiB through both exports.
+
+| Paper export after diagnostics | Before | After |
+| --- | ---: | ---: |
+| First, one pass | 526 ms (500–566) | 530 ms (496–549) |
+| First, three passes | 871 ms (822–942) | 859 ms (804–931) |
+| Unsaved edit, three passes | 799 ms (781–898) | 830 ms (786–914) |
+
+The same client timed each command through the complete reply. Five of
+six edited exports took longer, with paired changes from −62 to +126 ms.
+In six separate pairs, median user-mode instructions for the edited
+export fell slightly from 4.728 to 4.715 billion. A small export slowdown
+remains possible.
+
+Summing the two measured intervals for each edit and its export gave a
+median of 1,436 ms before and 1,144 ms after, lower in all six pairs.
+Complete framed sessions and every PDF, AUX and OUT matched byte for byte.
+Both servers reported 12 compiler diagnostics on opening the paper and
+three after the edit. Both three-pass exports returned 73 warnings and
+239 log messages. The one-pass export still had unresolved references.
+Separate checks covered macro lookahead, changed disk and overlay inputs,
+resource limits, error recovery, UTF-16 positions and definition lookup.
+
 ## LSP PDF exports on 2026-12-29
 
 The [research paper](LSP-SOURCE.md#export-the-research-paper) took about
