@@ -49,14 +49,13 @@ category-aware execution. Source-kernel diagnostics follow the existing 150 ms
 debounce. Initialization-snapshot locations are identified as frozen context,
 without linking their old ranges to potentially changed files on disk.
 
-The diagnostic and explicit command workers each own a decoded format and
-its immutable search indexes. Their `Rc` graphs stay on their respective threads.
-The first source job on each worker loads and checks the native snapshot.
-Subsequent jobs on that worker reuse the context, including a cached load
-failure. Resending settings creates a new profile revision. A watched-file
+The diagnostic worker loads and checks the native format once per profile
+revision. It caches the decoded format or the load error. Each explicit
+PDF command loads the format again and uses it for all passes of that export.
+Resending settings creates a new profile revision. A watched-file
 notification for the configured format or an active tree's `ls-R` also creates
-a revision. For other watched files, the workers keep the format and read fresh
-inputs. Send these notifications or resend settings after external changes.
+a revision. Other watched files trigger fresh diagnostics with the same
+format. Send these notifications or resend settings after external changes.
 After changing initialization sources, rebuild and reload the snapshot.
 To reuse a profile 2 snapshot, follow the
 [upgrade instructions](NATIVE-FORMAT.md#reuse-a-profile-2-snapshot) and point
@@ -65,7 +64,7 @@ The loader checks the native envelope, execution profiles, integrity, and decode
 See [NATIVE-FORMAT.md](NATIVE-FORMAT.md).
 
 There is one profile per LSP process. Sending `sourceDiagnostics: null` disables
-it and releases the cached contexts after active jobs return. Rejected
+it and releases the cached diagnostic context after active jobs return. Rejected
 settings leave the previous profile active and send `window/logMessage`.
 Superseded document generations cannot publish diagnostics or completion events.
 The worker checks for superseded generations during TeX execution and stops
@@ -230,6 +229,14 @@ including unsaved edits.
 The generated BBL stays in memory. To use an edited database when you
 already have a BBL, move the BBL aside and close its buffer before exporting.
 This mode does not run Biber.
+
+For native PDF exports with multiple passes, Latech can save TeX state
+near `\begin{document}` on the first pass. Before each rerun, it checks
+the preamble's input requests against the new files, including the staged
+AUX and BBL. If a lookup changes or TeX cannot save the state, Latech runs
+the full source again. Resuming counts the tokens already spent on the
+preamble toward that pass's limit. The saved state expires with the command.
+See [export timings and memory use](PERFORMANCE.md#lsp-pdf-exports-on-2026-12-29).
 
 Only the final pass is rendered and published. If the files still change
 at the pass limit, or if TeX or BibTeX reports an error, the command leaves
