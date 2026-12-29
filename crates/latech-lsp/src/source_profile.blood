@@ -317,24 +317,50 @@ priv fn clipped_message(text: str, limit: u64) -> str {
     "$prefix…"
 }
 
-priv fn execution_location(root: Uri, map: latech.core.source.SourceMap, span: latech.core.source.Span,
-                           open: Map<u64, Option<Uri>> = []) -> Option<Location> {
+priv struct ExecutionIndexes {
+    priv files: Map<u64, latech.core.source.LineIndex> = []
+    priv remaining: u64 = 4194304
+}
+
+priv fn indexed_range(index: latech.core.source.LineIndex, local: latech.core.source.Span) -> Option<Range> {
+    .Some(Range { start: index.position(local.start)?, end: index.position(local.end)? })
+}
+
+priv fn execution_location(mut indexes: ExecutionIndexes, root: Uri, map: latech.core.source.SourceMap,
+                           span: latech.core.source.Span, open: Map<u64, Option<Uri>> = []) -> Option<Location> {
     let (file, local) = map.locate_display(span)?
     let uri = if map.is_main_source(file) { root.clone() }
         else if open.lookup(map.source_index(span)?) is .Some(target) { target? }
         else if file.path.starts_with("latech:") { Uri.parse(file.path) ?? return .None }
         else { Uri.parse(output_uri(file.path)) ?? return .None }
+    let base = file.span.start
+    if indexes.files.get_view(base) is .Some(index) {
+        return .Some(Location { uri, range: indexed_range(index, local)? })
+    }
     let index = latech.core.source.LineIndex.new(file.text)
-    .Some(Location { uri, range: Range { start: index.position(local.start)?, end: index.position(local.end)? } })
+    let range = indexed_range(index, local)?
+    let bytes = index.storage_bytes()
+    if indexes.files.len() < 64 && bytes <= indexes.remaining {
+        indexes.remaining -= bytes
+        indexes.files.insert(base, move index)
+    }
+    .Some(Location { uri, range })
 }
 
 priv fn source_diagnostic(root: Uri, map: latech.core.source.SourceMap, error: latech.core.source.CompileError,
                           warning: bool, anchor: bool, open: Map<u64, Option<Uri>> = []) -> (Uri, Diagnostic) {
+    let indexes = ExecutionIndexes {}
+    indexed_diagnostic(mut indexes, root, map, error, warning, anchor, open)
+}
+
+priv fn indexed_diagnostic(mut indexes: ExecutionIndexes, root: Uri, map: latech.core.source.SourceMap,
+                           error: latech.core.source.CompileError, warning: bool, anchor: bool,
+                           open: Map<u64, Option<Uri>> = []) -> (Uri, Diagnostic) {
     let main = map.main_origin().span
     let primary = if error.span.start < main.start { main } else { error.span }
     let info: Vec<DiagnosticRelatedInformation> = []
     if anchor {
-        if execution_location(root, map, primary, open) is .Some(loc) && loc.uri != root {
+        if execution_location(mut indexes, root, map, primary, open) is .Some(loc) && loc.uri != root {
             info.push(DiagnosticRelatedInformation { location: loc,
                 message: if warning { "warning in included source" } else { "error in included source" } })
         }
@@ -347,18 +373,18 @@ priv fn source_diagnostic(root: Uri, map: latech.core.source.SourceMap, error: l
     }
     let frozen: u64 = 0
     let unlinked: u64 = 0
-    for note in error.notes {
+    for i in 0..error.notes.len() {
         if info.len() >= 8 { break }
-        if note.span.start < main.start { frozen += 1; if frozen == 128 { break }; continue }
-        let .Some(location) = execution_location(root, map, note.span, open) else { unlinked += 1; continue }
+        if error.notes[i].span.start < main.start { frozen += 1; if frozen == 128 { break }; continue }
+        let .Some(location) = execution_location(mut indexes, root, map, error.notes[i].span, open) else { unlinked += 1; continue }
         if location.uri.as_str().len() <= 4096 {
-            info.push(DiagnosticRelatedInformation { location, message: clipped_message(note.message, 1024) })
+            info.push(DiagnosticRelatedInformation { location, message: clipped_message(error.notes[i].message, 1024) })
         }
     }
     let message = clipped_message(error.message, 4096)
     if frozen > 0 { message.push("\n$frozen related locations refer to immutable initialization snapshots in the selected format.") }
     if error.notes.len() > info.len() + frozen + unlinked { message.push("\nFurther related execution context omitted by the diagnostic quota.") }
-    let location = execution_location(root, map, primary, open) ?? Location { uri: root.clone(), range: zero_range() }
+    let location = execution_location(mut indexes, root, map, primary, open) ?? Location { uri: root.clone(), range: zero_range() }
     if anchor && location.uri != root { location = Location { uri: root.clone(), range: zero_range() } }
     let diagnostic = Diagnostic { range: location.range, severity: .Some(if warning { .Warning } else { .Error }),
         code: .Some(.String(if warning { "C0002" } else { "C0001" })), source: .Some("latech source kernel"), message }

@@ -95,7 +95,8 @@ priv fn validate_command_outputs(job: PdfJob, map: latech.core.source.SourceMap,
 }
 
 priv fn compile_failure(root: Uri, error: latech.core.project.ProjectError, source: bool) -> CommandError {
-    let location = execution_location(root, error.source_map.view(), error.error.span)
+    let indexes = ExecutionIndexes {}
+    let location = execution_location(mut indexes, root, error.source_map.view(), error.error.span)
     let name = if source { "source compile" } else { "compile" }
     let at = if location is .Some(loc) {
         let line = loc.range.start.line + 1
@@ -176,9 +177,9 @@ priv fn compile_source_pdf(job: PdfJob, context: SourceContext, runner: Runner, 
     Compiled { pages: output.pages.pages().len(), pdf: painted.pdf, map: output.map, outputs }
 }
 
-priv fn compile_notice(job: PdfJob, map: latech.core.source.SourceMap, item: latech.core.source.CompileError, log: bool)
-    -> latech.json.Value {
-    let (uri, diagnostic) = source_diagnostic(job.target.uri, map, item, true, false)
+priv fn compile_notice(job: PdfJob, map: latech.core.source.SourceMap, mut indexes: ExecutionIndexes,
+                       item: latech.core.source.CompileError, log: bool) -> latech.json.Value {
+    let (uri, diagnostic) = indexed_diagnostic(mut indexes, job.target.uri, map, item, true, false)
     if job.snapshot.profile.is_none() { diagnostic.source = .Some("latech compiler") }
     if log {
         diagnostic.code = .Some(.String("C0004"))
@@ -187,8 +188,9 @@ priv fn compile_notice(job: PdfJob, map: latech.core.source.SourceMap, item: lat
     object([("uri", .String(uri.as_str().to_owned())), ("diagnostic", diagnostic.to_json())])
 }
 
-priv fn location_value(root: Uri, map: latech.core.source.SourceMap, origin: latech.core.source.Origin) -> latech.json.Value {
-    if execution_location(root, map, origin.span) is .Some(loc) { loc.to_json() } else { .Null }
+priv fn location_value(mut indexes: ExecutionIndexes, root: Uri, map: latech.core.source.SourceMap,
+                       origin: latech.core.source.Origin) -> latech.json.Value {
+    if execution_location(mut indexes, root, map, origin.span) is .Some(loc) { loc.to_json() } else { .Null }
 }
 
 priv fn expansion_value(origin: latech.core.source.Origin) -> latech.json.Value {
@@ -197,7 +199,8 @@ priv fn expansion_value(origin: latech.core.source.Origin) -> latech.json.Value 
 
 priv fn command_result(job: PdfJob, compiled: Compiled, warnings: [str]) -> latech.json.Value needs { std.sys.Fs } {
     let root = job.target.uri
-    let map = compiled.map
+    let map: view latech.core.source.SourceMap = compiled.map
+    let indexes = ExecutionIndexes {}
     let path = std.path.resolve(job.target.output) ?? job.target.output.clone()
     let sources: Vec<latech.json.Value> = []
     for i in 0..map.sources.len() {
@@ -211,22 +214,31 @@ priv fn command_result(job: PdfJob, compiled: Compiled, warnings: [str]) -> late
     for i in 0..map.binary_sources.len() {
         let file = map.binary_sources[i]
         binary.push(object([("path", .String(file.path.clone())), ("uri", .String(output_uri(file.path))),
-            ("byteLength", number(file.byte_len)), ("loadedFrom", location_value(root, map, file.loaded_from)),
+            ("byteLength", number(file.byte_len)), ("loadedFrom", location_value(mut indexes, root, map, file.loaded_from)),
             ("expansion", expansion_value(file.loaded_from)), ("metadataOnly", .Bool(map.metadata_sources.contains(i))),
             ("managed", .Bool(map.is_managed_binary_source(i)))]))
     }
     let generated: Vec<latech.json.Value> = []
-    for file in map.generated_files {
+    for i in 0..map.generated_files.len() {
+        let file = map.generated_files[i]
         generated.push(object([("path", .String(file.path.clone())), ("uri", .String(output_uri(file.path))),
-            ("text", .String(file.text.clone())), ("origin", location_value(root, map, file.origin)),
+            ("text", .String(file.text.clone())), ("origin", location_value(mut indexes, root, map, file.origin)),
             ("expansion", expansion_value(file.origin))]))
+    }
+    let notices: Vec<latech.json.Value> = []
+    for i in 0..map.warnings.len() {
+        notices.push(compile_notice(job, map, mut indexes, map.warnings[i], false))
+    }
+    let logs: Vec<latech.json.Value> = []
+    for i in 0..map.log_messages.len() {
+        logs.push(compile_notice(job, map, mut indexes, map.log_messages[i].diagnostic, true))
     }
     let fields = latech.json.Object.from_fields([
         ("uri", .String(output_uri(path))), ("sourceUri", .String(root.as_str().to_owned())),
         ("sourceVersion", latech.json.Value.from_i64(job.target.version.to_i64())),
         ("pages", number(compiled.pages)), ("bytes", number(compiled.pdf.len())),
-        ("warnings", .Array([compile_notice(job, map, item, false) for item in map.warnings])),
-        ("logMessages", .Array([compile_notice(job, map, item.diagnostic, true) for item in map.log_messages])),
+        ("warnings", .Array(notices)),
+        ("logMessages", .Array(logs)),
         ("mainSource", number(map.main_source)), ("binaryMain", number(map.binary_main)),
         ("sources", .Array(sources)), ("binarySources", .Array(binary)), ("generatedFiles", .Array(generated)),
     ])
