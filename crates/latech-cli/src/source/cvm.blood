@@ -55,7 +55,7 @@ priv fn write_scratch(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sy
 priv fn cvm_generated(path: str, job: str) -> Vec<latech.core.source.GeneratedFile>
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let generated: Vec<latech.core.source.GeneratedFile> = []
-    for ext in ["aux", "toc", "out", "nav", "snm"] {
+    for ext in ["aux", "toc", "out", "nav", "snm", "spl"] {
         let file = with_extension(job, ext)
         if !is_file(file) { continue }
         let text = std.sys.Fs.read_regular_bounded_nofollow(file, MAX_PREAMBLE_AUX_BYTES)?.to_str()?
