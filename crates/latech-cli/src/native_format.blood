@@ -207,7 +207,7 @@ priv fn initialize_source(options: SourceOptions, mut files: latech.host.LocalFi
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError } {
     let .Some(init) = options.init else { return .None }
     if options.build {
-        let cache = stock_path(options.trees)
+        let cache = stock_path(options)
         if !options.fresh && cache is .Some(path) && restore_stock(path, options.trees, init) is .Some(hit) {
             return .Some(hit)
         }

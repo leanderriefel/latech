@@ -630,8 +630,8 @@ priv fn find_or_load_format(mut server: DaemonServer, key: str, path: str, optio
 
 priv fn find_or_load_stock_format(mut server: DaemonServer, options: SourceOptions, init_path: str) -> Option<u64>
     needs { StockCache, std.sys.Fs } {
-    let key = "stock:${key_hex(installation_key(options.trees))}"
-    let disk = stock_path(options.trees)
+    let key = "stock:$init_path:${key_hex(installation_key(options.trees))}"
+    let disk = stock_path(options)
     let stamp: Option<std.sys.Stat> = if disk is .Some(p) { (try std.sys.Fs.lstat(p)).ok() } else { .None }
     for i in 0..server.formats.len() {
         if server.formats[i].key == key && (stamp.is_none() || server.formats[i].stamp == stamp) {
@@ -663,7 +663,7 @@ priv fn inspect_request_keys(mut server: DaemonServer, command: str, values: [st
         let ok: Option<()> = try build_options(mut options)
         if ok.is_none() { return (.None, .None) }
     }
-    options.dvi = command == "source-dvi"
+    options.dvi = options.dvi || command == "source-dvi"
     let fmt_idx: Option<u64> = if options.format is .Some(snapshot) {
         let resolved = (try std.path.resolve(snapshot)).ok() ?? return (.None, .None)
         find_or_load_format(mut server, "file:$resolved", resolved, options.execution)

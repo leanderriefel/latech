@@ -64,7 +64,7 @@ priv fn open_result(options: SourceOptions, args: [str], source: latech.core.pro
         key_field(mut key, snapshot.format.stored_identity()?)
         .None
     } else {
-        let path = stock_path(options.trees)?
+        let path = stock_path(options)?
         let stamp = stock_stamp(path, before)?
         key_field(mut key, path)
         key_identity(mut key, stamp)

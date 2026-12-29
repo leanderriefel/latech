@@ -77,10 +77,11 @@ priv fn fingerprint(trees: TreePaths, driver: str, format: latech.core.tex.TexFo
     .Some((state.digest.finish(), move state.seen))
 }
 
-priv fn stock_path(trees: TreePaths) -> Option<str> needs { StockCache } {
-    let base = StockCache.directory(trees.cache?)?
-    let key = std.text.fmt_hex_u64(std.bytes.load_u64_le(installation_key(trees), 0), 16)
-    .Some(std.path.join_in(std.path.host_flavor(), base, "pdflatex-$key.cache"))
+priv fn stock_path(options: SourceOptions) -> Option<str> needs { StockCache } {
+    let base = StockCache.directory(options.trees.cache?)?
+    let key = std.text.fmt_hex_u64(std.bytes.load_u64_le(installation_key(options.trees), 0), 16)
+    let name = if options.dvi { "latex" } else { "pdflatex" }
+    .Some(std.path.join_in(std.path.host_flavor(), base, "$name-$key.cache"))
 }
 
 priv fn stock_bytes(bytes: [u8], trees: TreePaths, driver: str)
