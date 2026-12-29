@@ -159,8 +159,8 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
             let forced: u64 = if name.starts_with("d") || name == "cfrac" { 0 } else if name.starts_with("t") { 1 } else { 4 }
             let small = std.num.min(if forced < 4 { forced } else { style } + 1, 3)
             let saved = std.mem.replace(mut p.spacing_style, scale)
-            let a = argument(mut p, next, font, small, true)?
-            let b = argument(mut p, next, font, small, true)?
+            let a = argument(mut p, next, font, small, .Simple)?
+            let b = argument(mut p, next, font, small, .Simple)?
             p.spacing_style = saved
             return plain(fraction(a, b, if binom { ("(", ")") } else { ("", "") }, forced, binom))
         }
@@ -168,10 +168,10 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
             skip(mut p)
             if eat(mut p, "[") {
                 let index = row(list(mut p, "]", next, font, 3, false)?)
-                let body = argument(mut p, next, font, style, true)?
+                let body = argument(mut p, next, font, style, .Simple)?
                 return plain("<mroot>$body$index</mroot>")
             }
-            let body = argument(mut p, next, font, style, false, "direct")?
+            let body = argument(mut p, next, font, style, .Root)?
             return plain("<msqrt>$body</msqrt>")
         }
         "left" => {
@@ -196,7 +196,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
             return plain("")
         }
         "mathop" => {
-            let body = flat(mut p, next, font, style)?
+            let body = flat(mut p, next, font, style, .Primitive)?
             return Atom { xml: "<mo>$body</mo>", limits: .Side }
         }
         "mathord" | "mathinner" | "mathbin" | "mathrel" | "mathopen" | "mathclose" | "mathpunct" => {
@@ -227,11 +227,11 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
         }
         "textcolor" => {
             let color = read_color(mut p)?
-            let body = argument(mut p, next, font, style, false, "protected")?
+            let body = argument(mut p, next, font, style, .Protected)?
             return plain("<mstyle mathcolor=\"$color\">$body</mstyle>")
         }
         "boxed" => {
-            let body = argument(mut p, next, font, 0, false, "protected")?
+            let body = argument(mut p, next, font, 0, .Protected)?
             return plain("<menclose notation=\"box\"><mstyle scriptlevel=\"0\" displaystyle=\"true\">$body</mstyle></menclose>")
         }
         "mathchoice" => {
@@ -251,7 +251,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
                     fail error(p, "Expected a group for \\mathchoice")
                 }
                 let value = if eat(mut p, "{") { list(mut p, "}", next, font, i, false)? }
-                    else { argument(mut p, next, font, i)? }
+                    else { argument(mut p, next, font, i, .Primitive)? }
                 if i == style { choice = value }
             }
             if internal != p.end { fail ParseError { message: "Got group of unknown type: 'internal'", position: internal } }
@@ -262,7 +262,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
     }
     let face = lookup(FONTS, name)
     if face != "" || name == "mathnormal" {
-        let body = argument(mut p, next, face, style, true)?
+        let body = argument(mut p, next, face, style, .Simple)?
         if face == "boldsymbol" {
             return plain(bold(body))
         }
@@ -272,19 +272,19 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
     let glyph = lookup(TEXT_GLYPHS, name)
     if glyph != "" {
         if (space(peek(p)) && !letter(name.byte(0))) || peek(p) == "\\sqrt" { fail error(p, "Expected a math argument") }
-        let body = argument(mut p, next, font, style)?
+        let body = argument(mut p, next, font, style, .Primitive)?
         if body == "<mtext></mtext>" { body = EMPTY_ROW.clone() }
         return plain("<mover accent=\"true\">$body<mo>$glyph</mo></mover>")
     }
     if accent != "" {
-        let body = argument(mut p, next, font, style, false, "protected", true)?
+        let body = argument(mut p, next, font, style, .Protected, true)?
         return plain("<mover accent=\"true\">$body$accent</mover>")
     }
     let fixed = lookup(FIXED_FIELDS, name)
     let over = lookup(OVER_FIELDS, name)
     let under = lookup(UNDER_FIELDS, name)
     if fixed != "" || over != "" || under != "" || name == "underline" {
-        let body = argument(mut p, next, font, style, false, "", true)?
+        let body = argument(mut p, next, font, style, .Scanned, true)?
         if under != "" || name == "underline" {
             let glyph = if name == "underline" { "‾" } else { under }
             return plain("<munder accentunder=\"true\">$body<mo stretchy=\"true\">$glyph</mo></munder>")
@@ -294,7 +294,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
     }
     let mark = lookup(MARKS, name)
     if mark != "" {
-        let arg = argument(mut p, next, font, 0, true)?
+        let arg = argument(mut p, next, font, 0, .Simple)?
         let content = if arg.ends_with(APPLY) { arg } else { "<mstyle scriptlevel=\"0\" displaystyle=\"true\">$arg</mstyle>" }
         let body = "$content<mo stretchy=\"true\">$mark</mo>"
         let output = if name.starts_with("over") { "<mover accent=\"true\">$body</mover>" }
@@ -308,7 +308,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
         skip(mut p)
         let small = script_style(style)
         let below = if eat(mut p, "[") { label(row(list(mut p, "]", next, font, small, false)?)) } else { "" }
-        let above = label(argument(mut p, next, font, small, true)?)
+        let above = label(argument(mut p, next, font, small, .Simple)?)
         let tag = if below != "" { "munderover" } else { "mover" }
         return plain("<$tag><mo stretchy=\"true\" minsize=\"3.0em\">$arrow</mo>$below$above</$tag>")
     }
@@ -320,7 +320,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
     }
     let notation = lookup(ENCLOSURES, name)
     if notation != "" {
-        let body = argument(mut p, next, font, style, false, "", true)?
+        let body = argument(mut p, next, font, style, .Scanned, true)?
         return plain("<menclose notation=\"$notation\">$body</menclose>")
     }
     fail ParseError { message: "Unsupported command \\${short_name(name)}", position: pos }

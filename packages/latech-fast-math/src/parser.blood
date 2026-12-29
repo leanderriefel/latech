@@ -277,21 +277,26 @@ priv fn math_list(mut p: Parser, end: str, depth: u64, font: str, style: u64, de
     body
 }
 
-priv fn argument(mut p: Parser, depth: u64, font: str, style: u64, simple: bool = false,
-        mode: str = "", relax_as_group: bool = false) -> str fails { ParseError } {
+@derive(Copy, Eq)
+priv enum ArgumentMode { Scanned, Simple, Protected, Primitive, Root, Subscript, Superscript }
+
+priv fn argument(mut p: Parser, depth: u64, font: str, style: u64,
+        mode: ArgumentMode = .Scanned, relax_as_group: bool = false) -> str fails { ParseError } {
     check_depth(p, depth)?
     next_math_token(mut p)?
     if peek(p) == "" || peek(p) == "}" || script_token(peek(p)) { fail error(p, "Expected a math argument") }
     if eat(mut p, "\\not") { return "<mi mathvariant=\"normal\"≯</mi>" }
     // Accents and enclosures need a base node even for an inert token.
     if relax_as_group && eat(mut p, "\\relax") { return EMPTY_ROW.clone() }
-    let direct = mode == "direct" || mode == "^" || mode == "_"
-    let protected = simple || mode == "protected"
+    let direct = mode is .Root | .Subscript | .Superscript
+    let simple = mode == .Simple
+    let protected = simple || mode == .Protected
     if peek(p).starts_with("\\") {
         let token = peek(p).to_owned()
         let name: view str = token[1..]
         if token == "\\relax" && !protected {
-            if mode == "^" || mode == "_" { fail error(p, "Expected group after '$mode'") }
+            if mode == .Superscript { fail error(p, "Expected group after '^'") }
+            if mode == .Subscript { fail error(p, "Expected group after '_'") }
             fail error(p, "Got group of unknown type: 'internal'")
         }
         if direct && lookup(TEXT_GLYPHS, name) != "" { fail error(p, "Expected a grouped argument for $token") }
@@ -301,7 +306,13 @@ priv fn argument(mut p: Parser, depth: u64, font: str, style: u64, simple: bool 
             lookup(FIXED_FIELDS, name) != "" || lookup(UNDER_FIELDS, name) != "") {
             fail error(p, "Expected a grouped argument for $token")
         }
-        if mode == "protected" && (name == "@binrel" || name == "@char") { fail error(p, "Expected a grouped argument for $token") }
+        if mode == .Protected && (name == "@binrel" || name == "@char") { fail error(p, "Expected a grouped argument for $token") }
+        // A scanned argument ends at the switch itself. Its group contains
+        // an empty font run, distinct from an empty group in \phantom.
+        if (protected || mode == .Scanned) && lookup(DECLARATIONS, name) != "" {
+            p.at += 1
+            return row(EMPTY_ROW)
+        }
         let declared = style_number(name)
         let size = lookup(SIZES, name)
         if declared != 4 || size != "" {
@@ -427,8 +438,8 @@ priv fn read_scripts(mut p: Parser, limits: Limits, depth: u64, font: str, style
             p.at += 1
             let saved = p.spacing_style
             p.spacing_style = spacing_style(p, style)
-            if s == "_" { sub = argument(mut p, depth + 1, font, small, false, "_")? }
-            else if s == "^" { sup = argument(mut p, depth + 1, font, small, false, "^")? }
+            if s == "_" { sub = argument(mut p, depth + 1, font, small, .Subscript)? }
+            else if s == "^" { sup = argument(mut p, depth + 1, font, small, .Superscript)? }
             else {
                 let primes = PRIME
                 skip(mut p)
@@ -436,7 +447,7 @@ priv fn read_scripts(mut p: Parser, limits: Limits, depth: u64, font: str, style
                     primes.push(PRIME)
                     skip(mut p)
                 }
-                if eat(mut p, "^") { primes.push(argument(mut p, depth + 1, font, small)?) }
+                if eat(mut p, "^") { primes.push(argument(mut p, depth + 1, font, small, .Primitive)?) }
                 sup = if primes == PRIME { PRIME } else { row(primes) }
             }
             p.spacing_style = saved
@@ -491,8 +502,8 @@ priv fn attach_scripts(mut p: Parser, move atom: Atom, parts: Scripts, style: u6
     "<$tag$attr>$base${parts.sub}${parts.sup}</$tag>"
 }
 
-priv fn flat(mut p: Parser, depth: u64, font: str, style: u64) -> str fails { ParseError } {
+priv fn flat(mut p: Parser, depth: u64, font: str, style: u64, mode: ArgumentMode = .Scanned) -> str fails { ParseError } {
     skip(mut p)
     if eat(mut p, "{") { list(mut p, "}", depth + 1, font, style, false)? }
-    else { argument(mut p, depth, font, style)? }
+    else { argument(mut p, depth, font, style, mode)? }
 }

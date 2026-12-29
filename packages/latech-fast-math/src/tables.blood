@@ -343,7 +343,7 @@ priv fn substack(mut p: Parser, depth: u64, font: str) -> str fails { ParseError
     let body = ""
     while true {
         let cell = if group { list(mut p, "stack", depth, font, 2, false)? } else if eat(mut p, "\\relax") { "" }
-            else { argument(mut p, depth, font, 2, true)? }
+            else { argument(mut p, depth, font, 2, .Simple)? }
         let done = !group || eat(mut p, "}")
         if !done { p.at += 1 }
         let gap = if done { "" } else { row_gap(mut p)? }

@@ -108,7 +108,7 @@ priv fn class_argument(mut p: Parser, depth: u64, font: str, style: u64, binrel:
     let head = peek(p).to_owned()
     let nested = nested_class(mut p)
     let xml = if grouped { list(mut p, "}", depth + 1, font, style, false)? }
-        else { argument(mut p, depth, font, style)? }
+        else { argument(mut p, depth, font, style, if binrel { .Scanned } else { .Primitive })? }
     ClassArgument { head, xml, nested }
 }
 
@@ -183,7 +183,7 @@ priv fn stack_markup(mut p: Parser, name: str, depth: u64, font: str, style: u64
     let saved = p.spacing_style
     let scale = spacing_style(p, style)
     p.spacing_style = scale
-    let label_text = argument(mut p, depth, font, script_style(style), false, "protected")?
+    let label_text = argument(mut p, depth, font, script_style(style), .Protected)?
     p.spacing_style = saved
     skip(mut p)
     let token = peek(p).to_owned()

@@ -16,7 +16,7 @@ priv fn phantom(mut p: Parser, name: str, depth: u64, font: str, style: u64) -> 
             _ => ""
         }
     }
-    let body = argument(mut p, depth, font, style, true)?
+    let body = argument(mut p, depth, font, style, .Simple)?
     let box = "<mrow style=\"display:inline-flex;math-shift:normal\">$body</mrow>"
     if name != "smash" {
         if body == "" || body == EMPTY_ROW { box = "" }

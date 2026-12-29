@@ -157,9 +157,9 @@ priv fn genfrac(mut p: Parser, depth: u64, font: str, style: u64) -> str fails {
     let forced = genfrac_style(mut p, depth)?
     let small = std.num.min(if forced < 4 { forced } else { style } + 1, 3)
     if !grouped { group_replacement(mut p)? }
-    let a = argument(mut p, depth, font, small, true)?
+    let a = argument(mut p, depth, font, small, .Simple)?
     if !grouped { group_replacement(mut p)? }
-    let b = argument(mut p, depth, font, small, true)?
+    let b = argument(mut p, depth, font, small, .Simple)?
     if blank { return fraction(a, b, (left, right), forced, false) }
     let width = in_em(thickness, forced)
     fraction(a, b, (left, right), forced, width <= 0.0, em(width))
