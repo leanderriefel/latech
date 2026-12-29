@@ -84,6 +84,7 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
     if xml != "" { return plain(variant(xml, font)) }
     if operator(name) is .Some(op) { return op.clone() }
     if name == "relax" { return plain("") }
+    if name == "right" { fail ParseError { message: "Unexpected \\right", position: pos } }
     if simple { fail ParseError { message: "Expected a grouped argument for \\${short_name(name)}", position: pos } }
     let next = depth + 1
     check_depth(p, depth)?
@@ -182,7 +183,6 @@ priv fn command(mut p: Parser, name: str, pos: u64, depth: u64, font: str, style
             let right = delimit(mut p)?
             return plain(fenced(left, body, right))
         }
-        "right" => fail ParseError { message: "Unexpected \\right", position: pos }
         "middle" => {
             if p.fences == 0 { fail ParseError { message: "\\middle without preceding \\left", position: pos } }
             let delim = delimit(mut p)?
