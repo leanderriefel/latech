@@ -167,10 +167,6 @@ static void start_alignment(VM *v, bool vertical) {
             equals(v);
             Glue g = glue(v, false);
             set(v, GPARAM + 11, (Eq){.val = record(v, &g, sizeof g)}, false);
-            if (!before && mark == v->nt) {
-                if (a->count) a->columns[a->count - 1].skip = g;
-                else a->left = g;
-            }
         } else if (e.op == Character && cat(e.val) == 6) {
             if (before) fail(v, BAD);
             before = store(v, mark, 0);
