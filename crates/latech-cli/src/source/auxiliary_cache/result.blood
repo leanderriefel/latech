@@ -13,7 +13,7 @@ priv struct BuildResult {
 }
 
 priv fn result_enabled(options: SourceOptions) -> bool needs { std.sys.Env } {
-    options.build && !options.fresh && !options.verbose && !(options.paint.backend is .Dvips { .. }) &&
+    options.build && !options.dvi && !options.no_cache && !options.fresh && !options.verbose && !(options.paint.backend is .Dvips { .. }) &&
         options.execution.interaction.is_none() && !options.bibtex && !options.biber &&
         std.sys.Env.var("LATECH_BUILD_CACHE") == .Some("1")
 }

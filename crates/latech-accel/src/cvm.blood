@@ -180,6 +180,11 @@ pub fn main() -> u8 {
 
 @target(os: "linux")
 pub extern service CvmDriver {
+    priv fn open(roots: [u8], cache: std.ffi.CStr, quiet: u32) -> Option<CvmSession> = "latech_accel_cvm_open"
+    priv fn close(session: u64) = "latech_accel_cvm_close"
+    priv fn build_format(session: u64, ini: std.ffi.CStr, dir: std.ffi.CStr, fresh: u32) -> u32 = "latech_accel_cvm_build_format"
+    priv fn pass(session: u64, format: std.ffi.CStr, input: std.ffi.CStr, scratch: std.ffi.CStr,
+                 output: std.ffi.CStr, paths: [u8], mut stats: [u64]) -> u32 = "latech_accel_cvm_pass"
     priv fn compile(format: std.ffi.CStr, input: std.ffi.CStr, pdf: std.ffi.CStr,
                     paths: [u8], passes: u32, cache_dir: std.ffi.CStr) -> u32 = "latech_accel_cvm_compile_document"
 }
@@ -200,4 +205,57 @@ pub fn cvm_compile_document(format: str, input: str, pdf: str, dirs: [str], pass
                               std.ffi.CStr.from_str(pdf)?, paths.view_of(), passes, std.ffi.CStr.from_str(cache_dir)?)
         }
     } else { 9 }
+}
+
+@repr(transparent)
+pub linear struct CvmSession { priv raw: u64 }
+
+pub fn cvm_open(trees: [str], cache: str, quiet: bool) -> Option<CvmSession> needs { CvmDriver } {
+    let roots = std.bytes.Bytes.new()
+    for tree in trees {
+        if tree.is_empty() || tree.contains("\x00") { return .None }
+        roots.push_str(tree)
+        roots.push_byte(0)
+    }
+    provide { std.mem.Arena } {
+        CvmDriver.open(roots.view_of(), std.ffi.CStr.from_str(cache) ?? return .None, if quiet { 1 } else { 0 })
+    }
+}
+
+pub fn cvm_close(move session: CvmSession) needs { CvmDriver } {
+    let CvmSession { raw } = session
+    CvmDriver.close(raw)
+}
+
+pub fn cvm_build_format(session: CvmSession, ini: str, dir: str, fresh: bool) -> u32 needs { CvmDriver } {
+    provide { std.mem.Arena } {
+        CvmDriver.build_format(session.raw, std.ffi.CStr.from_str(ini) ?? return 10,
+            std.ffi.CStr.from_str(dir) ?? return 10, if fresh { 1 } else { 0 })
+    }
+}
+
+pub struct CvmDocument {
+    pub format: str
+    pub input: str
+    pub scratch: str
+    pub output: str
+    pub dirs: Vec<str>
+}
+
+pub fn cvm_pass(session: CvmSession, document: CvmDocument)
+    -> (u32, u64, bool) needs { CvmDriver } {
+    let paths = std.bytes.Bytes.new()
+    for dir in document.dirs {
+        if dir.is_empty() || dir.contains("\x00") { return (10, 0, false) }
+        paths.push_str(dir)
+        paths.push_byte(0)
+    }
+    let stats: [u64; 2] = [0; 2]
+    let status = provide { std.mem.Arena } {
+        CvmDriver.pass(session.raw, std.ffi.CStr.from_str(document.format) ?? return (10, 0, false),
+            std.ffi.CStr.from_str(document.input) ?? return (10, 0, false),
+            std.ffi.CStr.from_str(document.scratch) ?? return (10, 0, false),
+            std.ffi.CStr.from_str(document.output) ?? return (10, 0, false), paths.view_of(), mut stats)
+    }
+    (status, stats[0], stats[1] != 0)
 }

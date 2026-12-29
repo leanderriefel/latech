@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "cvm_tree.h"
 
 enum { PATHS = 1024, FILES_MAX = 4096, CAP = 272 << 20, OUT = 16 << 20 };
 
@@ -46,6 +47,11 @@ typedef struct {
 } Cache;
 
 typedef struct {
+    TreeIndex *index;
+    const char *scratch;
+    char bbl[4096];
+    bool quiet, resumed;
+    size_t pages;
     Cache *cache;
     Stamp stamps[FILES_MAX], format, binary;
     bool recording, checking;
@@ -86,11 +92,13 @@ static CvmFile open_file(Job *j, const char *path) {
 }
 
 static Output *generated(Job *j, const uint8_t *name, size_t n) {
-    if (strlen(j->aux.path) == n && !memcmp(name, j->aux.path, n)) return &j->aux;
-    if (strlen(j->nav.path) == n && !memcmp(name, j->nav.path, n)) return &j->nav;
-    if (strlen(j->snm.path) == n && !memcmp(name, j->snm.path, n)) return &j->snm;
-    if (strlen(j->bookmarks.path) == n && !memcmp(name, j->bookmarks.path, n)) return &j->bookmarks;
-    if (strlen(j->toc.path) == n && !memcmp(name, j->toc.path, n)) return &j->toc;
+    Output *all[] = {&j->aux, &j->nav, &j->snm, &j->bookmarks, &j->toc};
+    for (unsigned i = 0; i < sizeof all / sizeof *all; i++) {
+        if (!all[i]->path) continue;
+        const char *base = strrchr(all[i]->path, '/');
+        base = base ? base + 1 : all[i]->path;
+        if (strlen(base) == n && !memcmp(name, base, n)) return all[i];
+    }
     return NULL;
 }
 
@@ -123,9 +131,7 @@ static CvmFile project_file(Job *j, const char *path) {
 // collision still goes through open and fstat. Project inputs and generated
 // files are always checked directly, including files created during the job.
 static unsigned name_bit(const char *s) {
-    unsigned h = 2166136261u;
-    while (*s) h = (h ^ (unsigned char)*s++) * 16777619u;
-    return h & 8191;
+    return tree_bucket(s) & 8191;
 }
 static void index_dir(Job *j, unsigned i) {
     DIR *dir = opendir(j->path[i]);
@@ -154,6 +160,13 @@ static CvmFile resolve(void *ctx, const uint8_t *name, size_t n, const char *suf
         return (CvmFile){};
     // LaTeX reads old files before openout and the staged replacements afterwards.
     Output *out = generated(j, name, n);
+    if (j->scratch && j->bbl[0]) {
+        const char *base = strrchr(j->bbl, '/') + 1;
+        if (strlen(base) == n && !memcmp(name, base, n)) {
+            CvmFile bbl = open_file(j, j->bbl);
+            if (bbl.data) return bbl;
+        }
+    }
     if (out) {
         const char *path = out->temp[0] ? out->temp : out->path;
         return map_file(j, out->path, open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));
@@ -162,6 +175,7 @@ static CvmFile resolve(void *ctx, const uint8_t *name, size_t n, const char *suf
     for (unsigned k = 0; k < 2; k++) {
         if (snprintf(path, sizeof path, "%.*s%s", (int)n, name, k ? suffix : "") >= (int)sizeof path)
             continue;
+        if (j->root < 0) continue;
         CvmFile f = project_file(j, path);
         if (f.data) return f;
     }
@@ -171,14 +185,22 @@ static CvmFile resolve(void *ctx, const uint8_t *name, size_t n, const char *suf
     path[n] = 0;
     bits[0] = name_bit(path);
     for (unsigned i = 1; i < j->paths; i++) {
-        if (!j->indexed[i]) index_dir(j, i);
+        if (!j->index && !j->indexed[i]) index_dir(j, i);
         for (unsigned k = 0; k < 2; k++) {
-            if (!(j->names_present[i][bits[k] / 64] & (UINT64_C(1) << (bits[k] % 64)))) continue;
+            if (!j->index && !(j->names_present[i][bits[k] / 64] & (UINT64_C(1) << (bits[k] % 64)))) continue;
             if (snprintf(path, sizeof path, "%s/%.*s%s", j->path[i], (int)n, name, k ? suffix : "") >=
                 (int)sizeof path)
                 continue;
             CvmFile f = open_file(j, path);
             if (f.data) return f;
+        }
+    }
+    if (j->index) {
+        char file[4096];
+        for (unsigned k = 0; k < 2; k++) {
+            if (snprintf(file, sizeof file, "%.*s%s", (int)n, name, k ? suffix : "") >= (int)sizeof file) continue;
+            int fd = tree_open(j->index, file, path, sizeof path);
+            if (fd >= 0) return map_file(j, path, fd);
         }
     }
     return (CvmFile){};
@@ -188,6 +210,7 @@ static CvmFile resolve(void *ctx, const uint8_t *name, size_t n, const char *suf
 
 static void diagnose(void *ctx, unsigned id, unsigned line, int err, const uint8_t *name, size_t n) {
     Job *j = ctx;
+    if (j->quiet) return;
     const char *file = id < j->count ? j->names[id] : "<input>";
     fprintf(stderr, "%s:%u: CVM error %d near \\%.*s\n", file, line, err, (int)n, name);
 }
@@ -242,7 +265,7 @@ static int output(void *ctx, unsigned i, int action, const uint8_t *p, size_t n)
     if (action == 0) return 1;
     out = generated(j, p, n);
     if (action != 2 || !out || out->temp[0]) {
-        fprintf(stderr, "compile: unsupported or duplicate auxiliary output %.*s\n", (int)n, p);
+        if (!j->quiet) fprintf(stderr, "compile: unsupported or duplicate auxiliary output %.*s\n", (int)n, p);
         return 0;
     }
     if (!stage(out)) return 0;
@@ -319,11 +342,15 @@ static int compile_pass(Job *j, const char *format, const char *input, const cha
     strcpy(jobname, base);
     char *ext = strrchr(jobname, '.');
     if (ext) *ext = 0;
-    if (!*jobname || snprintf(aux, sizeof aux, "%s.aux", jobname) >= (int)sizeof aux ||
-        snprintf(nav, sizeof nav, "%s.nav", jobname) >= (int)sizeof nav ||
-        snprintf(snm, sizeof snm, "%s.snm", jobname) >= (int)sizeof snm ||
-        snprintf(bookmarks, sizeof bookmarks, "%s.out", jobname) >= (int)sizeof bookmarks ||
-        snprintf(toc, sizeof toc, "%s.toc", jobname) >= (int)sizeof toc) return 11;
+    const char *prefix = j->scratch ? j->scratch : "";
+    const char *sep = j->scratch ? "/" : "";
+    if (!*jobname || strlen(prefix) + strlen(jobname) + 6 > sizeof aux) return 11;
+    snprintf(aux, sizeof aux, "%s%s%s.aux", prefix, sep, jobname);
+    snprintf(nav, sizeof nav, "%s%s%s.nav", prefix, sep, jobname);
+    snprintf(snm, sizeof snm, "%s%s%s.snm", prefix, sep, jobname);
+    snprintf(bookmarks, sizeof bookmarks, "%s%s%s.out", prefix, sep, jobname);
+    snprintf(toc, sizeof toc, "%s%s%s.toc", prefix, sep, jobname);
+    snprintf(j->bbl, sizeof j->bbl, "%s%s%s.bbl", prefix, sep, jobname);
     j->aux.path = aux;
     j->toc.path = toc;
     j->bookmarks.path = bookmarks;
@@ -344,27 +371,27 @@ static int compile_pass(Job *j, const char *format, const char *input, const cha
     const char *extra[] = {"tex/latex/base", "tex/latex/l3backend", "fonts/tfm/public/cm",
                            "fonts/type1/public/amsfonts/cm"};
     char fallback[4][4096];
-    for (unsigned k = 0; k < 4; k++) {
+    for (unsigned k = 0; !j->index && k < 4; k++) {
         if (tree_len < 4096 && snprintf(fallback[k], 4096, "%.*s/%s", (int)tree_len, tree, extra[k]) < 4096)
             j->path[j->paths++] = fallback[k];
     }
 
     struct stat src_stat, fmt_stat;
     if (stat(input, &src_stat) || !S_ISREG(src_stat.st_mode)) {
-        fprintf(stderr, "compile: cannot open input %s\n", input);
+        if (!j->quiet) fprintf(stderr, "compile: cannot open input %s\n", input);
         return 11;
     }
-    int fd = open(format, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    int fd = open(format, O_RDONLY | O_CLOEXEC | O_NONBLOCK | (j->index ? O_NOFOLLOW : 0));
     if (fd < 0 || fstat(fd, &fmt_stat) || !S_ISREG(fmt_stat.st_mode) || fmt_stat.st_size <= 0 ||
         fmt_stat.st_size > CAP) {
         if (fd >= 0) close(fd);
-        fprintf(stderr, "compile: cannot open format %s\n", format);
+        if (!j->quiet) fprintf(stderr, "compile: cannot open format %s\n", format);
         return 13;
     }
     j->root = open(root, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
     if (j->root < 0) {
         close(fd);
-        fprintf(stderr, "compile: cannot open project directory %s\n", root);
+        if (!j->quiet) fprintf(stderr, "compile: cannot open project directory %s\n", root);
         return 11;
     }
     int rc = 12;
@@ -375,12 +402,12 @@ static int compile_pass(Job *j, const char *format, const char *input, const cha
     size_t load = fmt_stat.st_size;
     if (out == MAP_FAILED || image == MAP_FAILED ||
         mmap(image, load, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE, fd, 0) == MAP_FAILED) {
-        fprintf(stderr, "compile: cannot map format or job buffers\n");
+        if (!j->quiet) fprintf(stderr, "compile: cannot map format or job buffers\n");
         goto done;
     }
     CvmFile src = open_file(j, input);
     if (!src.data) {
-        fprintf(stderr, "compile: cannot read input %s\n", input);
+        if (!j->quiet) fprintf(stderr, "compile: cannot read input %s\n", input);
         goto done;
     }
     CvmHost host = {.context = j, .lookup = lookup, .diagnose = diagnose, .output = output, .jobname = jobname};
@@ -409,13 +436,14 @@ static int compile_pass(Job *j, const char *format, const char *input, const cha
                                      stats, 3, &host, &pages);
     if (verbose && stats[0]) fwrite(out, 1, stats[0], stdout);
     if (rc) {
-        fprintf(stderr, "compile: CVM failed with status %d\n", rc);
+        if (!j->quiet) fprintf(stderr, "compile: CVM failed with status %d\n", rc);
         goto done;
     }
-    CvmPdfOptions options = {.dirs = j->path, .dir_count = j->paths, .compression = 6};
+    CvmPdfOptions options = {.dirs = j->path, .dir_count = j->paths, .compression = 6,
+        .index = j->index, .indexed_open = j->index ? tree_open : NULL};
     char error[512] = {};
     if (!cvm_pdf_emit(&pages, &options, &doc, error, sizeof error)) {
-        fprintf(stderr, "compile: PDF serialization failed: %s\n", error);
+        if (!j->quiet) fprintf(stderr, "compile: PDF serialization failed: %s\n", error);
         rc = 20;
         goto done;
     }
@@ -423,23 +451,33 @@ static int compile_pass(Job *j, const char *format, const char *input, const cha
     if (!finish(&j->aux) || !finish(&j->toc) || !finish(&j->bookmarks) ||
         !finish(&j->nav) || !finish(&j->snm) || !stage(&pdf) ||
         fwrite(doc.data, 1, doc.len, pdf.file) != doc.len || !finish(&pdf)) {
-        fprintf(stderr, "compile: cannot stage outputs for %s\n", pdf.path);
+        if (!j->quiet) fprintf(stderr, "compile: cannot stage outputs for %s\n", pdf.path);
         goto done;
     }
-    if (!replaceable(&pdf, CVM_PDF_HEADER, &src_stat, &fmt_stat, 0) ||
+    if (j->scratch) {
+        // Only this invocation can write here. A later pass may replace an
+        // empty auxiliary or one with a class-specific header.
+        for (size_t k = 0; k < output_count; k++) {
+            Output *o = outputs[k];
+            if (o->temp[0]) {
+                if (rename(o->temp, o->path)) goto done;
+            } else if (unlink(o->path) && errno != ENOENT) goto done;
+        }
+    } else if (!replaceable(&pdf, CVM_PDF_HEADER, &src_stat, &fmt_stat, 0) ||
         !replaceable(&j->aux, "\\relax \n", &src_stat, &fmt_stat, 0) ||
         !replaceable(&j->nav, "\\headcommand ", &src_stat, &fmt_stat, pdf.previous_fd >= 0) ||
         !replaceable(&j->snm, "\\beamer@slide ", &src_stat, &fmt_stat, pdf.previous_fd >= 0) ||
         !replaceable(&j->bookmarks, "\\BOOKMARK ", &src_stat, &fmt_stat, pdf.previous_fd >= 0) ||
         !replaceable(&j->toc, "\\contentsline ", &src_stat, &fmt_stat, pdf.previous_fd >= 0)) {
-        fprintf(stderr, "compile: refusing to replace an input, link, or unrelated output (%s, %s, %s)\n",
+        if (!j->quiet) fprintf(stderr, "compile: refusing to replace an input, link, or unrelated output (%s, %s, %s)\n",
                 pdf.path, aux, toc);
         goto done;
-    }
-    if (!publish(outputs, output_count)) {
-        fprintf(stderr, "compile: cannot publish %s, %s or %s\n", pdf.path, aux, toc);
+    } else if (!publish(outputs, output_count)) {
+        if (!j->quiet) fprintf(stderr, "compile: cannot publish %s, %s or %s\n", pdf.path, aux, toc);
         goto done;
     }
+    j->pages = doc.pages;
+    j->resumed = host.resume != NULL;
     if (j->mapping && !host.resume) commit_cache(j);
     if (verbose)
         fprintf(stderr, "tokens=%" PRIu64 " ns=%" PRIu64 " bytes=%zu pages=%zu files=%u "
@@ -503,4 +541,116 @@ uint32_t latech_accel_cvm_compile_document(const char *format, const char *input
         paths = end + 1;
     }
     return compile_document(format, input, pdf, dirs, count, passes, cache_dir, false);
+}
+
+typedef struct {
+    TreeIndex index;
+    Cache cache;
+    bool quiet;
+} Session;
+
+void latech_accel_cvm_close(Session *s) {
+    if (s->cache.fd >= 0) close(s->cache.fd);
+    if (s->cache.dir >= 0) close(s->cache.dir);
+    tree_free(&s->index);
+    free(s);
+}
+
+static bool private_dir(const char *path) {
+    struct stat st;
+    return !lstat(path, &st) && S_ISDIR(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & 077);
+}
+
+Session *latech_accel_cvm_open(const uint8_t *roots, size_t length, const char *cache, uint32_t quiet) {
+    Session *s = calloc(1, sizeof *s);
+    if (!s) return NULL;
+    s->cache.dir = s->cache.fd = -1;
+    s->quiet = quiet;
+    if (*cache && (!private_dir(cache) ||
+        (s->cache.dir = open(cache, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY)) < 0)) goto fail;
+    while (length) {
+        const uint8_t *end = memchr(roots, 0, length);
+        if (!end || end == roots || !tree_add(&s->index, (const char *)roots)) goto fail;
+        length -= (size_t)(end - roots) + 1;
+        roots = end + 1;
+    }
+    return s;
+fail:
+    latech_accel_cvm_close(s);
+    return NULL;
+}
+
+// INITEX sees only the installation trees, never the project or the caller's cwd.
+uint32_t latech_accel_cvm_build_format(Session *s, const char *ini, const char *dir, uint32_t fresh) {
+    char format[4096];
+    if (!private_dir(dir) || snprintf(format, sizeof format, "%s/pdflatex.cvm", dir) >= (int)sizeof format) return 10;
+    if (!fresh) {
+        int fd = open(format, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        struct stat st;
+        uint32_t magic;
+        bool hit = private_file(fd, &st) && st.st_size >= 32 && st.st_size <= CAP &&
+                   read(fd, &magic, sizeof magic) == sizeof magic && magic == 0x324d5643;
+        if (fd >= 0) close(fd);
+        if (hit) return 0;
+    }
+    Job *j = calloc(1, sizeof *j);
+    if (!j) return 12;
+    j->quiet = s->quiet;
+    j->index = &s->index;
+    j->root = -1;
+    char probe[4096];
+    snprintf(probe, sizeof probe, "%s/texsys.aux", dir);
+    j->aux.path = probe;
+    CvmFile src = open_file(j, ini);
+    CvmHost host = {.context = j, .lookup = lookup, .diagnose = diagnose, .output = output, .jobname = "pdflatex"};
+    uint64_t stats[3] = {};
+    uint8_t *out = mmap(NULL, OUT, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+    uint8_t *image = mmap(NULL, CAP, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+    Output file = {.path = format};
+    int rc = 12;
+    if (src.data && out != MAP_FAILED && image != MAP_FAILED) {
+        rc = latech_accel_cvm_host(src.data, src.size, NULL, 0, out, OUT, image, CAP, 0, 2000000000, stats, 3, &host);
+        if (!rc && (!stats[1] || !stage(&file) || fwrite(image, 1, stats[1], file.file) != stats[1] ||
+                    !finish(&file) || rename(file.temp, format))) rc = 17;
+    }
+    discard(&file, 0);
+    discard(&j->aux, 0);
+    for (unsigned i = 0; i < j->count; i++)
+        if (j->files[i].size) munmap((void *)j->files[i].data, j->files[i].size);
+    if (out != MAP_FAILED) munmap(out, OUT);
+    if (image != MAP_FAILED) munmap(image, CAP);
+    free(j);
+    return rc;
+}
+
+uint32_t latech_accel_cvm_pass(Session *s, const char *format, const char *input, const char *scratch,
+                               const char *destination, const uint8_t *paths, size_t length,
+                               uint64_t *stats, size_t count) {
+    const char *dirs[64];
+    unsigned n = 0;
+    while (length) {
+        const uint8_t *end = memchr(paths, 0, length);
+        if (!end || end == paths || n >= 64) return 10;
+        dirs[n++] = (const char *)paths;
+        length -= (size_t)(end - paths) + 1;
+        paths = end + 1;
+    }
+    char pdf[4096];
+    if (count != 2 || !private_dir(scratch) || snprintf(pdf, sizeof pdf, "%s/result.pdf", scratch) >= (int)sizeof pdf)
+        return 10;
+    Job *j = calloc(1, sizeof *j);
+    if (!j) return 12;
+    j->index = &s->index;
+    j->quiet = s->quiet;
+    j->scratch = scratch;
+    int rc = compile_pass(j, format, input, pdf, dirs, n, &s->cache, false);
+    struct stat st;
+    if (!rc && !stat(destination, &st)) {
+        for (unsigned i = 0; i < j->count; i++)
+            if (j->stamps[i].dev == st.st_dev && j->stamps[i].ino == st.st_ino) rc = 22;
+    }
+    stats[0] = j->pages;
+    stats[1] = j->resumed;
+    free(j);
+    return rc;
 }

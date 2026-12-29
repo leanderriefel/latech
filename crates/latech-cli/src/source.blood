@@ -18,6 +18,9 @@ priv struct SourceOptions {
     bibtex: bool = false
     biber: bool = false
     build: bool = false
+    engine: BuildEngine = .Blood
+    no_cache: bool = false
+    cvm_eligible: bool = true
     relative: Option<str> = .None
     started: Option<u64> = .None
     watch_startup: bool = false
@@ -63,15 +66,29 @@ priv fn source_options(command: str, values: [str]) -> SourceOptions needs { std
     let pdf = source && command != "source-dvi"
     let help = if !source { NATIVE_FORMAT_HELP } else if build { BUILD_HELP } else if pdf { PDF_HELP } else { DVI_HELP }
     let args = Arguments { values }
-    let input = if build && (values.is_empty() || values[0].starts_with("-")) { "." } else { require_arg(mut args, help)? }
+    let implicit = build && (values.is_empty() || values[0].starts_with("-"))
+    let input = if implicit { "." } else { require_arg(mut args, help)? }
     let options = SourceOptions { input, build, verbose: !build }
     options.trees.cache = cache_root()
+    let selection: Option<str> = .None
     let offset = false
     let dvips = false
     let headers: Map<str, str> = []
     let eps: Map<str, str> = []
     while next_arg(mut args) is .Some(option) {
+        if build && implicit && !option.starts_with("-") {
+            options.input = option
+            implicit = false
+            continue
+        }
+        if !(option is "--engine" | "-o" | "-I" | "--include-directory" | "--texlive-root" | "--texmf-tree" | "--no-cache" | "--fresh" | "--rerun" | "--bibtex") {
+            options.cvm_eligible = false
+        }
         match option {
+            "--engine" if build && selection.is_none() =>
+                selection = .Some(require_arg(mut args, "--engine requires auto, cvm or blood")?)
+            "--no-cache" if build && !options.no_cache => options.no_cache = true
+            "--dvi" if build && !options.dvi => options.dvi = true
             "--typeset" if replay && !options.typeset => options.typeset = true
             "--fresh" if build && !options.fresh => options.fresh = true
             "--verbose" if build && !options.verbose => options.verbose = true
@@ -130,6 +147,9 @@ priv fn source_options(command: str, values: [str]) -> SourceOptions needs { std
             _ if replay => fail error("unknown, repeated, or excessive run-format option: ${quote(option)}")
             _ => fail error("unknown, repeated, or excessive $command option: ${quote(option)}\n$help")
         }
+    }
+    if build {
+        options.engine = build_engine(selection ?? std.sys.Env.var("LATECH_ENGINE") ?? if std.os.linux() { "auto" } else { "blood" })?
     }
     if options.init.is_some() && options.format.is_some() { fail error("--init and --format are mutually exclusive") }
     if options.bibtex && options.biber { fail error("--bibtex and --biber are mutually exclusive") }
@@ -270,16 +290,16 @@ priv struct WarmSourceState {
 }
 
 priv fn source_job(command: str, values: [str]) -> u8
-    needs { StockCache, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+    needs { FastBuild, StockCache, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
     let unused_pre: Option<PassPreamble> = .None
     let unused_trees: Vec<CachedTree> = []
-    source_job_with_warm(command, values, .None, mut unused_pre, mut unused_trees, false)?
+    source_job_with_warm(command, values, .None, mut unused_pre, mut unused_trees, false, false)?
 }
 
 priv fn source_job_with_warm(command: str, values: [str], move warm: Option<WarmSourceState>,
-    mut retained_preamble: Option<PassPreamble>, mut cached_trees: Vec<CachedTree>, keep_trees: bool) -> u8
-    needs { StockCache, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+    mut retained_preamble: Option<PassPreamble>, mut cached_trees: Vec<CachedTree>, keep_trees: bool, daemon_job: bool) -> u8
+    needs { FastBuild, StockCache, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
     let started: Option<u64> = if command == "build" && std.sys.Env.var("LATECH_TIMINGS") == .Some("1") {
         .Some(std.sys.Clock.now())
@@ -288,10 +308,29 @@ priv fn source_job_with_warm(command: str, values: [str], move warm: Option<Warm
     let options = source_options(command, values)?
     options.started = started
     if command == "build" { build_options(mut options)? }
-    options.dvi = command == "source-dvi"
+    options.dvi = options.dvi || command == "source-dvi"
     prepare_execution(mut options.execution)?
     let output = options.output ?? with_extension(options.input, if options.dvi { "dvi" } else { "pdf" })
     let path = std.path.resolve(options.input)?
+    if options.build && options.engine != .Blood {
+        let eligible = options.cvm_eligible && !daemon_job &&
+            !options.daemon && !options.dvi && options.format.is_none() && options.init.is_some()
+        if std.os.linux() && eligible {
+            let attempt: Result<CvmOutput, Error> = try FastBuild.build(options, path, output)
+            match attempt {
+                .Ok(result) => {
+                    publish_cvm(result, path, output)?
+                    return 0
+                }
+                .Err(e) => {
+                    if options.engine == .Cvm { fail e }
+                    if started.is_some() { std.sys.Stdio.eprintln("CVM declined (${e.message}), retrying with Blood") }
+                }
+            }
+        } else if options.engine == .Cvm {
+            fail error("CVM requires Linux and a stock PDF build without daemon or custom execution options")
+        }
+    }
     let warm_preamble: Option<PassPreamble> = .None
     let warm_format: Option<latech.core.tex.TexFormat> = .None
     let warm_identity: Option<str> = .None

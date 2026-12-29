@@ -42,13 +42,13 @@ pub layer NativeSyntax: SyntaxEngine needs { latech.accel.Accel } {
 /// The first argument is the command. No executable name is included.
 pub fn run(args: [str]) -> u8
     needs { StockCache, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
-    provide { PortableSyntax } {
+    provide { PortableSyntax, PortableBuild } {
         run_with_syntax(args)
     }
 }
 
 pub fn run_with_syntax(args: [str]) -> u8
-    needs { StockCache, SyntaxEngine, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    needs { FastBuild, StockCache, SyntaxEngine, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
     let message = try {
         return dispatch(args)?
     } catch {
@@ -86,7 +86,7 @@ priv fn command_help(command: str) -> Option<str> {
     }
 }
 
-priv fn dispatch(args: [str]) -> u8 needs { StockCache, SyntaxEngine, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+priv fn dispatch(args: [str]) -> u8 needs { FastBuild, StockCache, SyntaxEngine, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { Error, std.sys.IoError, std.Malformed, latech.core.project.InputError, latech.host.PublicationError } {
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
         std.sys.Stdio.write_out(global_help())?

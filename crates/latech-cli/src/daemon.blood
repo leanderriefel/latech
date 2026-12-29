@@ -396,7 +396,8 @@ priv fn stream_response(fd: i32) -> u8 needs { DaemonPosix, std.sys.Stdio } fail
 }
 
 priv fn forwarded_env() -> Vec<(str, str)> needs { std.sys.Env } {
-    let keep: [str; 12] = [
+    let keep: [str; 13] = [
+        "LATECH_ENGINE",
         "PATH", "HOME", "XDG_CACHE_HOME", "LATECH_CACHE_DIR", "LATECH_TEXLIVE_ROOT",
         "LATECH_TIMINGS", "LATECH_BUILD_CACHE", "LATECH_PREAMBLE_CACHE", "LATECH_PREAMBLE_FORMAT",
         "SOURCE_DATE_EPOCH", "FORCE_SOURCE_DATE", "max_print_line"
@@ -714,14 +715,14 @@ priv fn execute_daemon_job(job: DaemonJobRequest, move warm: Option<WarmSourceSt
     needs { StockCache, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, DaemonPosix } {
     let env_map = (try std.sys.EnvMap.from(job.env)).ok() ?? std.sys.EnvMap.empty()
     let changed_dir = change_dir(job.cwd)
-    provide { std.sys.Env.Fixed(move env_map), SocketStdio(out_fd) } {
+    provide { PortableBuild, std.sys.Env.Fixed(move env_map), SocketStdio(out_fd) } {
         if !changed_dir {
             std.sys.Stdio.eprintln("latech: cannot change directory to ${job.cwd}")
             return 1u8
         }
         if !job.argv.is_empty() && (job.argv[0] is "build" | "source-pdf" | "source-dvi") {
             try {
-                source_job_with_warm(job.argv[0], job.argv[1..], move warm, mut retained, mut cached_trees, keep_trees)?
+                source_job_with_warm(job.argv[0], job.argv[1..], move warm, mut retained, mut cached_trees, keep_trees, true)?
             } catch {
                 Error { message } => { std.sys.Stdio.eprintln("latech: $message"); 1u8 }
                 std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("latech: ${io_message(kind)}"); 1u8 }
@@ -1093,7 +1094,7 @@ priv fn try_daemon_dispatch(args: [str]) -> Option<u8>
 }
 
 pub fn run_cli(args: [str]) -> u8
-    needs { StockCache, SyntaxEngine, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, DaemonPosix } {
+    needs { FastBuild, StockCache, SyntaxEngine, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, DaemonPosix } {
     if !args.is_empty() && args[0] == "daemon" {
         if args.len() > 1 && (args[1] == "--help" || args[1] == "-h") {
             let _ = (try std.sys.Stdio.write_out(DAEMON_HELP)).ok()

@@ -60,7 +60,8 @@ priv fn fingerprint(trees: TreePaths, driver: str, format: latech.core.tex.TexFo
     let state = Installation { started }
     state.digest.update(installation_key(trees))
     for root in trees.paths {
-        if !state.add(trees, std.path.join_in(std.path.host_flavor(), root, "ls-R"), .None, .None) { return .None }
+        let index = std.path.resolve(std.path.join_in(std.path.host_flavor(), root, "ls-R")) ?? return .None
+        if !state.add(trees, index, .None, .None) { return .None }
     }
     let scratch = std.path.join_in(std.path.host_flavor(), std.path.parent_in(std.path.host_flavor(), driver) ?? return .None, "texsys.aux")
     for i in 0..map.sources.len() {

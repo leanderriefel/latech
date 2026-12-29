@@ -34,7 +34,7 @@ priv struct SeededAux {
 }
 
 priv fn preamble_cache_enabled(options: SourceOptions) -> bool needs { std.sys.Env } {
-    if options.fresh || options.dvi || options.execution.interaction.is_some() || (options.paint.backend is .Dvips { .. }) {
+    if options.no_cache || options.fresh || options.dvi || options.execution.interaction.is_some() || (options.paint.backend is .Dvips { .. }) {
         return false
     }
     let setting = std.sys.Env.var("LATECH_PREAMBLE_CACHE")

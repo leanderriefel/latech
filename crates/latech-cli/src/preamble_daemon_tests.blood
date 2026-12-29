@@ -135,7 +135,7 @@ test "on-disk preamble format cache captures custom init, hits on body edits and
 
 @target(os: "linux")
 test "resident fork daemon serves warm builds, body edits, sty invalidation and stops cleanly" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, PortableStockCache, DaemonPosix, latech.accel.Accel, NativeSyntax, Capture } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, PortableStockCache, DaemonPosix, PortableBuild, latech.accel.Accel, NativeSyntax, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-daemon-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let sock_dir = std.r#test.TempDir.new_in("/tmp", "ltd")?
@@ -325,7 +325,7 @@ test "fast preamble validation detects local edits, shadowing files, clock chang
 
 @target(os: "linux")
 test "native AVX2 check and syntax commands match portable output byte-for-byte" {
-    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, DaemonPosix, latech.accel.Accel, Capture } {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, DaemonPosix, PortableBuild, latech.accel.Accel, Capture } {
         let tmp = std.r#test.TempDir.with_prefix("latech-accel-cli-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let main = tmp.join("doc.tex")?

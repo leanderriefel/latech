@@ -15,6 +15,8 @@ typedef struct {
     const char *const *dirs;
     size_t dir_count;
     uint8_t compression;
+    void *index;
+    int (*indexed_open)(void *, const char *, char *, size_t);
 } CvmPdfOptions;
 
 typedef struct {
@@ -167,10 +169,17 @@ static int pdf_stream(PdfWriter *pdf, size_t id, const uint8_t *data, size_t len
 
 static uint8_t *pdf_font_file(PdfWriter *pdf, const char *name, const char *ext, size_t *len) {
     char path[4096];
-    for (size_t i = 0; i < pdf->options.dir_count; i++) {
-        const char *dir = pdf->options.dirs[i];
-        if (!dir || snprintf(path, sizeof path, "%s/%s.%s", dir, name, ext) >= (int)sizeof path) continue;
-        int fd = open(path, O_RDONLY | O_NONBLOCK);
+    for (size_t i = 0; i <= pdf->options.dir_count; i++) {
+        int fd;
+        if (i == pdf->options.dir_count) {
+            char file[4096];
+            if (!pdf->options.indexed_open || snprintf(file, sizeof file, "%s.%s", name, ext) >= (int)sizeof file) break;
+            fd = pdf->options.indexed_open(pdf->options.index, file, path, sizeof path);
+        } else {
+            const char *dir = pdf->options.dirs[i];
+            if (!dir || snprintf(path, sizeof path, "%s/%s.%s", dir, name, ext) >= (int)sizeof path) continue;
+            fd = open(path, O_RDONLY | O_NONBLOCK);
+        }
         if (fd < 0) continue;
         struct stat st;
         if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > UINT32_MAX) {

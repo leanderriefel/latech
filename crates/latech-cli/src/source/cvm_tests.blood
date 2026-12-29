@@ -1,0 +1,63 @@
+namespace latech.cli
+
+test "build engine selection respects command line precedence and rejects invalid values" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let env = std.sys.EnvMap.from([("LATECH_ENGINE", "blood")])?
+        provide { std.sys.Env.Fixed(move env) } {
+            assert source_options("build", ["test.tex"])?.engine == .Blood
+            let fast = source_options("build", ["--engine", "cvm", "test.tex", "--no-cache"])?
+            assert fast.engine == .Cvm && fast.input == "test.tex" && fast.no_cache && fast.cvm_eligible
+            assert source_options("build", ["test.tex", "--engine", "auto"])?.engine == .Auto
+            assert source_options("build", ["--engine", "blood"])?.engine == .Blood
+            assert !source_options("build", ["test.tex", "--format", "doc.ltf"])?.cvm_eligible
+            assert !source_options("build", ["test.tex", "--daemon"])?.cvm_eligible
+            assert !source_options("build", ["test.tex", "--dvi"])?.cvm_eligible
+            let bogus: Option<SourceOptions> = try source_options("build", ["--engine", "bogus"])
+            assert bogus.is_none()
+            let duplicate: Option<SourceOptions> = try source_options("build", ["--engine", "auto", "--engine", "cvm"])
+            assert duplicate.is_none()
+        }
+    }
+}
+
+@target(os: "linux")
+test "CVM builds real documents, reuses passes and falls back without publishing partial output" {
+    provide { PortableStockCache, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, Capture, PortableSyntax, latech.accel.CvmDriver, NativeBuild } {
+        if std.sys.Env.var("LATECH_TEST_CVM") != .Some("1") { return }
+        let tmp = std.r#test.TempDir.with_prefix("latech-cvm")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let tmpdir = tmp.join("scratch")?
+        std.sys.Fs.make_dir_all(tmpdir)?
+        let env = std.sys.EnvMap.from([
+            ("LATECH_CACHE_DIR", tmp.join("cache")?), ("TMPDIR", tmpdir.clone()), ("LATECH_TIMINGS", "1"),
+            ("LATECH_TEXLIVE_ROOT", std.sys.Env.var("LATECH_TEXLIVE_ROOT") ?? ""),
+            ("PATH", std.sys.Env.var("PATH") ?? "")
+        ])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let pdf = tmp.join("out.pdf")?
+            let hello = tmp.join("hello.tex")?
+            std.sys.write_text(hello, "\\documentclass{article}\n\\begin{document}\nHello!\n\\end{document}\n")?
+            for input in [hello.clone(), "examples/research-paper/main.tex", "examples/lost-sample/main.tex",
+                "examples/charging-curve/main.tex", "examples/charging-slides/main.tex"] {
+                assert run_with_syntax(["build", input.clone(), "--engine", "cvm", "-o", pdf.clone()]) == 0
+                let log = Recording.take()
+                if input.contains("research-paper") { assert log.stderr.contains("ran native BibTeX") }
+                assert std.sys.Fs.read(pdf)?.view_of().starts_with("%PDF-1.7\n%Latech CVM")
+                assert run_with_syntax(["build", input.clone(), "--engine", "auto", "-o", pdf.clone()]) == 0
+                let warm = Recording.take()
+                assert warm.stderr.contains("preamble resumed: true") && warm.stdout.contains("1 pass)")
+            }
+            let old = std.sys.Fs.read(pdf)?
+            let fallback = "examples/pulse-logger/main.tex"
+            assert run_with_syntax(["build", fallback.clone(), "--engine", "cvm", "-o", pdf.clone()]) == 1
+            assert Recording.take().stderr.contains("CVM failed")
+            assert std.sys.Fs.read(pdf)? == old
+            assert run_with_syntax(["build", fallback, "--engine", "auto", "-o", pdf.clone()]) == 0
+            assert Recording.take().stderr.contains("retrying with Blood")
+            assert std.sys.Fs.read(pdf)?.view_of().starts_with("%PDF-")
+            assert std.sys.Fs.list(tmpdir)?.is_empty()
+            assert run_with_syntax(["build", hello, "--engine", "blood", "-o", pdf]) == 0
+            assert !Recording.take().stderr.contains("CVM")
+        }
+    }
+}

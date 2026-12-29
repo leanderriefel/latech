@@ -1,6 +1,18 @@
 namespace latech.cli
 
-priv const BUILD_HELP: str = "Usage: latech build [paper.tex | directory] [-o paper.pdf] [--texlive-root directory] [--format saved.ltf]\n       [--fresh] [--verbose] [--daemon] [--daemon-socket path] [--max-passes count] [--bibtex] [--biber] [-I directory]\n\nCompile a LaTeX project to PDF. A directory selects main.tex or its single\ntop-level .tex file. Without a path, use the current directory.\nAutomatic builds use TeX Live source files and resolve references, BibTeX and\nBibLaTeX/Biber in memory. Existing intermediate files stay on disk unchanged.\nAn existing BBL is used as supplied. --bibtex or --biber explicitly rebuilds and\nwrites it.\n--fresh rebuilds the private format and bypasses preamble caches. --verbose includes engine messages.\n--daemon dispatches the build to a resident warm-format daemon (or set LATECH_DAEMON=1).\nSet LATECH_PREAMBLE_CACHE=0 to disable persistent preamble and auxiliary caching.\n--max-tokens changes the per-pass document budget (default 160000000).\nSet LATECH_TIMINGS=1 to print setup, pass and output timings to stderr.\nSet LATECH_TEXLIVE_ROOT for an installation outside PATH. Use source-pdf\nfor explicit initialization and publication of all generated files.\n"
+priv const BUILD_HELP: str = "Usage: latech build [paper.tex | directory] [-o paper.pdf] [--engine auto|cvm|blood] [--no-cache] [--dvi] [--texlive-root directory] [--format saved.ltf]\n       [--fresh] [--verbose] [--daemon] [--daemon-socket path] [--max-passes count] [--bibtex] [--biber] [-I directory]\n\nCompile a LaTeX project to PDF. A directory selects main.tex or its single\ntop-level .tex file. Without a path, use the current directory.\n--engine overrides LATECH_ENGINE. Linux defaults to auto, which tries CVM for\nstock PDF builds and retries with Blood if needed. Other platforms default to Blood.\n--no-cache skips persistent preamble and auxiliary reuse.\nAutomatic builds use TeX Live source files and resolve references, BibTeX and\nBibLaTeX/Biber in memory. Existing intermediate files stay on disk unchanged.\nAn existing BBL is used as supplied. --bibtex or --biber explicitly rebuilds and\nwrites it.\n--fresh rebuilds the private format and bypasses preamble caches. --verbose includes engine messages.\n--daemon dispatches the build to a resident warm-format daemon (or set LATECH_DAEMON=1).\nSet LATECH_PREAMBLE_CACHE=0 to disable persistent preamble and auxiliary caching.\n--max-tokens changes the per-pass document budget (default 160000000).\nSet LATECH_TIMINGS=1 to print setup, pass and output timings to stderr.\nSet LATECH_TEXLIVE_ROOT for an installation outside PATH. Use source-pdf\nfor explicit initialization and publication of all generated files.\n"
+
+@derive(Copy, Eq)
+priv enum BuildEngine { Auto, Cvm, Blood }
+
+priv fn build_engine(name: str) -> BuildEngine fails { Error } {
+    match name {
+        "auto" => .Auto
+        "cvm" => .Cvm
+        "blood" => .Blood
+        _ => fail error("unknown engine ${quote(name)}. Expected auto, cvm or blood")
+    }
+}
 
 priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
     (try std.sys.Fs.stat(path)).ok() is .Some(item) && item.kind == .File
@@ -25,8 +37,9 @@ priv fn project(path: str) -> str needs { std.sys.Fs } fails { Error, std.sys.Io
 
 priv fn build_options(mut options: SourceOptions) needs { std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
     options.input = project(options.input)?
-    if options.output is .Some(path) && !extension(path).eq_ignore_ascii_case("pdf") {
-        fail error("build expects a .pdf output path")
+    let suffix = if options.dvi { "dvi" } else { "pdf" }
+    if options.output is .Some(path) && !extension(path).eq_ignore_ascii_case(suffix) {
+        fail error("build expects a .$suffix output path")
     }
     if !is_file(options.input) { fail error("cannot open document ${options.input}") }
     if options.init.is_some() {
@@ -42,17 +55,18 @@ priv fn build_options(mut options: SourceOptions) needs { std.sys.Fs, std.sys.En
     }
     options.pdftex = true
     let _ = resolve_mode(options)?
+    let init = if options.dvi { "tex/latex/tex-ini-files/latex.ini" } else { DRIVER }
     for tree in options.trees.paths {
-        let path = std.path.join(tree, DRIVER)
+        let path = std.path.join(tree, init)
         if !is_file(path) { continue }
         let driver = std.path.resolve(path)?
         if !options.trees.paths.any({ root => std.path.is_under_in(std.path.host_flavor(), driver, root) }) {
-            fail error("pdflatex.ini resolves outside the selected TeX trees")
+            fail error("$init resolves outside the selected TeX trees")
         }
         options.init = .Some(driver)
         return
     }
-    fail error("could not find pdflatex.ini. Set LATECH_TEXLIVE_ROOT or pass --texlive-root with the directory containing texmf-var and texmf-dist")
+    fail error("could not find $init. Set LATECH_TEXLIVE_ROOT or pass --texlive-root with the directory containing texmf-var and texmf-dist")
 }
 
 priv const DRIVER: str = "tex/latex/tex-ini-files/pdflatex.ini"
@@ -69,7 +83,7 @@ priv fn discover_installation(mut paths: TreePaths) needs { std.sys.Fs, std.sys.
         add_installation(mut paths, root)?
         return
     }
-    let path = std.sys.Env.var("PATH") ?? return
+    let path = std.sys.Env.var("PATH") ?? ""
     for entry in path.split(if std.os.target() is .Windows { ";" } else { ":" }) {
         if !std.path.is_abs(entry) { continue }
         let dir = std.path.resolve(entry) ?? continue
@@ -81,5 +95,12 @@ priv fn discover_installation(mut paths: TreePaths) needs { std.sys.Fs, std.sys.
             add_installation(mut paths, root)?
             return
         }
+    }
+    if std.os.linux() && is_file("/usr/share/texlive/texmf-dist/$DRIVER") && is_file("/var/lib/texmf/ls-R") {
+        insert_tree(mut paths, "/var/lib/texmf", true)?
+        if std.sys.Fs.exists("/usr/share/texmf/ls-R") ?? false {
+            insert_tree(mut paths, "/usr/share/texmf", true)?
+        }
+        insert_tree(mut paths, "/usr/share/texlive/texmf-dist", true)?
     }
 }

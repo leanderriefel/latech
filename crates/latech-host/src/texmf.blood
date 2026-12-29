@@ -385,7 +385,12 @@ priv fn load_database_bytes(dir: str) -> (str, str, std.sys.Stat, std.bytes.Byte
     let meta = std.sys.Fs.lstat(root) ?? fail input_error("cannot resolve TeX tree $dir")
     if !(meta.kind is .Dir) { fail input_error("TeX tree is not a directory: $root") }
     let db = identity(lookup_path(root, "ls-R"))?
-    check_tree_path(root, db)?
+    // Debian keeps the distribution index in the writable system tree.
+    let system_index = (root == "/usr/share/texlive/texmf-dist" && db == "/var/lib/texmf/ls-R-TEXLIVEDIST") ||
+        (root == "/usr/share/texmf" && db == "/var/lib/texmf/ls-R-TEXMFMAIN")
+    if !system_index {
+        check_tree_path(root, db)?
+    }
     let stamp = std.sys.Fs.lstat(db) ?? fail input_error("cannot resolve $root/ls-R")
     if stamp.len > MAX_DATABASE_BYTES { fail input_error("TeX tree ls-R exceeds 32 MiB") }
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(db, MAX_DATABASE_BYTES) ?? fail input_error("cannot read $db")

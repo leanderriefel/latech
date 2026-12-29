@@ -7,11 +7,11 @@ pub fn main() -> u8 {
         }
     }
     if std.os.linux() {
-        return provide { std.sys.Host, std.tasks.PoolTasks, PortableStockCache, DaemonPosix, latech.accel.Accel, NativeSyntax } {
+        return provide { std.sys.Host, std.tasks.PoolTasks, PortableStockCache, DaemonPosix, latech.accel.Accel, NativeSyntax, latech.accel.CvmDriver, NativeBuild } {
             run_cli(std.os.args())
         }
     }
-    provide { std.sys.Host, std.tasks.PoolTasks, PortableStockCache, DaemonPosix, PortableSyntax } {
+    provide { std.sys.Host, std.tasks.PoolTasks, PortableStockCache, DaemonPosix, PortableSyntax, PortableBuild } {
         run_cli(std.os.args())
     }
 }
