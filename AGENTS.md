@@ -42,8 +42,11 @@ private inputs, credentials and transient process details out of Git.
   Use Astra for every assignment, including verification and review.
   Never start or resume a Neon worker, even after a quota reset.
   Follow the [worker settings](.agents/pstack/preferences.md#worker-settings).
-- Refill each free slot immediately with independent work. Start the next
-  assignment while the coordinator verifies the previous result. Give workers
+- The coordinator only fills the three Astra slots, merges verified worker
+  changes into `main` and summarizes results for the user. Workers implement,
+  review, test, measure performance and document their changes. Each worker
+  delivers merge-ready work with verification evidence.
+- Refill each free slot immediately with independent work. Give workers
   disjoint files and isolated worktrees or scratch patches. Coordinate builds
   and benchmarks to keep comparisons reliable and the desktop responsive.
   Integrate only verified results. Retire only clean worktrees we own.
