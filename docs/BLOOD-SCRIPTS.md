@@ -178,28 +178,36 @@ The other seven runtime files matched byte for byte.
 
 ## Fast Math comparison
 
-Fast Math passed all 88 native tests and 2,228 feature assertions.
-The rebuilt WASM module matched all 38,972 differential results from
-`08039fac`. The 12,468 successful renders had
-identical MathML and the 26,504 rejections had identical messages and
-positions. The module measures 816,163 bytes and retains zero imports and
-the same six exports.
+Fast Math passed all 88 native package tests and 2,228 feature assertions.
+The 38,972 differential cases from `88376971` kept the same outcomes.
+All 12,468 successful renders had identical MathML. All 26,504 rejections
+kept their positions. In 40 cases the parser now reports `Unexpected \right`
+instead of asking for a grouped argument to `\right`. The module measures
+818,725 bytes and retains zero imports and the same six exports.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md#feature-checks)
-stops in inline mode at case 10708. Fast Math rejects `\sout\enskip` at
-position 5. KaTeX accepts the input.
-A diagnostic run continued through the full list.
+stops at case 10822. For inline `\text{\rm}`, Fast Math emits an empty
+`mtext` element where KaTeX leaves the math element empty. A diagnostic
+run continued through the full list.
 
 | Comparison | Passed | Failed | Total |
 | --- | ---: | ---: | ---: |
-| Normalized MathML by expression and display mode | 54,751 | 1,911 | 56,662 |
-| Both engines reject the input | 5,397 | 970 | 6,367 |
+| Normalized MathML by expression and display mode | 55,239 | 1,423 | 56,662 |
+| Both engines reject the input | 5,756 | 611 | 6,367 |
 
-Of the 1,911 valid pairs that still differ, Fast Math produced a different
-tree for 1,106 and rejected 805. Compared with `08039fac`, 416 previously
-rejected pairs now match. All involve a font declaration as a single-token
-argument. Native and WASM produced identical MathML for all 416. All 6,367
-invalid cases kept the same output or the same error and position.
+Fast Math produced a different tree for 966 valid pairs and rejected 457.
+Compared with `88376971`, the single-token argument change recovered 348
+valid pairs and corrected another 140 trees. For example, `\sout\enskip x`
+now strikes only the space. Fast Math rejected 359 more invalid inputs.
+Every previous match and rejection held. Native and WASM agreed on all
+63,029 pairs, including the 847 changes.
+
+### Font switches through `88376971`
+
+Compared with `08039fac`, 416 previously rejected pairs matched after the
+font declaration change. Native and WASM produced identical MathML for
+all 416. All 6,367 invalid cases kept the same output or the same error
+and position.
 
 ### Text spacing through `08039fac`
 

@@ -110,11 +110,14 @@ direct literal `.` keeps its existing frozen markup. Macro-expanded standalone
 dots use KaTeX's ordinary upright `mi` markup in lists, groups, arguments,
 scripts, accents, fractions, roots, fonts, operators, boxes, delimiters, and
 trusted image or URL paths, including `\def\i{\includegraphics}\i a.png`.
-Unbraced scanned arguments also
-follow KaTeX for infix fractions (`\over`, `\atop`, `\choose`, `\brace`,
-`\brack`), `\not`, and `\bmod`: they produce an empty fraction, a standalone
-combining slash, or style-aware `mod` spacing, while primitive positions such
-as `\sqrt\over` and `x^\bmod` reject. `\@char` accepts either a braced decimal
+Commands such as `\sout` scan one token when the argument has no braces.
+In `\sout\enskip x`, the strike covers a half-em space and leaves `x` outside.
+Use braces around a command that needs its own arguments, as in
+`\sout{\frac{a}{b}}`. In an unbraced scanned argument, infix fractions
+(`\over`, `\atop`, `\choose`, `\brace`, `\brack`) produce an empty fraction,
+`\not` produces a standalone combining slash and `\bmod` adds style-aware
+`mod` spacing. Primitive positions such as `\sqrt\over` and `x^\bmod` reject.
+`\@char` accepts either a braced decimal
 code point or one unbraced token, so `\@char65` renders code point 6 followed
 by `5`.
 
@@ -1633,13 +1636,13 @@ node bench/features.mjs /path/to/katex/dist/katex.mjs
 The comparison normalizes wrappers the two renderers express differently,
 checks display-only environments and tags in display mode, verifies shared
 rejection cases, and reports mismatches with both normalized trees.
-The first mismatch occurs at case 10708 in inline mode. Fast Math rejects
-`\sout\enskip`, which KaTeX accepts.
+The first mismatch occurs at case 10822 in inline mode. Fast Math emits
+an empty `mtext` for `\text{\rm}`, where KaTeX leaves the math element empty.
 A separate [diagnostic run](https://github.com/leanderriefel/latech/blob/main/docs/BLOOD-SCRIPTS.md#fast-math-comparison)
-continued through the full list. Normalized MathML matched for 54,751 of
+continued through the full list. Normalized MathML matched for 55,239 of
 56,662 expression and mode pairs. Both renderers combine the text in
 `\text{a}\space\text{b}` into one `mtext` element with a nonbreaking space.
-Fast Math rejected 5,397 of the 6,367 inputs KaTeX rejected.
+Fast Math rejected 5,756 of the 6,367 inputs KaTeX rejected.
 
 ## Build the local benchmark controller
 
