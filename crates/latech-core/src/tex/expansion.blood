@@ -126,35 +126,47 @@ priv fn define<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, at: la
         let slot = e.state.free_definitions[e.state.free_definitions.len() - 1]
         m.replacements = std.mem.take(mut e.state.definitions[slot].replacements)
     }
-    m.body = take_free_body(mut e.state)
-    // A growing xdef often alternates with tiny temporary definitions.
-    // Save a few large released bodies so a small definition cannot pin one.
-    if m.body.cap() > std.num.max(512, body.len() * 2) {
-        if e.expansion.large_bodies.len() < 4 { e.expansion.large_bodies.push(std.mem.take(mut m.body)) }
-        else { m.body = [] }
-    }
-    if body.len() > 512 && m.body.cap() < body.len() {
-        for i in 0..e.expansion.large_bodies.len() {
-            let cap = e.expansion.large_bodies[i].cap()
-            if cap <= body.len() * 2 && cap >= body.len() / 2 {
-                m.body = e.expansion.large_bodies.swap_remove(i) ?? []
-                break
+    m.body = move body
+    prepare_macro(e, mut m)?
+    let size = m.body.len()
+    let spare = take_free_body(mut e.state)
+    // Growing definitions alternate with unrelated temporary bindings. The
+    // slot about to be overwritten often has a much better sized buffer.
+    if size > 512 {
+        let old = if global || e.state.groups.is_empty() { e.state.base.bindings.lookup(key) }
+            else { e.state.groups[e.state.groups.len() - 1].saved.bindings.lookup(key) }
+        if old is .Some(.Macro(index)) && e.state.definitions[index].references == 1 &&
+            e.state.definitions[index].body.cap() >= size / 2 && e.state.definitions[index].body.cap() <= size * 2 {
+            if !e.state.borrowed.is_empty() { detach_body(mut e.state, index) }
+            if !e.state.definitions[index].body.is_empty() {
+                spare = std.mem.take(mut e.state.definitions[index].body)
+                spare.clear()
+                if m.body.cap() <= size * 2 && spare.cap() <= MAX_WHATSIT_TOKENS {
+                    e.expansion.definition = move spare
+                    return bind_macro(mut e.state, key, move m, global)
+                }
             }
         }
     }
-    append_token_run(mut m.body, body, 0, body.len())
-    if body.cap() <= MAX_SPARE_TOKENS {
-        body.clear()
-        e.expansion.definition = move body
+    if spare.cap() > std.num.max(512, size * 2) { spare = [] }
+    append_token_run(mut spare, m.body, 0, size)
+    if m.body.cap() <= MAX_WHATSIT_TOKENS {
+        m.body.clear()
+        e.expansion.definition = std.mem.take(mut m.body)
     }
-    bind_replacement(mut e, key, move m, global)?
+    m.body = move spare
+    bind_macro(mut e.state, key, move m, global)
 }
 
-priv fn bind_replacement<P>(mut e: TexEngine<P>, key: Key, move m: Macro, global: bool) -> u64 fails { latech.core.source.CompileError } {
+priv fn prepare_macro<P>(e: TexEngine<P>, mut m: Macro) fails { latech.core.source.CompileError } {
     m.delimited = m.delimiters.any { d => d.used != 0 }
     if prepare_replacement(m.body, macro_arity(m), mut m.replacements) is .Some((origin, message)) {
         fail e.source_map.error(origin, message)
     }
+}
+
+priv fn bind_replacement<P>(mut e: TexEngine<P>, key: Key, move m: Macro, global: bool) -> u64 fails { latech.core.source.CompileError } {
+    prepare_macro(e, mut m)?
     bind_macro(mut e.state, key, move m, global)
 }
 
@@ -379,25 +391,25 @@ priv fn scan_arguments<P>(mut e: TexEngine<P>, token: TexToken, id: u64,
     true
 }
 
+@inline(always)
 @overflow(wrap)
-priv fn substitute_arguments<P>(e: TexEngine<P>, id: u64, at: latech.core.source.Origin,
-                                args: [PackedToken], starts: [u64; 9],
-                                lengths: [u32; 9], mut output: Vec<PackedToken>) fails { latech.core.source.CompileError } {
-    let m: view Macro = e.state.definitions[id]
+priv fn substitute_arguments(state: State, id: u64, replay: Vec<Replay>, owned: Vec<Vec<PackedToken>>,
+                             source_frame: Option<u64>, scanned: [PackedToken], starts: [u64; 9],
+                             lengths: [u32; 9], mut output: Vec<PackedToken>) -> bool {
+    let from_slab: Option<u32> = .None
+    let args: [PackedToken] = if source_frame is .Some(source) {
+        if replay[source].storage is .Replacement(offset) {
+            from_slab = .Some(offset)
+            scanned
+        } else { external_list(state, owned, replay[source]) }
+    } else { scanned }
+    let m: view Macro = state.definitions[id]
     let start: u64 = 0
-    let body = macro_body(m, e.state.format_body)
+    let body = macro_body(m, state.format_body)
     let pairs = if m.pairs_end == 0 { m.replacements.view_of() }
-        else { e.state.format_replacements[m.pairs_start.to_u64()..m.pairs_end.to_u64()] }
-    // Large arguments can occur several times in a single replacement.
-    // Reserve their combined space once, retaining the per-pair budget check.
-    if lengths[0] > 128 && output.cap() < lengths[0].to_u64() + body.len() {
-        let size = body.len() - 2 * pairs.len()
-        for pair in pairs {
-            size += if pair.argument == 0 { 1 } else { lengths[pair.argument.to_u64() - 1].to_u64() }
-            if size > MAX_WHATSIT_TOKENS { break }
-        }
-        if size <= MAX_WHATSIT_TOKENS && size > output.cap() { output.reserve(size) }
-    }
+        else { state.format_replacements[m.pairs_start.to_u64()..m.pairs_end.to_u64()] }
+    let base = output.len()
+    let limit = base + MAX_WHATSIT_TOKENS
     for pair in pairs {
         let offset = pair.offset.to_u64()
         if start != offset { append_token_run(mut output, body, start, offset) }
@@ -405,15 +417,32 @@ priv fn substitute_arguments<P>(e: TexEngine<P>, id: u64, at: latech.core.source
         else {
             let index = pair.argument.to_u64() - 1
             let length = lengths[index].to_u64()
-            if output.len() + length > MAX_WHATSIT_TOKENS {
-                fail e.source_map.error(at, "macro replacement token budget exceeded")
+            let used = output.len()
+            if used + length > limit { return false }
+            if length != 0 {
+                let first = starts[index]
+                if from_slab is .Some(at) {
+                    let source = at.to_u64() + first
+                    if length == 1 { output.push(output[source]) }
+                    else {
+                        if length > output.cap() - used {
+                            output.reserve(std.num.max(output.cap() * 2 - used, length))
+                        }
+                        output.items.copy_within(used, source, length)
+                    }
+                } else { append_token_run(mut output, args, first, first + length) }
             }
-            if length == 1 { output.push(args[starts[index]]) }
-            else if length != 0 { append_token_run(mut output, args, starts[index], starts[index] + length) }
         }
         start = offset + 2
     }
     if start < body.len() { append_token_run(mut output, body, start, body.len()) }
+    true
+}
+
+@inline(never)
+priv fn record_replay_context<P>(mut e: TexEngine<P>, simple: Option<TexTokenKind>, lengths: [u32; 9]) {
+    let context: ReplayContext = if simple is .Some(kind) { .Simple(kind) } else { .Arguments(lengths) }
+    set_replay_context(mut e, context)
 }
 
 // Saved bodies are immutable even if a control is rebound. Only live
@@ -426,19 +455,19 @@ priv fn replay_body<P>(mut e: TexEngine<P>, id: u64, at: latech.core.source.Orig
     if start == end && e.state.definitions[id].body.is_empty() { return }
     trim_replay(mut e)
     if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
-    let context: ReplayContext = if simple is .Some(kind) { .Simple(kind) }
-        else if trace is .Some(_) { .Arguments(lengths) } else { .Plain }
     let length = if end == 0 { e.state.definitions[id].body.len() } else { (end - start).to_u64() }
-    let frame = Replay { length, saved_start: start, saved_end: end, body_trace: trace, context }
+    let frame = Replay { length, storage: .Saved(start), body_trace: trace }
     if end == 0 {
         if e.state.definitions[id].body.len() == 1 {
+            frame.storage = .Inline
             frame.single[0] = e.state.definitions[id].body[0]
         } else {
-            frame.borrowed = .Some(e.state.borrowed.len().to_u32())
+            frame.storage = .Borrowed(e.state.borrowed.len().to_u32())
             e.state.borrowed.push(BorrowedBody { definition: .Some(id) })
         }
     }
     e.replay.push(move frame)
+    if trace.is_some() { record_replay_context(mut e, simple, lengths) }
 }
 
 @inline(always)
@@ -506,8 +535,6 @@ priv fn expand_with_arguments<P>(mut e: TexEngine<P>, token: PackedToken, id: u6
     if e.state.definitions[id].pairs_end == 0 && e.state.definitions[id].replacements.is_empty() {
         replay_body(mut e, id, at, trace, simple, lengths)?
     } else {
-        let context: ReplayContext = if simple is .Some(kind) { .Simple(kind) }
-            else if trace is .Some(_) { .Arguments(lengths) } else { .Plain }
         // A replacement consisting of just #n can forward an immutable
         // format span or one token. Take the snapshot before trimming:
         // the argument may be the very last thing in the caller's frame.
@@ -524,28 +551,39 @@ priv fn expand_with_arguments<P>(mut e: TexEngine<P>, token: PackedToken, id: u6
                 let t: PackedToken = if source_frame is .Some(source) { replay_list(e, source)[start] } else { args[start] }
                 trim_replay(mut e)
                 if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
-                e.replay.push(Replay { length: 1, single: [t], body_trace: trace, context })
+                e.replay.push(Replay { length: 1, single: [t], body_trace: trace })
+                if trace.is_some() { record_replay_context(mut e, simple, lengths) }
                 if args.cap() > 0 { args.clear(); e.expansion.arguments = move args }
                 return
             }
-            if source_frame is .Some(source) && e.replay[source].saved_end != 0 {
-                let first = e.replay[source].saved_start + start.to_u32()
+            if source_frame is .Some(source) && e.replay[source].storage is .Saved(offset) {
+                let first = offset + start.to_u32()
                 trim_replay(mut e)
                 if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
-                e.replay.push(Replay { length: length.to_u64(), saved_start: first, saved_end: first + length, body_trace: trace, context })
+                e.replay.push(Replay { length: length.to_u64(), storage: .Saved(first), body_trace: trace })
+                if trace.is_some() { record_replay_context(mut e, simple, lengths) }
                 return
             }
         }
-        let output = if e.expansion.substitutions.is_empty() { [] } else { e.expansion.substitutions.items.pop() }
-        let items = if source_frame is .Some(source) { replay_list(e, source) } else { args.view_of() }
-        substitute_arguments(e, id, at, items, starts, lengths, mut output)?
-        if !output.is_empty() {
+        let base = e.expansion.used
+        e.expansion.slab.truncate(base)
+        if !substitute_arguments(e.state, id, e.replay, e.expansion.owned, source_frame, args, starts, lengths, mut e.expansion.slab) {
+            fail e.source_map.error(at, "macro replacement token budget exceeded")
+        }
+        let length = e.expansion.slab.len() - base
+        if length != 0 {
             if source_frame is .Some(source) {
                 if e.replay[source].pos == e.replay[source].length { trim_replay(mut e) }
             } else { trim_replay(mut e) }
             if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
-            e.replay.push(Replay { length: output.len(), tokens: move output, substituted: true, body_trace: trace, context })
-        } else if output.cap() > 0 { e.expansion.substitutions.push(move output) }
+            // Reclaim exhausted callers even for tail recursion. Offsets stay
+            // valid across slab growth, and copy_within allows overlap.
+            let mark = e.expansion.used
+            if mark < base { e.expansion.slab.items.copy_within(mark, base, length) }
+            e.expansion.used = mark + length
+            e.replay.push(Replay { length, storage: .Replacement(mark.to_u32()), body_trace: trace })
+            if trace.is_some() { record_replay_context(mut e, simple, lengths) }
+        }
     }
     if args.cap() > 0 && args.cap() <= MAX_WHATSIT_TOKENS {
         args.clear()
@@ -949,16 +987,28 @@ priv fn token_meaning<P>(e: TexEngine<P>, token: TexToken) -> str fails { latech
 
 priv fn replay_literal<P>(mut e: TexEngine<P>, move tokens: Vec<PackedToken>, at: latech.core.source.Origin) fails { latech.core.source.CompileError } {
     let frozen = collecting_tokens(e)
-    if frozen && e.defining_tokens && (tokens.any { t => t.code >> 21 == 6 }) {
-        // The macro body parser treats a pair of parameter tokens as one literal.
-        let escaped = take_macro_list(mut e.expansion)
-        for t in tokens {
-            if t.code >> 21 == 6 { escaped.push(t) }
-            escaped.push(t)
+    if frozen && e.defining_tokens {
+        // Double parameter markers in place. Move literal runs backwards
+        // so their source is intact even when the new range overlaps it.
+        let end = tokens.len()
+        let extra: u64 = 0
+        for t in tokens { if t.code >> 21 == 6 { extra += 1 } }
+        if extra != 0 {
+            if end + extra > tokens.cap() { tokens.reserve(extra) }
+            // The first move can start beyond the old end. Initialize that
+            // gap in one append before copying the overlapping runs.
+            tokens.items.copy_within(end, 0, extra)
+            let cursor = end
+            while extra != 0 {
+                cursor -= 1
+                if tokens[cursor].code >> 21 != 6 { continue }
+                tokens.items.copy_within(cursor + extra, cursor, end - cursor)
+                end = cursor + 1
+                extra -= 1
+            }
         }
-        recycle_macro_list(mut e.expansion, move tokens)
-        replay_packed(mut e, move escaped, at, true)?
-    } else { replay_packed(mut e, move tokens, at, frozen)? }
+    }
+    replay_packed(mut e, move tokens, at, frozen)?
 }
 
 priv fn roman_numeral<P>(e: TexEngine<P>, n: i64, at: latech.core.source.Origin) -> str fails { latech.core.source.CompileError } {

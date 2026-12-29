@@ -133,10 +133,10 @@ priv fn counter_operand<P: latech.core.project.InputProvider>(mut e: TexEngine<P
         if meaning(e, t.kind) != .Primitive(.Relax) { fail e.source_map.error(t.origin, "unexpected token in counter value") }
     }
     trim_replay(mut e)
-    if e.replay.len() != depth || e.replay[depth - 1].pos != e.replay[depth - 1].tokens.len() {
+    if e.replay.len() != depth || e.replay[depth - 1].pos != e.replay[depth - 1].length {
         fail e.source_map.error(at, "unbalanced counter value")
     }
-    e.replay.truncate(depth - 1)
+    pop_replay(mut e, depth - 1)
     n
 }
 

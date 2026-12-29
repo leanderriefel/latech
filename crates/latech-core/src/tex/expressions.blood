@@ -80,7 +80,7 @@ priv fn fold_constant_terms<P>(mut e: TexEngine<P>, mut sum: i64, sign: i64) {
     }
     let caller = top - 1
     if e.replay[top].pos != 1 || e.replay[caller].frozen || e.replay[caller].unread ||
-        e.replay[caller].noexpand || e.replay[caller].context is .Alignment(_) { return }
+        e.replay[caller].noexpand || e.replay[caller].boundary is .Alignment { return }
     let list = replay_list(e, caller)
     let start = e.replay[caller].pos
     if start >= list.len() || list[start].code < 0x80000000 { return }
@@ -88,9 +88,10 @@ priv fn fold_constant_terms<P>(mut e: TexEngine<P>, mut sum: i64, sign: i64) {
     let m: view Macro = e.state.definitions[id]
     if m.protected || m.default_argument.is_some() || !m.prefix.is_empty() || m.delimited { return }
     if m.saved_end != 0 {
-        if e.replay[top].saved_start != m.saved_start || e.replay[top].saved_end != m.saved_end { return }
+        let .Saved(start) = e.replay[top].storage else { return }
+        if start != m.saved_start || e.replay[top].length != (m.saved_end - start).to_u64() { return }
     } else {
-        let slot = e.replay[top].borrowed ?? return
+        let .Borrowed(slot) = e.replay[top].storage else { return }
         if e.state.borrowed[slot].definition != .Some(id) { return }
     }
     let body = macro_body(m, e.state.format_body)

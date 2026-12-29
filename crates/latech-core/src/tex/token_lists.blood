@@ -16,12 +16,14 @@ priv struct ExpansionState {
     deferred: Vec<PackedToken> = []
     spare_groups: Vec<Group> = []
     lists: Vec<Vec<PackedToken>> = []
-    // Keep nested replacements separate from buffers that can escape into
-    // token registers, diagnostics or definitions.
-    substitutions: Vec<Vec<PackedToken>> = []
+    // Substitutions live in a single stack. A pop rewinds the mark, leaving
+    // arguments readable until their caller has finished substituting them.
+    slab: Vec<PackedToken> = []
+    used: u64 = 0
+    owned: Vec<Vec<PackedToken>> = []
+    contexts: Vec<ReplayContext> = []
     arguments: Vec<PackedToken> = []
     definition: Vec<PackedToken> = []
-    large_bodies: Vec<Vec<PackedToken>> = []
     unread_buffers: Vec<Vec<PackedToken>> = []
 }
 
@@ -56,58 +58,100 @@ priv enum ReplayContext {
     Alignment(AlignmentReplay)
 }
 
+@derive(Copy)
+priv enum ReplayBoundary { Plain, Alignment, Close }
+
+@derive(Copy)
+priv enum ReplayStorage {
+    Inline
+    Replacement(u32)
+    Saved(u32)
+    Borrowed(u32)
+    Owned(u32)
+}
+
+@derive(Copy)
 priv struct Replay {
-    // Every backing list is immutable for the lifetime of a replay, even
-    // when a borrowed definition detaches. Check exhaustion before resolving it.
     pos: u64 = 0
     length: u64
-    tokens: Vec<PackedToken> = []
-    saved_start: u32 = 0
-    saved_end: u32 = 0
+    storage: ReplayStorage = .Inline
     stop: bool = false
     write: bool = false
     frozen: bool = false
     noexpand: bool = false
     body_trace: Option<u32> = .None
     unread: bool = false
-    substituted: bool = false
     single: [PackedToken; 1] = [NO_TOKEN]
-    borrowed: Option<u32> = .None
-    context: ReplayContext = .Plain
+    boundary: ReplayBoundary = .Plain
+}
+
+// Tracing, frontend continuations and alignment templates need extra
+// data. Keep it by depth so ordinary frames never move a nine-slot array.
+@inline(never)
+priv fn set_replay_context<P>(mut e: TexEngine<P>, context: ReplayContext) {
+    let n = e.replay.len() - 1
+    if e.expansion.contexts.len() <= n {
+        e.expansion.contexts.reserve(n + 1 - e.expansion.contexts.len())
+        for _ in e.expansion.contexts.len()..n + 1 { e.expansion.contexts.push(.Plain) }
+    }
+    e.expansion.contexts[n] = context
+    if context is .Alignment(_) { e.replay[n].boundary = .Alignment }
+    else if context is .Close(_, _) { e.replay[n].boundary = .Close }
 }
 
 @inline(always)
-priv fn replay_list<P>(e: TexEngine<P>, index: u64) -> [PackedToken] from { e } {
-    let frame: view Replay = e.replay[index]
-    if frame.saved_end != 0 { return e.state.format_body[frame.saved_start.to_u64()..frame.saved_end.to_u64()] }
-    if frame.borrowed is .Some(slot) {
-        let body: view BorrowedBody = e.state.borrowed[slot]
-        if body.definition is .Some(id) { return e.state.definitions[id].body.view_of() }
-        return e.state.borrowed[body.owner].detached.view_of()
-    }
-    if frame.single[0].code != NO_TOKEN.code { return frame.single[0..1] }
-    frame.tokens.view_of()
+priv fn replay_context<P>(e: TexEngine<P>, index: u64) -> ReplayContext {
+    if e.replay[index].boundary is .Plain && e.replay[index].body_trace.is_none() { return .Plain }
+    e.expansion.contexts[index]
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn external_list(state: State, owned: Vec<Vec<PackedToken>>, frame: Replay) -> [PackedToken] from { state, owned, frame } {
+    match frame.storage {
+        .Saved(start) => state.format_body[start.to_u64()..start.to_u64() + frame.length]
+        .Borrowed(slot) => {
+            let body: view BorrowedBody = state.borrowed[slot]
+            if body.definition is .Some(id) { return state.definitions[id].body.view_of() }
+            state.borrowed[body.owner].detached.view_of()
+        }
+        .Owned(slot) => owned[slot].view_of()
+        .Inline => frame.single[0..frame.length]
+        .Replacement(_) => frame.single[0..0]
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn replay_list<P>(e: TexEngine<P>, index: u64) -> [PackedToken] from { e } {
+    let frame: view Replay = e.replay[index]
+    if frame.storage is .Replacement(at) { return e.expansion.slab[at.to_u64()..at.to_u64() + frame.length] }
+    external_list(e.state, e.expansion.owned, frame)
+}
+
+priv fn push_owned<P>(mut e: TexEngine<P>, move tokens: Vec<PackedToken>, frozen: bool, stop: bool, unread: bool) {
+    let slot = e.expansion.owned.len().to_u32()
+    e.replay.push(Replay { length: tokens.len(), storage: .Owned(slot), frozen, stop, unread })
+    e.expansion.owned.push(move tokens)
+}
+
+priv fn release_owned(mut buffers: ExpansionState, unread: bool) {
+    let tokens = buffers.owned.items.pop()
+    if !unread { recycle_macro_list(mut buffers, move tokens) }
+    else if tokens.cap() > 0 && tokens.cap() <= MAX_UNREAD_CAPACITY && buffers.unread_buffers.len() < MAX_UNREAD_BUFFERS {
+        tokens.clear()
+        buffers.unread_buffers.push(move tokens)
+    }
+}
+
+@inline(always)
 @overflow(wrap)
 priv fn pop_replay<P>(mut e: TexEngine<P>, last: u64) {
-    if e.replay[last].substituted {
-        if e.replay[last].tokens.cap() <= MAX_SPARE_TOKENS && e.expansion.substitutions.len() < MAX_SPARE_LISTS {
-            let tokens = std.mem.take(mut e.replay[last].tokens)
-            tokens.clear()
-            e.expansion.substitutions.push(move tokens)
-        }
-    } else if e.replay[last].borrowed is .Some(slot) {
-        e.state.borrowed.truncate(slot.to_u64())
-    } else if !e.replay[last].tokens.is_empty() && !e.replay[last].unread {
-        let tokens = std.mem.take(mut e.replay[last].tokens)
-        recycle_macro_list(mut e.expansion, move tokens)
-    } else if e.replay[last].unread && e.replay[last].tokens.cap() > 0 &&
-        e.replay[last].tokens.cap() <= MAX_UNREAD_CAPACITY && e.expansion.unread_buffers.len() < MAX_UNREAD_BUFFERS {
-        // Reuse short keyword rollbacks. Single-token lookahead lives inline.
-        let tokens = std.mem.replace(mut e.replay[last].tokens, [])
-        tokens.clear()
-        e.expansion.unread_buffers.push(move tokens)
+    match e.replay[last].storage {
+        .Replacement(at) => e.expansion.used = at.to_u64()
+        .Borrowed(slot) => e.state.borrowed.truncate(slot.to_u64())
+        .Owned(_) => release_owned(mut e.expansion, e.replay[last].unread)
+        _ => ()
     }
     e.replay.truncate(last)
 }
@@ -117,11 +161,11 @@ priv fn trim_replay<P>(mut e: TexEngine<P>) {
     let floor = e.expansion.floor
     while e.replay.len() > floor {
         let n = e.replay.len() - 1
-        if e.replay[n].stop || e.replay[n].context is .Close(_, _) || e.replay[n].pos < e.replay[n].length { break }
+        if e.replay[n].stop || e.replay[n].boundary is .Close || e.replay[n].pos < e.replay[n].length { break }
         // WEB macro_call and back_input end a spent u-template before
         // pushing more input. Its last macro may start an alignment-safe
         // lookahead that finishes in the cell. Keep v-templates for endv.
-        if e.replay[n].context is .Alignment(template) {
+        if e.replay[n].boundary is .Alignment && e.expansion.contexts[n] is .Alignment(template) {
             let .Prefix(index) = template else { break }
             if !start_cell_scan(mut e, index) { break }
         }
@@ -133,7 +177,7 @@ priv fn replay_packed<P>(mut e: TexEngine<P>, move tokens: Vec<PackedToken>, at:
     if tokens.is_empty() { recycle_macro_list(mut e.expansion, move tokens); return }
     trim_replay(mut e)
     if e.replay.len() >= MAX_EXPANSION_DEPTH { fail e.source_map.error(at, "macro expansion depth exceeded") }
-    e.replay.push(Replay { length: tokens.len(), tokens: move tokens, frozen })
+    push_owned(mut e, move tokens, frozen, false, false)
 }
 
 priv fn packed_string<P>(mut e: TexEngine<P>, text: str, at: latech.core.source.Origin) -> Vec<PackedToken> {
@@ -159,7 +203,7 @@ priv fn replay_tokens<P>(mut e: TexEngine<P>, move tokens: Vec<TexToken>, at: la
     let packed = take_macro_list(mut e.expansion)
     packed.reserve(tokens.len())
     for t in tokens { packed.push(pack_token(t)) }
-    e.replay.push(Replay { length: packed.len(), tokens: move packed, frozen, stop })
+    push_owned(mut e, move packed, frozen, stop, false)
 }
 
 priv fn restore_alias<P>(mut e: TexEngine<P>, t: TexToken) -> TexToken {
@@ -437,9 +481,9 @@ priv fn expand_captured<P: latech.core.project.InputProvider>(mut e: TexEngine<P
     e.replay[depth - 1].write = write
     let list = collect_list(mut e, at, true)?
     trim_replay(mut e)
-    if e.replay.len() != depth || e.replay[depth - 1].pos != e.replay[depth - 1].tokens.len() {
+    if e.replay.len() != depth || e.replay[depth - 1].pos != e.replay[depth - 1].length {
         fail e.source_map.error(at, error_message)
     }
-    e.replay.truncate(depth - 1)
+    pop_replay(mut e, depth - 1)
     list
 }

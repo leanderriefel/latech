@@ -6,6 +6,23 @@ pub struct TexPreamble {
     priv saved: Box<TexEngine<()>>
 }
 
+// A plain clone fills the definition vector exactly. The first new command
+// after the preamble would then move every saved macro. Leave the same
+// bounded headroom as the format loader for commands defined in the body.
+priv fn fork_state(s: State) -> State {
+    let count = s.definitions.len()
+    let definitions: Vec<Macro> = Vec.with_capacity(count + std.num.min(count / 8, 2048))
+    for m in s.definitions { definitions.push(m.clone()) }
+    State {
+        definitions, glyphs: s.glyphs.clone(), hyphenation: s.hyphenation.clone(), packed: s.packed.clone(),
+        fonts: s.fonts.clone(), format_body: s.format_body.clone(), format_replacements: s.format_replacements.clone(),
+        borrowed: s.borrowed.clone(), outer_definitions: s.outer_definitions, free_definitions: s.free_definitions.clone(),
+        base: s.base.clone(), byte_categories: s.byte_categories, live_numbers: s.live_numbers.clone(),
+        controls: s.controls.clone(), dispatch: s.dispatch.clone(), par_id: s.par_id, groups: s.groups.clone(),
+        saved_entries: s.saved_entries
+    }
+}
+
 // Only the provider type changes. Keep the current input position, expansion
 // tree, pending replay, output buffers, counters and budgets exactly as read.
 priv fn fork_preamble<P, Q>(e: TexEngine<P>, move provider: Q) -> TexEngine<Q> {
@@ -22,14 +39,18 @@ priv fn fork_preamble<P, Q>(e: TexEngine<P>, move provider: Q) -> TexEngine<Q> {
         defining_tokens: e.defining_tokens, scanner: e.scanner, scanning_csname: e.scanning_csname,
         expanding_output: e.expanding_output, number_depth: e.number_depth, dimension_depth: e.dimension_depth,
         // Macro buffers are empty scratch space. Preserve the active input boundary and runaway counter.
-        expansion: ExpansionState { unproductive: e.expansion.unproductive, floor: e.expansion.floor },
+        expansion: ExpansionState {
+            unproductive: e.expansion.unproductive, floor: e.expansion.floor,
+            slab: e.expansion.slab[..e.expansion.used].to_vec(), used: e.expansion.used, owned: e.expansion.owned.clone(),
+            contexts: e.expansion.contexts.clone()
+        },
         trace_capture: e.trace_capture,
         trace_ids: e.trace_ids.clone(), deferred_traces: e.deferred_traces.clone(),
         definition_index: e.definition_index.clone(), after_assignment: e.after_assignment, conditionals: e.conditionals.clone(),
         streams: e.streams.clone(), em: e.em, ex: e.ex, builders: e.builders.clone(), typeset: e.typeset,
         paragraph_stats: e.paragraph_stats.clone(), box_output: e.box_output.clone(), font_output: e.font_output.clone(),
         page: e.page.clone(), pdftex: e.pdftex, output_lock: e.output_lock, pdf: e.pdf.clone(), pdf_budget: e.pdf_budget,
-        latex: e.latex.clone(), random: e.random.clone(), state: e.state.clone(), alignment: e.alignment.clone()
+        latex: e.latex.clone(), random: e.random.clone(), state: fork_state(e.state), alignment: e.alignment.clone()
     }
 }
 

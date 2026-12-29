@@ -26,7 +26,7 @@ priv fn encode_faces(mut w: FormatWriter, fonts: Fonts) fails { FormatError } {
         put_word(mut w, fonts.by_name.lookup(name) ?? fail bad_format("missing font face index"))?
     }
     let null: view FontParameters = fonts.parameters[0]
-    let parameters = !fonts.instances.is_empty() || null.dimensions.len() != 7 || null.hyphenchar != 45 ||
+    let parameters = !fonts.instances.is_empty() || null.count != 7 || null.hyphenchar != 45 ||
         null.skewchar != -1 || (null.dimensions.any { n => n != 0 })
     if parameters { put_word(mut w, 0xffffffff)? }
     put_word(mut w, fonts.instances.len())?
@@ -39,12 +39,12 @@ priv fn encode_faces(mut w: FormatWriter, fonts: Fonts) fails { FormatError } {
     }
     if parameters {
         for p in fonts.parameters {
-            put_word(mut w, p.dimensions.len())?
+            put_word(mut w, p.count)?
             let start: u64 = 0
-            while start < p.dimensions.len() {
-                let value = p.dimensions[start]
+            while start < p.count {
+                let value = font_dimension(p, start)
                 let end = start + 1
-                while end < p.dimensions.len() && p.dimensions[end] == value { end += 1 }
+                while end < p.count && font_dimension(p, end) == value { end += 1 }
                 // A dimension fits 31 signed bits. The high bit announces a run.
                 let code = value.to_u32() & 0x7fffffff
                 put_word(mut w, (if end > start + 1 { code | 0x80000000 } else { code }).to_u64())?
@@ -133,21 +133,27 @@ priv fn decode_faces(mut r: FormatReader, map: latech.core.source.SourceMap) -> 
                 fail bad_format("font parameter storage limit exceeded")
             }
             e.state.fonts.parameter_slots += count - original
-            let dimensions: Vec<i64> = Vec.with_capacity(count)
-            while dimensions.len() < count {
+            let params = FontParameters { count, dimensions: Vec.filled(original, 0) }
+            let cursor: u64 = 0
+            while cursor < count {
                 let code = read_word(mut r)?
                 let value = ((code & 0x7fffffff) ^ 0x40000000).to_i64() - 0x40000000
                 if value < -MAX_DIMENSION || value > MAX_DIMENSION { fail bad_format("invalid font dimension") }
                 let run = if code >= 0x80000000 { read_word(mut r)? } else { 1 }
-                if run == 0 || run > count - dimensions.len() { fail bad_format("invalid font dimension run") }
-                for _ in 0..run { dimensions.push(value) }
+                if run == 0 || run > count - cursor { fail bad_format("invalid font dimension run") }
+                if value != 0 {
+                    for i in cursor..cursor + run { set_font_dimension(mut params, i, value) }
+                }
+                cursor += run
             }
             let hyphenchar = read_signed(mut r)?
             let skewchar = read_signed(mut r)?
             for n in [hyphenchar, skewchar] {
                 if n < -MAX_TEX_INTEGER - 1 || n > MAX_TEX_INTEGER { fail bad_format("invalid font character parameter") }
             }
-            e.state.fonts.parameters[id] = FontParameters { dimensions, hyphenchar, skewchar }
+            params.hyphenchar = hyphenchar
+            params.skewchar = skewchar
+            e.state.fonts.parameters[id] = move params
         }
     }
     e.state.fonts

@@ -328,7 +328,8 @@ priv fn input_context<P>(e: TexEngine<P>, frame: InputFrame, at: latech.core.sou
 priv fn macro_context<P>(e: TexEngine<P>, frame_index: u64, trace: u32, mut contexts: Vec<ShowContext>) -> bool fails { latech.core.source.CompileError } {
     let frame: view Replay = e.replay[frame_index]
     let .Some(info) = e.source_map.expansions.get(trace.to_u64()) else { return false }
-    if frame.context is .Simple(kind) {
+    let context = replay_context(e, frame_index)
+    if context is .Simple(kind) {
         let label = ""
         append_token_text(mut label, e, kind, true)
         let before = "->"
@@ -337,7 +338,7 @@ priv fn macro_context<P>(e: TexEngine<P>, frame_index: u64, trace: u32, mut cont
         contexts.push(ShowContext { label, before, after })
         return true
     }
-    let .Arguments(lengths) = frame.context else { return false }
+    let .Arguments(lengths) = context else { return false }
     let .Macro(id) = meaning(e, .Control(info.name)) else { return false }
     let m: view Macro = e.state.definitions[id]
     if m.definition != info.definition { return false }

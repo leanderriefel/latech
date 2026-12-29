@@ -282,10 +282,12 @@ priv fn scan_file<P>(mut e: TexEngine<P>, mut frame: InputFrame) -> Option<TexTo
 
 priv fn finish_replay<P>(mut e: TexEngine<P>, last: u64) -> bool fails { latech.core.source.CompileError } {
     let stop = e.replay[last].stop
-    if e.replay[last].context is .Alignment(.Prefix(n)) && !start_cell_scan(mut e, n) {
-        fail e.source_map.error(e.source_map.main_origin(), "interwoven TeX alignment templates")
+    let context = replay_context(e, last)
+    if context is .Alignment(.Prefix(n)) {
+        if !start_cell_scan(mut e, n) {
+            fail e.source_map.error(e.source_map.main_origin(), "interwoven TeX alignment templates")
+        }
     }
-    let context = e.replay[last].context
     pop_replay(mut e, last)
     if context is .Close(at, depth) {
         if e.group_depth() != depth { fail e.source_map.error(at, "environment end body did not restore its group depth") }
@@ -340,6 +342,11 @@ priv fn read_packed<P>(mut e: TexEngine<P>, access: RawAccess) -> PackedToken fa
     read_raw_slow(mut e, access)? ?? NO_TOKEN
 }
 
+@inline(never)
+priv fn external_token<P>(e: TexEngine<P>, n: u64, pos: u64) -> PackedToken {
+    external_list(e.state, e.expansion.owned, e.replay[n])[pos]
+}
+
 // No error payload or optional wrapper crosses the common replay path.
 // The slow reader owns all exceptional transitions and charging boundaries.
 @inline(always)
@@ -349,23 +356,20 @@ priv fn replay_token<P>(mut e: TexEngine<P>, access: RawAccess) -> PackedToken {
         let floor = e.expansion.floor
         while e.replay.len() > floor {
             let n = e.replay.len() - 1
-            if e.replay[n].context is .Alignment(_) { break }
+            if e.replay[n].boundary is .Alignment { break }
             let pos = e.replay[n].pos
             if pos == e.replay[n].length {
-                if e.replay[n].stop || e.replay[n].context is .Close(_, _) { break }
+                if e.replay[n].stop || e.replay[n].boundary is .Close { break }
                 pop_replay(mut e, n)
                 continue
             }
             if e.replay[n].noexpand { break }
-            let t: PackedToken = if !e.replay[n].tokens.is_empty() {
-                e.replay[n].tokens[pos]
-            } else if e.replay[n].saved_end != 0 {
-                e.state.format_body[e.replay[n].saved_start.to_u64() + pos]
-            } else if e.replay[n].borrowed is .Some(slot) {
-                let body: view BorrowedBody = e.state.borrowed[slot]
-                if body.definition is .Some(id) { e.state.definitions[id].body[pos] }
-                else { e.state.borrowed[body.owner].detached[pos] }
-            } else { e.replay[n].single[0] }
+            let t: PackedToken = match e.replay[n].storage {
+                .Replacement(start) => e.expansion.slab[start.to_u64() + pos]
+                .Saved(start) => e.state.format_body[start.to_u64() + pos]
+                .Inline => e.replay[n].single[0]
+                _ => external_token(e, n, pos)
+            }
             if access == .Scan && e.state.outer_definitions != 0 && e.scanner is .Some(_) && !e.replay[n].frozen &&
                 command_code(t.code) && packed_meaning(e, t.code) is .Macro(id) && e.state.definitions[id].outer { break }
             if e.replay[n].body_trace is .Some(trace) { t.parent = trace + 1 }
@@ -399,7 +403,7 @@ priv fn read_raw_slow<P>(mut e: TexEngine<P>, access: RawAccess) -> Option<Packe
             let t = list[pos]
             if e.replay[last].body_trace is .Some(trace) { t.parent = trace + 1 }
             e.replay[last].pos = pos + 1
-            if pos + 1 == end && e.replay[last].context is .Alignment(.Suffix(n)) {
+            if pos + 1 == end && replay_context(e, last) is .Alignment(.Suffix(n)) {
                 if e.alignment.frames.len() != n + 1 { fail e.source_map.error(unpack_origin(t), "interwoven TeX alignment templates") }
                 e.alignment.frames[n].ending = true
             }

@@ -54,9 +54,34 @@ priv const MAX_PARAMETER_SLOTS: u64 = 4_194_304
 
 priv struct FontParameters {
     dimensions: Vec<i64> = [0, 0, 0, 0, 0, 0, 0]
+    count: u64 = 7
+    pages: Vec<Vec<i64>> = []
     hyphenchar: i64 = 45
     skewchar: i64 = -1
     microtype: Microtype = Microtype {}
+}
+
+// The kernel uses high fontdimen indices for sparse integer arrays. Keep
+// TFM metrics dense and charge the full logical range even for zero pages.
+priv const PARAMETER_PAGE: u64 = 256
+
+priv fn font_dimension(p: FontParameters, index: u64) -> i64 {
+    if index < p.dimensions.len() { return p.dimensions[index] }
+    let page = index / PARAMETER_PAGE
+    if page >= p.pages.len() || p.pages[page].is_empty() { return 0 }
+    p.pages[page][index % PARAMETER_PAGE]
+}
+
+priv fn set_font_dimension(mut p: FontParameters, index: u64, value: i64) {
+    if index < p.dimensions.len() { p.dimensions[index] = value; return }
+    let page = index / PARAMETER_PAGE
+    if value == 0 && (page >= p.pages.len() || p.pages[page].is_empty()) { return }
+    if p.pages.len() <= page {
+        p.pages.reserve(page + 1 - p.pages.len())
+        for _ in p.pages.len()..page + 1 { p.pages.push([]) }
+    }
+    if p.pages[page].is_empty() { p.pages[page] = Vec.filled(PARAMETER_PAGE, 0) }
+    p.pages[page][index % PARAMETER_PAGE] = value
 }
 
 priv struct Fonts {
@@ -169,7 +194,7 @@ priv fn font_instance<P>(mut e: TexEngine<P>, index: u64, size: i64, name: str, 
     let hyphenchar = slot_value(e, .Count(DEFAULT_HYPHEN_CHAR))
     let skewchar = slot_value(e, .Count(DEFAULT_SKEW_CHAR))
     e.state.fonts.parameter_slots += dimensions.len()
-    e.state.fonts.parameters.push(FontParameters { dimensions, hyphenchar, skewchar })
+    e.state.fonts.parameters.push(FontParameters { count: dimensions.len(), dimensions, hyphenchar, skewchar })
     e.state.fonts.instances.push(entry)
     e.state.fonts.instances.len().to_u16()
 }
@@ -380,12 +405,14 @@ pub fn TexEngine.font_character_present<P>(e: TexEngine<P>, id: u16, character: 
 /// Live TeX parameters are one-based and can differ from the original TFM metrics.
 pub fn TexEngine.source_font_parameter<P>(e: TexEngine<P>, id: u16, index: u64) -> Option<i64> {
     if index == 0 { return .None }
-    e.state.fonts.parameters.get_view(id.to_u64())?.dimensions.get_cloned(index - 1)
+    let params = e.state.fonts.parameters.get_view(id.to_u64())?
+    if index > params.count { return .None }
+    .Some(font_dimension(params, index - 1))
 }
 
 pub fn TexEngine.source_font_parameter_count<P>(e: TexEngine<P>, id: u16) -> u64 {
     let .Some(params) = e.state.fonts.parameters.get_view(id.to_u64()) else { return 0 }
-    params.dimensions.len()
+    params.count
 }
 
 pub fn TexEngine.source_font_is_tfm<P>(e: TexEngine<P>, id: u16) -> bool {
@@ -395,7 +422,7 @@ pub fn TexEngine.source_font_is_tfm<P>(e: TexEngine<P>, id: u16) -> bool {
 priv fn checked_font_parameter<P: latech.core.project.InputProvider>(mut e: TexEngine<P>, origin: latech.core.source.Origin, writing: bool) -> Option<(u64, u64)> fails { latech.core.source.CompileError } {
     let number = integer(mut e, origin)?
     let id = font_reference(mut e, origin)?.to_u64()
-    let count = e.state.fonts.parameters[id].dimensions.len()
+    let count = e.state.fonts.parameters[id].count
     let cannot_extend = number > count.to_i64() && id != e.state.fonts.instances.len()
     if (number <= 0 || cannot_extend) && recovery_active(e) {
         let name = if id == 0 { "nullfont" } else { e.state.fonts.instances[id - 1].identifier.clone() }
@@ -416,8 +443,7 @@ priv fn checked_font_parameter<P: latech.core.project.InputProvider>(mut e: TexE
         if index - count > MAX_PARAMETER_SLOTS - e.state.fonts.parameter_slots {
             fail e.source_map.error(origin, "font parameter storage budget exceeded")
         }
-        e.state.fonts.parameters[id].dimensions.reserve(index - count)
-        for _ in count..index { e.state.fonts.parameters[id].dimensions.push(0) }
+        e.state.fonts.parameters[id].count = index
         e.state.fonts.parameter_slots += index - count
     }
     .Some((id, index - 1))
@@ -431,7 +457,7 @@ priv fn assign_font_parameter<P: latech.core.project.InputProvider>(mut e: TexEn
         optional_equals(mut e)?
         let value = dimension(mut e, at)?
         if item is .Some((id, slot)) {
-            e.state.fonts.parameters[id].dimensions[slot] = value
+            set_font_dimension(mut e.state.fonts.parameters[id], slot, value)
             if e.selected_font_identity().to_u64() == id { sync_font(mut e) }
         }
         return
