@@ -179,9 +179,9 @@ The other seven runtime files matched byte for byte.
 ## Fast Math comparison
 
 Fast Math passed all 88 native package tests and 2,228 feature assertions.
-Compared with `6dd66744`, the 38,972 differential cases retained the same
+Compared with `a971d79d`, the 38,972 differential cases retained the same
 12,468 MathML results and 26,504 errors, including messages and positions.
-The WASM module measures 820,149 bytes with zero imports and six exports.
+The WASM module measures 819,568 bytes with zero imports and six exports.
 
 The optional [KaTeX 0.19.1 comparison](../packages/latech-fast-math/README.md#feature-checks)
 first differs at inline case 18158, `a\noexpand\, b`. Fast Math inserts a
@@ -219,12 +219,21 @@ the visible `mspace` elements. For `\bmod`, all 154 valid pairs matched
 on those measures and both engines rejected the other 26. Native and
 WASM agreed on all 63,029 results and errors.
 
-A separate manual check varied font sizes, explicit styles, scripts,
-fractions, root indices, arrow labels and tables. Of 6,780 pairs, 6,310
-matched both tree and widths, including 2,288 new matches. No prior
-match was lost. The reference rejected 16 pairs. The remaining 454
-differences involved `\quad` widths and extra space after `\dots` in
-a root index.
+### Space widths and ellipses in optional arguments
+
+Compared with `a971d79d`, the 63,029 pinned results and errors stayed
+identical in both native and WASM builds. A separate manual check varied
+font sizes, explicit styles, scripts, fractions, root indices, arrow labels
+and tables. All 6,764 valid pairs matched KaTeX on normalized trees and
+visible space widths. This fixes 384 differences in `\quad` widths and 70
+extra spaces after `\dots` in root indices. Both engines rejected the other
+16 pairs.
+
+A further check covered 8,272 combinations of dimensions, nesting,
+ellipsis commands and delimiters. All 8,096 valid pairs matched, including
+3,686 new matches. Fast Math still accepted 64 of the 176 inputs that
+KaTeX rejected. These include unbraced nested optional arguments such as
+`\sqrt[\sqrt[1+\dots]{z}]{x}`.
 
 ### Declaration scope in sets and fractions
 

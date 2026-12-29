@@ -686,6 +686,11 @@ argument above another, and `\underset` stacks below. The `l`, `r`, and `m`
 variants of `\big`, `\Big`, `\bigg`, and `\Bigg` size one delimiter at
 1.2em, 1.8em, 2.4em, or 3em; `.` denotes an empty delimiter.
 
+Space widths depend on the declared size and the active math style.
+For example, `\tiny\quad` produces an `mspace` of width `1.472em` in
+the smaller font. At normal size `\scriptstyle\quad` uses `1.4286em`.
+Braces limit the scope of both declarations.
+
 `\bmod`, `\mod`, `\pmod`, and `\pod` use style-dependent modular spacing, with
 `\pmod` and `\pod` adding parentheses. `\bmod` also accepts unbraced scanned
 arguments and keeps the enclosing text or display spacing inside fractions,
@@ -1234,6 +1239,11 @@ script and fraktur letters such as `ℬ`, `ℰ`, and `ℭ`; the stacked relation
 scripts and fonts like their command spellings. In text groups KaTeX rejects
 these macro characters except `©`, `®`, and `⋮`; the renderer matches that
 rejection and renders `\text{⋮}` and `\text{\vdots}` with the vertical rule.
+
+An optional argument's closing bracket ends the argument. For example,
+`\sqrt[\dots]{x}` has no trailing thin space in its index. An explicit
+`\,` in `\sqrt[\dots\,]{x}` still adds one, and `\dots]` keeps the
+space before the visible bracket.
 
 The AMS dot commands select their glyph from the following token. `\dots`
 chooses `\dotsb` before binary or relation symbols, `\dotsi` before integrals,
