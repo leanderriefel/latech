@@ -9,6 +9,7 @@ pub struct SourceProfile {
     pub trees: Vec<str>
     pub managed: Vec<str>
     pub tokens: u64
+    pub pdf_tokens: u64
     pub paper: latech.pdf.SourcePdfOptions
     pub backend: latech.pdf.SourceBackend
     pub font_map: Map<str, str>
@@ -88,12 +89,21 @@ priv fn paper_options(value: latech.json.Value) -> latech.pdf.SourcePdfOptions f
     paper
 }
 
+priv fn token_budget(value: latech.json.Value, key: str, fallback: u64, limit: u64) -> u64 fails { PathError } {
+    let .Some(raw) = value.get(key) else { return fallback }
+    let tokens = raw.as_u64() ?? 0
+    if tokens == 0 || tokens > limit {
+        fail PathError { message: "sourceDiagnostics $key must be an integer in 1..$limit" }
+    }
+    tokens
+}
+
 pub fn SourceProfile.decode(value: latech.json.Value, revision: u64) -> SourceProfile fails { PathError } {
     let config = value.as_object() ?? fail PathError { message: "sourceDiagnostics must be an object or null" }
     for member in config.iter() {
         let key = member.name
         if !(key is "rootUri" | "format" | "includeDirectories" | "texmfTrees" | "managedOutputs" | "maxTokens"
-            | "fontMap" | "encodings" | "unicodeMap" | "backend" | "psHeaders" | "eps" | "paper") {
+            | "maxPdfTokens" | "fontMap" | "encodings" | "unicodeMap" | "backend" | "psHeaders" | "eps" | "paper") {
             fail PathError { message: "unknown sourceDiagnostics option: $key" }
         }
     }
@@ -120,11 +130,9 @@ pub fn SourceProfile.decode(value: latech.json.Value, revision: u64) -> SourcePr
         "dvips" => .Dvips { headers: resource_map(value, "psHeaders", mut bytes)?, eps: resource_map(value, "eps", mut bytes)? },
         _ => fail PathError { message: "sourceDiagnostics backend must be native or dvips" },
     }
-    let tokens = if value.get("maxTokens") is .Some(raw) { raw.as_u64() ?? 0 } else { latech.core.tex.MAX_TOKEN_BUDGET }
-    if tokens == 0 || tokens > 16000000 {
-        fail PathError { message: "sourceDiagnostics maxTokens must be an integer in 1..16000000" }
-    }
-    SourceProfile { revision, root_uri, root, format, roots, trees, managed, tokens, paper, backend, font_map, encodings, unicode_map }
+    let tokens = token_budget(value, "maxTokens", latech.core.tex.MAX_TOKEN_BUDGET, 16_000_000)?
+    let pdf_tokens = token_budget(value, "maxPdfTokens", tokens, 160_000_000)?
+    SourceProfile { revision, root_uri, root, format, roots, trees, managed, tokens, pdf_tokens, paper, backend, font_map, encodings, unicode_map }
 }
 
 pub fn SourceSettings.configure(mut settings: SourceSettings, params: latech.json.Value) -> bool fails { PathError } {

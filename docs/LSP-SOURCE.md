@@ -70,11 +70,14 @@ settings leave the previous profile active and send `window/logMessage`.
 Superseded document generations cannot publish diagnostics or completion events.
 The worker checks for superseded generations during TeX execution and stops
 stale jobs at [token checkpoints](EDITOR.md#compiler-diagnostics).
-The default budget is 2,000,000 tokens. Set `maxTokens` to an integer from 1
-through 16,000,000. Profiles permit
-at most 64 include directories, 16 search trees, 256 output grants, and 64 KiB of
-path and binding strings. Each string has a 4096-byte limit. Native decode, source, expansion, page and
-provider limits remain in force. Reports retain at most 64 compiler notices and
+Automatic diagnostics use `maxTokens`, an integer from 1 through 16,000,000.
+The default is 2,000,000 tokens. [PDF commands](#compile-a-source-pdf) use
+the same budget unless you set `maxPdfTokens`.
+
+Profiles permit at most 64 include directories, 16 search trees, 256 output
+grants, and 64 KiB of path and binding strings. Each string has a 4096-byte
+limit. Native decode, source, expansion, page and provider limits remain in
+force. Reports retain at most 64 compiler notices and
 eight related locations per diagnostic, with explicit omission notices.
 Each report reuses line offsets for the same source snapshot. Two reads of
 a generated file can have different contents and receive separate indexes.
@@ -127,6 +130,12 @@ editor model.
 ## Compile a source PDF
 
 Run `latech.compile` with the open root's URI and an absolute PDF output path.
+If the command reports `TeX token budget exceeded`, you can raise its limit
+without increasing the work on every edit. For example, add
+`"maxPdfTokens": 32000000` to `sourceDiagnostics` to allow 32 million tokens
+per explicit export of the configured root. Automatic diagnostics can still
+report a budget error when the export succeeds.
+
 For native PDF export, include the indexed trees containing `pdftex.map`
 and the font files in `texmfTrees`. In a standard TeX Live installation,
 these are usually `texmf-var` and `texmf-dist`. The indexes also supply
@@ -136,6 +145,7 @@ Set overrides in the same `sourceDiagnostics` object. The
 
 | Setting | Value |
 | --- | --- |
+| `maxPdfTokens` | Optional integer from 1 through 160,000,000. Defaults to `maxTokens`. All other resource limits still apply. |
 | `fontMap` | Object mapping a TeX font name, metric path, or `@<id>` to a Type1 PFB. |
 | `encodings` | Optional object mapping the same font keys to explicit Type1 encoding files. |
 | `unicodeMap` | Optional object mapping the same font keys to [UTF-8 glyph lists](SOURCE-PDF.md#font-bindings-and-text). Each line maps a glyph name to Unicode, for example `uniondisplay;22C3`. |
