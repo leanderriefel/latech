@@ -395,7 +395,8 @@ and `texmf-dist`. The command resolves fonts through the same
 Explicit `fontMap`, `encodings` and `unicodeMap` entries take precedence.
 The result lists the loaded resources in `binarySources`. A missing required
 resource fails the command before publication. Automatic diagnostics skip
-font painting. The editor does not support dvips PDF export.
+font painting. Jobs with `\pdfoutput=0` can use the
+[dvips backend for EPS and PostScript specials](LSP-SOURCE.md#export-with-dvips).
 
 Changing, disabling, or reloading the profile before publication returns `-32801`
 (`ContentModified`). An ordinary edit keeps the accepted command's buffer
