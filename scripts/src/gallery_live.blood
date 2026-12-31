@@ -57,7 +57,7 @@ priv fn gallery_cpu() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     std.sys.Env.var_non_empty("PROCESSOR_IDENTIFIER")
 }
 
-priv fn collect_sample(p: Project, mut item: Case, build: GalleryBuild, pdf: Pdf, hash: str, ms: f64, private_xe: bool)
+priv fn collect_sample(p: Project, mut item: Case, build: GalleryAttempt, pdf: Pdf, hash: str, ms: f64, private_xe: bool)
     fails { Error, NotFound } {
     let id = build.engine.clone()
     if build.round == 0 && build.kind == "clean" {
@@ -140,7 +140,7 @@ priv fn measure_gallery(args: Args)
         let n: u64 = if !args.references_only && timed { report.rounds } else { 0 }
         for round in 0..=n {
             let skip = ""
-            for build in gallery_builds(p, round) {
+            for build in gallery_attempts(p, round) {
                 if args.references_only && (build.engine == "latech" || build.edited) { continue }
                 if skip == build.engine { continue }
                 try {

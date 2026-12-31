@@ -34,7 +34,7 @@ priv fn snapshot_project(dir: str, copy: str) needs { std.sys.Fs } fails { Error
     }
 }
 
-priv fn build_gallery(job: GalleryJob, p: Project, item: Case, build: GalleryBuild)
+priv fn build_gallery(job: GalleryJob, p: Project, item: Case, build: GalleryAttempt)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Process }
     fails { Error, std.sys.IoError, std.Malformed, NotFound, latech.scripts.conformance.RenderError } {
     let dir = "${job.root}/${build.path}"
@@ -62,7 +62,7 @@ priv fn build_gallery(job: GalleryJob, p: Project, item: Case, build: GalleryBui
     }
 }
 
-priv fn check_receipt(root: str, p: Project, build: GalleryBuild, tools: Map<str, str>) -> Timing
+priv fn check_receipt(root: str, p: Project, build: GalleryAttempt, tools: Map<str, str>) -> Timing
     needs { std.sys.Fs } fails { Error, NotFound, std.sys.IoError, std.json.Bad } {
     let dir = "$root/${build.path}"
     let receipt = std.json.decode_bytes<GalleryReceipt>(std.sys.Fs.read_regular_bounded_nofollow("$dir/timing.json", 1048576)?)?
@@ -87,7 +87,7 @@ priv fn check_receipt(root: str, p: Project, build: GalleryBuild, tools: Map<str
     timing.clone()
 }
 
-priv fn check_build(root: str, p: Project, item: Case, build: GalleryBuild, tools: Map<str, str>,
+priv fn check_build(root: str, p: Project, item: Case, build: GalleryAttempt, tools: Map<str, str>,
     mut formats: GalleryFormats, mut audit: GalleryAudit) -> (Pdf, str, f64)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env }
     fails { Error, NotFound, std.sys.IoError, std.json.Bad, latech.scripts.conformance.RenderError } {
@@ -141,7 +141,7 @@ priv fn replay_scenarios(root: str, report: Report, tools: Map<str, str>, mut au
         let expected = item.engines.clone()
         item.engines = []
         for round in 0..=report.rounds {
-            for build in gallery_builds(p, round) {
+            for build in gallery_attempts(p, round) {
                 let (pdf, hash, ms) = check_build(root, p, item, build, tools, mut formats, mut audit)?
                 collect_sample(p, mut item, build, pdf, hash, ms, tools.contains("xelatex.fmt"))?
             }

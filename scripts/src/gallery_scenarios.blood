@@ -19,7 +19,7 @@ priv fn edited_source(p: Project) -> str needs { std.sys.Fs } fails { Error, std
     original.replace(before, after)
 }
 
-priv struct GalleryBuild {
+priv struct GalleryAttempt {
     engine: str
     round: u64
     kind: str
@@ -28,9 +28,9 @@ priv struct GalleryBuild {
     edited: bool
 }
 
-priv fn gallery_builds(p: Project, round: u64) -> Vec<GalleryBuild> {
+priv fn gallery_attempts(p: Project, round: u64) -> Vec<GalleryAttempt> {
     let ids = engines()
-    let builds: Vec<GalleryBuild> = []
+    let builds: Vec<GalleryAttempt> = []
     let kinds: Vec<str> = if round == 0 { ["clean", "edit", "confirm"] }
         else if round % 2 == 1 { ["first", "clean", "edit"] }
         else { ["clean", "edit", "first"] }
@@ -40,7 +40,7 @@ priv fn gallery_builds(p: Project, round: u64) -> Vec<GalleryBuild> {
         for kind in kinds {
             let path = if kind == "clean" { base.clone() } else { "$base-$kind" }
             let user = if kind == "first" { "$base-user" } else { "warm" }
-            builds.push(GalleryBuild { engine: engine.clone(), round, kind: kind.clone(), path, user,
+            builds.push(GalleryAttempt { engine: engine.clone(), round, kind: kind.clone(), path, user,
                 edited: kind == "edit" || kind == "confirm" })
         }
     }
@@ -118,7 +118,7 @@ priv fn validate_scenarios(report: Report) needs { std.sys.Fs } fails { Error, s
             fail Error { reason: "unexpected edited source for ${p.id}" }
         }
         for round in 0..=report.rounds {
-            for build in gallery_builds(p, round) {
+            for build in gallery_attempts(p, round) {
                 order.push(build.path.clone())
                 if round > 0 {
                     let .Some(row) = item.engines.get_view(build.engine) else { fail Error { reason: "missing samples" } }
