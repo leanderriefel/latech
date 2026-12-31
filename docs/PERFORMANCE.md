@@ -17,6 +17,66 @@ and [ec91cc55](BLOOD-BENCHMARKS-ec91cc55.md) ([samples](../benchmarks/blood-ec91
 The [parser](../benchmarks/parser-877f57ea.tsv) and
 [layout](../benchmarks/layout-4f873bc2.tsv) samples cover individual components.
 
+## First builds with fewer calls to the slow token reader on 2026-12-31
+
+The median paired saving was **173 ms (4.04%)** across 24 pairs of
+builds with empty user caches. The new release won 19 pairs. It saved
+4.04% with the old release first and 3.35% with the order reversed.
+The median paired CPU saving was 3.73%. Beamer showed no clear improvement.
+
+| Project | Previous (ms) | New (ms) | Median paired change (ms) | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| PGFPlots | 4,282 (4,211–4,387) | 4,082 (4,014–4,204) | −205 | 6/6 |
+| Beamer | 4,376 (4,290–4,505) | 4,370 (4,191–4,447) | +2 | 3/6 |
+| ACM | 4,275 (4,201–4,634) | 4,189 (4,081–4,329) | −142 | 6/6 |
+| REVTeX | 4,179 (4,054–4,265) | 4,055 (4,009–4,172) | −138 | 4/6 |
+
+Each row shows medians and ranges for six alternating pairs against
+`ede0abed`. The paired column takes the median of the individual time
+differences. Each new user built the same unmodified gallery project
+with `latech build main.tex --texlive-root …`. The clock ran from process
+launch through PDF publication and exit. Each sample started with a fresh
+home, XDG directories, TeX user tree, Latech cache and output directory.
+Installed TeX Live files and OS caches remained available. Blood 0.0.23
+release builds ran on one logical CPU of a shared Linux x86-64 VM with
+eight AMD EPYC-Rome vCPUs. Individual pairs ranged from 331 ms faster to
+157 ms slower. First use still takes about four seconds.
+
+During a separate format capture, 48.5 million of 96.4 million calls to
+CVM's slow token reader started on an exhausted token frame. The fast
+reader now pops those frames and continues with the next token, reducing
+calls to the slow reader to 56.0 million. File boundaries, outer-command
+handling across frames and the shipout end marker still follow the
+original paths. Both versions charged 485,710,820 tokens at 14:07 UTC and
+485,710,823 at 14:28 UTC on the same day.
+
+In two separate pairs, format creation used 5.0% and 5.9% fewer user
+cycles despite executing 2.3% more instructions. The slow reader's
+share of sampled cycles fell from 14.7% to 8.2%. Some work moved into
+callers. Two separate PGFPlots first builds used 3.5% and 3.4% fewer
+user cycles. Their warm and edited controls executed about 3% more
+instructions, with mixed cycle counts.
+
+The new release won 12 of 24 warm clean builds and 12 of 24 edits. In
+three ACM pairs, the recorded launch times suggest only the new release
+crossed a second boundary before the edit. The ACM edit median rose from
+96 to 259 ms. Advancing the clock by one second forced both releases to
+recapture the ACM preamble. A minute forced all four projects to do so.
+No measured sample was removed. With the clock fixed, 12 additional pairs
+per project gave pooled median changes of +0.18% for warm builds and
++0.16% for edits. REVTeX edits rose 0.41 ms in those controls, with six
+wins per side. These runs show no reliable overall warm or edit benefit.
+
+Both releases read each other's formats. Format bytes agreed apart from
+the minute register. All 144 primary builds matched on diagnostics,
+passes and bibliography runs. REVTeX took three passes and two native
+BibTeX runs from clean sources, then one pass after the edit. The PDFs
+agreed apart from ACM timestamps and the XMP instance ID. They matched
+byte for byte at a fixed clock. Rendered pages at 144 dpi, text and
+link destinations matched. All 9,079 budget comparisons on 118 macro
+inputs agreed on status, charged tokens and output. Another 168 reader
+checks covered frame boundaries, including the shipout marker.
+
 ## First PDF with empty user caches on 2026-12-31
 
 Across 24 paired first builds, the median saving was **114 ms**. The median
