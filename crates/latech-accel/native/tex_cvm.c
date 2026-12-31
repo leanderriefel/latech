@@ -547,7 +547,7 @@ typedef struct {
 typedef struct {
     const T *p;
     T n, mark, params, one;
-    bool literal;
+    bool literal, watched;
     const Byte *src;
     size_t pos, end, next;
     int eol, state;
@@ -575,6 +575,13 @@ typedef struct {
     T metrics, pages;
 } Typeface;
 enum { FONTS = 1024 };
+enum { MEMOS = 64, MEMO_KEYS = 64, MEMO_ARG = 8 };
+typedef struct {
+    const T *body;
+    T arg[MEMO_ARG], len, top, at, result, cost, count;
+    Save bindings[MEMO_KEYS];
+} Expansion;
+
 typedef struct {
     jmp_buf quit;
     int error;
@@ -610,6 +617,7 @@ typedef struct {
     Save save[TEMP];
     T group[DEPTH], arg[TEMP], tmp[TEMP];
     Byte cond[DEPTH], buf[TEMP], rescan[TEMP];
+    Expansion expansions[MEMOS];
 } VM;
 
 [[noreturn]] static void fail(VM *v, int err) {
@@ -790,7 +798,7 @@ static inline Frame *frame(VM *v) {
     // common fields keeps a single lookahead from clearing a whole frame.
     f->mark = v->at;
     f->params = 0;
-    f->literal = false;
+    f->literal = f->watched = false;
     f->src = NULL;
     return f;
 }
@@ -2699,6 +2707,85 @@ static void startup_date(VM *v, T key, T id) {
     v->observed_clock &= ~CVM_CREATION_DATE;
 }
 
+// A format can repeatedly expand the same small, character-only argument.
+// Validate the complete reachable macro graph, including skipped branches.
+// Only primitives determined by these tokens and bindings are eligible.
+static bool pure_expansion(const Image *m, Expansion *e, const T *p, T n) {
+    T left = 1024;
+    e->count = 1;
+    e->bindings[0] = (Save){ESC, m->eq[ESC]};
+    for (T next = 1;;) {
+        if (n > left) return false;
+        left -= n;
+        for (T i = 0; i < n; i++) {
+            if (p[i] < CS) continue;
+            T k = p[i] - CS;
+            // Spelling a one-byte control sequence can also read its current catcode.
+            if (k >= m->count || m->length[k] == 1) return false;
+            T j = 1;
+            while (j < e->count && e->bindings[j].key != k) j++;
+            if (j < e->count) continue;
+            if (j == MEMO_KEYS) return false;
+            Eq a = m->eq[k];
+            switch (a.op) {
+            case Macro: case Expandafter: case Relax: case Constant: case Roman:
+            case Unexpanded: case Detokenize: case String: case If: case Iftrue:
+            case Iffalse: case Else: case Fi:
+                break;
+            default:
+                return false;
+            }
+            e->bindings[e->count++] = (Save){k, a};
+        }
+        while (next < e->count && e->bindings[next].old.op != Macro) next++;
+        if (next == e->count) return true;
+        const T *q = m->pool + e->bindings[next++].old.val;
+        p = q + 2;
+        n = *q;
+    }
+}
+
+static Expansion *definition_memo(VM *v, Frame *f) {
+    // A pending conditional can make next() synthesize CS + 256 even
+    // when the input contains no explicit reference to that binding.
+    if (v->im->eq[256].op != Relax) return NULL;
+    if (!f->params || !f->n || f->n > 16 || cat(f->p[f->n - 1]) != 2) return NULL;
+    T param = 0;
+    for (T i = 0; i < f->n; i++) {
+        T t = f->p[i];
+        if (t - ARG - 1 < 9) {
+            if (param && param != t) return NULL;
+            param = t;
+        }
+    }
+    if (!param || param - ARG > f->params) return NULL;
+    T b, a = argument_start(v, f, param, &b), n = b - a;
+    if (n > MEMO_ARG) return NULL;
+    T hash = n;
+    for (T i = a; i < b; i++) {
+        if (v->arg[i] >= ARG) return NULL;
+        hash = hash * 31 + v->arg[i];
+    }
+    Expansion *e = &v->expansions[hash % MEMOS];
+    // Parameter frames point into the immutable macro pool. Match the exact
+    // suffix and argument, with at least the original stack and scratch space.
+    if (e->body == f->p && e->len == n && v->top <= e->top && v->at <= e->at &&
+        v->remaining >= e->cost && !memcmp(e->arg, v->arg + a, n * sizeof(T))) {
+        T i = 0;
+        while (i < e->count) {
+            Save *s = &e->bindings[i];
+            if (memcmp(&s->old, &v->im->eq[s->key], sizeof(Eq))) break;
+            i++;
+        }
+        if (i == e->count) return e;
+    }
+    e->body = NULL;
+    e->len = n;
+    memcpy(e->arg, v->arg + a, n * sizeof(T));
+    f->watched = true;
+    return e;
+}
+
 static void define(VM *v, int kind, T flags) {
     T key = target(v), start = v->nt, argc = 0, brace = 0;
     v->restricted++;
@@ -2719,6 +2806,27 @@ static void define(VM *v, int kind, T flags) {
         tmp(v, t);
     }
     T prefix = v->nt - start, depth = 1;
+    Expansion *memo = NULL;
+    T top = v->top;
+    Frame *f = top ? &v->stack[top - 1] : NULL;
+    const T *body = f ? f->p : NULL;
+    uint64_t before = v->remaining;
+    // Only bootstrap jobs own a fresh pool without a page stream. A hit
+    // still stores the definition and charges the entire original scan.
+    if ((kind & 2) && !v->pages && v->im->pool == v->scratch && f && !v->nt && !v->nb && !v->rec &&
+        !v->na && !v->ncond && !v->outer && !v->startup_stamp && v->restricted == 1) {
+        memo = definition_memo(v, f);
+        if (memo && memo->body) {
+            charge(v, memo->cost);
+            f->p += f->n;
+            f->n = 0;
+            T *p = v->im->pool + memo->result;
+            v->nt = p[0];
+            memcpy(v->tmp, p + 2, v->nt * sizeof(T));
+            memo = NULL;
+            goto done;
+        }
+    }
     for (;;) {
         if (v->top && v->stack[v->top - 1].n >= 8) copy_plain_run(v, ch(6, '#'));
         T mark = v->nb;
@@ -2747,9 +2855,19 @@ static void define(VM *v, int kind, T flags) {
             fail(v, UNDEFINED);
         tmp(v, t);
     }
+done:
     v->restricted--;
     if (brace) tmp(v, brace);
     T id = store(v, start, prefix);
+    // A replacement frame clears watched even if it occupies the same slot.
+    if (memo && v->top == top && f->watched && !f->n && !v->ncond && before - v->remaining >= 256 &&
+        before - v->remaining <= UINT32_MAX && pure_expansion(v->im, memo, body, f->p - body)) {
+        memo->top = top;
+        memo->at = v->at;
+        memo->result = id;
+        memo->cost = before - v->remaining;
+        memo->body = body;
+    }
     if (!v->stack->line && v->creation_reads == 1 && !v->startup_stamp && v->host && v->host->clock)
         startup_date(v, key, id);
     set(v, key, (Eq){.op = Macro, .val = id, .flags = flags & ~GLOBAL}, (flags | kind) & GLOBAL);

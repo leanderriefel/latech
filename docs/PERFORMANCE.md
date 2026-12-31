@@ -17,6 +17,81 @@ and [ec91cc55](BLOOD-BENCHMARKS-ec91cc55.md) ([samples](../benchmarks/blood-ec91
 The [parser](../benchmarks/parser-877f57ea.tsv) and
 [layout](../benchmarks/layout-4f873bc2.tsv) samples cover individual components.
 
+## Repeated expansions during format creation on 2026-12-31
+
+The first PDF arrived **719 ms sooner** in the median pair. The new
+release won all 24 pairs by 536–944 ms, with a mean saving of 734 ms.
+The median paired reduction was 17.26% in both wall and CPU time. It was
+17.60% in wall time with the baseline first and 16.70% in the opposite order.
+The 95th percentile dropped from 4,300 to 3,577 ms. First use still
+takes over three seconds on this machine.
+
+| Project | Baseline (ms) | New (ms) | Median paired change (ms) |
+| --- | ---: | ---: | ---: |
+| PGFPlots | 4,101 (4,064–4,191) | 3,377 (3,233–3,453) | −729 |
+| Beamer | 4,258 (4,174–4,355) | 3,554 (3,471–3,595) | −725 |
+| ACM | 4,177 (4,110–4,262) | 3,418 (3,327–3,514) | −749 |
+| REVTeX | 4,039 (3,898–4,250) | 3,319 (3,250–3,478) | −687 |
+
+The table shows medians and ranges from six alternating pairs per project.
+The baseline release at `4762cf7c` has the same compiler sources and
+assets as `d6358166`. Both Blood 0.0.23 releases ran on one logical
+CPU of a shared Linux x86-64 VM with eight AMD EPYC-Rome vCPUs. Each
+`latech build main.tex --texlive-root …` ran from launch to exit with
+a fresh home, XDG directories, TeX user tree, Latech cache and project
+copy. Installed TeX Live files and OS caches remained available.
+
+A profile of stock format creation put 20.5% of sampled user cycles
+in macro argument handling and 16.0% in token expansion. Sampling
+every 4,096 charged tokens traced 96% of the samples to the LaTeX3
+Unicode table setup. Expanding one temporary comma list 192,403 times
+accounted for 93.6 million of the 485.7 million token charges.
+
+CVM now remembers up to 64 expanded definitions during bootstrap.
+It checks the exact macro suffix, character argument, escape character
+and reachable command bindings, including skipped branches. Operations
+that may read mutable registers or have side effects use the full scan.
+A hit still charges the original token budget and stores a new definition
+in the current scope. The table adds 52 KiB to the VM and expires with
+it. During one capture 183,413 hits avoided rescanning 88.3 million
+tokens. The token charges and pool size stayed the same.
+
+In two separate pairs, format creation used 20.4% and 21.1% fewer
+user cycles. Both pairs used 21.3% fewer instructions. All four
+format images from that minute matched byte for byte.
+
+Each first build was followed by a clean build with warm caches and a
+real source edit with auxiliary files retained. Median paired wall times
+rose 0.60% for clean builds and 1.30% for edits. Beamer clean builds
+rose 3.10% and ACM clean builds rose 3.86%. All six ACM edits were slower.
+Two lost 184 and 193 ms when only the new release crossed a second
+boundary between the clean build and edit, as confirmed by PDF timestamps.
+The four other losses ranged from 1 to 9 ms.
+
+With the document clock fixed, 12 more pairs per project gave pooled
+median increases of 5.56 ms (1.79%) for warm clean builds and 0.63 ms
+(1.07%) for edits. Beamer clean builds cost 9.25 ms more. In 32 more
+pairs on a second CPU, Beamer clean builds again slowed down, by
+14.59 ms (3.21%) in the median pair. The new release won 8 of 32.
+The penalty varied with order, from 0.25% with the baseline first
+to 4.32% with the new release first. Median CPU time rose 2.80%.
+Beamer edits split 15 wins to 17 losses. ACM edits split evenly,
+with a median increase of 0.35 ms. The warm Beamer slowdown appeared
+in all three runs, though its size remains uncertain. In four further
+pairs, clean Beamer builds used a median 0.35% more instructions and
+3.56% more user cycles. The cycle changes ranged from −4% to +19%.
+Those counts leave most of the slowdown unexplained.
+
+Both releases read each other's formats. Moving the clock forward
+one second forced both to recapture the ACM preamble. A minute forced
+all four projects to recapture. Pass counts, native BibTeX runs and
+diagnostics agreed. PDFs matched apart from ACM timestamps and the
+XMP instance ID, and matched byte for byte with the clock fixed.
+Text, links and 144 dpi renders agreed. All 21,738 comparisons across
+125 macro inputs matched on status, token charges and output. They
+include rebinding `\relax`, which a pending conditional can insert
+even if the definition never mentions it.
+
 ## First builds with fewer calls to the slow token reader on 2026-12-31
 
 The median paired saving was **173 ms (4.04%)** across 24 pairs of
