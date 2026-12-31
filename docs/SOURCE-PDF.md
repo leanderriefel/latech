@@ -299,8 +299,24 @@ The [thermal ring article](../examples/thermal-ring/main.tex) uses
 `revtex4-2` in APS reprint mode. Its two columns contain numbered
 equations, a ruled table and a diagram drawn with the original LaTeX
 `picture` fonts. LaTeX constructs lines and circles from pieces of
-`LINE10` and `LCIRCLE10` or their thick variants. Latech paints those
-shapes without adding stray letters to the extracted text.
+`LINE10` and `LCIRCLE10` or their thick variants. With automatic Unicode
+mapping, CVM wraps runs of these shapes in empty `/ActualText` spans.
+MuPDF can otherwise copy the character codes as stray letters even when
+the font maps them to empty strings. The diagram labels remain copyable, as do
+glyphs with explicit nonempty [Unicode mappings](#map-pdf-glyphs-to-text).
+
+An author's `/ActualText` covers the whole marked passage, including
+shapes and calls to `\pdfrefxform`. CVM preserves the replacement string
+and skips its automatic spans until the matching `EMC`. If a drawing
+also appears outside that passage, CVM keeps separate form streams
+for the two uses and shares the font programs.
+
+CVM recognizes literal and hexadecimal replacement strings. It looks up
+named property lists in the page or form resources, including indirect
+dictionaries. Other marks, such as a tagged paragraph with an MCID,
+still allow CVM to hide the shape codes. For an unmapped local Type 1
+font, automatic suppression requires the standard LaTeX line or circle
+coding scheme in the TFM.
 
 On Linux, this article completes with `--engine cvm`. CVM keeps
 `mainNotes.bib` in its temporary directory and passes it to native BibTeX
@@ -326,8 +342,12 @@ appears as `(1)` once the generated options file has been read.
 
 Both examples matched TeX Live 2026 pdfLaTeX on page geometry, RGB pixels
 at 72 and 144 dpi, bookmarks and link rectangles and destinations. The
-preprint also matched on extracted text. The REVTeX outputs differ on
-scalable delimiters, accent extraction and text inferred from the diagram.
+preprint also matched on extracted text. In the [published REVTeX PDF](showcase/thermal-ring/pdflatex.pdf),
+pdfLaTeX leaves five used `CMEX10` slots unmapped. Poppler reads four
+control characters and two `b`s where Latech supplies parentheses,
+brackets and combining circumflexes. The accents can still copy before
+their base letters. The diagram also contributes stray characters in
+the reference PDF.
 
 The [sampling paper](../examples/lost-sample/main.tex) uses `acmart` in
 `sigconf` mode. Its equations, table, seven links, bookmarks, text and XMP
@@ -1790,9 +1810,11 @@ precedence. With a fresh pdfTeX-compatible format, `viewport,clip` and
 
 `\pdfxform` consumes a non-void TeX box register. `\pdflastxform`
 identifies the resulting form and `\pdfrefxform` inserts a reference.
-Copies reuse the same stream with its own fonts, images, bounding box and
-color state. The handle is local to the job and can differ from the final
-PDF object number. Use `\pdfxform attr {...} resources {...} 0` to add
+Copies share a stream with its own fonts, images, bounding box and
+color state. CVM can also emit a [version for a marked
+passage](#build-a-journal-article). The handle is local to the job and
+can differ from the final PDF object number.
+Use `\pdfxform attr {...} resources {...} 0` to add
 dictionary entries to the form and its local resources for box 0. Both
 operands are optional. The
 [object and resource rules](#add-pdf-objects-and-page-resources) also

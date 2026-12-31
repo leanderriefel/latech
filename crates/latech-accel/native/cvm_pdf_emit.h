@@ -106,7 +106,9 @@ typedef struct {
     uint8_t present[256], used[256];
     size_t id, attribute_size;
     const uint8_t *attributes;
-    bool auto_unicode;
+    bool auto_unicode, picture_encoding;
+    bool suppress[256];
+    struct PdfPicture *picture;
 } PdfFont;
 
 enum { PDF_MAX_FONTS = 1024 };
@@ -121,12 +123,25 @@ typedef struct {
 } PdfFontRef;
 
 typedef struct {
+    const uint8_t *begin;
+    size_t id;
+} PdfFormVariant;
+
+typedef struct {
+    PdfFormVariant *variant;
+    size_t offset;
+} PdfFormRef;
+
+typedef struct {
     CvmPdfOptions options;
     PdfBuffer out;
     size_t *offsets;
     size_t capacity, pages, fonts, base;
     struct PdfControls *controls;
-    bool annotations[8192], images[8192], forms[8192];
+    bool annotations[8192], forms[8192];
+    uint8_t images[8192];
+    PdfFormVariant *variants;
+    PdfBuffer form_refs;
     struct {
         const uint8_t *name;
         size_t length, size;
@@ -134,8 +149,12 @@ typedef struct {
     size_t attribute_count;
     CvmGlyph *const *glyphs;
     PdfFont *font;
+    char *map;
+    PdfBuffer map_entries;
+    uint32_t map_heads[CVM_GLYPH_BUCKETS];
     PdfFontSet first_fonts;
     bool have_first_fonts;
+    PdfBuffer objects;
     PdfBuffer font_refs;
     char *error;
     size_t error_cap;
@@ -244,6 +263,9 @@ static int pdf_tfm(PdfFont *font, const uint8_t *p, size_t n) {
     unsigned words = 6 + lh + (ec - bc + 1);
     for (unsigned i = 4; i < 12; i++) words += pdf_be16(p + 2 * i);
     if (words != lf) return 0;
+    if (lh >= 12)
+        font->picture_encoding = (p[32] == 12 && !memcmp(p + 33, "LaTeX circle", 12)) ||
+                                 (p[32] == 10 && !memcmp(p + 33, "LaTeX line", 10));
     const uint8_t *info = p + 4 * (6 + lh);
     const uint8_t *width = info + 4 * (ec - bc + 1);
     for (unsigned ch = bc; ch <= ec; ch++) {
@@ -258,7 +280,9 @@ static int pdf_tfm(PdfFont *font, const uint8_t *p, size_t n) {
     return 1;
 }
 
-static size_t pdf_font(PdfWriter *pdf, const uint8_t *name, size_t n, int32_t size) {
+static int pdf_prepare_font(PdfWriter *pdf, const CvmPageStream *stream, PdfFont *font);
+
+static size_t pdf_font(PdfWriter *pdf, const CvmPageStream *stream, const uint8_t *name, size_t n, int32_t size) {
     if (n > 4 && !memcmp(name + n - 4, ".tfm", 4)) n -= 4;
     if (!n || n >= sizeof pdf->font->name || memchr(name, 0, n) || memchr(name, '/', n) || memchr(name, '\\', n))
         return pdf_error(pdf, "invalid font name in page stream");
@@ -278,7 +302,8 @@ static size_t pdf_font(PdfWriter *pdf, const uint8_t *name, size_t n, int32_t si
     int ok = pdf_tfm(font, tfm, len);
     free(tfm);
     if (!ok) return pdf_error(pdf, "invalid TFM metrics for %s", font->name);
-    return ++pdf->fonts;
+    pdf->fonts++;
+    return pdf_prepare_font(pdf, stream, font) ? pdf->fonts : 0;
 }
 
 // TeX discards low bits before scaling large fonts. Widths are signed
@@ -313,12 +338,12 @@ typedef struct {
     int64_t line_x, line_y, next_x;
     size_t font;
     int64_t size;
-    bool array_open;
+    bool array_open, suppress;
     int expansion;
 } PdfText;
 
 static void pdf_flush_text(PdfBuffer *b, PdfText *text) {
-    if (text->array_open) pdf_put(b, ">] TJ\n");
+    if (text->array_open) pdf_put(b, text->suppress ? ">] TJ\nEMC\n" : ">] TJ\n");
     text->array_open = false;
 }
 
@@ -339,7 +364,7 @@ static int64_t pdf_distance(int64_t distance, int64_t font, int scale, int expan
 }
 
 static int pdf_glyph(PdfWriter *pdf, PdfBuffer *b, PdfText *t, size_t id, int32_t size,
-                     uint8_t ch, int64_t x, int64_t y, int expansion) {
+                     uint8_t ch, int64_t x, int64_t y, int expansion, bool suppress) {
     PdfFont *font = &pdf->font[id - 1];
     if (!font->present[ch]) return pdf_error(pdf, "no width for character %u in %s.tfm", ch, font->name);
     font->used[ch] = 1;
@@ -380,7 +405,10 @@ static int pdf_glyph(PdfWriter *pdf, PdfBuffer *b, PdfText *t, size_t id, int32_
         t->font = id;
         t->size = printed;
     }
+    if (t->array_open && t->suppress != suppress) pdf_flush_text(b, t);
     if (!t->array_open) {
+        t->suppress = suppress;
+        if (t->suppress) pdf_put(b, "/Span << /ActualText () >> BDC\n");
         pdf_put(b, "[");
         if (adjust) pdf_printf(b, "%lld", (long long)adjust);
         pdf_put(b, "<");
@@ -811,30 +839,40 @@ static bool pdf_map_entry(PdfFont *font, const char *entry) {
     return !entry[end] && pdf_has_extension(b->program, ".pfb");
 }
 
-static int pdf_font_map(PdfWriter *pdf) {
-    if (!pdf->options.indexed_open || !pdf->fonts) return 1;
-    int fd = pdf_indexed_fd(pdf, "pdftex.map");
-    if (fd < 0) return 1;
-    size_t size;
-    char *map = (char *)pdf_read_file(fd, &size, 16 << 20);
-    if (!map || memchr(map, 0, size)) {
-        free(map);
-        return pdf_error(pdf, "cannot read pdftex.map");
-    }
-    char *rest = map, *line;
-    while ((line = strsep(&rest, "\n"))) {
-        size_t n = strcspn(line, " \t\r");
-        if (!n || n >= sizeof pdf->font->name || strchr("%;#*", *line)) continue;
-        for (size_t i = 0; i < pdf->fonts; i++) {
-            PdfFont *font = &pdf->font[i];
-            if (strncmp(line, font->name, n) || font->name[n]) continue;
-            if (strlen(line) > 65535 || !pdf_map_entry(font, line + n)) {
-                free(map);
-                return pdf_error(pdf, "unsupported or duplicate pdftex.map entry for %s", font->name);
-            }
+typedef struct {
+    uint32_t offset, next;
+} PdfMapEntry;
+
+static int pdf_font_map(PdfWriter *pdf, PdfFont *font) {
+    if (!pdf->options.indexed_open) return 1;
+    if (pdf->fonts == 1) {
+        int fd = pdf_indexed_fd(pdf, "pdftex.map");
+        if (fd < 0) return 1;
+        size_t size;
+        pdf->map = (char *)pdf_read_file(fd, &size, 16 << 20);
+        if (!pdf->map || memchr(pdf->map, 0, size)) return pdf_error(pdf, "cannot read pdftex.map");
+        char *rest = pdf->map, *line;
+        while ((line = strsep(&rest, "\n"))) {
+            size_t n = strcspn(line, " \t\r");
+            if (!n || n >= sizeof font->name || strchr("%;#*", *line)) continue;
+            char separator = line[n];
+            line[n] = 0;
+            unsigned bucket = cvm_glyph_bucket(line);
+            line[n] = separator;
+            PdfMapEntry entry = {(uint32_t)(line - pdf->map), pdf->map_heads[bucket]};
+            pdf_append(&pdf->map_entries, &entry, sizeof entry);
+            if (pdf->map_entries.failed) return pdf_error(pdf, "cannot index pdftex.map");
+            pdf->map_heads[bucket] = pdf->map_entries.len / sizeof entry;
         }
     }
-    free(map);
+    const PdfMapEntry *entries = (const PdfMapEntry *)pdf->map_entries.data;
+    for (unsigned i = pdf->map_heads[cvm_glyph_bucket(font->name)]; i; i = entries[i - 1].next) {
+        const char *line = pdf->map + entries[i - 1].offset;
+        size_t n = strcspn(line, " \t\r");
+        if (strncmp(line, font->name, n) || font->name[n]) continue;
+        if (strlen(line) > 65535 || !pdf_map_entry(font, line + n))
+            return pdf_error(pdf, "unsupported or duplicate pdftex.map entry for %s", font->name);
+    }
     return 1;
 }
 
@@ -877,8 +915,7 @@ static void pdf_font_policy(const PdfWriter *pdf, const CvmPageStream *stream, P
     }
 }
 
-static int pdf_embed(PdfWriter *pdf, const PdfFont *font) {
-    size_t id = font->id;
+static int pdf_load_type1(PdfWriter *pdf, const PdfFont *font, PdfType1 *f, uint8_t **data) {
     size_t n;
     const PdfBinding *binding = &font->binding;
     uint8_t *bytes;
@@ -890,15 +927,55 @@ static int pdf_embed(PdfWriter *pdf, const PdfFont *font) {
         bytes = pdf_font_file(pdf, font->name, "pfb", &n);
         if (!bytes) return 0;
     }
-    PdfType1 f = {};
-    if (!pdf_pfb(&f, bytes, n) || (*binding->name && strcmp(f.name, binding->name))) {
+    if (!pdf_pfb(f, bytes, n) || (*binding->name && strcmp(f->name, binding->name))) {
         free(bytes);
         return pdf_error(pdf, "invalid or mismatched Type 1 program for %s", font->name);
     }
-    if (*binding->encoding && !pdf_reencode(pdf, binding, &f)) {
+    if (*binding->encoding && !pdf_reencode(pdf, binding, f)) {
         free(bytes);
         return pdf_error(pdf, "invalid or missing encoding %s for %s", binding->encoding, font->name);
     }
+    *data = bytes;
+    return 1;
+}
+
+typedef struct PdfPicture {
+    PdfType1 face;
+    uint8_t *bytes;
+} PdfPicture;
+
+static int pdf_prepare_font(PdfWriter *pdf, const CvmPageStream *stream, PdfFont *font) {
+    pdf_font_policy(pdf, stream, font);
+    if (!pdf_font_map(pdf, font)) return 0;
+    if (!font->auto_unicode) return 1;
+    bool picture_font = *font->binding.name ? pdf_unicode_kind(font->binding.name) == PDF_PICTURE : font->picture_encoding;
+    if (!picture_font) return 1;
+
+    // Some readers fall back to the character code for empty CMap entries.
+    // Use the same encoding and overrides as the final ToUnicode map.
+    PdfPicture *picture = font->picture = calloc(1, sizeof *picture);
+    if (!picture) return pdf_error(pdf, "cannot allocate picture font");
+    if (!pdf_load_type1(pdf, font, &picture->face, &picture->bytes)) return 0;
+    if (pdf_unicode_kind(picture->face.name) != PDF_PICTURE) return 1;
+    for (unsigned i = 0; i < 256; i++) {
+        if (!font->present[i]) continue;
+        char hex[32];
+        const char *dest = pdf_unicode(pdf, PDF_PICTURE, font, picture->face.glyph[i], hex);
+        font->suppress[i] = dest && !*dest;
+    }
+    return 1;
+}
+
+static int pdf_embed(PdfWriter *pdf, const PdfFont *font) {
+    size_t id = font->id;
+    const PdfBinding *binding = &font->binding;
+    PdfType1 f = {};
+    uint8_t *bytes;
+    if (font->picture) {
+        f = font->picture->face;
+        bytes = font->picture->bytes;
+        font->picture->bytes = NULL;
+    } else if (!pdf_load_type1(pdf, font, &f, &bytes)) return 0;
     PdfBuffer *out = &pdf->out;
     PdfUnicodeKind kind = pdf_unicode_kind(f.name);
     uint8_t *plain = malloc(f.lengths[1]);
@@ -1048,6 +1125,14 @@ static void pdf_trim_fonts(PdfFontSet *set, size_t count) {
     memset(set->bits + i, 0, sizeof set->bits - i);
 }
 
+static int pdf_fill_ref(PdfWriter *pdf, size_t offset, size_t id) {
+    char number[11];
+    if (snprintf(number, sizeof number, "%10zu", id) != 10)
+        return pdf_error(pdf, "too many PDF objects");
+    memcpy(pdf->out.data + offset, number, 10);
+    return 1;
+}
+
 static int pdf_extra_font_dictionaries(PdfWriter *pdf, size_t *count) {
     PdfFontRef *refs = (PdfFontRef *)pdf->font_refs.data;
     size_t n = pdf->font_refs.len / sizeof *refs;
@@ -1064,13 +1149,157 @@ static int pdf_extra_font_dictionaries(PdfWriter *pdf, size_t *count) {
                 pdf_font_dictionary(pdf, id, &refs[i].fonts);
             }
         }
-        char number[11];
-        if (snprintf(number, sizeof number, "%10zu", id) != 10)
-            return pdf_error(pdf, "too many PDF objects");
-        memcpy(pdf->out.data + refs[i].offset, number, 10);
+        if (!pdf_fill_ref(pdf, refs[i].offset, id)) return 0;
     }
     return 1;
 }
+
+typedef struct {
+    const uint8_t *p, *end;
+} PdfSlice;
+
+typedef struct {
+    size_t parens;
+    bool hex;
+} PdfLexer;
+
+// Literal fragments end with a newline. A string can span several of them.
+// Report its opening delimiter once, skipping all of its contents.
+static int pdf_next_token(PdfLexer *lex, PdfSlice *input, PdfSlice *token) {
+    const uint8_t *p = input->p, *end = input->end;
+    while (p != end) {
+        const uint8_t *start = p;
+        int c = *p++;
+        if (lex->parens) {
+            if (c == '\\' && p != end) p++;
+            else if (c == '(') lex->parens++;
+            else if (c == ')') lex->parens--;
+            continue;
+        }
+        if (lex->hex) {
+            if (c == '>') lex->hex = false;
+            continue;
+        }
+        if (strchr("\t\n\f\r ", c)) continue;
+        if (c == '%') {
+            while (p != end && *p != '\n' && *p != '\r') p++;
+            continue;
+        }
+        if (c == '(') lex->parens = 1;
+        else if ((c == '<' || c == '>') && p != end && *p == c) p++;
+        else if (c == '<') {
+            lex->hex = true;
+            c = '(';
+        } else if (c != '[' && c != ']') {
+            while (p != end && !strchr("\t\n\f\r ()<>[]{}/%", *p)) p++;
+        }
+        *token = (PdfSlice){start, p};
+        input->p = p;
+        return c;
+    }
+    input->p = p;
+    return 0;
+}
+
+static int pdf_name_char(PdfSlice *s) {
+    int c = *s->p++;
+    if (c != '#' || s->end - s->p < 2 || !isxdigit(s->p[0]) || !isxdigit(s->p[1])) return c;
+    int a = *s->p++, b = *s->p++;
+    return (isdigit(a) ? a - '0' : tolower(a) - 'a' + 10) * 16 +
+           (isdigit(b) ? b - '0' : tolower(b) - 'a' + 10);
+}
+
+static bool pdf_name_equal(PdfSlice a, PdfSlice b) {
+    while (a.p != a.end && b.p != b.end)
+        if (pdf_name_char(&a) != pdf_name_char(&b)) return false;
+    return a.p == a.end && b.p == b.end;
+}
+
+static const uint8_t pdf_actual[] = "/ActualText", pdf_properties[] = "/Properties";
+#define PDF_KEY(name) (PdfSlice){name, name + sizeof(name) - 1}
+
+// Resources and their /Properties entries may use indirect dictionaries.
+// Follow a single dictionary key at a time, never an arbitrary object graph.
+static PdfSlice pdf_property(PdfWriter *pdf, PdfSlice dict, PdfSlice key) {
+    PdfLexer lex = {};
+    PdfSlice token;
+    size_t depth = 0;
+    bool matched = false;
+    int c;
+    while ((c = pdf_next_token(&lex, &dict, &token))) {
+        if (matched && (isdigit(c) || c == '+')) {
+            size_t id = 0;
+            if (c == '+') token.p++;
+            while (token.p != token.end && isdigit(*token.p) && id < pdf->base)
+                id = id * 10 + *token.p++ - '0';
+            if (token.p != token.end || id < 3 || id - 3 >= pdf->objects.len / sizeof(PdfSlice)) break;
+            if (pdf_next_token(&lex, &dict, &token) != '0' ||
+                pdf_next_token(&lex, &dict, &token) != 'R') break;
+            dict = ((PdfSlice *)pdf->objects.data)[id - 3];
+            c = pdf_next_token(&lex, &dict, &token);
+            if (!c) break;
+        }
+        if (matched && (c == '<' || c == '(')) return dict;
+        if (c == '<' || c == '[') depth++;
+        else if (c == '>' || c == ']') {
+            if (!depth) break;
+            depth--;
+        }
+        matched = !depth && c == '/' && pdf_name_equal(token, key);
+    }
+    return (PdfSlice){};
+}
+
+typedef struct {
+    PdfLexer lex;
+    PdfSlice resources, name;
+    size_t depth, replacement, containers;
+    bool key, actual;
+} PdfMarks;
+
+// Only the outermost replacement's closing EMC releases it. BMC, metadata
+// dictionaries and named properties without replacement text remain transparent.
+static void pdf_scan_marks(PdfWriter *pdf, PdfMarks *m, const uint8_t *p, size_t len) {
+    PdfSlice input = {p, p + len}, token;
+    int c;
+    while ((c = pdf_next_token(&m->lex, &input, &token))) {
+        bool key = m->key;
+        m->key = false;
+        if (c == '[' || c == '<') {
+            if (!m->containers) {
+                m->actual = false;
+                m->name = (PdfSlice){};
+            }
+            m->containers++;
+        } else if (c == ']' || c == '>') {
+            if (m->containers) m->containers--;
+        } else if (m->containers) {
+            if (key && c == '(') m->actual = true;
+            m->key = m->containers == 1 && c == '/' && pdf_name_equal(token, PDF_KEY(pdf_actual));
+        } else {
+            if (token.end - token.p == 3) {
+                bool bdc = !memcmp(token.p, "BDC", 3);
+                if (bdc || !memcmp(token.p, "BMC", 3)) {
+                    m->depth++;
+                    if (bdc && m->name.p && !m->replacement) {
+                        PdfSlice props = pdf_property(pdf, m->resources, PDF_KEY(pdf_properties));
+                        PdfSlice entry = pdf_property(pdf, props, m->name);
+                        m->actual = pdf_property(pdf, entry, PDF_KEY(pdf_actual)).p != NULL;
+                    }
+                    if (bdc && m->actual && !m->replacement) m->replacement = m->depth;
+                } else if (!memcmp(token.p, "EMC", 3) && m->depth) {
+                    if (m->depth == m->replacement) m->replacement = 0;
+                    m->depth--;
+                }
+            }
+            m->actual = false;
+            m->name = c == '/' ? token : (PdfSlice){};
+        }
+    }
+}
+#undef PDF_KEY
+
+enum { PDF_IMAGE = 1, PDF_MARKED_FORM = 2 };
 
 static void pdf_xobjects(PdfWriter *pdf) {
     bool has_images = false;
@@ -1078,34 +1307,49 @@ static void pdf_xobjects(PdfWriter *pdf) {
         if (!pdf->images[j]) continue;
         if (!has_images) pdf_put(&pdf->out, " /XObject <<");
         has_images = true;
-        pdf_printf(&pdf->out, " /Im%zu %zu 0 R", j, j);
-        pdf->images[j] = false;
+        if (pdf->images[j] & PDF_IMAGE) pdf_printf(&pdf->out, " /Im%zu %zu 0 R", j, j);
+        if (pdf->images[j] & PDF_MARKED_FORM) {
+            pdf_printf(&pdf->out, " /Marked%zu ", j);
+            PdfFormRef ref = {&pdf->variants[j], pdf->out.len};
+            pdf_append(&pdf->form_refs, &ref, sizeof ref);
+            pdf_printf(&pdf->out, "%10d 0 R", 0);
+        }
+        pdf->images[j] = 0;
     }
     if (has_images) pdf_put(&pdf->out, " >>");
 }
 
-static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *content) {
+static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *content,
+                     const PdfFormVariant *variant) {
     if (!stream || stream->failed || !stream->data || stream->len <= 8)
         return pdf_error(pdf, "CVM did not produce a complete page stream");
     if (memcmp(stream->data, "LCVP", 4) || pdf_le32(stream->data + 4) != 1)
         return pdf_error(pdf, "unsupported CVM page stream version");
-    const uint8_t *p = stream->data + 8, *end = stream->data + stream->len;
+    const uint8_t *p = variant ? variant->begin : stream->data + 8;
+    const uint8_t *end = stream->data + stream->len;
     PdfFontSet inherited = {};
     if (stream->has_raw_streams) memset(inherited.bits, 0xff, sizeof inherited.bits);
     while (p < end) {
-        if (*p++ != 1 || end - p < 8) return pdf_error(pdf, "expected page dimensions");
-        int32_t w = (int32_t)pdf_le32(p), h = (int32_t)pdf_le32(p + 4);
-        if (w <= 0 || h <= 0) return pdf_error(pdf, "nonpositive page dimensions");
-        p += 8;
+        int32_t w = 0, h = 0;
+        if (!variant) {
+            if (*p++ != 1 || end - p < 8) return pdf_error(pdf, "expected page dimensions");
+            w = (int32_t)pdf_le32(p);
+            h = (int32_t)pdf_le32(p + 4);
+            if (w <= 0 || h <= 0) return pdf_error(pdf, "nonpositive page dimensions");
+            p += 8;
+        }
+        PdfMarks marks = {};
+        bool needs_variant = false;
         PdfText text = {};
         PdfFontSet fonts = inherited;
         int expansion = 0;
-        const uint8_t *form = NULL;
+        const uint8_t *form = NULL, *form_begin = NULL;
         uint32_t form_len = 0;
         int32_t page_height = h, form_width = 0;
         PdfOrigin origin = {};
         content->len = 0;
         while (p < end && *p != 4) {
+            const uint8_t *record = p;
             uint8_t tag = *p++;
             if (tag == 2) {
                 if (end - p < 2) return pdf_error(pdf, "missing glyph font name length");
@@ -1114,13 +1358,15 @@ static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *con
                 if ((size_t)(end - p) < len + 13) return pdf_error(pdf, "truncated glyph record");
                 int32_t size = (int32_t)pdf_le32(p + len);
                 if (size <= 0 || size >= 134217728) return pdf_error(pdf, "invalid TeX font size");
-                size_t font = pdf_font(pdf, p, len, size);
+                size_t font = pdf_font(pdf, stream, p, len, size);
                 if (!font) return 0;
                 if (text.font != font) pdf_use_font(&fonts, font);
                 p += len + 4;
                 int32_t x = (int32_t)pdf_le32(p + 1), y = (int32_t)pdf_le32(p + 5);
                 if (!text.font && (origin.x || origin.y)) pdf_move_origin(content, &origin, 0, 0);
-                if (!pdf_glyph(pdf, content, &text, font, size, *p, x, (int64_t)h - y, expansion)) return 0;
+                bool suppress = pdf->font[font - 1].suppress[*p] && !marks.replacement && !variant;
+                if (suppress) needs_variant = true;
+                if (!pdf_glyph(pdf, content, &text, font, size, *p, x, (int64_t)h - y, expansion, suppress)) return 0;
                 expansion = 0;
                 p += 9;
             } else if (tag == 3) {
@@ -1148,23 +1394,33 @@ static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *con
                     continue;
                 }
                 if (kind == CVM_FORM_BEGIN) {
-                    if (form || pdf->pages || content->len || len < 4 || pdf_le32(p) > len - 4)
+                    if (form || (!variant && pdf->pages) || content->len || len < 4 || pdf_le32(p) > len - 4)
                         return pdf_error(pdf, "invalid form start");
+                    form_begin = record;
                     form = p + 4;
                     form_len = len - 4;
+                    size_t attributes = pdf_le32(p);
+                    marks.resources = (PdfSlice){form + attributes, form + form_len};
                     form_width = x;
                     h = y;
                     p += len;
                     continue;
                 }
                 if (kind == CVM_FORM_END) {
-                    if (!form || len || x < 3 || x >= 8192 || !pdf->forms[x])
+                    if (!form || len || x < 3 || x >= 8192 || (!variant && !pdf->forms[x]))
                         return pdf_error(pdf, "invalid form end");
+                    if (needs_variant) {
+                        if (!pdf->variants) {
+                            pdf->variants = calloc(pdf->base, sizeof *pdf->variants);
+                            if (!pdf->variants) return pdf_error(pdf, "cannot store picture forms");
+                        }
+                        pdf->variants[x].begin = form_begin;
+                    }
                     pdf->forms[x] = false;
                     pdf_end_text(content, &text);
                     if (content->failed) return pdf_error(pdf, "cannot build form");
                     PdfBuffer *out = &pdf->out;
-                    pdf_object(pdf, x);
+                    pdf_object(pdf, variant ? variant->id : (size_t)x);
                     pdf_put(out, "<< /Type /XObject /Subtype /Form /BBox [0 0 ");
                     pdf_bp(out, form_width);
                     pdf_put(out, " ");
@@ -1183,7 +1439,10 @@ static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *con
                     pdf_printf(out, " >> /Length %zu >>\nstream\n", content->len);
                     pdf_append(out, content->data, content->len);
                     pdf_put(out, "\nendstream\nendobj\n");
+                    if (variant) return !out->failed || pdf_error(pdf, "cannot write marked form");
                     content->len = 0;
+                    marks = (PdfMarks){};
+                    needs_variant = false;
                     origin = (PdfOrigin){};
                     h = page_height;
                     form = NULL;
@@ -1193,7 +1452,12 @@ static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *con
                     if (len != 12) return pdf_error(pdf, "invalid image reference");
                     uint32_t id = pdf_le32(p);
                     if (id < 3 || id >= pdf->base - 1) return pdf_error(pdf, "missing image");
-                    pdf->images[id] = true;
+                    bool marked = false;
+                    if (kind == CVM_FORM_REF && pdf->variants && pdf->variants[id].begin) {
+                        marked = variant || marks.replacement;
+                        if (!marked) needs_variant = true;
+                    }
+                    pdf->images[id] |= marked ? PDF_MARKED_FORM : PDF_IMAGE;
                     pdf_end_text(content, &text);
                     pdf_put(content, "q ");
                     if (kind == CVM_IMAGE) {
@@ -1205,19 +1469,30 @@ static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *con
                     pdf_bp(content, (int64_t)x - origin.x);
                     pdf_put(content, " ");
                     pdf_bp(content, (int64_t)h - y - origin.y);
-                    pdf_printf(content, " cm /Im%u Do Q\n", id);
+                    pdf_printf(content, " cm /%s%u Do Q\n", marked ? "Marked" : "Im", id);
                     p += len;
                     continue;
                 }
                 if (kind > CVM_LITERAL_PAGE) {
                     if (form) return pdf_error(pdf, "unsupported form control");
                     if (!pdf_control(pdf, kind, x, y, h, p, len)) return 0;
+                    if (kind == CVM_OBJECT) {
+                        // Explicit object IDs are consecutive, starting at 3.
+                        PdfSlice raw = y == -1 ? (PdfSlice){p, p + len} : (PdfSlice){};
+                        pdf_append(&pdf->objects, &raw, sizeof raw);
+                        if (pdf->objects.failed) return pdf_error(pdf, "cannot store PDF object references");
+                    }
+                    if (kind == CVM_RESOURCES) {
+                        PdfBuffer *r = &pdf->controls->resources;
+                        marks.resources = (PdfSlice){r->data, r->data + r->len};
+                    }
                     p += len;
                     continue;
                 }
                 if (kind == CVM_LITERAL_DIRECT) pdf_flush_text(content, &text);
                 else pdf_end_text(content, &text);
                 if (kind == CVM_LITERAL) pdf_move_origin(content, &origin, x, (int64_t)h - y);
+                pdf_scan_marks(pdf, &marks, p, len);
                 pdf_raw_fonts(&fonts, p, len, true);
                 pdf_append(content, p, len);
                 pdf_put(content, "\n");
@@ -1256,11 +1531,26 @@ static int pdf_pages(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *con
     return 1;
 }
 
-static int pdf_finish(PdfWriter *pdf, const CvmPageStream *stream) {
+// A form can be painted both inside and outside an authored replacement.
+// Replay only requested variants, including child forms, after page IDs are fixed.
+static int pdf_marked_forms(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *content, size_t *count) {
+    for (size_t i = 0; i < pdf->form_refs.len / sizeof(PdfFormRef); i++) {
+        PdfFormRef ref = ((PdfFormRef *)pdf->form_refs.data)[i];
+        if (!ref.variant->id) {
+            ref.variant->id = (*count)++;
+            if (!pdf_pages(pdf, stream, content, ref.variant)) return 0;
+        }
+        if (!pdf_fill_ref(pdf, ref.offset, ref.variant->id)) return 0;
+    }
+    return !pdf->form_refs.failed || pdf_error(pdf, "cannot store marked form references");
+}
+
+static int pdf_finish(PdfWriter *pdf, const CvmPageStream *stream, PdfBuffer *content) {
     PdfBuffer *out = &pdf->out;
     for (size_t i = 3; i < pdf->base - 1; i++)
         if (pdf->annotations[i] || pdf->forms[i]) return pdf_error(pdf, "missing object %zu", i);
     size_t count = pdf->base + 2 * pdf->pages;
+    if (!pdf_marked_forms(pdf, stream, content, &count)) return 0;
     pdf_object(pdf, 2);
     pdf_printf(out, "<< /Type /Pages /Count %zu /Kids [", pdf->pages);
     for (size_t i = 0; i < pdf->pages; i++) pdf_printf(out, "%zu 0 R ", pdf->base + 2 * i);
@@ -1269,13 +1559,12 @@ static int pdf_finish(PdfWriter *pdf, const CvmPageStream *stream) {
     pdf_put(out, " >>\nendobj\n");
     for (size_t i = 0; i < pdf->fonts; i++) {
         PdfFont *font = &pdf->font[i];
-        pdf_font_policy(pdf, stream, font);
         font->id = count;
         count += font->auto_unicode ? 4 : 3;
     }
     pdf_font_dictionary(pdf, pdf->base - 1, &pdf->first_fonts);
     size_t info = 0;
-    if (!pdf_catalog(pdf, &count, &info) || !pdf_font_map(pdf)) return 0;
+    if (!pdf_catalog(pdf, &count, &info)) return 0;
     if (pdf->font_refs.failed || out->failed) return pdf_error(pdf, "cannot store PDF font references");
     if (!pdf_extra_font_dictionaries(pdf, &count)) return 0;
     for (size_t i = 0; i < pdf->fonts; i++) {
@@ -1306,11 +1595,21 @@ static int cvm_pdf_emit(const CvmPageStream *stream, const CvmPdfOptions *option
 #endif
     PdfBuffer content = {};
     pdf_put(&pdf.out, CVM_PDF_HEADER);
-    int ok = pdf_pages(&pdf, stream, &content) && pdf_finish(&pdf, stream);
+    int ok = pdf_pages(&pdf, stream, &content, NULL) && pdf_finish(&pdf, stream, &content);
     if (ok) *doc = (CvmPdfDocument){pdf.out.data, pdf.out.len, pdf.pages, pdf.fonts};
     else cvm_pages_free(&pdf.out);
     pdf_controls_free(&controls);
     free(pdf.offsets);
+    free(pdf.variants);
+    cvm_pages_free(&pdf.objects);
+    cvm_pages_free(&pdf.form_refs);
+    free(pdf.map);
+    cvm_pages_free(&pdf.map_entries);
+    for (size_t i = 0; i < pdf.fonts; i++) {
+        if (!pdf.font[i].picture) continue;
+        free(pdf.font[i].picture->bytes);
+        free(pdf.font[i].picture);
+    }
     free(pdf.font);
     cvm_pages_free(&pdf.font_refs);
     cvm_pages_free(&content);
