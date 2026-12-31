@@ -90,7 +90,7 @@ priv struct FirstUse { project: str, ms: f64 }
 
 @derive(std.Json)
 priv struct Report {
-    @std.Json(omit_empty) scenarios: bool = false
+    scenarios: bool = false
     revision: str
     date: str
     machine: Machine
