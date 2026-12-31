@@ -17,6 +17,59 @@ and [ec91cc55](BLOOD-BENCHMARKS-ec91cc55.md) ([samples](../benchmarks/blood-ec91
 The [parser](../benchmarks/parser-877f57ea.tsv) and
 [layout](../benchmarks/layout-4f873bc2.tsv) samples cover individual components.
 
+## First PDF with empty user caches on 2026-12-31
+
+Across 24 paired first builds, the median saving was **114 ms**. The median
+of the paired percentage reductions was **2.64%**. The new build finished
+first in 21 pairs, including seven of eight in each of three batches.
+First use still takes about four seconds. The table shows median wall time
+and range in milliseconds for six pairs per project against `6507b656`.
+
+| Project | Previous (ms) | New (ms) | Faster pairs |
+| --- | ---: | ---: | ---: |
+| PGFPlots | 4,398 (4,300–4,466) | 4,200 (4,066–4,339) | 6/6 |
+| Beamer | 4,459 (4,339–4,732) | 4,407 (4,328–4,576) | 4/6 |
+| ACM | 4,384 (4,280–4,418) | 4,281 (4,253–4,394) | 6/6 |
+| REVTeX | 4,283 (4,204–4,529) | 4,181 (4,015–4,366) | 5/6 |
+
+In a separate PGFPlots profile, CVM setup took 4.62 s of the 5.35 s
+command. During stock format creation, 19% of sampled user cycles went
+to macro argument processing, 16% to the slow token reader and 13% to
+braced groups.
+
+CVM now copies a flat argument directly when a braced group contains
+only a forwarded parameter such as `{#1}`. This handled 11.1 million of
+23.5 million groups during format creation. Nested groups, outer commands,
+forbidden paragraph breaks and scans near resource limits still use the
+ordinary scanner. Both releases charged 485,710,823 tokens. In two
+separate pairs, format creation executed 4.3% fewer user instructions.
+
+Blood 0.0.23 release builds alternated order on one logical CPU of a shared
+Linux x86-64 VM with eight AMD EPYC-Rome vCPUs. Each sample timed a new
+`latech build main.tex --texlive-root …` process through exit, including
+format creation, all passes and PDF publication. Each started with fresh
+gallery inputs and an empty home, XDG cache, user TeX tree and Latech cache.
+Installed TeX Live files and OS caches remained available. The median paired
+reduction was 2.15% with the old release first and 3.35% with it second.
+The small samples limit conclusions about individual projects.
+
+Each user then built a fresh copy and edited it in place. The new build
+won 14 of 24 warm pairs and 15 of 24 edits. Beamer warm medians rose
+from 460 to 468 ms. ACM edits ranged from 82 to 259 ms. Advancing the
+clock by one second prevented preamble reuse in both releases for ACM.
+With a fixed clock and 24 additional pairs per project, the median paired
+time rose 0.41% for warm builds and 0.69% for edits across the four
+projects. A small warm cost remains possible.
+
+Both releases created the format on first use and reused it unchanged.
+Format contents agreed apart from the minute of day. Pass counts and
+diagnostics matched, including three passes and two native BibTeX runs
+for REVTeX. Rendered pages, text, references and links matched. The only
+PDF differences were ACM timestamps and the XMP instance ID. With the
+clock fixed, the PDFs matched byte for byte. Varying token budgets on 17
+macro examples gave the same status, token charges and output in all
+1,123 comparisons.
+
 ## First PDF export after LSP diagnostics on 2026-12-29
 
 The [research paper](LSP-SOURCE.md#export-the-research-paper) took

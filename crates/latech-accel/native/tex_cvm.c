@@ -966,6 +966,14 @@ static T lex(VM *v, Frame *f) {
 }
 
 static void list(VM *v, T id, bool literal);
+static inline T argument_start(VM *v, const Frame *f, T t, T *end) {
+    if (t - ARG > f->params || v->at < f->mark + 10) fail(v, FORMAT);
+    const T *index = v->arg + f->mark + (t - ARG - 1);
+    if (index[0] > index[1] || index[1] > v->at) fail(v, FORMAT);
+    *end = index[1];
+    return index[0];
+}
+
 static T raw_slow(VM *v) {
     for (;;) {
         if (!v->top) return 0;
@@ -975,10 +983,7 @@ static T raw_slow(VM *v) {
             t = *f->p++;
             f->n--;
             if (t > ARG && t <= ARG + 9) {
-                if (t - ARG > f->params || v->at < f->mark + 10) fail(v, FORMAT);
-                T *index = v->arg + f->mark;
-                T a = index[t - ARG - 1], b = index[t - ARG];
-                if (a > b || b > v->at) fail(v, FORMAT);
+                T b, a = argument_start(v, f, t, &b);
                 if (b == a + 1) {
                     t = v->arg[a];
                     if (t - ARG - 1 < 9) fail(v, FORMAT);
@@ -1154,6 +1159,27 @@ stop:
 #endif
 
 static T balanced(VM *v, bool long_ok) {
+    // A group containing just #n can forward a flat argument without
+    // pushing a token frame. Leave interrupted scans to the normal path.
+    if (v->top && v->top < DEPTH && !v->outer) {
+        Frame *f = &v->stack[v->top - 1];
+        if (f->n >= 2 && !f->literal && f->p[0] - ARG - 1 < 9 && cat(f->p[1]) == 2) {
+            T b, a = argument_start(v, f, f->p[0], &b), n = b - a;
+            if (n <= TEMP - v->nt && n < v->remaining) {
+                for (T i = 0; i < n; i++) {
+                    T t = v->arg[a + i];
+                    if (cat(t) == 1 || cat(t) == 2 || t - ARG - 1 < 9 || (!long_ok && t == v->im->par)) goto scan;
+                    v->tmp[v->nt + i] = t;
+                }
+                v->nt += n;
+                charge(v, n + 1);
+                f->n -= 2;
+                f->p += 2;
+                return f->p[-1];
+            }
+        }
+    }
+scan:
     T depth = 1;
     for (;;) {
         // Contiguous replacement text often contains many short commands.
