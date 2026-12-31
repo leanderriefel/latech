@@ -50,6 +50,7 @@ priv struct Pdf {
 
 @derive(std.Json)
 priv struct Scenario {
+    commands: Vec<Vec<str>>
     samples_ms: Vec<f64>
     median_ms: f64
     pdf: Pdf
@@ -58,6 +59,7 @@ priv struct Scenario {
 
 @derive(std.Json)
 priv struct Run {
+    @std.Json(omit_empty) commands: Vec<Vec<str>> = []
     @std.Json(omit_empty) first: Option<Scenario> = .None
     @std.Json(omit_empty) edit: Option<Scenario> = .None
     pdf: Pdf
@@ -69,6 +71,7 @@ priv struct Run {
 
 @derive(std.Json)
 priv struct Case {
+    @std.Json(omit_empty) edited_sha256: Option<str> = .None
     inputs: Map<str, str>
     passes: u64
     preview_page: u64
@@ -91,6 +94,8 @@ priv struct FirstUse { project: str, ms: f64 }
 @derive(std.Json)
 priv struct Report {
     scenarios: bool = false
+    @std.Json(omit_empty) order: Vec<str> = []
+    @std.Json(omit_empty) samples_sha256: Option<str> = .None
     revision: str
     date: str
     machine: Machine
@@ -178,6 +183,7 @@ priv fn validate(report: Report) needs { std.sys.Fs } fails { Error, std.sys.IoE
     if report.revision.len() != 40 || !std.enc.is_lower_hex(report.revision) {
         fail Error { reason: "expected the full commit hash of the measured compiler" }
     }
+    if report.scenarios && report.inspection != .Some(STATUS_METHOD.clone()) { fail Error { reason: "scenario run requires native status" } }
     if report.cases.len() != 4 || report.rounds < 5 { fail Error { reason: "incomplete showcase run" } }
     if report.inspection is .Some(method) {
         if (method != GALLERY_METHOD && method != STATUS_METHOD) || report.pymupdf.is_some() {
@@ -188,7 +194,7 @@ priv fn validate(report: Report) needs { std.sys.Fs } fails { Error, std.sys.IoE
                 fail Error { reason: "missing provenance for $id" }
             }
         }
-        if report.first_use.is_none() { fail Error { reason: "missing gallery first use" } }
+        if report.first_use.is_some() == report.scenarios { fail Error { reason: "inconsistent gallery first use" } }
         if report.tools_sha256.contains("xelatex.fmt") || report.tools_sha256.contains("xetex") ||
             report.tools_sha256.contains("xelatex.ini") {
             if (report.tools_sha256.get("xelatex.ini") ?? "") != latech.scripts.conformance.XELATEX_INI ||
@@ -226,6 +232,7 @@ priv fn validate(report: Report) needs { std.sys.Fs } fails { Error, std.sys.IoE
             }
         }
     }
+    validate_scenarios(report)?
 }
 
 priv fn check_revision(revision: str) needs { std.sys.Process } fails { Error, std.sys.IoError } {

@@ -5,6 +5,7 @@ priv const STATUS_METHOD: str = "Blood pdf, pdftotext -layout, pdftoppm -cropbox
 priv struct GalleryFormats {
     root: str
     historical: bool = false
+    area: Option<str> = .None
     hashes: Map<str, str> = []
     drivers: Map<str, Vec<str>> = []
     cvm_key: Option<str> = .None
@@ -82,9 +83,10 @@ priv fn check_native(mut formats: GalleryFormats, p: Project, expected_bib: u64,
         }
         return
     }
-    let area = if setup { "empty-cache" } else { "warm-cache" }
+    let area = formats.area ?? (if setup { "empty-cache" } else { "warm-cache" })
     let unit = if p.pages == 1 { "page" } else { "pages" }
-    let summary = "Wrote main.pdf (${p.pages} $unit, ${p.passes} passes)."
+    let pass_unit = if p.passes == 1 { "pass" } else { "passes" }
+    let summary = "Wrote main.pdf (${p.pages} $unit, ${p.passes} $pass_unit)."
     let wrote = false
     let drivers: Vec<str> = []
     let bib: u64 = 0
@@ -115,7 +117,7 @@ priv fn check_native(mut formats: GalleryFormats, p: Project, expected_bib: u64,
 
 priv fn settled(log: str, dir: str) fails { Error } {
     for warning in ["There were undefined references", "There were undefined citations",
-        "Rerun to get cross-references right", "Label(s) may have changed"] {
+        "Rerun to get", "Label(s) may have changed", "Citation(s) may have changed"] {
         if log.contains(warning) { fail Error { reason: "unsettled references in $dir: $warning" } }
     }
 }
@@ -197,6 +199,11 @@ priv fn check_run(dir: str, report: Report, move audit: Option<GalleryAudit>)
     } else { [] }
     if report.inspection.is_some() && tools.contains("xelatex.fmt") != report.tools_sha256.contains("xelatex.fmt") {
         fail Error { reason: "inconsistent private XeLaTeX format" }
+    }
+    if report.scenarios {
+        let .Some(live) = audit.take() else { fail Error { reason: "missing inspection tools" } }
+        replay_scenarios(dir, report, tools, mut live)?
+        return
     }
     let formats = GalleryFormats { root: dir.clone(), historical: report.inspection != .Some(STATUS_METHOD.clone()) }
     let count: u64 = 0

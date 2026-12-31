@@ -86,12 +86,8 @@ priv fn main_stem(p: Project) -> str {
     path[..path.len() - 4].clone()
 }
 
-priv fn schedule(p: Project, tools: Map<str, str>, engine: str, warmup: bool)
-    -> Vec<Vec<str>> fails { NotFound } {
-    let file = p.files[0].clone()
-    if engine == "latech" {
-        return [[tools.get("latech")?, "build", file, "--texlive-root", tools.get("tree")?]]
-    }
+priv fn latex_command(p: Project, tools: Map<str, str>, engine: str, warmup: bool, draft: bool)
+    -> Vec<str> fails { NotFound } {
     let latex: Vec<str> = [tools.get(engine)?]
     let xdv = engine == "xelatex"
     if xdv && tools.contains("xelatex.fmt") {
@@ -103,7 +99,19 @@ priv fn schedule(p: Project, tools: Map<str, str>, engine: str, warmup: bool)
     latex.push("-no-shell-escape")
     latex.push("-interaction=nonstopmode")
     latex.push("-halt-on-error")
-    latex.push(file)
+    if draft && !xdv { latex.push(if engine == "lualatex" { "--draftmode" } else { "-draftmode" }) }
+    latex.push(p.files[0].clone())
+    latex
+}
+
+priv fn schedule(p: Project, tools: Map<str, str>, engine: str, warmup: bool)
+    -> Vec<Vec<str>> fails { NotFound } {
+    let file = p.files[0].clone()
+    if engine == "latech" {
+        return [[tools.get("latech")?, "build", file, "--texlive-root", tools.get("tree")?]]
+    }
+    let xdv = engine == "xelatex"
+    let latex = latex_command(p, tools, engine, warmup, false)?
     let commands: Vec<Vec<str>> = []
     for i in 0..p.passes {
         commands.push(latex.clone())

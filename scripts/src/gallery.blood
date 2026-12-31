@@ -139,7 +139,7 @@ priv struct Args {
     @cli.Command(help: "Prepare a scratch XeLaTeX format and use explicit xetex and xdvipdfmx") private_xelatex: bool
     @cli.Command(help: "Check only the 12 reference warmups, without timing rounds or publication") references_only: bool
     @cli.Command(help: "Measured rounds per benchmark, at least 5 (default 5)") rounds: Option<u64>
-    @cli.Command(help: "Time selected gallery projects (defaults to charging-curve and charging-slides)") benchmark: Vec<str>
+    @cli.Command(help: "Time selected gallery projects (all by default, subsets are private)") benchmark: Vec<str>
     @cli.Command(help: "Seconds allowed per live command, 1..300 (default 300)") timeout: Option<u64>
     @cli.Command(help: "Also require the compiler to match the measured revision") check: bool
     @cli.Command(help: "Verify published PDFs and previews independently of the current compiler") artifacts_only: bool

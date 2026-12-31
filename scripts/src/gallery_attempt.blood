@@ -1,0 +1,159 @@
+namespace latech.scripts.showcase
+
+@derive(std.Json)
+priv struct GalleryReceipt {
+    path: str
+    user: str
+    inherited: Map<str, str>
+    timing: Timing
+}
+
+priv fn retained_state(dir: str, p: Project, engine: str) -> Map<str, str>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<str> = ["main.pdf"]
+    if engine != "latech" {
+        files.push("main.aux")
+        files.push("main.out")
+        if p.id == "charging-slides" { for ext in ["nav", "snm", "toc"] { files.push("main.$ext") } }
+        if has_bibliography(p) { files.push("main.bbl") }
+    }
+    let hashes: Map<str, str> = []
+    for name in files {
+        hashes.insert(name.clone(), latech.scripts.archive.digest(std.sys.Fs.read_regular_bounded_nofollow("$dir/$name", 134217728)?))
+    }
+    hashes
+}
+
+priv fn snapshot_project(dir: str, copy: str) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    std.sys.Fs.create_dir(copy)?
+    for entry in std.sys.Fs.list(dir)? {
+        if entry.kind != .File { fail Error { reason: "unexpected project entry in $dir" } }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$dir/${entry.name}", 134217728)?
+        std.sys.Fs.write_atomic("$copy/${entry.name}", bytes)?
+        if entry.name.starts_with("pass-") { std.sys.Fs.remove("$dir/${entry.name}")? }
+    }
+}
+
+priv fn build_gallery(job: GalleryJob, p: Project, item: Case, build: GalleryBuild)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process }
+    fails { Error, std.sys.IoError, std.Malformed, NotFound, latech.scripts.conformance.RenderError } {
+    let dir = "${job.root}/${build.path}"
+    let tools = job.tools.clone()
+    let state: Map<str, str> = []
+    let work = if build.kind == "first" { dir.clone() } else { "${job.root}/${p.id}/${build.round}/${build.engine}-work" }
+    if !build.edited {
+        stage_gallery_inputs(work, p, item.inputs)?
+        if build.kind == "first" { tools.gallery_user("${job.root}/${build.user}")? }
+    } else {
+        state = retained_state(work, p, build.engine)?
+        if build.kind == "edit" { std.sys.Fs.write_atomic("$work/main.tex", edited_source(p)?)? }
+    }
+    let commands = gallery_commands(p, tools.tools, build.engine, build.edited)?
+    let run = tools.timed(commands, work)?
+    let timing = Timing { engine: build.engine.clone(), ms: run.ms, commands, exit: run.exit }
+    let receipt = GalleryReceipt { path: build.path.clone(), user: build.user.clone(), inherited: state, timing }
+    std.sys.Fs.write_atomic("$work/timing.json", std.json.encode_pretty(receipt))?
+    std.sys.Fs.write_atomic("$work/console.txt", run.log)?
+    if run.failure is .Some(reason) { fail Error { reason: "$reason in $work" } }
+    if work != dir {
+        if build.kind == "confirm" || (build.kind == "edit" && build.round > 0) {
+            std.sys.Fs.rename(work, dir)?
+        } else { snapshot_project(work, dir)? }
+    }
+}
+
+priv fn check_receipt(root: str, p: Project, build: GalleryBuild, tools: Map<str, str>) -> Timing
+    needs { std.sys.Fs } fails { Error, NotFound, std.sys.IoError, std.json.Bad } {
+    let dir = "$root/${build.path}"
+    let receipt = std.json.decode_bytes<GalleryReceipt>(std.sys.Fs.read_regular_bounded_nofollow("$dir/timing.json", 1048576)?)?
+    let timing = receipt.timing
+    let expected: Map<str, str> = []
+    if build.edited {
+        let base = "$root/${p.id}/${build.round}/${build.engine}"
+        expected = retained_state(if build.kind == "edit" { base.clone() } else { "$base-edit" }, p, build.engine)?
+    }
+    if timing.engine != build.engine || timing.exit != 0 || !timing.ms.is_finite() || timing.ms <= 0.0 ||
+        timing.commands != gallery_commands(p, tools, build.engine, build.edited)? ||
+        receipt.inherited != expected || receipt.path != build.path || receipt.user != build.user {
+        fail Error { reason: "wrong cache, inputs, commands or timing in $dir" }
+    }
+    let user = "$root/${build.user}"
+    for part in ["home", "texmf", "latech"] {
+        if std.sys.Fs.lstat("$user/$part")?.kind != .Dir { fail Error { reason: "invalid private cache in $user" } }
+    }
+    if build.engine == "lualatex" && !std.sys.Fs.exists("$user/texmf/luatex-cache")? {
+        fail Error { reason: "missing LuaTeX cache in $user" }
+    }
+    timing.clone()
+}
+
+priv fn check_build(root: str, p: Project, item: Case, build: GalleryBuild, tools: Map<str, str>,
+    mut formats: GalleryFormats, mut audit: GalleryAudit) -> (Pdf, str, f64)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env }
+    fails { Error, NotFound, std.sys.IoError, std.json.Bad, latech.scripts.conformance.RenderError } {
+    let dir = "$root/${build.path}"
+    let timing = check_receipt(root, p, build, tools)?
+    let inputs = item.inputs.clone()
+    if build.edited { inputs.insert("main.tex", item.edited_sha256 ?? "") }
+    check_sources(p, dir, inputs)?
+    let log = std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$dir/console.txt", 16777216)?)
+    if log != latech.scripts.conformance.comparison_log(dir, timing.commands.len())? {
+        fail Error { reason: "pass logs disagree with the recorded console in $dir" }
+    }
+    if build.engine == "latech" {
+        formats.area = .Some("${build.user}/latech")
+        let plan = p.clone()
+        if build.edited { plan.passes = 1 }
+        let bib: u64 = if build.edited { 0 } else { item.bibtex_runs }
+        let first = build.kind == "first"
+        check_native(mut formats, plan, bib, first || (build.round == 0 && !build.edited), first, log)?
+    } else {
+        check_gallery_reference(build.engine, log, dir)?
+        if !build.edited {
+            for pass in 0..(p.passes - 1) {
+                let index = if pass > 0 && has_bibliography(p) { pass + 1 } else { pass }
+                let output = std.sys.Fs.read_regular_bounded_nofollow("$dir/pass-$index.stdout.log", 16777216)?
+                if (try settled(std.text.from_utf8_lossy(output), dir)).is_ok() {
+                    fail Error { reason: "reference appears settled before its last pass in $dir" }
+                }
+            }
+        }
+        settled(std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$dir/main.log", 16777216)?), dir)?
+    }
+    let data = std.sys.Fs.read_regular_bounded_nofollow("$dir/main.pdf", 134217728)?
+    let hash = latech.scripts.archive.digest(data)
+    audit.inspect(dir, data, hash, hash)?
+    let .Some(observed) = audit.observed.get_view(hash) else { fail Error { reason: "missing observations in $dir" } }
+    let (_, after) = gallery_edit(p)?
+    if observed.text.contains(after.split(" ")[1]) != build.edited { fail Error { reason: "unexpected edited text in $dir" } }
+    let pdf = gallery_pdf(observed)?
+    validate_pdf(pdf, dir)?
+    if pdf.pages != p.pages { fail Error { reason: "unexpected page count in $dir" } }
+    (pdf, hash, timing.ms)
+}
+
+priv fn replay_scenarios(root: str, report: Report, tools: Map<str, str>, mut audit: GalleryAudit)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio }
+    fails { Error, NotFound, std.sys.IoError, std.json.Bad, latech.scripts.conformance.RenderError } {
+    let formats = GalleryFormats { root: root.clone() }
+    for p in gallery() {
+        let item = report.cases.get(p.id)?
+        let expected = item.engines.clone()
+        item.engines = []
+        for round in 0..=report.rounds {
+            for build in gallery_builds(p, round) {
+                let (pdf, hash, ms) = check_build(root, p, item, build, tools, mut formats, mut audit)?
+                collect_sample(p, mut item, build, pdf, hash, ms, tools.contains("xelatex.fmt"))?
+            }
+        }
+        for engine in engines() {
+            let row = expected.get(engine)?
+            row.preview_sha256 = .None
+            if std.json.encode(row) != std.json.encode(item.engines.get(engine)?) {
+                fail Error { reason: "recorded gallery scenarios differ from ${p.id}/$engine" }
+            }
+        }
+    }
+    if formats.hashes != report.formats_sha256 { fail Error { reason: "gallery format hashes changed" } }
+    std.sys.Stdio.write_out("Verified ${report.order.len()} builds at ${report.revision}. Inspected ${audit.observed.len()} distinct PDFs.\n")?
+}

@@ -130,7 +130,9 @@ linux, AMD EPYC-Rome Processor, 8 logical CPUs. Results apply to this machine an
 
 See the [Linux run notes](../BLOOD-SCRIPTS.md#gallery-reference-verification)
 for the measured source tree, binary hashes, CPU affinity, TeX Live setup and
-PDF differences. The [2026-12-12 Windows gallery](https://github.com/leanderriefel/latech/tree/2b7a526f9bfb12d4ea802ffcea203a1fbaa6cf5a/docs/showcase)
+PDF differences. The [2026-12-29 Linux gallery](https://github.com/leanderriefel/latech/tree/319fb204b24defc07705b2292a1cf34058496ca6/docs/showcase)
+keeps its warm timings and separate PGFPlots first use. The
+[2026-12-12 Windows gallery](https://github.com/leanderriefel/latech/tree/2b7a526f9bfb12d4ea802ffcea203a1fbaa6cf5a/docs/showcase)
 preserves the historical TeX Live 2026 timings and PyMuPDF comparisons.
 
 Verify the dated gallery with Blood. To inspect newly rendered previews in
@@ -156,77 +158,96 @@ repetitions. Historical PyMuPDF measurements stay unchanged.
 
 #### Run the four engines
 
-Use an unprivileged Linux account for Latech's private format cache. Select a
-TeX Live bin directory with `kpsewhich`, `bibtex`, `pdflatex`, `xelatex`,
+Start from a clean commit. Use an unprivileged Linux account, a new run
+directory and enough disk for 20 separate first-use caches. Choose a TeX
+Live bin directory with `kpsewhich`, `bibtex`, `pdflatex`, `xelatex`,
 `xdvipdfmx` and `lualatex`. The matching TeX Live root needs indexed
 `texmf-var` and `texmf-dist` trees, the project packages, Lua font loader
-and fonts. Run from a clean compiler revision and choose a new output directory.
+and fonts. Keep installed formats and system caches intact. Use the same
+CPU affinity and priority for the runner and all its children.
 
 ```sh
+git status --short
+git rev-parse HEAD
+blood --version
 blood build --release latech.cli.main -o target/gallery-latech
 blood build --release latech.scripts.showcase.main -o target/gallery-runner
+sha256sum target/gallery-latech target/gallery-runner
 target/gallery-runner --cli target/gallery-latech \
   --output target/gallery-run --texlive-bin /usr/bin \
   --renderer /usr/bin/pdftoppm --pdftotext /usr/bin/pdftotext \
-  --rounds 5 --benchmark charging-curve charging-slides lost-sample thermal-ring \
-  --timeout 300
+  --rounds 5 --timeout 300
 ```
 
 For split installations without an `xelatex` launcher, add
 `--private-xelatex`. Blood prepares a private format with `xetex -ini`
 from the reviewed [initialization file](../../scripts/src/conformance/gallery_tools.blood).
-Both XeLaTeX modes produce XDV and explicitly run `xdvipdfmx` after
-each pass. The format is built outside the measured rounds.
+This gives XeLaTeX a ready format before timing. Both XeLaTeX modes
+convert only the final XDV to PDF. pdfLaTeX and LuaLaTeX use draft mode
+on intermediate passes. The runner requires evidence that a rerun was
+needed and checks that final references and citations have settled.
 
-To check the reference installation before a measured run, replace the
-`--rounds` and `--benchmark` options and their arguments with
-`--references-only`. This still records the selected compiler version and
-hash. It runs only the twelve reference warmups, writes `partial.json` and
-cannot publish measurements.
+For an installation check, replace `--rounds 5` with `--references-only`.
+This runs the 12 clean reference warmups. For a private subset add
+`--benchmark charging-curve` to the measured command. Both modes write
+`partial.json`. Publication requires all four papers and at least five
+complete rounds. Each input must match a reviewed hash after LF
+normalization. A failed command, font loader fallback, timeout, unresolved
+reference or unstable PDF stops publication. Keep the failed logs.
 
-Only the four pinned example projects can run here. Blood normalizes sources
-to LF, creates fresh directories, disables shell escape and bounds each
-process's time and log size. The timeout defaults to 300 seconds. All engines
-warm up once for each project. The selected benchmarks then rotate the
-starting engine across at least five measured rounds. A separate first-use
-build must create a reusable format from an empty cache. Missing programs,
-Lua font-loader fallback, changed output or a failed build stop a refresh.
-Inspect `partial.json` and the per-build logs for failed warmups. Only a
-complete `results.json` can be published.
+The runner rotates the starting engine each round and alternates whether
+first use comes before or after the clean build and its edit. Each first
+use starts with an empty private home, XDG user directories, TeX user tree
+and Latech cache. Keep the OS page cache untouched. For the asymmetric
+comparison, pair the same Latech first uses with the warmed reference
+builds from the corresponding rounds.
 
-For new measurements the runner sets `LATECH_BUILD_STATUS=1` and uses the CLI's
-default engine selection. It checks which engines created or reused their
-formats, counts completed native BibTeX runs and records the format hashes
-in `results.json`. Keep both `warm-cache` and `empty-cache` with the run.
-Replay checks the cache files and requires the same engines, in order, as
-the warmup for each document. The compiler revision check includes the
-native accelerator.
+The clean build uses a fresh project path and a warm toolchain. The runner
+copies its files aside, changes one phrase in place and keeps all previous
+output and engine state. PGFPlots and Beamer change “about 63 percent” to
+“about 63.2 percent”. ACM changes “failed sensor” to “faulty sensor”.
+REVTeX changes “metal blocks” to “steel blocks”. The edit must appear in
+extracted text and change the rendered page. A separate untimed rerun of
+each edited warmup checks convergence. We omit unchanged rebuild times
+because an up-to-date driver can skip compilation entirely and these direct
+commands provide no equivalent check across all four engines.
+
+Keep the entire run directory. The private command records include timings,
+cache paths and hashes of inherited files. `LATECH_BUILD_STATUS=1` identifies
+the native format, cache creation or reuse and completed BibTeX runs.
+`results.json` includes the order, portable commands, format hashes, PDF
+observations and raw times. Under each engine `samples_ms` holds warm
+clean builds. `first` and `edit` hold the other two sets of samples.
+`passes` and `bibtex_runs` describe the native clean build. The reference
+commands specify their own shorter schedules.
 
 #### Verify and publish locally
 
-Every warmup must match its recorded SHA-256.
-Private Blood runs require both Poppler tools during verification and publication.
-The verifier rechecks the recorded measurements, pass schedules and sample
-times. Different PDF bytes are accepted only when the fresh structure,
-layout and pixels all match that engine's warmup. Historical runs can also
-be verified without the tools when all repetitions reproduce the warmup
-bytes. On Windows append `.exe` to the compiler path and supply local tool paths.
+Replay verifies the sources, retained files, command sequence, console
+logs, native format files and every sample. Every distinct PDF must match
+its engine and scenario in pages, dimensions, fonts, links, outlines, layout
+text and rendered pixels. Review differences between engines for both the
+original and edited PDFs before committing. If a valid output is unavailable,
+document the failure and keep the last complete report dated.
 
 ```sh
-blood run latech.scripts.showcase.main -- --verify-run target/gallery-run \
+target/gallery-runner --verify-run target/gallery-run \
   --renderer /usr/bin/pdftoppm --pdftotext /usr/bin/pdftotext
-blood run latech.scripts.showcase.main -- --from-run target/gallery-run \
+target/gallery-runner --from-run target/gallery-run \
   --renderer /usr/bin/pdftoppm --pdftotext /usr/bin/pdftotext
-blood run latech.scripts.showcase.main -- --check
+target/gallery-runner --check \
+  --renderer /usr/bin/pdftoppm --pdftotext /usr/bin/pdftotext
+blood run latech.scripts.benchmarks.main -- --update
+blood run latech.scripts.benchmarks.main -- --check
+git diff --stat
 ```
 
-The publish command only updates local gallery files and requires matching
-compiler inputs. Review the files before committing.
-
-`--check` compares compiler inputs against the recorded revision. After
-compiler changes, use `--artifacts-only` with both Poppler tools to check
-the published gallery independently of the current compiler. For historical
-runs, the verifier accepts a Blood format in
-`empty-cache` or `empty-cache/formats`.
+Publication updates local files only. Record the revision, build hashes,
+machine, tool versions, cache conditions and observed differences in the
+[run notes](../BLOOD-SCRIPTS.md#gallery-reference-verification). Check the
+generated tables against the raw samples. After compiler changes use
+`--artifacts-only` with both Poppler tools to check the dated gallery.
+Historical reports remain verifiable. A new publication requires every
+scenario.
 
 For other native workloads see [performance notes](../PERFORMANCE.md).
