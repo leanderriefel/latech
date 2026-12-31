@@ -1,6 +1,6 @@
 # Latech render gallery
 
-Built 2026-12-29 with [Latech `b070e31`](https://github.com/leanderriefel/latech/commit/b070e31f67412f5afa19faa89f68573b4a10279d) and three TeX Live engines. Open a preview to inspect its complete PDF. Each project uses identical source files across all four engines.
+Built 2026-12-31 with [Latech `b9a9039`](https://github.com/leanderriefel/latech/commit/b9a9039c9f554db615e414b156194f51cbce1b8f) and three TeX Live engines. Open a preview to inspect its complete PDF. Each project uses identical source files across all four engines.
 
 [Build times](#build-times) · [Method](#method) · [Raw measurements](results.json)
 
@@ -88,28 +88,64 @@ How each complete document compares with Latech
 
 ## Build times
 
-Median seconds per complete build, with the full range in parentheses. Each cell covers 5 measured builds. Lower is faster.
+### Four ways to build the same papers
 
-| Document | Latech | pdfLaTeX | XeLaTeX | LuaLaTeX |
-| --- | ---: | ---: | ---: | ---: |
-| [PGFPlots](../../examples/charging-curve) | 0.31 (0.31–0.39) | 1.11 (1.07–1.17) | 1.30 (1.25–1.36) | 1.95 (1.88–1.96) |
-| [Beamer](../../examples/charging-slides) | 0.48 (0.46–0.55) | 1.44 (1.37–1.50) | 1.56 (1.55–1.60) | 2.32 (2.26–2.35) |
-| [ACM](../../examples/lost-sample) | 0.34 (0.33–0.35) | 1.17 (1.11–1.18) | 5.82 (5.63–6.05) | 7.10 (6.99–7.53) |
-| [REVTeX](../../examples/thermal-ring) | 0.22 (0.21–0.27) | 0.87 (0.83–0.95) | 1.16 (1.15–1.26) | 2.42 (2.37–2.51) |
+Median wall time in milliseconds across 5 rounds. Lower is faster. Each paper shows the reference with the lowest median. A bold name means that engine’s slowest run beat the other engine’s fastest run.
 
-**Latech was fastest on every timed project.** Its slowest run on each project finished before any of the other engines on that project.
+First use starts with empty user caches. Installed formats and system caches stay available. Clean builds start without project outputs. Edits keep the previous build’s files. The last comparison gives the references a head start.
 
-**First use.** Starting with an empty Latech format cache, the PGFPlots paper took 4.56 seconds in a separate run. This includes creating the reusable LaTeX format. The reference distribution ships prebuilt formats.
+#### First build with empty user caches
+
+| Paper | Latech (ms) | Fastest reference (ms) | Finished first |
+| --- | ---: | ---: | --- |
+| PGFPlots | 4361.63 | pdfLaTeX 1120.17 | **pdfLaTeX** |
+| Beamer | 4567.44 | pdfLaTeX 1403.85 | **pdfLaTeX** |
+| ACM | 4332.66 | pdfLaTeX 1137.74 | **pdfLaTeX** |
+| REVTeX | 4226.37 | pdfLaTeX 795.79 | **pdfLaTeX** |
+
+#### Clean build with warm tools
+
+| Paper | Latech (ms) | Fastest reference (ms) | Finished first |
+| --- | ---: | ---: | --- |
+| PGFPlots | 308.41 | pdfLaTeX 1128.04 | **Latech** |
+| Beamer | 484.58 | pdfLaTeX 1438.53 | **Latech** |
+| ACM | 336.36 | pdfLaTeX 1161.94 | **Latech** |
+| REVTeX | 218.01 | pdfLaTeX 797.08 | **Latech** |
+
+#### Rebuild after a source edit
+
+| Paper | Latech (ms) | Fastest reference (ms) | Finished first |
+| --- | ---: | ---: | --- |
+| PGFPlots | 64.24 | pdfLaTeX 582.66 | **Latech** |
+| Beamer | 138.58 | pdfLaTeX 708.24 | **Latech** |
+| ACM | 249.10 | pdfLaTeX 589.63 | **Latech** |
+| REVTeX | 49.57 | pdfLaTeX 272.71 | **Latech** |
+
+#### First use of Latech against warm references
+
+This compares the first Latech build with each reference’s clean build in the same round. It reuses the samples above.
+
+| Paper | Latech (ms) | Fastest reference (ms) | Finished first |
+| --- | ---: | ---: | --- |
+| PGFPlots | 4361.63 | pdfLaTeX 1128.04 | **pdfLaTeX** |
+| Beamer | 4567.44 | pdfLaTeX 1438.53 | **pdfLaTeX** |
+| ACM | 4332.66 | pdfLaTeX 1161.94 | **pdfLaTeX** |
+| REVTeX | 4226.37 | pdfLaTeX 797.08 | **pdfLaTeX** |
+
+[All engines, ranges and paired results](../BENCHMARKS.md#gallery-builds)
 
 linux, AMD EPYC-Rome Processor, 8 logical CPUs. Results apply to this machine and these documents. Other fonts, line breaks and graphics backends can change the work each engine does.
 
 ## Method
 
-- All engines read identical files with LF line endings. Each build started a new process in a fresh directory. TeX formats and font caches were warm. Each project had one untimed build per engine, then the starting engine rotated.
-- Wall time includes process startup, all passes and writing the PDF. It excludes source copying, inspecting outputs, first-time format creation and package installation. The reference commands ran with shell escape disabled. REVTeX used three TeX passes and two BibTeX runs to mirror the native driver. The other jobs used two TeX passes. Only projects listed in the timing table ran measured rounds.
-- Every timed build had to reproduce its engine’s untimed page sizes, text, links, outlines and RGB hashes. A failed command or unstable result stops publication. Downloads come from the untimed runs.
+- Each timed build starts a process and ends with a PDF. Wall time includes all passes and conversion. It excludes preparing inputs, installing packages, and checking outputs. The starting engine rotates each round.
+- First use gives each engine a new home directory, XDG cache, user TeX tree, and Latech cache for each sample. Installed assets, system caches, and the operating system’s page cache remain available. XeLaTeX starts with a prebuilt private format.
+- A clean build uses warm tools in a fresh project directory. The edit then changes the source in that directory and keeps the caches and generated files. We omit unchanged rebuilds because the reference commands have no equivalent check for an up-to-date PDF.
+- PGFPlots and Beamer change `about 63 percent` to `about 63.2 percent`. ACM changes `A failed sensor` to `A faulty sensor`. REVTeX changes `identical metal blocks` to `identical steel blocks`.
+- Latech runs `build` in every case. Clean builds take two native passes, or three with two native BibTeX runs for REVTeX. The [reference commands](results.json) run TeX twice, or three times for REVTeX with one BibTeX run after the first pass. For each edit, Latech reuses the saved preamble. All four engines run one TeX pass without BibTeX, including on REVTeX.
+- Intermediate pdfLaTeX and LuaLaTeX passes use draft mode to avoid writing disposable PDFs. XeLaTeX converts only the final XDV with `xdvipdfmx`. Every reference build produces a fully rendered PDF.
+- Output checks compare each engine with its own untimed builds. The downloadable PDFs and previews show the documents before the edit. Cross-engine differences in text, fonts, or layout can affect timings.
 - Blood inspected page boxes, fonts, links (including viewer commands) and outlines. Poppler extracted text in layout order and rendered each CropBox in RGB at 144 dpi. Portrait previews trim outer white space.
-- Each XeTeX pass includes a separate xdvipdfmx conversion. XeLaTeX used a private format built before timing.
 - Previews use pdftoppm version 26.01.0 (pdftoppm -png -singlefile). Full-page comparisons remain those of the measured run.
 - Pixel differences can come from different default fonts or positioning. Visual agreement alone cannot establish accessibility, metadata or full TeX compatibility.
 
@@ -159,8 +195,8 @@ repetitions. Historical PyMuPDF measurements stay unchanged.
 #### Run the four engines
 
 Start from a clean commit. Use an unprivileged Linux account, a new run
-directory and enough disk for 20 separate first-use caches. Choose a TeX
-Live bin directory with `kpsewhich`, `bibtex`, `pdflatex`, `xelatex`,
+directory and enough disk for 80 separate user directories at five rounds.
+Choose a TeX Live bin directory with `kpsewhich`, `bibtex`, `pdflatex`, `xelatex`,
 `xdvipdfmx` and `lualatex`. The matching TeX Live root needs indexed
 `texmf-var` and `texmf-dist` trees, the project packages, Lua font loader
 and fonts. Keep installed formats and system caches intact. Use the same
@@ -245,7 +281,9 @@ git diff --stat
 Publication updates local files only. Record the revision, build hashes,
 machine, tool versions, cache conditions and observed differences in the
 [run notes](../BLOOD-SCRIPTS.md#gallery-reference-verification). Check the
-generated tables against the raw samples. After compiler changes use
+generated tables against the raw samples. Update the dated summary in the
+root README and review the output notes in the benchmark guide.
+After compiler changes use
 `--artifacts-only` with both Poppler tools to check the dated gallery.
 Historical reports remain verifiable. A new publication requires every
 scenario.
