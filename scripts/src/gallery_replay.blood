@@ -38,7 +38,7 @@ priv fn report_gallery(audit: GalleryAudit) needs { std.sys.Stdio } fails { std.
     std.sys.Stdio.write_out("Checked ${audit.observed.len()} distinct PDFs with ${audit.layout.version} and ${audit.renderer.version} at 144 dpi. Verified ${audit.variations} byte changes against their warmups.\n")?
 }
 
-priv fn GalleryAudit.inspect(mut audit: GalleryAudit, path: str, data: [u8], hash: str, baseline: str)
+priv fn inspect_gallery_bytes(mut audit: GalleryAudit, path: str, data: [u8], hash: str, baseline: str)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
     fails { Error, std.sys.IoError, std.json.Bad, latech.scripts.conformance.RenderError } {
     if !audit.observed.contains(hash) {
@@ -76,7 +76,7 @@ priv fn verify_gallery_file(path: str, data: [u8], row: Run, repeated: bool, mut
     }
     gallery_bytes(path, data, row)?
     if audit.take() is .Some(live) {
-        live.inspect(path, data, hash, row.pdf_sha256)?
+        inspect_gallery_bytes(mut live, path, data, hash, row.pdf_sha256)?
         if row.pdf.structure_sha256.is_some() {
             let .Some(obs) = live.observed.get_view(hash) else { fail Error { reason: "missing observations for $path" } }
             if std.json.encode(gallery_pdf(obs)?) != std.json.encode(row.pdf) {

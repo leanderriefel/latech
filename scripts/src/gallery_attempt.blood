@@ -122,7 +122,7 @@ priv fn check_build(root: str, p: Project, item: Case, build: GalleryAttempt, to
     }
     let data = std.sys.Fs.read_regular_bounded_nofollow("$dir/main.pdf", 134217728)?
     let hash = latech.scripts.archive.digest(data)
-    audit.inspect(dir, data, hash, hash)?
+    inspect_gallery_bytes(mut audit, dir, data.view_of(), hash, hash)?
     let .Some(observed) = audit.observed.get_view(hash) else { fail Error { reason: "missing observations in $dir" } }
     let (_, after) = gallery_edit(p)?
     if observed.text.contains(after.split(" ")[1]) != build.edited { fail Error { reason: "unexpected edited text in $dir" } }

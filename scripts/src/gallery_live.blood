@@ -44,6 +44,8 @@ priv fn stage_gallery_inputs(dir: str, p: Project, inputs: Map<str, str>)
 priv struct GalleryJob {
     root: str
     tools: latech.scripts.conformance.ComparisonTools
+    renderer: latech.scripts.conformance.FixtureRenderer
+    layout: latech.scripts.conformance.FixtureLayout
 }
 
 priv fn gallery_cpu() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
@@ -129,7 +131,7 @@ priv fn measure_gallery(args: Args)
             logical_cpus: tools.cores, model: gallery_cpu() },
         versions: tools.versions.clone(), tools_sha256: tools.hashes.clone(), inspection: .Some(STATUS_METHOD.clone())
     }
-    let job = GalleryJob { root: root.clone(), tools }
+    let job = GalleryJob { root: root.clone(), tools, renderer: audit.renderer.clone(), layout: audit.layout.clone() }
     let formats = GalleryFormats { root: root.clone() }
     let samples: Map<str, f64> = []
     let failed = false
