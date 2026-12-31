@@ -1,0 +1,126 @@
+namespace latech.scripts.showcase
+
+@derive(Copy, Eq)
+priv enum GalleryBuild { First, Clean, Edit, FirstVsWarm }
+
+priv fn gallery_builds() -> Vec<GalleryBuild> { [.First, .Clean, .Edit, .FirstVsWarm] }
+
+priv fn scenario_key(build: GalleryBuild) -> str {
+    match build {
+        .First => "first_use"
+        .Clean => "warm_clean"
+        .Edit => "source_edit"
+        .FirstVsWarm => "first_use_vs_warm_clean"
+    }
+}
+
+priv fn scenario_heading(build: GalleryBuild) -> str {
+    match build {
+        .First => "First build with empty user caches"
+        .Clean => "Clean build with warm tools"
+        .Edit => "Rebuild after a source edit"
+        .FirstVsWarm => "First use of Latech against warm references"
+    }
+}
+
+priv fn scenario_layout(report: Report) fails { Error } {
+    if report.scenarios && (report.first_use.is_some() || report.inspection != .Some(STATUS_METHOD.clone())) {
+        fail Error { reason: "mixed gallery measurement methods" }
+    }
+    for item in report.cases.values_view() {
+        for run in item.engines.values_view() {
+            if run.first.is_some() != report.scenarios || run.edit.is_some() != report.scenarios {
+                fail Error { reason: "mixed or missing gallery scenarios" }
+            }
+        }
+    }
+}
+
+priv fn build_samples(run: Run, build: GalleryBuild, native: bool, rounds: u64) -> Vec<f64> fails { Error } {
+    let samples: Vec<f64> = if build == .Edit {
+        let .Some(edit) = run.edit else { fail Error { reason: "missing edit measurements" } }
+        edit.samples_ms.clone()
+    } else if build == .First || (build == .FirstVsWarm && native) {
+        let .Some(first) = run.first else { fail Error { reason: "missing first-use measurements" } }
+        first.samples_ms.clone()
+    } else { run.samples_ms.clone() }
+    if samples.len() != rounds { fail Error { reason: "incomplete gallery rounds" } }
+    samples
+}
+
+priv fn gallery_rows(report: Report) -> Vec<BenchmarkRow> fails { Error, NotFound } {
+    scenario_layout(report)?
+    let rows: Vec<BenchmarkRow> = []
+    for build in gallery_builds() {
+        if !report.scenarios && build != .Clean { continue }
+        for p in gallery() {
+            let item = report.cases.get(p.id)?
+            let native = build_samples(item.engines.get("latech")?, build, true, report.rounds)?
+            let name = p.title.split(" · ")[0].clone()
+            for id in ["pdflatex", "xelatex", "lualatex"] {
+                let other = build_samples(item.engines.get(id)?, build, false, report.rounds)?
+                let row = comparison_row(name, label(id), native, other)?
+                if report.scenarios { row.scenario = scenario_key(build) }
+                rows.push(move row)
+            }
+        }
+    }
+    rows
+}
+
+priv fn fastest_reference(group: Vec<BenchmarkRow>) -> str {
+    let median = group[0].reference_ms.median
+    for r in group { median = std.num.min(median, r.reference_ms.median) }
+    let names: Vec<str> = []
+    let native = group[0].latech_ms
+    let latech_first = true
+    let reference_first = true
+    for r in group {
+        if r.reference_ms.median != median { continue }
+        names.push(r.competitor.clone())
+        if native.maximum >= r.reference_ms.minimum { latech_first = false }
+        if r.reference_ms.maximum >= native.minimum { reference_first = false }
+    }
+    let fastest = std.text.join(names, " and ")
+    let result = if native.median == median { "Equal medians" }
+        else if metric(native.median) == metric(median) { "Too close to call" }
+        else if latech_first { "**Latech**" }
+        else if reference_first { "**$fastest**" }
+        else { "Ranges overlap" }
+    "| ${group[0].benchmark} | ${metric(native.median)} | $fastest ${metric(median)} | $result |\n"
+}
+
+priv fn scenario_tables(rows: Vec<BenchmarkRow>, full: bool) -> str {
+    let out = "Median wall time in milliseconds across ${rows[0].pairs} rounds. Lower is faster. "
+    if full {
+        out.push("Parentheses show the minimum and maximum. The last three columns count paired rounds. Each paper uses the same Latech runs against all three engines.\n\n")
+    } else {
+        out.push("Each paper shows the reference with the lowest median. A bold name means that engine’s slowest run beat the other engine’s fastest run.\n\n")
+    }
+    out.push("First use starts with empty user caches. Installed formats and system caches stay available. Clean builds start without project outputs. Edits keep the previous build’s files. The last comparison gives the references a head start.\n")
+    for build in gallery_builds() {
+        out.push("\n#### ${scenario_heading(build)}\n\n")
+        if build == .FirstVsWarm {
+            out.push("This compares the first Latech build with each reference’s clean build in the same round. It reuses the samples above.\n\n")
+        }
+        if full {
+            out.push("| Paper | Reference | Latech (ms) | Reference (ms) | Latech first | Reference first | Ties |\n| --- | --- | ---: | ---: | ---: | ---: | ---: |\n")
+        } else {
+            out.push("| Paper | Latech (ms) | Fastest reference (ms) | Finished first |\n| --- | ---: | ---: | --- |\n")
+        }
+        let key = scenario_key(build)
+        for p in gallery() {
+            let name = p.title.split(" · ")[0].clone()
+            let group = rows.filter { r => r.scenario == key && r.benchmark == name }
+            if !full {
+                out.push(fastest_reference(group))
+                continue
+            }
+            for r in group {
+                let other = r.pairs - r.latech_wins - r.ties
+                out.push("| $name | ${r.competitor} | ${time_cell(r.latech_ms, true)} | ${time_cell(r.reference_ms, true)} | ${r.latech_wins} | $other | ${r.ties} |\n")
+            }
+        }
+    }
+    out.trim_end().clone()
+}

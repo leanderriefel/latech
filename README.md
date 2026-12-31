@@ -42,16 +42,14 @@ remain open.
 
 ## Verified benchmarks
 
-Latech finished first in all five warm rounds on each of the four gallery
-projects on 2026-12-29. [CVM](docs/SOURCE-PDF.md#choose-a-build-engine)
-completed the [REVTeX paper](docs/SOURCE-PDF.md#build-a-journal-article)
-in three passes with two native BibTeX runs. Its median build took 222 ms.
-The first PGFPlots build with an empty format cache took 4.565 seconds.
-ACM used fallback fonts.
+Compare the time from starting a build to getting a PDF for the same
+four [gallery projects](docs/showcase/README.md). Check the cache and
+project state before comparing times. The [full results](docs/BENCHMARKS.md)
+include ranges and paired rounds. The PDF comparisons cover layout,
+text, links, and bookmarks separately.
 
-The separate paper and editor tables measure earlier revisions. In the
-2026-12-27 paper run, pdfLaTeX finished sooner in all 24 pairs.
-[See how we measured each workload](docs/BENCHMARKS.md).
+The paper and editor tables cover earlier revisions. On 2026-12-27,
+pdfLaTeX finished sooner in all 24 paper pairs.
 
 <!-- benchmarks:start -->
 Median wall time in milliseconds. **Ratio** divides the competitor’s median by Latech’s. Above 1× favors Latech. Wins count rounds in which Latech finished sooner.

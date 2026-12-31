@@ -5,12 +5,16 @@ test "catalog covers each gallery document against three external engines" {
         let data = benchmark_catalog()?
         let saved = std.sys.Fs.read_text(CATALOG)?.replace("\r\n", "\n")
         assert saved == "${std.json.encode_pretty(data)}\n"
-        assert data.schema_version == 2 && data.gallery.rows.len() == 12
-        assert data.gallery_first_use_ms > 0.0 && hash_ok(data.gallery.sha256)
+        assert hash_ok(data.gallery.sha256)
+        if data.gallery_first_use_ms is .Some(ms) {
+            assert data.schema_version == 2 && data.gallery.rows.len() == 12 && ms > 0.0
+        } else {
+            assert data.schema_version == 3 && data.gallery.rows.len() == 48
+        }
         let seen: Set<str> = []
         for r in data.gallery.rows {
             assert r.competitor == "pdfLaTeX" || r.competitor == "XeLaTeX" || r.competitor == "LuaLaTeX"
-            assert seen.insert("${r.benchmark}/${r.competitor}")
+            assert seen.insert("${r.scenario}/${r.benchmark}/${r.competitor}")
             assert r.pairs >= 5 && r.latech_wins + r.ties <= r.pairs
             assert r.reference_over_latech == r.reference_ms.median / r.latech_ms.median
         }
