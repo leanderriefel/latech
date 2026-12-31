@@ -1,19 +1,14 @@
 # External benchmarks
 
-Latech finished ahead of pdfLaTeX, XeLaTeX and LuaLaTeX in all 60 paired
-comparisons. Each engine built PGFPlots, Beamer, ACM and REVTeX in five
-warm rounds. These results apply to the documents, fonts and software
-versions tested on this machine.
+The [gallery](showcase/README.md#method) compares builds of the same four
+documents. Compare times within one scenario and paper. User caches,
+previous outputs, and the number of passes all affect the result. Inspect
+the [PDFs](showcase/README.md) separately for differences in rendering.
 
-The [gallery](showcase/README.md) measured Latech
-[`b070e31f`](https://github.com/leanderriefel/latech/commit/b070e31f67412f5afa19faa89f68573b4a10279d)
-on 2026-12-29. The separate paper tests measured
+The separate paper tests measured
 [`a0778e51`](https://github.com/leanderriefel/latech/commit/a0778e51bbafc831c9961260b2d7d85052ba4df8)
-on 2026-12-27. pdfLaTeX finished sooner in all 24 paper pairs. Both runs
-started fresh processes with warm formats and disabled finished PDF reuse.
-The separate first builds with empty format caches took 4.565 seconds for
-the PGFPlots gallery example and 20.891 seconds for the research paper
-on the earlier revision.
+on 2026-12-27. pdfLaTeX finished sooner in all 24 pairs. The first
+research paper build with an empty Latech format cache took 20.891 seconds.
 
 The editor rows retain the 2026-12-26 measurement at `6fb2159e` with
 zero diagnostic delay. Compare programs within the same task and revision.
@@ -143,13 +138,21 @@ The Beamer slides have no shared section or reference target. Only launch, open 
 
 ## Gallery method and output checks
 
-The [gallery](showcase/README.md#method) ran on an eight-vCPU AMD EPYC-Rome
+The [current method](showcase/README.md#method) and [raw samples](showcase/results.json)
+describe the gallery tables above. The notes below describe the cache and
+pass settings for the December 29 run.
+
+### Warm builds on 2026-12-29
+
+The [archived gallery](https://github.com/leanderriefel/latech/tree/319fb204b24defc07705b2292a1cf34058496ca6/docs/showcase)
+measured Latech `b070e31f` on an eight-vCPU AMD EPYC-Rome
 Linux x86-64 VM. We pinned the runner and its children to logical CPU 5 at
 nice level 19. Each engine built the same sources in a fresh directory,
 once to warm up and then five times. The starting engine rotated each round.
 Each comparison uses the same five Latech builds for a document. Wall time
 includes startup, all passes and writing the PDF. XeLaTeX includes conversion
-from XDV on every pass.
+from XDV on every pass. Latech finished sooner in all 60 warm pairs.
+A separate first PGFPlots build with an empty format cache took 4.565 seconds.
 
 Latech used the default Linux [engine selection](SOURCE-PDF.md#choose-a-build-engine).
 CVM completed PGFPlots, Beamer and ACM in two passes each. REVTeX took
@@ -193,19 +196,19 @@ form](SOURCE-PDF.md#font-lists-for-pages-and-forms). Rebuilding the same
 four sources matched pdfLaTeX's font lists and rendered pixels at 144 dpi
 on all nine pages. The new dictionaries added 186 bytes to Beamer and
 162 bytes to REVTeX. The two single-page PDFs were byte-identical to
-the previous Latech output. The gallery PDFs, sizes and times above
-still describe `b070e31f`.
+the previous Latech output. The archived PDFs, sizes, and times in this section
+describe `b070e31f`.
 
 XeLaTeX and LuaLaTeX produced different pixels and links from Latech on
 every project. The ACM installation lacked Libertine, Inconsolata and
 NewTX Math. Latech and pdfLaTeX used Computer Modern while XeLaTeX and
-LuaLaTeX used Latin Modern for text. The [PDFs](showcase/README.md) show
+LuaLaTeX used Latin Modern for text. The [archived PDFs](https://github.com/leanderriefel/latech/tree/319fb204b24defc07705b2292a1cf34058496ca6/docs/showcase) show
 how those choices affect layout.
 
 The gallery records wall time for each build. Use the separate
 [paper measurements](#paper-builds-and-resource-use) for per-program
 resource comparisons. The [gallery notes](BLOOD-SCRIPTS.md#four-engine-run-on-2026-12-29),
-[raw samples](showcase/results.json) and [paper runbook](../benchmarks/compiler-a0778e51.md#measured-software)
+[archived samples](https://github.com/leanderriefel/latech/blob/319fb204b24defc07705b2292a1cf34058496ca6/docs/showcase/results.json) and [paper runbook](../benchmarks/compiler-a0778e51.md#measured-software)
 record executable hashes, tool versions and input and output checks.
 
 ## Reading the resource columns

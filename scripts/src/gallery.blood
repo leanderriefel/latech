@@ -107,19 +107,39 @@ priv fn markdown(report: Report) -> str fails { Error, NotFound } {
     out.push("[Build times](#build-times) · [Method](#method) · [Raw measurements](results.json)\n\n")
     out.push("**$matches of $total pages** matched pdfLaTeX in size and RGB pixels at 144 dpi. See the individual comparisons for text, links and bookmarks.\n\n")
     for i in [2u64, 3u64, 1u64, 0u64] { project_table(mut out, projects[i], report.cases.get(projects[i].id)?)? }
-    time_table(mut out, report)?
+    if report.scenarios {
+        out.push("## Build times\n\n### Four ways to build the same papers\n\n")
+        out.push(scenario_tables(gallery_rows(report)?, false))
+        out.push("\n\n[All engines, ranges and paired results](../BENCHMARKS.md#gallery-builds)\n")
+    } else {
+        scenario_layout(report)?
+        time_table(mut out, report)?
+    }
     let cpu = report.machine.model ?? report.machine.cpu.clone()
     out.push("\n${report.machine.os}, $cpu, ${report.machine.logical_cpus} logical CPUs. Results apply to this machine and these documents. Other fonts, line breaks and graphics backends can change the work each engine does.\n\n")
-    out.push("## Method\n\n- All engines read identical files with LF line endings. Each build started a new process in a fresh directory. TeX formats and font caches were warm. Each project had one untimed build per engine, then the starting engine rotated.\n")
-    out.push("- Wall time includes process startup, all passes and writing the PDF. It excludes source copying, inspecting outputs, first-time format creation and package installation. The reference commands ran with shell escape disabled. REVTeX used three TeX passes and two BibTeX runs to mirror the native driver. The other jobs used two TeX passes. Only projects listed in the timing table ran measured rounds.\n")
-    out.push("- Every timed build had to reproduce its engine’s untimed page sizes, text, links, outlines and RGB hashes. A failed command or unstable result stops publication. Downloads come from the untimed runs.\n")
+    if report.scenarios {
+        out.push("## Method\n\n")
+        out.push("- Each timed build starts a process and ends with a PDF. Wall time includes all passes and conversion. It excludes preparing inputs, installing packages, and checking outputs. The starting engine rotates each round.\n")
+        out.push("- First use gives each engine a new home directory, XDG cache, user TeX tree, and Latech cache for each sample. Installed assets, system caches, and the operating system’s page cache remain available. XeLaTeX starts with a prebuilt private format.\n")
+        out.push("- A clean build uses warm tools in a fresh project directory. The edit then changes the source in that directory and keeps the caches and generated files. We omit unchanged rebuilds because the reference commands have no equivalent check for an up-to-date PDF.\n")
+        out.push("- PGFPlots and Beamer change `about 63 percent` to `about 63.2 percent`. ACM changes `A failed sensor` to `A faulty sensor`. REVTeX changes `identical metal blocks` to `identical steel blocks`.\n")
+        out.push("- Latech runs `build` in every case. Clean builds take two native passes, or three with two native BibTeX runs for REVTeX. The [reference commands](results.json) run TeX twice, or three times for REVTeX with one BibTeX run after the first pass. For each edit, Latech reuses the saved preamble. All four engines run one TeX pass without BibTeX, including on REVTeX.\n")
+        out.push("- Intermediate pdfLaTeX and LuaLaTeX passes use draft mode to avoid writing disposable PDFs. XeLaTeX converts only the final XDV with `xdvipdfmx`. Every reference build produces a fully rendered PDF.\n")
+        out.push("- Output checks compare each engine with its own untimed builds. The downloadable PDFs and previews show the documents before the edit. Cross-engine differences in text, fonts, or layout can affect timings.\n")
+    } else {
+        out.push("## Method\n\n- All engines read identical files with LF line endings. Each build started a new process in a fresh directory. TeX formats and font caches were warm. Each project had one untimed build per engine, then the starting engine rotated.\n")
+        out.push("- Wall time includes process startup, all passes and writing the PDF. It excludes source copying, inspecting outputs, first-time format creation and package installation. The reference commands ran with shell escape disabled. REVTeX used three TeX passes and two BibTeX runs to mirror the native driver. The other jobs used two TeX passes. Only projects listed in the timing table ran measured rounds.\n")
+        out.push("- Every timed build had to reproduce its engine’s untimed page sizes, text, links, outlines and RGB hashes. A failed command or unstable result stops publication. Downloads come from the untimed runs.\n")
+    }
     if report.pymupdf is .Some(version) {
         out.push("- PyMuPDF $version compared each full page at 144 dpi. Portrait previews trim outer white space. Text comparison preserves extraction order. Links include positions and destinations returned by `get_links()`. Viewer commands outside that API are excluded. Object IDs and timestamps are ignored.\n")
     } else {
         out.push("- Blood inspected page boxes, fonts, links (including viewer commands) and outlines. Poppler extracted text in layout order and rendered each CropBox in RGB at 144 dpi. Portrait previews trim outer white space.\n")
-        out.push("- Each XeTeX pass includes a separate xdvipdfmx conversion.")
-        if report.tools_sha256.contains("xelatex.fmt") { out.push(" XeLaTeX used a private format built before timing.") }
-        out.push("\n")
+        if !report.scenarios {
+            out.push("- Each XeTeX pass includes a separate xdvipdfmx conversion.")
+            if report.tools_sha256.contains("xelatex.fmt") { out.push(" XeLaTeX used a private format built before timing.") }
+            out.push("\n")
+        }
     }
     if report.preview_renderer is .Some(renderer) {
         out.push("- Previews use $renderer. Full-page comparisons remain those of the measured run.\n")

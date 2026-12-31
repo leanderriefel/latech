@@ -72,7 +72,10 @@ private inputs, credentials and transient process details out of Git.
   after meaningful engine or corpus changes, locally and without a timer.
   Label the measured revision, engines, machine, method and differences.
   Use the [local refresh instructions](docs/showcase/README.md#refresh-locally).
-  Keep previous measurements dated until an actual refresh completes.
+  Compare first use, clean builds with warm tools, and rebuilds after a real
+  edit. Also show first-use Latech against warmed references. Report losses
+  and overlapping ranges as clearly as wins. Keep previous measurements
+  dated until an actual refresh completes.
 
 ## Engineering
 
