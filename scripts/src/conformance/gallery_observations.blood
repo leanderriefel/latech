@@ -1,6 +1,7 @@
 namespace latech.scripts.conformance
 
 pub struct GalleryObservation {
+    pub text: str = ""
     pub structure_sha256: str
     pub layout_sha256: str
     pub pages: Vec<RGB>
@@ -44,6 +45,8 @@ pub fn observe_gallery(data: [u8], renderer: FixtureRenderer, layout: FixtureLay
     let pages = structure.pages.len()
     let text = layout.extract(data, pages)?
     gallery_text(text.pages)?
+    let extracted = ""
+    for value in text.pages { extracted.push(value) }
     let signatures: Vec<RGB> = []
     let links: Vec<Vec<std.json.Value>> = []
     let count: u64 = 0
@@ -60,7 +63,7 @@ pub fn observe_gallery(data: [u8], renderer: FixtureRenderer, layout: FixtureLay
     }
     GalleryObservation {
         structure_sha256: std.enc.hex_32(std.crypto.sha256(std.json.encode(structure))),
-        layout_sha256: text.sha256, pages: signatures, sizes: geometry.sizes, text_chars: chars,
+        text: extracted, layout_sha256: text.sha256, pages: signatures, sizes: geometry.sizes, text_chars: chars,
         links: count, bookmarks: geometry.bookmarks,
         links_sha256: std.enc.hex_32(std.crypto.sha256(std.json.encode(links))),
         outline_sha256: std.enc.hex_32(std.crypto.sha256(std.json.encode(structure.outlines)))

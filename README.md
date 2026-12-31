@@ -42,40 +42,68 @@ remain open.
 
 ## Verified benchmarks
 
-Latech finished first in all five warm rounds on each of the four gallery
-projects on 2026-12-29. [CVM](docs/SOURCE-PDF.md#choose-a-build-engine)
-completed the [REVTeX paper](docs/SOURCE-PDF.md#build-a-journal-article)
-in three passes with two native BibTeX runs. Its median build took 222 ms.
-The first PGFPlots build with an empty format cache took 4.565 seconds.
-ACM used fallback fonts.
+On 2026-12-31, **pdfLaTeX finished first on all four papers with empty
+user caches.** With warm tools, **Latech finished first** both on a
+clean project and after a small source edit. The tables measure the wait
+for a finished PDF. See [all engines and ranges](docs/BENCHMARKS.md).
 
-The separate paper and editor tables measure earlier revisions. In the
-2026-12-27 paper run, pdfLaTeX finished sooner in all 24 pairs.
-[See how we measured each workload](docs/BENCHMARKS.md).
+The [output check](docs/BLOOD-SCRIPTS.md#what-matched-in-the-pdfs) found
+matching Latech and pdfLaTeX pixels on all nine pages. REVTeX text
+extraction differed. XeLaTeX omitted the seven REVTeX bookmarks.
+
+The paper and editor tables cover earlier revisions. On 2026-12-27,
+pdfLaTeX finished sooner in all 24 paper pairs.
 
 <!-- benchmarks:start -->
-Median wall time in milliseconds. **Ratio** divides the competitor’s median by Latech’s. Above 1× favors Latech. Wins count rounds in which Latech finished sooner.
+### Gallery builds
 
-### Complete gallery builds
+Latech `b9a9039c` · 2026-12-31 · [Raw samples](docs/showcase/results.json) · [PDFs and method](docs/showcase/README.md#method)
 
-Latech `b070e31f` · 2026-12-29 · [Raw samples](docs/showcase/results.json) · [PDFs and method](docs/showcase/README.md#method)
+Median wall time in milliseconds across 5 rounds. Lower is faster. Each paper shows the reference with the lowest median. A bold name means that engine’s slowest run beat the other engine’s fastest run.
 
-| Task | Competitor | Competitor ms | Latech ms | Ratio | Latech wins |
-| --- | --- | ---: | ---: | ---: | ---: |
-| PGFPlots | pdfLaTeX | 1114.22 | 309.79 | 3.597× | 5/5 |
-| PGFPlots | XeLaTeX | 1302.95 | 309.79 | 4.206× | 5/5 |
-| PGFPlots | LuaLaTeX | 1951.87 | 309.79 | 6.301× | 5/5 |
-| Beamer | pdfLaTeX | 1439.64 | 478.62 | 3.008× | 5/5 |
-| Beamer | XeLaTeX | 1562.41 | 478.62 | 3.264× | 5/5 |
-| Beamer | LuaLaTeX | 2320.33 | 478.62 | 4.848× | 5/5 |
-| ACM | pdfLaTeX | 1169.45 | 336.28 | 3.478× | 5/5 |
-| ACM | XeLaTeX | 5816.89 | 336.28 | 17.298× | 5/5 |
-| ACM | LuaLaTeX | 7102.90 | 336.28 | 21.122× | 5/5 |
-| REVTeX | pdfLaTeX | 866.82 | 222.10 | 3.903× | 5/5 |
-| REVTeX | XeLaTeX | 1159.17 | 222.10 | 5.219× | 5/5 |
-| REVTeX | LuaLaTeX | 2423.03 | 222.10 | 10.910× | 5/5 |
+First use starts with empty user caches. Installed formats and system caches stay available. Clean builds start without project outputs. Edits keep the previous build’s files. The last comparison gives the references a head start.
 
-**First use.** With an empty Latech format cache, the PGFPlots paper took 4.56 seconds in a separate build. All timed rounds above used warm formats.
+#### First build with empty user caches
+
+| Paper | Latech (ms) | Fastest reference (ms) | Finished first |
+| --- | ---: | ---: | --- |
+| PGFPlots | 4361.63 | pdfLaTeX 1120.17 | **pdfLaTeX** |
+| Beamer | 4567.44 | pdfLaTeX 1403.85 | **pdfLaTeX** |
+| ACM | 4332.66 | pdfLaTeX 1137.74 | **pdfLaTeX** |
+| REVTeX | 4226.37 | pdfLaTeX 795.79 | **pdfLaTeX** |
+
+#### Clean build with warm tools
+
+| Paper | Latech (ms) | Fastest reference (ms) | Finished first |
+| --- | ---: | ---: | --- |
+| PGFPlots | 308.41 | pdfLaTeX 1128.04 | **Latech** |
+| Beamer | 484.58 | pdfLaTeX 1438.53 | **Latech** |
+| ACM | 336.36 | pdfLaTeX 1161.94 | **Latech** |
+| REVTeX | 218.01 | pdfLaTeX 797.08 | **Latech** |
+
+#### Rebuild after a source edit
+
+| Paper | Latech (ms) | Fastest reference (ms) | Finished first |
+| --- | ---: | ---: | --- |
+| PGFPlots | 64.24 | pdfLaTeX 582.66 | **Latech** |
+| Beamer | 138.58 | pdfLaTeX 708.24 | **Latech** |
+| ACM | 249.10 | pdfLaTeX 589.63 | **Latech** |
+| REVTeX | 49.57 | pdfLaTeX 272.71 | **Latech** |
+
+#### First use of Latech against warm references
+
+This compares the first Latech build with each reference’s clean build in the same round. It reuses the samples above.
+
+| Paper | Latech (ms) | Fastest reference (ms) | Finished first |
+| --- | ---: | ---: | --- |
+| PGFPlots | 4361.63 | pdfLaTeX 1128.04 | **pdfLaTeX** |
+| Beamer | 4567.44 | pdfLaTeX 1438.53 | **pdfLaTeX** |
+| ACM | 4332.66 | pdfLaTeX 1161.94 | **pdfLaTeX** |
+| REVTeX | 4226.37 | pdfLaTeX 797.08 | **pdfLaTeX** |
+
+[All engines, ranges and paired results](docs/BENCHMARKS.md#gallery-builds)
+
+**Reading the earlier paper and editor tables.** Median wall time in milliseconds. **Ratio** divides the competitor’s median by Latech’s. Above 1× favors Latech. Wins count rounds in which Latech finished sooner.
 
 ### Paper builds and resource use
 

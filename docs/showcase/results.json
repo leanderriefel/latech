@@ -1,6 +1,298 @@
 {
-  "revision": "b070e31f67412f5afa19faa89f68573b4a10279d",
-  "date": "2026-12-29",
+  "scenarios": true,
+  "order": [
+    "charging-curve/0/latech",
+    "charging-curve/0/latech-edit",
+    "charging-curve/0/latech-confirm",
+    "charging-curve/0/pdflatex",
+    "charging-curve/0/pdflatex-edit",
+    "charging-curve/0/pdflatex-confirm",
+    "charging-curve/0/xelatex",
+    "charging-curve/0/xelatex-edit",
+    "charging-curve/0/xelatex-confirm",
+    "charging-curve/0/lualatex",
+    "charging-curve/0/lualatex-edit",
+    "charging-curve/0/lualatex-confirm",
+    "charging-curve/1/pdflatex-first",
+    "charging-curve/1/pdflatex",
+    "charging-curve/1/pdflatex-edit",
+    "charging-curve/1/xelatex-first",
+    "charging-curve/1/xelatex",
+    "charging-curve/1/xelatex-edit",
+    "charging-curve/1/lualatex-first",
+    "charging-curve/1/lualatex",
+    "charging-curve/1/lualatex-edit",
+    "charging-curve/1/latech-first",
+    "charging-curve/1/latech",
+    "charging-curve/1/latech-edit",
+    "charging-curve/2/xelatex",
+    "charging-curve/2/xelatex-edit",
+    "charging-curve/2/xelatex-first",
+    "charging-curve/2/lualatex",
+    "charging-curve/2/lualatex-edit",
+    "charging-curve/2/lualatex-first",
+    "charging-curve/2/latech",
+    "charging-curve/2/latech-edit",
+    "charging-curve/2/latech-first",
+    "charging-curve/2/pdflatex",
+    "charging-curve/2/pdflatex-edit",
+    "charging-curve/2/pdflatex-first",
+    "charging-curve/3/lualatex-first",
+    "charging-curve/3/lualatex",
+    "charging-curve/3/lualatex-edit",
+    "charging-curve/3/latech-first",
+    "charging-curve/3/latech",
+    "charging-curve/3/latech-edit",
+    "charging-curve/3/pdflatex-first",
+    "charging-curve/3/pdflatex",
+    "charging-curve/3/pdflatex-edit",
+    "charging-curve/3/xelatex-first",
+    "charging-curve/3/xelatex",
+    "charging-curve/3/xelatex-edit",
+    "charging-curve/4/latech",
+    "charging-curve/4/latech-edit",
+    "charging-curve/4/latech-first",
+    "charging-curve/4/pdflatex",
+    "charging-curve/4/pdflatex-edit",
+    "charging-curve/4/pdflatex-first",
+    "charging-curve/4/xelatex",
+    "charging-curve/4/xelatex-edit",
+    "charging-curve/4/xelatex-first",
+    "charging-curve/4/lualatex",
+    "charging-curve/4/lualatex-edit",
+    "charging-curve/4/lualatex-first",
+    "charging-curve/5/pdflatex-first",
+    "charging-curve/5/pdflatex",
+    "charging-curve/5/pdflatex-edit",
+    "charging-curve/5/xelatex-first",
+    "charging-curve/5/xelatex",
+    "charging-curve/5/xelatex-edit",
+    "charging-curve/5/lualatex-first",
+    "charging-curve/5/lualatex",
+    "charging-curve/5/lualatex-edit",
+    "charging-curve/5/latech-first",
+    "charging-curve/5/latech",
+    "charging-curve/5/latech-edit",
+    "charging-slides/0/latech",
+    "charging-slides/0/latech-edit",
+    "charging-slides/0/latech-confirm",
+    "charging-slides/0/pdflatex",
+    "charging-slides/0/pdflatex-edit",
+    "charging-slides/0/pdflatex-confirm",
+    "charging-slides/0/xelatex",
+    "charging-slides/0/xelatex-edit",
+    "charging-slides/0/xelatex-confirm",
+    "charging-slides/0/lualatex",
+    "charging-slides/0/lualatex-edit",
+    "charging-slides/0/lualatex-confirm",
+    "charging-slides/1/pdflatex-first",
+    "charging-slides/1/pdflatex",
+    "charging-slides/1/pdflatex-edit",
+    "charging-slides/1/xelatex-first",
+    "charging-slides/1/xelatex",
+    "charging-slides/1/xelatex-edit",
+    "charging-slides/1/lualatex-first",
+    "charging-slides/1/lualatex",
+    "charging-slides/1/lualatex-edit",
+    "charging-slides/1/latech-first",
+    "charging-slides/1/latech",
+    "charging-slides/1/latech-edit",
+    "charging-slides/2/xelatex",
+    "charging-slides/2/xelatex-edit",
+    "charging-slides/2/xelatex-first",
+    "charging-slides/2/lualatex",
+    "charging-slides/2/lualatex-edit",
+    "charging-slides/2/lualatex-first",
+    "charging-slides/2/latech",
+    "charging-slides/2/latech-edit",
+    "charging-slides/2/latech-first",
+    "charging-slides/2/pdflatex",
+    "charging-slides/2/pdflatex-edit",
+    "charging-slides/2/pdflatex-first",
+    "charging-slides/3/lualatex-first",
+    "charging-slides/3/lualatex",
+    "charging-slides/3/lualatex-edit",
+    "charging-slides/3/latech-first",
+    "charging-slides/3/latech",
+    "charging-slides/3/latech-edit",
+    "charging-slides/3/pdflatex-first",
+    "charging-slides/3/pdflatex",
+    "charging-slides/3/pdflatex-edit",
+    "charging-slides/3/xelatex-first",
+    "charging-slides/3/xelatex",
+    "charging-slides/3/xelatex-edit",
+    "charging-slides/4/latech",
+    "charging-slides/4/latech-edit",
+    "charging-slides/4/latech-first",
+    "charging-slides/4/pdflatex",
+    "charging-slides/4/pdflatex-edit",
+    "charging-slides/4/pdflatex-first",
+    "charging-slides/4/xelatex",
+    "charging-slides/4/xelatex-edit",
+    "charging-slides/4/xelatex-first",
+    "charging-slides/4/lualatex",
+    "charging-slides/4/lualatex-edit",
+    "charging-slides/4/lualatex-first",
+    "charging-slides/5/pdflatex-first",
+    "charging-slides/5/pdflatex",
+    "charging-slides/5/pdflatex-edit",
+    "charging-slides/5/xelatex-first",
+    "charging-slides/5/xelatex",
+    "charging-slides/5/xelatex-edit",
+    "charging-slides/5/lualatex-first",
+    "charging-slides/5/lualatex",
+    "charging-slides/5/lualatex-edit",
+    "charging-slides/5/latech-first",
+    "charging-slides/5/latech",
+    "charging-slides/5/latech-edit",
+    "lost-sample/0/latech",
+    "lost-sample/0/latech-edit",
+    "lost-sample/0/latech-confirm",
+    "lost-sample/0/pdflatex",
+    "lost-sample/0/pdflatex-edit",
+    "lost-sample/0/pdflatex-confirm",
+    "lost-sample/0/xelatex",
+    "lost-sample/0/xelatex-edit",
+    "lost-sample/0/xelatex-confirm",
+    "lost-sample/0/lualatex",
+    "lost-sample/0/lualatex-edit",
+    "lost-sample/0/lualatex-confirm",
+    "lost-sample/1/pdflatex-first",
+    "lost-sample/1/pdflatex",
+    "lost-sample/1/pdflatex-edit",
+    "lost-sample/1/xelatex-first",
+    "lost-sample/1/xelatex",
+    "lost-sample/1/xelatex-edit",
+    "lost-sample/1/lualatex-first",
+    "lost-sample/1/lualatex",
+    "lost-sample/1/lualatex-edit",
+    "lost-sample/1/latech-first",
+    "lost-sample/1/latech",
+    "lost-sample/1/latech-edit",
+    "lost-sample/2/xelatex",
+    "lost-sample/2/xelatex-edit",
+    "lost-sample/2/xelatex-first",
+    "lost-sample/2/lualatex",
+    "lost-sample/2/lualatex-edit",
+    "lost-sample/2/lualatex-first",
+    "lost-sample/2/latech",
+    "lost-sample/2/latech-edit",
+    "lost-sample/2/latech-first",
+    "lost-sample/2/pdflatex",
+    "lost-sample/2/pdflatex-edit",
+    "lost-sample/2/pdflatex-first",
+    "lost-sample/3/lualatex-first",
+    "lost-sample/3/lualatex",
+    "lost-sample/3/lualatex-edit",
+    "lost-sample/3/latech-first",
+    "lost-sample/3/latech",
+    "lost-sample/3/latech-edit",
+    "lost-sample/3/pdflatex-first",
+    "lost-sample/3/pdflatex",
+    "lost-sample/3/pdflatex-edit",
+    "lost-sample/3/xelatex-first",
+    "lost-sample/3/xelatex",
+    "lost-sample/3/xelatex-edit",
+    "lost-sample/4/latech",
+    "lost-sample/4/latech-edit",
+    "lost-sample/4/latech-first",
+    "lost-sample/4/pdflatex",
+    "lost-sample/4/pdflatex-edit",
+    "lost-sample/4/pdflatex-first",
+    "lost-sample/4/xelatex",
+    "lost-sample/4/xelatex-edit",
+    "lost-sample/4/xelatex-first",
+    "lost-sample/4/lualatex",
+    "lost-sample/4/lualatex-edit",
+    "lost-sample/4/lualatex-first",
+    "lost-sample/5/pdflatex-first",
+    "lost-sample/5/pdflatex",
+    "lost-sample/5/pdflatex-edit",
+    "lost-sample/5/xelatex-first",
+    "lost-sample/5/xelatex",
+    "lost-sample/5/xelatex-edit",
+    "lost-sample/5/lualatex-first",
+    "lost-sample/5/lualatex",
+    "lost-sample/5/lualatex-edit",
+    "lost-sample/5/latech-first",
+    "lost-sample/5/latech",
+    "lost-sample/5/latech-edit",
+    "thermal-ring/0/latech",
+    "thermal-ring/0/latech-edit",
+    "thermal-ring/0/latech-confirm",
+    "thermal-ring/0/pdflatex",
+    "thermal-ring/0/pdflatex-edit",
+    "thermal-ring/0/pdflatex-confirm",
+    "thermal-ring/0/xelatex",
+    "thermal-ring/0/xelatex-edit",
+    "thermal-ring/0/xelatex-confirm",
+    "thermal-ring/0/lualatex",
+    "thermal-ring/0/lualatex-edit",
+    "thermal-ring/0/lualatex-confirm",
+    "thermal-ring/1/pdflatex-first",
+    "thermal-ring/1/pdflatex",
+    "thermal-ring/1/pdflatex-edit",
+    "thermal-ring/1/xelatex-first",
+    "thermal-ring/1/xelatex",
+    "thermal-ring/1/xelatex-edit",
+    "thermal-ring/1/lualatex-first",
+    "thermal-ring/1/lualatex",
+    "thermal-ring/1/lualatex-edit",
+    "thermal-ring/1/latech-first",
+    "thermal-ring/1/latech",
+    "thermal-ring/1/latech-edit",
+    "thermal-ring/2/xelatex",
+    "thermal-ring/2/xelatex-edit",
+    "thermal-ring/2/xelatex-first",
+    "thermal-ring/2/lualatex",
+    "thermal-ring/2/lualatex-edit",
+    "thermal-ring/2/lualatex-first",
+    "thermal-ring/2/latech",
+    "thermal-ring/2/latech-edit",
+    "thermal-ring/2/latech-first",
+    "thermal-ring/2/pdflatex",
+    "thermal-ring/2/pdflatex-edit",
+    "thermal-ring/2/pdflatex-first",
+    "thermal-ring/3/lualatex-first",
+    "thermal-ring/3/lualatex",
+    "thermal-ring/3/lualatex-edit",
+    "thermal-ring/3/latech-first",
+    "thermal-ring/3/latech",
+    "thermal-ring/3/latech-edit",
+    "thermal-ring/3/pdflatex-first",
+    "thermal-ring/3/pdflatex",
+    "thermal-ring/3/pdflatex-edit",
+    "thermal-ring/3/xelatex-first",
+    "thermal-ring/3/xelatex",
+    "thermal-ring/3/xelatex-edit",
+    "thermal-ring/4/latech",
+    "thermal-ring/4/latech-edit",
+    "thermal-ring/4/latech-first",
+    "thermal-ring/4/pdflatex",
+    "thermal-ring/4/pdflatex-edit",
+    "thermal-ring/4/pdflatex-first",
+    "thermal-ring/4/xelatex",
+    "thermal-ring/4/xelatex-edit",
+    "thermal-ring/4/xelatex-first",
+    "thermal-ring/4/lualatex",
+    "thermal-ring/4/lualatex-edit",
+    "thermal-ring/4/lualatex-first",
+    "thermal-ring/5/pdflatex-first",
+    "thermal-ring/5/pdflatex",
+    "thermal-ring/5/pdflatex-edit",
+    "thermal-ring/5/xelatex-first",
+    "thermal-ring/5/xelatex",
+    "thermal-ring/5/xelatex-edit",
+    "thermal-ring/5/lualatex-first",
+    "thermal-ring/5/lualatex",
+    "thermal-ring/5/lualatex-edit",
+    "thermal-ring/5/latech-first",
+    "thermal-ring/5/latech",
+    "thermal-ring/5/latech-edit"
+  ],
+  "samples_sha256": "66737a9ad4e79e9437013f1e51938cdb086f72e73e1d8c4f68bcec603cf0b4e8",
+  "revision": "b9a9039c9f554db615e414b156194f51cbce1b8f",
+  "date": "2026-12-31",
   "machine": {
     "os": "linux",
     "arch": "x86_64",
@@ -21,7 +313,7 @@
     "xelatex": "XeTeX 3.141592653-2.6-0.999997 (TeX Live 2025/Debian) (private XeLaTeX format)"
   },
   "tools_sha256": {
-    "latech": "52e687ca934f214784a607dafa7ee09ba25d99de1341b32aa1711118e58702aa",
+    "latech": "06d69a7bfc03788837ce9d5effbd59b1a52a377bcf14c65b3d6f4665a0cf3ff1",
     "kpsewhich": "77034e32f02c448c700fc9bdcf0fb0b9d080a2d3de15c09da448cc831ddb900d",
     "bibtex": "7e288eda89cf6dae504ea22b81c0177499110fe3915c1c41096aa735daac7649",
     "pdflatex": "66e620849de29cac371189d60d7a74a00c4f294b4dc5a8ea6668afcf8d33e9cd",
@@ -31,18 +323,38 @@
     "xetex": "b457bea31831f6d1e2497a68b101cfec76aa5c47419fda1cb582dc414d52cd7d",
     "xdvipdfmx": "8ac51bdd427674645a5de01240a7ec4e7d8032f5ceb002b358a9d93ad18882a2",
     "xelatex.ini": "f5899dd0570a114b89e6e78f48b885e78fe26857376c26cc4c394eb5c607e6bc",
-    "xelatex.fmt": "52d8b081fa71042a0be10343a30460f4ef8c9d02f78e9c1787fe935b5e56cf37",
+    "xelatex.fmt": "a89304548867c80f9121dd159d391962c07859d2ba3963513fb129a7ef2418dc",
     "xelatex": "b457bea31831f6d1e2497a68b101cfec76aa5c47419fda1cb582dc414d52cd7d"
   },
   "inspection": "Blood pdf, pdftotext -layout, pdftoppm -cropbox 144 dpi RGB, native build status",
   "formats_sha256": {
-    "warm-cache/CVM": "cd81fb5e32019cb9994ad88c1f636b2ea909a1b247dc96c6e3b5a4a1f1583697",
-    "empty-cache/CVM": "9b9c57834f744a63ed098409c6e0d231e0369f24814e1452c633e311496475a7"
+    "warm/latech/CVM": "a5aad321f2ae57acf78c8470e51809e043fdaa1584b4eff7bd6cf8d3b1c75170",
+    "charging-curve/1/latech-user/latech/CVM": "943262e16e94d38d958ff327e1ddcbc243be1c08c00f0cd977e4b6782ac47b6e",
+    "charging-curve/2/latech-user/latech/CVM": "943262e16e94d38d958ff327e1ddcbc243be1c08c00f0cd977e4b6782ac47b6e",
+    "charging-curve/3/latech-user/latech/CVM": "943262e16e94d38d958ff327e1ddcbc243be1c08c00f0cd977e4b6782ac47b6e",
+    "charging-curve/4/latech-user/latech/CVM": "943262e16e94d38d958ff327e1ddcbc243be1c08c00f0cd977e4b6782ac47b6e",
+    "charging-curve/5/latech-user/latech/CVM": "f67ecff33441a0f63dac9cfc19f8cedf17eb349d9a66f4ebbb5af8925928d7ea",
+    "charging-slides/1/latech-user/latech/CVM": "f8dc10b153f12117186dac5bbe3a7df12ca65edf9bc12449369c28d48b50b086",
+    "charging-slides/2/latech-user/latech/CVM": "f8dc10b153f12117186dac5bbe3a7df12ca65edf9bc12449369c28d48b50b086",
+    "charging-slides/3/latech-user/latech/CVM": "f8dc10b153f12117186dac5bbe3a7df12ca65edf9bc12449369c28d48b50b086",
+    "charging-slides/4/latech-user/latech/CVM": "f8dc10b153f12117186dac5bbe3a7df12ca65edf9bc12449369c28d48b50b086",
+    "charging-slides/5/latech-user/latech/CVM": "9dd66d477a13241f864b20bae093c1ef9746a07e64a7c8e6e09a333c37a0631c",
+    "lost-sample/1/latech-user/latech/CVM": "245f1a2babfc24ff5ee3256c6e0a4d7ff7c408f4af540b8035f20de7fdcd92af",
+    "lost-sample/2/latech-user/latech/CVM": "025a4a3699d98f3755781c388edcc7d288cc56ad053ca3917f97756e26363395",
+    "lost-sample/3/latech-user/latech/CVM": "c3ab41bd5b5ea2da08056fb0c391b74a65fd585c578e0e7f9aca10c50811e6d1",
+    "lost-sample/4/latech-user/latech/CVM": "c3ab41bd5b5ea2da08056fb0c391b74a65fd585c578e0e7f9aca10c50811e6d1",
+    "lost-sample/5/latech-user/latech/CVM": "98ddc07984dfb7c6c29f66107d72beff51b5e19f2352e6cb2254facf706a27d9",
+    "thermal-ring/1/latech-user/latech/CVM": "98ddc07984dfb7c6c29f66107d72beff51b5e19f2352e6cb2254facf706a27d9",
+    "thermal-ring/2/latech-user/latech/CVM": "c8921884ce86badf54992aa346f32ef184e166632115d86f22a40deb7081b123",
+    "thermal-ring/3/latech-user/latech/CVM": "c8921884ce86badf54992aa346f32ef184e166632115d86f22a40deb7081b123",
+    "thermal-ring/4/latech-user/latech/CVM": "c8921884ce86badf54992aa346f32ef184e166632115d86f22a40deb7081b123",
+    "thermal-ring/5/latech-user/latech/CVM": "7dbb52cb8109bb18cbd4a48f6b1ca8df1c633d5f0521c0eab0347e0d444742ae"
   },
   "preview_renderer": "pdftoppm version 26.01.0 (pdftoppm -png -singlefile)",
   "rounds": 5,
   "cases": {
     "charging-curve": {
+      "edited_sha256": "2969186839bc39ffe62ec21b9be72de27dc0719d093fb0122bcbbe33721cb09c",
       "inputs": {
         "main.tex": "c242ea75c2f308c772c5e41001f99c4e38247582632ddf3a15c8a65bcadbd64c",
         "charging.csv": "10a0414e12bfe011240bd0c19ed2478c984a41d069f3db17019e3d0962a849bf"
@@ -52,6 +364,99 @@
       "bibtex_runs": 0,
       "engines": {
         "latech": {
+          "commands": [
+            [
+              "latech",
+              "build",
+              "main.tex",
+              "--texlive-root",
+              "<texlive>"
+            ]
+          ],
+          "first": {
+            "commands": [
+              [
+                "latech",
+                "build",
+                "main.tex",
+                "--texlive-root",
+                "<texlive>"
+              ]
+            ],
+            "samples_ms": [
+              4361.630206,
+              4530.361861,
+              4238.212047,
+              4334.749692,
+              4375.650575
+            ],
+            "median_ms": 4361.630206,
+            "pdf": {
+              "structure_sha256": "6ae5a7c4d58a2865edd080899c26442dd0d34b4d73dda74a4e7319ee99267978",
+              "pages": 1,
+              "links": 2,
+              "bookmarks": 1,
+              "text_chars": 696,
+              "text_sha256": "80cb3b9715dc683f94d8b661baa0bf8e69cdc35050f73431cfe8c0a946e18721",
+              "links_sha256": "e5ae75a34b61d1368eef18d5112777a0ecd4c922e6c52374b2aeb4c1735174bd",
+              "outline_sha256": "581b758671c0e8aee1bf0cc33469459445299263d1a7cbf78d45a97b984aac78",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "709862b13a30dd822580f299f13a96da859f2e3971486bd5452dae4bbeff7fd4"
+                }
+              ]
+            },
+            "pdf_sha256": "9f35d163ad063205521b07ac65d9b92bc9567757e4a076bd23d1a4ec6bb31983"
+          },
+          "edit": {
+            "commands": [
+              [
+                "latech",
+                "build",
+                "main.tex",
+                "--texlive-root",
+                "<texlive>"
+              ]
+            ],
+            "samples_ms": [
+              64.973241,
+              72.762786,
+              62.513848,
+              63.857688,
+              64.239316
+            ],
+            "median_ms": 64.239316,
+            "pdf": {
+              "structure_sha256": "daf7c1ab1e7d8c44ee6fb96a394b75351d43e717891a7a4fbaeb28f7660ea314",
+              "pages": 1,
+              "links": 2,
+              "bookmarks": 1,
+              "text_chars": 699,
+              "text_sha256": "0b5bb5303ce54afffa7ed78452fae6b5903613d5975375ea80e64aab9406826c",
+              "links_sha256": "44a59bb15c94dcd687583cc11750cfd361800e59ff4794e68a7cd345f1869bd0",
+              "outline_sha256": "581b758671c0e8aee1bf0cc33469459445299263d1a7cbf78d45a97b984aac78",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "fce9a14a29af4829566a717667039848dcb06fc7c5e1d1adcad75af93084f73d"
+                }
+              ]
+            },
+            "pdf_sha256": "ce3d071d1e13b94373a4926aeebb72c843cdaa30943ee6aee0439f95f8a5f8c1"
+          },
           "pdf": {
             "structure_sha256": "6ae5a7c4d58a2865edd080899c26442dd0d34b4d73dda74a4e7319ee99267978",
             "pages": 1,
@@ -76,16 +481,125 @@
           },
           "pdf_sha256": "9f35d163ad063205521b07ac65d9b92bc9567757e4a076bd23d1a4ec6bb31983",
           "samples_ms": [
-            331.400336,
-            305.152663,
-            389.794039,
-            305.680284,
-            309.79145
+            315.248757,
+            308.411841,
+            298.864811,
+            295.62351,
+            340.845411
           ],
-          "median_ms": 309.791,
+          "median_ms": 308.412,
           "preview_sha256": "54645b1f988777f902052d1b39f95fdc45883d7d08ecd17cb1eb91806ddbc19d"
         },
         "pdflatex": {
+          "commands": [
+            [
+              "pdflatex",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "-draftmode",
+              "main.tex"
+            ],
+            [
+              "pdflatex",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "main.tex"
+            ]
+          ],
+          "first": {
+            "commands": [
+              [
+                "pdflatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "-draftmode",
+                "main.tex"
+              ],
+              [
+                "pdflatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ]
+            ],
+            "samples_ms": [
+              1110.925949,
+              1120.168545,
+              1127.253159,
+              1138.496523,
+              1110.332129
+            ],
+            "median_ms": 1120.168545,
+            "pdf": {
+              "structure_sha256": "6ae5a7c4d58a2865edd080899c26442dd0d34b4d73dda74a4e7319ee99267978",
+              "pages": 1,
+              "links": 2,
+              "bookmarks": 1,
+              "text_chars": 696,
+              "text_sha256": "80cb3b9715dc683f94d8b661baa0bf8e69cdc35050f73431cfe8c0a946e18721",
+              "links_sha256": "e5ae75a34b61d1368eef18d5112777a0ecd4c922e6c52374b2aeb4c1735174bd",
+              "outline_sha256": "581b758671c0e8aee1bf0cc33469459445299263d1a7cbf78d45a97b984aac78",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "709862b13a30dd822580f299f13a96da859f2e3971486bd5452dae4bbeff7fd4"
+                }
+              ]
+            },
+            "pdf_sha256": "b4dfa4223f25fa0846c587683c0235e6befedfe1bd0d7fbf4553fd3681f6347f"
+          },
+          "edit": {
+            "commands": [
+              [
+                "pdflatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ]
+            ],
+            "samples_ms": [
+              646.789697,
+              530.180457,
+              582.663878,
+              595.19027,
+              543.529954
+            ],
+            "median_ms": 582.663878,
+            "pdf": {
+              "structure_sha256": "daf7c1ab1e7d8c44ee6fb96a394b75351d43e717891a7a4fbaeb28f7660ea314",
+              "pages": 1,
+              "links": 2,
+              "bookmarks": 1,
+              "text_chars": 699,
+              "text_sha256": "0b5bb5303ce54afffa7ed78452fae6b5903613d5975375ea80e64aab9406826c",
+              "links_sha256": "44a59bb15c94dcd687583cc11750cfd361800e59ff4794e68a7cd345f1869bd0",
+              "outline_sha256": "581b758671c0e8aee1bf0cc33469459445299263d1a7cbf78d45a97b984aac78",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "fce9a14a29af4829566a717667039848dcb06fc7c5e1d1adcad75af93084f73d"
+                }
+              ]
+            },
+            "pdf_sha256": "dcb50b18bdc5967b9e5268528a3e57b83b000c1ea976b76ef2e3386469221c14"
+          },
           "pdf": {
             "structure_sha256": "6ae5a7c4d58a2865edd080899c26442dd0d34b4d73dda74a4e7319ee99267978",
             "pages": 1,
@@ -108,18 +622,161 @@
               }
             ]
           },
-          "pdf_sha256": "996803e9765c432e91a74d0f2f0829c2ac11f4bc466c66babc2e4b4a4a491f2a",
+          "pdf_sha256": "786adbbe2086ebf511ad6017ba9e02ca0d6b15e2ab0778840f4271c52ec1c51d",
           "samples_ms": [
-            1114.219938,
-            1069.292999,
-            1149.977641,
-            1168.392332,
-            1112.267245
+            1196.697028,
+            1104.464594,
+            1429.19414,
+            1128.035769,
+            1125.586525
           ],
-          "median_ms": 1114.22,
+          "median_ms": 1128.036,
           "preview_sha256": "54645b1f988777f902052d1b39f95fdc45883d7d08ecd17cb1eb91806ddbc19d"
         },
         "xelatex": {
+          "commands": [
+            [
+              "xetex",
+              "-progname=xelatex",
+              "-fmt=<private>/xelatex.fmt",
+              "-no-pdf",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "main.tex"
+            ],
+            [
+              "xetex",
+              "-progname=xelatex",
+              "-fmt=<private>/xelatex.fmt",
+              "-no-pdf",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "main.tex"
+            ],
+            [
+              "xdvipdfmx",
+              "-q",
+              "-o",
+              "main.pdf",
+              "main.xdv"
+            ]
+          ],
+          "first": {
+            "commands": [
+              [
+                "xetex",
+                "-progname=xelatex",
+                "-fmt=<private>/xelatex.fmt",
+                "-no-pdf",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ],
+              [
+                "xetex",
+                "-progname=xelatex",
+                "-fmt=<private>/xelatex.fmt",
+                "-no-pdf",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ],
+              [
+                "xdvipdfmx",
+                "-q",
+                "-o",
+                "main.pdf",
+                "main.xdv"
+              ]
+            ],
+            "samples_ms": [
+              1357.566444,
+              1324.618546,
+              1243.191734,
+              1361.268493,
+              1296.284202
+            ],
+            "median_ms": 1324.618546,
+            "pdf": {
+              "structure_sha256": "68ef5c0403cf16055eff3b94b884985caf4085b7e47e0ad0becb05f3d8fbded3",
+              "pages": 1,
+              "links": 2,
+              "bookmarks": 1,
+              "text_chars": 696,
+              "text_sha256": "80cb3b9715dc683f94d8b661baa0bf8e69cdc35050f73431cfe8c0a946e18721",
+              "links_sha256": "99b9e03f54dfcff4161cbcb1ab42ab658f4ecec2bb2eeecf5d22daae4939300d",
+              "outline_sha256": "ad6e91a6506311eba3bef5dff43734f3efa03f6d48f048ca8bc93a0872b3767a",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "83742fd1a4465a159ca970a55c2a284e9864ba2d283c52e814ed7cacbff8d3f6"
+                }
+              ]
+            },
+            "pdf_sha256": "3428e7379aca304dcaab17e5e4a0813bde1991edd22ed9f57a9264993af66989"
+          },
+          "edit": {
+            "commands": [
+              [
+                "xetex",
+                "-progname=xelatex",
+                "-fmt=<private>/xelatex.fmt",
+                "-no-pdf",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ],
+              [
+                "xdvipdfmx",
+                "-q",
+                "-o",
+                "main.pdf",
+                "main.xdv"
+              ]
+            ],
+            "samples_ms": [
+              660.16507,
+              629.859858,
+              632.799695,
+              677.735338,
+              665.333954
+            ],
+            "median_ms": 660.16507,
+            "pdf": {
+              "structure_sha256": "11836cba102893f9ef0a58d9fcf16c1119728a5b215a726fc8dec7ae06f76ca5",
+              "pages": 1,
+              "links": 2,
+              "bookmarks": 1,
+              "text_chars": 699,
+              "text_sha256": "0b5bb5303ce54afffa7ed78452fae6b5903613d5975375ea80e64aab9406826c",
+              "links_sha256": "9b1ee9ae6fe6c6a06b273ab434112b6ca0919c3ec4b17718159c169c383c2d29",
+              "outline_sha256": "ad6e91a6506311eba3bef5dff43734f3efa03f6d48f048ca8bc93a0872b3767a",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "fa993d920112ea17e7eb1c3eedb30f4d4991030010a14a2ebc3df377e636bcef"
+                }
+              ]
+            },
+            "pdf_sha256": "ba9e701dbdeb6651b1ea3398fadfa86d1df5870b2e192cbecbcadee7f23ab6de"
+          },
           "pdf": {
             "structure_sha256": "68ef5c0403cf16055eff3b94b884985caf4085b7e47e0ad0becb05f3d8fbded3",
             "pages": 1,
@@ -142,18 +799,127 @@
               }
             ]
           },
-          "pdf_sha256": "d91d3378bb1feb0e0120267e738956b5f95d1defeca414ff38a216d074ab0bf1",
+          "pdf_sha256": "35ce58cb5dc1be1c6b59db494877a7e566af109a780d92915e5a5c72714d6c3a",
           "samples_ms": [
-            1293.997355,
-            1254.262101,
-            1360.897176,
-            1302.952656,
-            1339.094006
+            1302.126949,
+            1273.535224,
+            1266.516392,
+            1315.58047,
+            1374.607198
           ],
-          "median_ms": 1302.953,
+          "median_ms": 1302.127,
           "preview_sha256": "cc594dcd880e836ed5baaa04e76fc025bb2385e4a7ab4766aa42e00c297f11bf"
         },
         "lualatex": {
+          "commands": [
+            [
+              "lualatex",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "--draftmode",
+              "main.tex"
+            ],
+            [
+              "lualatex",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "main.tex"
+            ]
+          ],
+          "first": {
+            "commands": [
+              [
+                "lualatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "--draftmode",
+                "main.tex"
+              ],
+              [
+                "lualatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ]
+            ],
+            "samples_ms": [
+              3428.621949,
+              3393.109937,
+              3432.278765,
+              3409.12283,
+              3436.115575
+            ],
+            "median_ms": 3428.621949,
+            "pdf": {
+              "structure_sha256": "a1b4e92f6d7993ae9d1bfc19153c12f0dab5ab0ebc72a4f3b949e10191a978a5",
+              "pages": 1,
+              "links": 2,
+              "bookmarks": 1,
+              "text_chars": 696,
+              "text_sha256": "80cb3b9715dc683f94d8b661baa0bf8e69cdc35050f73431cfe8c0a946e18721",
+              "links_sha256": "cf8defa61655e2c70a26a833a245628f7cc889ac78f1410f533ca66150ee7803",
+              "outline_sha256": "581b758671c0e8aee1bf0cc33469459445299263d1a7cbf78d45a97b984aac78",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "1d550b56e5f0f18e9e1f1b3ad668c78de8acdac682529598078562c8d4c08cdb"
+                }
+              ]
+            },
+            "pdf_sha256": "f669a0cee341b3ffe670ef8c9197a91e0fb0d172d33a3837c2e7899656d1edd7"
+          },
+          "edit": {
+            "commands": [
+              [
+                "lualatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ]
+            ],
+            "samples_ms": [
+              977.593905,
+              995.762883,
+              948.544152,
+              982.241574,
+              941.389827
+            ],
+            "median_ms": 977.593905,
+            "pdf": {
+              "structure_sha256": "bc2d098d91c5f19478c95cc7c42c66764d7c3836eafb6e921d92c378cd46de3b",
+              "pages": 1,
+              "links": 2,
+              "bookmarks": 1,
+              "text_chars": 699,
+              "text_sha256": "0b5bb5303ce54afffa7ed78452fae6b5903613d5975375ea80e64aab9406826c",
+              "links_sha256": "a3e991dfed6b1b604622dc9c9be53965315994cdace26038e7f83b1a8f0f8bbc",
+              "outline_sha256": "581b758671c0e8aee1bf0cc33469459445299263d1a7cbf78d45a97b984aac78",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "cd82519b37bb6b935dd78e19b0c44896d369be54d7d28876afd5112024bae9db"
+                }
+              ]
+            },
+            "pdf_sha256": "c467fbcdaab86c681b00eadb1c094f25eb1621ba3a8bc2508ee7854e97e29bd0"
+          },
           "pdf": {
             "structure_sha256": "a1b4e92f6d7993ae9d1bfc19153c12f0dab5ab0ebc72a4f3b949e10191a978a5",
             "pages": 1,
@@ -176,20 +942,21 @@
               }
             ]
           },
-          "pdf_sha256": "49c0280fd9130bf1387fe211e4ec04c727e4de3fbdc34cc54f58a2c81cf832b0",
+          "pdf_sha256": "3fb08d8454b87d527073134b4f266e9ad78e31b7cdfdb8e813d14c69a7b77b59",
           "samples_ms": [
-            1962.487023,
-            1883.207422,
-            1951.871122,
-            1957.178635,
-            1902.941302
+            1852.85348,
+            1918.53276,
+            1878.78657,
+            1943.794774,
+            1900.756118
           ],
-          "median_ms": 1951.871,
+          "median_ms": 1900.756,
           "preview_sha256": "9aabf0e68a9d3f258022c1a44f8fe1efc2017d9c3cbb69139d7e348ceafff832"
         }
       }
     },
     "charging-slides": {
+      "edited_sha256": "d95ca9272b896fef089be320e02bf9328d8725ed68e751f97f1ddf3be921d783",
       "inputs": {
         "main.tex": "602d04d01d46b0eb368b9b4beb1f6934a25fda935ef23c75ea8382c7cc8f0936"
       },
@@ -198,76 +965,171 @@
       "bibtex_runs": 0,
       "engines": {
         "latech": {
-          "pdf": {
-            "structure_sha256": "e8df559168e5930352a6dbd66ea9e4d2a3a10415052cbd359d6764e48ab6bc8e",
-            "pages": 5,
-            "links": 104,
-            "bookmarks": 0,
-            "text_chars": 671,
-            "text_sha256": "affcea1e6fe114715d6b05963d78158f211b8283c9c4d8d4917cd48ab009dc9c",
-            "links_sha256": "996580715355fd7fe827b27d91f4a0d162c64f6c8143e2eeeb6d6ccf3bf97e2a",
-            "outline_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-            "dpi": 144,
-            "page_details": [
-              {
-                "size_pt": [
-                  453.543,
-                  255.118
-                ],
-                "width": 908,
-                "height": 511,
-                "rgb_sha256": "d62cd2258878828b5443ad1d91162b397d490c1c5503b39e8012a2c2a5e71486"
-              },
-              {
-                "size_pt": [
-                  453.543,
-                  255.118
-                ],
-                "width": 908,
-                "height": 511,
-                "rgb_sha256": "859f9317a5673c52136b071600ef0cf28025d611508b18169f3b3a83ad76fca0"
-              },
-              {
-                "size_pt": [
-                  453.543,
-                  255.118
-                ],
-                "width": 908,
-                "height": 511,
-                "rgb_sha256": "27dd3ac848d85a6db42f98e0982bf6e9d489142dcad30fe59fb41c12d7ab2d6d"
-              },
-              {
-                "size_pt": [
-                  453.543,
-                  255.118
-                ],
-                "width": 908,
-                "height": 511,
-                "rgb_sha256": "e61f0fb13db8a6f9516b8fb40380c7ff26710237d2a4a68c9463cbc598278ba2"
-              },
-              {
-                "size_pt": [
-                  453.543,
-                  255.118
-                ],
-                "width": 908,
-                "height": 511,
-                "rgb_sha256": "e8d76de235da9e493c7a71d49eb13d662579c5eb1de31445b80666221a9e6e34"
-              }
+          "commands": [
+            [
+              "latech",
+              "build",
+              "main.tex",
+              "--texlive-root",
+              "<texlive>"
             ]
-          },
-          "pdf_sha256": "dbed939565c5612a049185dd81127d1d95de546fd1dc491b1bfb5a04ab207d5c",
-          "samples_ms": [
-            499.037119,
-            467.90968,
-            478.624058,
-            552.12107,
-            464.99445
           ],
-          "median_ms": 478.624,
-          "preview_sha256": "fca082cdcf412587c8df70de7c6742a6ba061538ebe376275e577fa5fa415097"
-        },
-        "pdflatex": {
+          "first": {
+            "commands": [
+              [
+                "latech",
+                "build",
+                "main.tex",
+                "--texlive-root",
+                "<texlive>"
+              ]
+            ],
+            "samples_ms": [
+              4606.472809,
+              4482.726967,
+              4446.940529,
+              4567.437143,
+              4929.134428
+            ],
+            "median_ms": 4567.437143,
+            "pdf": {
+              "structure_sha256": "6207585042fa5e3a8ad27dd730b25ff285fbca08d30494d38ec827d44b18ed50",
+              "pages": 5,
+              "links": 104,
+              "bookmarks": 0,
+              "text_chars": 671,
+              "text_sha256": "affcea1e6fe114715d6b05963d78158f211b8283c9c4d8d4917cd48ab009dc9c",
+              "links_sha256": "996580715355fd7fe827b27d91f4a0d162c64f6c8143e2eeeb6d6ccf3bf97e2a",
+              "outline_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "d62cd2258878828b5443ad1d91162b397d490c1c5503b39e8012a2c2a5e71486"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "859f9317a5673c52136b071600ef0cf28025d611508b18169f3b3a83ad76fca0"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "27dd3ac848d85a6db42f98e0982bf6e9d489142dcad30fe59fb41c12d7ab2d6d"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "e61f0fb13db8a6f9516b8fb40380c7ff26710237d2a4a68c9463cbc598278ba2"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "e8d76de235da9e493c7a71d49eb13d662579c5eb1de31445b80666221a9e6e34"
+                }
+              ]
+            },
+            "pdf_sha256": "8704048d04b5fb57ef5882e81f5981831ab9ad60bbc9c8a738db0073d7b2ec90"
+          },
+          "edit": {
+            "commands": [
+              [
+                "latech",
+                "build",
+                "main.tex",
+                "--texlive-root",
+                "<texlive>"
+              ]
+            ],
+            "samples_ms": [
+              134.987914,
+              169.349288,
+              138.57848,
+              148.871721,
+              134.548441
+            ],
+            "median_ms": 138.57848,
+            "pdf": {
+              "structure_sha256": "6207585042fa5e3a8ad27dd730b25ff285fbca08d30494d38ec827d44b18ed50",
+              "pages": 5,
+              "links": 104,
+              "bookmarks": 0,
+              "text_chars": 672,
+              "text_sha256": "01198e815ce1ea3dee407589f00a5a49cbd9b505d3ae82d48826057fcc66e57c",
+              "links_sha256": "996580715355fd7fe827b27d91f4a0d162c64f6c8143e2eeeb6d6ccf3bf97e2a",
+              "outline_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "d62cd2258878828b5443ad1d91162b397d490c1c5503b39e8012a2c2a5e71486"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "859f9317a5673c52136b071600ef0cf28025d611508b18169f3b3a83ad76fca0"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "8611bc46b85c5d191d4cf5db3f24bdddb1f1afb54e392a7acf8f96a33a79f975"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "e61f0fb13db8a6f9516b8fb40380c7ff26710237d2a4a68c9463cbc598278ba2"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "e8d76de235da9e493c7a71d49eb13d662579c5eb1de31445b80666221a9e6e34"
+                }
+              ]
+            },
+            "pdf_sha256": "347f0025ad64c015d2417f2925791d83f145e05ac4c2b8994e1c5fb5bdb99b04"
+          },
           "pdf": {
             "structure_sha256": "6207585042fa5e3a8ad27dd730b25ff285fbca08d30494d38ec827d44b18ed50",
             "pages": 5,
@@ -326,18 +1188,484 @@
               }
             ]
           },
-          "pdf_sha256": "7cc0ee3180453d344807dcb83d18b9d15074d057ce7e6f3d6936a1dd7b091593",
+          "pdf_sha256": "8704048d04b5fb57ef5882e81f5981831ab9ad60bbc9c8a738db0073d7b2ec90",
           "samples_ms": [
-            1502.10454,
-            1439.637181,
-            1491.739208,
-            1400.940066,
-            1367.565489
+            455.19085,
+            516.859474,
+            485.466971,
+            461.73003,
+            484.577416
           ],
-          "median_ms": 1439.637,
+          "median_ms": 484.577,
+          "preview_sha256": "fca082cdcf412587c8df70de7c6742a6ba061538ebe376275e577fa5fa415097"
+        },
+        "pdflatex": {
+          "commands": [
+            [
+              "pdflatex",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "-draftmode",
+              "main.tex"
+            ],
+            [
+              "pdflatex",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "main.tex"
+            ]
+          ],
+          "first": {
+            "commands": [
+              [
+                "pdflatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "-draftmode",
+                "main.tex"
+              ],
+              [
+                "pdflatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ]
+            ],
+            "samples_ms": [
+              1424.911818,
+              1449.88161,
+              1395.400302,
+              1403.853764,
+              1390.426628
+            ],
+            "median_ms": 1403.853764,
+            "pdf": {
+              "structure_sha256": "6207585042fa5e3a8ad27dd730b25ff285fbca08d30494d38ec827d44b18ed50",
+              "pages": 5,
+              "links": 104,
+              "bookmarks": 0,
+              "text_chars": 671,
+              "text_sha256": "affcea1e6fe114715d6b05963d78158f211b8283c9c4d8d4917cd48ab009dc9c",
+              "links_sha256": "996580715355fd7fe827b27d91f4a0d162c64f6c8143e2eeeb6d6ccf3bf97e2a",
+              "outline_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "d62cd2258878828b5443ad1d91162b397d490c1c5503b39e8012a2c2a5e71486"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "859f9317a5673c52136b071600ef0cf28025d611508b18169f3b3a83ad76fca0"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "27dd3ac848d85a6db42f98e0982bf6e9d489142dcad30fe59fb41c12d7ab2d6d"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "e61f0fb13db8a6f9516b8fb40380c7ff26710237d2a4a68c9463cbc598278ba2"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "e8d76de235da9e493c7a71d49eb13d662579c5eb1de31445b80666221a9e6e34"
+                }
+              ]
+            },
+            "pdf_sha256": "fe1b3367ea59b2d11d6a5076e4cf1cf41bec35ee3995367675d9de4bdd5f9335"
+          },
+          "edit": {
+            "commands": [
+              [
+                "pdflatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ]
+            ],
+            "samples_ms": [
+              694.987247,
+              723.605169,
+              701.459835,
+              708.237402,
+              732.503907
+            ],
+            "median_ms": 708.237402,
+            "pdf": {
+              "structure_sha256": "6207585042fa5e3a8ad27dd730b25ff285fbca08d30494d38ec827d44b18ed50",
+              "pages": 5,
+              "links": 104,
+              "bookmarks": 0,
+              "text_chars": 672,
+              "text_sha256": "01198e815ce1ea3dee407589f00a5a49cbd9b505d3ae82d48826057fcc66e57c",
+              "links_sha256": "996580715355fd7fe827b27d91f4a0d162c64f6c8143e2eeeb6d6ccf3bf97e2a",
+              "outline_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "d62cd2258878828b5443ad1d91162b397d490c1c5503b39e8012a2c2a5e71486"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "859f9317a5673c52136b071600ef0cf28025d611508b18169f3b3a83ad76fca0"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "8611bc46b85c5d191d4cf5db3f24bdddb1f1afb54e392a7acf8f96a33a79f975"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "e61f0fb13db8a6f9516b8fb40380c7ff26710237d2a4a68c9463cbc598278ba2"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "e8d76de235da9e493c7a71d49eb13d662579c5eb1de31445b80666221a9e6e34"
+                }
+              ]
+            },
+            "pdf_sha256": "79e182506e62cb93d312523c1f3b49a819bf502266355b86d1f3fef4ad8fb625"
+          },
+          "pdf": {
+            "structure_sha256": "6207585042fa5e3a8ad27dd730b25ff285fbca08d30494d38ec827d44b18ed50",
+            "pages": 5,
+            "links": 104,
+            "bookmarks": 0,
+            "text_chars": 671,
+            "text_sha256": "affcea1e6fe114715d6b05963d78158f211b8283c9c4d8d4917cd48ab009dc9c",
+            "links_sha256": "996580715355fd7fe827b27d91f4a0d162c64f6c8143e2eeeb6d6ccf3bf97e2a",
+            "outline_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+            "dpi": 144,
+            "page_details": [
+              {
+                "size_pt": [
+                  453.543,
+                  255.118
+                ],
+                "width": 908,
+                "height": 511,
+                "rgb_sha256": "d62cd2258878828b5443ad1d91162b397d490c1c5503b39e8012a2c2a5e71486"
+              },
+              {
+                "size_pt": [
+                  453.543,
+                  255.118
+                ],
+                "width": 908,
+                "height": 511,
+                "rgb_sha256": "859f9317a5673c52136b071600ef0cf28025d611508b18169f3b3a83ad76fca0"
+              },
+              {
+                "size_pt": [
+                  453.543,
+                  255.118
+                ],
+                "width": 908,
+                "height": 511,
+                "rgb_sha256": "27dd3ac848d85a6db42f98e0982bf6e9d489142dcad30fe59fb41c12d7ab2d6d"
+              },
+              {
+                "size_pt": [
+                  453.543,
+                  255.118
+                ],
+                "width": 908,
+                "height": 511,
+                "rgb_sha256": "e61f0fb13db8a6f9516b8fb40380c7ff26710237d2a4a68c9463cbc598278ba2"
+              },
+              {
+                "size_pt": [
+                  453.543,
+                  255.118
+                ],
+                "width": 908,
+                "height": 511,
+                "rgb_sha256": "e8d76de235da9e493c7a71d49eb13d662579c5eb1de31445b80666221a9e6e34"
+              }
+            ]
+          },
+          "pdf_sha256": "563aca73f6df52892e92c018e0d4bc9e9030b8ffb8e93e324eab01c44b0c0249",
+          "samples_ms": [
+            1461.34523,
+            1419.076759,
+            1419.23094,
+            1487.488958,
+            1438.528139
+          ],
+          "median_ms": 1438.528,
           "preview_sha256": "fca082cdcf412587c8df70de7c6742a6ba061538ebe376275e577fa5fa415097"
         },
         "xelatex": {
+          "commands": [
+            [
+              "xetex",
+              "-progname=xelatex",
+              "-fmt=<private>/xelatex.fmt",
+              "-no-pdf",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "main.tex"
+            ],
+            [
+              "xetex",
+              "-progname=xelatex",
+              "-fmt=<private>/xelatex.fmt",
+              "-no-pdf",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "main.tex"
+            ],
+            [
+              "xdvipdfmx",
+              "-q",
+              "-o",
+              "main.pdf",
+              "main.xdv"
+            ]
+          ],
+          "first": {
+            "commands": [
+              [
+                "xetex",
+                "-progname=xelatex",
+                "-fmt=<private>/xelatex.fmt",
+                "-no-pdf",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ],
+              [
+                "xetex",
+                "-progname=xelatex",
+                "-fmt=<private>/xelatex.fmt",
+                "-no-pdf",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ],
+              [
+                "xdvipdfmx",
+                "-q",
+                "-o",
+                "main.pdf",
+                "main.xdv"
+              ]
+            ],
+            "samples_ms": [
+              1552.056308,
+              1525.220626,
+              1549.271013,
+              1573.742757,
+              1667.621229
+            ],
+            "median_ms": 1552.056308,
+            "pdf": {
+              "structure_sha256": "5b64834464ba5803fb7b3503030cf420674c10a016406f6299b0d1255c2f1f69",
+              "pages": 5,
+              "links": 104,
+              "bookmarks": 0,
+              "text_chars": 667,
+              "text_sha256": "47dadc31e668983bea0512bf162aac051ac6f9fa1eb119385fb313850f1bb36d",
+              "links_sha256": "471a506dc13e44033781c433c32c0a8fad9fb17519070f127eee35683cf6cc4e",
+              "outline_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    453.54,
+                    255.12
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "1eb05caafc59953bb32c412788819d99974e540b6254ce360ed1476440eef2b2"
+                },
+                {
+                  "size_pt": [
+                    453.54,
+                    255.12
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "8a25af5ad93ea088bff9007fb4005e207426d7f45d34fd37a2714049bd257bbd"
+                },
+                {
+                  "size_pt": [
+                    453.54,
+                    255.12
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "da612dbcc965e3fcb00725f8dfa4f097902648920cac8059ff8f8fad60df0781"
+                },
+                {
+                  "size_pt": [
+                    453.54,
+                    255.12
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "ebd1e878656f3df9f9eb2e223e6193d0e02fdc6dc0c24ef67809deb8f2413645"
+                },
+                {
+                  "size_pt": [
+                    453.54,
+                    255.12
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "987e78419c8f76bf357fa60a29f1cb2a3bc1eae718c4cf2240401a5e969f0fb0"
+                }
+              ]
+            },
+            "pdf_sha256": "167b67e759abc35a0b0aaddedee3e61535af8dd55ac0639049da334ab5cf1979"
+          },
+          "edit": {
+            "commands": [
+              [
+                "xetex",
+                "-progname=xelatex",
+                "-fmt=<private>/xelatex.fmt",
+                "-no-pdf",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ],
+              [
+                "xdvipdfmx",
+                "-q",
+                "-o",
+                "main.pdf",
+                "main.xdv"
+              ]
+            ],
+            "samples_ms": [
+              841.89363,
+              789.209625,
+              786.697447,
+              790.136208,
+              807.520653
+            ],
+            "median_ms": 790.136208,
+            "pdf": {
+              "structure_sha256": "5b64834464ba5803fb7b3503030cf420674c10a016406f6299b0d1255c2f1f69",
+              "pages": 5,
+              "links": 104,
+              "bookmarks": 0,
+              "text_chars": 668,
+              "text_sha256": "f724fdc7ca60e4000688b7457c04b4eb1ac2a50562cf88fd896fef494415f265",
+              "links_sha256": "471a506dc13e44033781c433c32c0a8fad9fb17519070f127eee35683cf6cc4e",
+              "outline_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    453.54,
+                    255.12
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "1eb05caafc59953bb32c412788819d99974e540b6254ce360ed1476440eef2b2"
+                },
+                {
+                  "size_pt": [
+                    453.54,
+                    255.12
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "8a25af5ad93ea088bff9007fb4005e207426d7f45d34fd37a2714049bd257bbd"
+                },
+                {
+                  "size_pt": [
+                    453.54,
+                    255.12
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "cc1749ddf029a115eaddf93ecbfa2f9e10954f865c12042aa7d892ce2c38eb14"
+                },
+                {
+                  "size_pt": [
+                    453.54,
+                    255.12
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "ebd1e878656f3df9f9eb2e223e6193d0e02fdc6dc0c24ef67809deb8f2413645"
+                },
+                {
+                  "size_pt": [
+                    453.54,
+                    255.12
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "987e78419c8f76bf357fa60a29f1cb2a3bc1eae718c4cf2240401a5e969f0fb0"
+                }
+              ]
+            },
+            "pdf_sha256": "e4939aa78ff0f21b88bfcc7afb4b075d21fed59b53ee55880d97c373119ea7be"
+          },
           "pdf": {
             "structure_sha256": "5b64834464ba5803fb7b3503030cf420674c10a016406f6299b0d1255c2f1f69",
             "pages": 5,
@@ -396,18 +1724,199 @@
               }
             ]
           },
-          "pdf_sha256": "2d7bd0b1a1e3460f3ad883707b4fa0f7bf40ae58da3773003b3c4f7e09470030",
+          "pdf_sha256": "190a582a9843d4a7e7bf21c01e1cd80e66b41b59e9cdc7ae2e8dbbf00111d88b",
           "samples_ms": [
-            1583.543165,
-            1599.798074,
-            1562.408952,
-            1550.26459,
-            1550.350674
+            1581.027509,
+            1578.651776,
+            1541.702636,
+            1564.839292,
+            1540.851143
           ],
-          "median_ms": 1562.409,
+          "median_ms": 1564.839,
           "preview_sha256": "970ae74ff8c5585394f967374552dc6514d89a9724c754f1dde5f34fa68cee01"
         },
         "lualatex": {
+          "commands": [
+            [
+              "lualatex",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "--draftmode",
+              "main.tex"
+            ],
+            [
+              "lualatex",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "main.tex"
+            ]
+          ],
+          "first": {
+            "commands": [
+              [
+                "lualatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "--draftmode",
+                "main.tex"
+              ],
+              [
+                "lualatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ]
+            ],
+            "samples_ms": [
+              3955.946038,
+              3991.422382,
+              4003.845235,
+              3940.608278,
+              3910.81536
+            ],
+            "median_ms": 3955.946038,
+            "pdf": {
+              "structure_sha256": "c02e8c61e291223801315b4f972101d1c6a0a8faeddc0f2468cdbcb5e43bd01c",
+              "pages": 5,
+              "links": 104,
+              "bookmarks": 0,
+              "text_chars": 669,
+              "text_sha256": "93187bda3c296de15020755499e47b30f506eb8dade5ccf23b4b99c05d885a96",
+              "links_sha256": "d8376aacafd13c31e4c7f512da542a1e48e5845bc2ad4958772c218e3ac3e30e",
+              "outline_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "cc868ad8cd7b2a0ddc9871f91499a5a9c988304277f88859cd43d096ffdc3873"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "9e36150c1eb634c0f9ab99eff43fa8cf629d68c270cfad7abbb67bc8a6f20224"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "3595fffef1eb72dcf38af1bee306ab6488d47f4bf0a8cd8112d5d440eb3b51e2"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "62c74fd91c9ef7e5859c33d1dc650444ebbf037b86d90ecc02624f89fc6a9bad"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "6b9d32c4c0a0d7c256ca59cc30a93eeddc407410c52f880d59d3ab1283fd36d7"
+                }
+              ]
+            },
+            "pdf_sha256": "c03d28ddf542af7bc25db77c006e51f5cdb7202dd6cec3af47b1839c2c7e4ae1"
+          },
+          "edit": {
+            "commands": [
+              [
+                "lualatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ]
+            ],
+            "samples_ms": [
+              1188.942582,
+              1198.206453,
+              1217.993006,
+              1154.796131,
+              1149.630913
+            ],
+            "median_ms": 1188.942582,
+            "pdf": {
+              "structure_sha256": "c02e8c61e291223801315b4f972101d1c6a0a8faeddc0f2468cdbcb5e43bd01c",
+              "pages": 5,
+              "links": 104,
+              "bookmarks": 0,
+              "text_chars": 670,
+              "text_sha256": "5f4f2f42962503947a38f0273dc2326ac61fca72f96b0ab6955a78550694f635",
+              "links_sha256": "d8376aacafd13c31e4c7f512da542a1e48e5845bc2ad4958772c218e3ac3e30e",
+              "outline_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "cc868ad8cd7b2a0ddc9871f91499a5a9c988304277f88859cd43d096ffdc3873"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "9e36150c1eb634c0f9ab99eff43fa8cf629d68c270cfad7abbb67bc8a6f20224"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "7af7e75156cdac8616482bd0cf2e1b103c657885cf7a72ccc33f1bd0431991c1"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "62c74fd91c9ef7e5859c33d1dc650444ebbf037b86d90ecc02624f89fc6a9bad"
+                },
+                {
+                  "size_pt": [
+                    453.543,
+                    255.118
+                  ],
+                  "width": 908,
+                  "height": 511,
+                  "rgb_sha256": "6b9d32c4c0a0d7c256ca59cc30a93eeddc407410c52f880d59d3ab1283fd36d7"
+                }
+              ]
+            },
+            "pdf_sha256": "459935b3985c555270f67cfa5c45a6ec28d15126d5c7113b6641bc94ff897599"
+          },
           "pdf": {
             "structure_sha256": "c02e8c61e291223801315b4f972101d1c6a0a8faeddc0f2468cdbcb5e43bd01c",
             "pages": 5,
@@ -466,20 +1975,21 @@
               }
             ]
           },
-          "pdf_sha256": "527b3d5097a277c3886d2cdba7f6f7cc3b9693f3d6ea7238bd8cd6c02a9bfac5",
+          "pdf_sha256": "3e48ef40bb9ddbd0bd246fff273ba2de1e0f6357ea523f4372f9c85b49d1b14c",
           "samples_ms": [
-            2273.849822,
-            2321.498101,
-            2353.947823,
-            2259.786152,
-            2320.329102
+            2394.96763,
+            2387.447896,
+            2333.820646,
+            2260.290589,
+            2345.475344
           ],
-          "median_ms": 2320.329,
+          "median_ms": 2345.475,
           "preview_sha256": "7befe425ed841924f0506cfa312a79bfbe3973cc8956895335637365d37d492c"
         }
       }
     },
     "lost-sample": {
+      "edited_sha256": "97eca1710795d196003f34269b31b7ab1c48c8f3d1436b3993fa24a19a8f05ac",
       "inputs": {
         "main.tex": "e472af4679cadc94b9b2ac2cb6e574a1434c0977ea53a13a843ed7741cd75433"
       },
@@ -488,6 +1998,99 @@
       "bibtex_runs": 0,
       "engines": {
         "latech": {
+          "commands": [
+            [
+              "latech",
+              "build",
+              "main.tex",
+              "--texlive-root",
+              "<texlive>"
+            ]
+          ],
+          "first": {
+            "commands": [
+              [
+                "latech",
+                "build",
+                "main.tex",
+                "--texlive-root",
+                "<texlive>"
+              ]
+            ],
+            "samples_ms": [
+              4332.658749,
+              4223.085126,
+              4433.074992,
+              4457.994643,
+              4308.231681
+            ],
+            "median_ms": 4332.658749,
+            "pdf": {
+              "structure_sha256": "7c946accb36d83cb2b8a1bf20ce9dbd5ef758053572b3d0d90fa6bb12ca87243",
+              "pages": 1,
+              "links": 7,
+              "bookmarks": 6,
+              "text_chars": 4254,
+              "text_sha256": "59baddab710163635730864ce5f03eaa358bcc8eafc213fa7883795d52c5372d",
+              "links_sha256": "bd38c5f4c3e4caee0daff5be61aaa6230ba3f2d08515b977a5b872dbc54e3e12",
+              "outline_sha256": "88094a92d5bc6dcd9394c13116aeeeb63cd345d9d992f9be3b795f10b3347d50",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "b2d2a04b243297602dd9d80af6b5391357aef61baa27549b32f1df0cf1a71b7b"
+                }
+              ]
+            },
+            "pdf_sha256": "c94ad261d642761c4b00e489f1a400701fb7afb23ed17b43a11f3e6778e40d4f"
+          },
+          "edit": {
+            "commands": [
+              [
+                "latech",
+                "build",
+                "main.tex",
+                "--texlive-root",
+                "<texlive>"
+              ]
+            ],
+            "samples_ms": [
+              86.981012,
+              249.100569,
+              246.092236,
+              257.183294,
+              258.754314
+            ],
+            "median_ms": 249.100569,
+            "pdf": {
+              "structure_sha256": "7c946accb36d83cb2b8a1bf20ce9dbd5ef758053572b3d0d90fa6bb12ca87243",
+              "pages": 1,
+              "links": 7,
+              "bookmarks": 6,
+              "text_chars": 4254,
+              "text_sha256": "7af0309e3d8a59abb8107d74c57af2e6e40c6e9dd3c27f34173a764513c47647",
+              "links_sha256": "bd38c5f4c3e4caee0daff5be61aaa6230ba3f2d08515b977a5b872dbc54e3e12",
+              "outline_sha256": "88094a92d5bc6dcd9394c13116aeeeb63cd345d9d992f9be3b795f10b3347d50",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "593991b466a55dd8f7ceb0db41616dd21518247a762e9036c1c30544fb57e028"
+                }
+              ]
+            },
+            "pdf_sha256": "9298256c777e77c7b3e51ef929ed7d0d3ab71e3061a18e65feceaa2b8b4a9864"
+          },
           "pdf": {
             "structure_sha256": "7c946accb36d83cb2b8a1bf20ce9dbd5ef758053572b3d0d90fa6bb12ca87243",
             "pages": 1,
@@ -510,18 +2113,127 @@
               }
             ]
           },
-          "pdf_sha256": "bd8fd4789166840edd14def5ec7f09477a35502ca6bc43e290444ba5ab28d6b5",
+          "pdf_sha256": "071e31944c451b618f54ddccab3dee91389533c28a536a08fc30b8d4ef5063f7",
           "samples_ms": [
-            332.308884,
-            328.149648,
-            336.282542,
-            348.424571,
-            346.775278
+            352.756785,
+            330.989579,
+            336.358152,
+            339.516637,
+            320.504632
           ],
-          "median_ms": 336.283,
+          "median_ms": 336.358,
           "preview_sha256": "00803a8bc5765e06be6886548a8ebb6f0767dfaebc53a8b0aeef1c9608ec6bad"
         },
         "pdflatex": {
+          "commands": [
+            [
+              "pdflatex",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "-draftmode",
+              "main.tex"
+            ],
+            [
+              "pdflatex",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "main.tex"
+            ]
+          ],
+          "first": {
+            "commands": [
+              [
+                "pdflatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "-draftmode",
+                "main.tex"
+              ],
+              [
+                "pdflatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ]
+            ],
+            "samples_ms": [
+              1164.651197,
+              1137.736762,
+              1139.499532,
+              1121.29923,
+              1134.465454
+            ],
+            "median_ms": 1137.736762,
+            "pdf": {
+              "structure_sha256": "7c946accb36d83cb2b8a1bf20ce9dbd5ef758053572b3d0d90fa6bb12ca87243",
+              "pages": 1,
+              "links": 7,
+              "bookmarks": 6,
+              "text_chars": 4254,
+              "text_sha256": "59baddab710163635730864ce5f03eaa358bcc8eafc213fa7883795d52c5372d",
+              "links_sha256": "bd38c5f4c3e4caee0daff5be61aaa6230ba3f2d08515b977a5b872dbc54e3e12",
+              "outline_sha256": "88094a92d5bc6dcd9394c13116aeeeb63cd345d9d992f9be3b795f10b3347d50",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "b2d2a04b243297602dd9d80af6b5391357aef61baa27549b32f1df0cf1a71b7b"
+                }
+              ]
+            },
+            "pdf_sha256": "8de52c8a52b1a0075116a6ca13c8acb6e4329b580bc8b39f58818a14138cc834"
+          },
+          "edit": {
+            "commands": [
+              [
+                "pdflatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ]
+            ],
+            "samples_ms": [
+              590.395908,
+              549.828476,
+              589.625629,
+              646.379627,
+              552.532943
+            ],
+            "median_ms": 589.625629,
+            "pdf": {
+              "structure_sha256": "7c946accb36d83cb2b8a1bf20ce9dbd5ef758053572b3d0d90fa6bb12ca87243",
+              "pages": 1,
+              "links": 7,
+              "bookmarks": 6,
+              "text_chars": 4254,
+              "text_sha256": "7af0309e3d8a59abb8107d74c57af2e6e40c6e9dd3c27f34173a764513c47647",
+              "links_sha256": "bd38c5f4c3e4caee0daff5be61aaa6230ba3f2d08515b977a5b872dbc54e3e12",
+              "outline_sha256": "88094a92d5bc6dcd9394c13116aeeeb63cd345d9d992f9be3b795f10b3347d50",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "593991b466a55dd8f7ceb0db41616dd21518247a762e9036c1c30544fb57e028"
+                }
+              ]
+            },
+            "pdf_sha256": "e52454d18e01c843ef0c8b153029899e662a530e3d9864baeeb4983ef68e0bad"
+          },
           "pdf": {
             "structure_sha256": "7c946accb36d83cb2b8a1bf20ce9dbd5ef758053572b3d0d90fa6bb12ca87243",
             "pages": 1,
@@ -544,18 +2256,161 @@
               }
             ]
           },
-          "pdf_sha256": "74dec465a621189bc4e89aa4a0eff8d5c330d23c8fa7557bb7a9f160d31d5de2",
+          "pdf_sha256": "c36d2376f8865d9fd218b5d9ae5b1043ca659bd38868df0a6b1f2ae8201ecfce",
           "samples_ms": [
-            1183.423782,
-            1112.336877,
-            1127.526155,
-            1172.359252,
-            1169.447729
+            1167.146487,
+            1122.812023,
+            1161.936836,
+            1103.095508,
+            1182.224834
           ],
-          "median_ms": 1169.448,
+          "median_ms": 1161.937,
           "preview_sha256": "00803a8bc5765e06be6886548a8ebb6f0767dfaebc53a8b0aeef1c9608ec6bad"
         },
         "xelatex": {
+          "commands": [
+            [
+              "xetex",
+              "-progname=xelatex",
+              "-fmt=<private>/xelatex.fmt",
+              "-no-pdf",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "main.tex"
+            ],
+            [
+              "xetex",
+              "-progname=xelatex",
+              "-fmt=<private>/xelatex.fmt",
+              "-no-pdf",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "main.tex"
+            ],
+            [
+              "xdvipdfmx",
+              "-q",
+              "-o",
+              "main.pdf",
+              "main.xdv"
+            ]
+          ],
+          "first": {
+            "commands": [
+              [
+                "xetex",
+                "-progname=xelatex",
+                "-fmt=<private>/xelatex.fmt",
+                "-no-pdf",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ],
+              [
+                "xetex",
+                "-progname=xelatex",
+                "-fmt=<private>/xelatex.fmt",
+                "-no-pdf",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ],
+              [
+                "xdvipdfmx",
+                "-q",
+                "-o",
+                "main.pdf",
+                "main.xdv"
+              ]
+            ],
+            "samples_ms": [
+              5960.161199,
+              5759.563483,
+              5965.790981,
+              5692.851202,
+              6021.565876
+            ],
+            "median_ms": 5960.161199,
+            "pdf": {
+              "structure_sha256": "4bf4f8714baa1cfeb707322591b62e97c7275afe3d7d858bfa3bd8a25b21b079",
+              "pages": 1,
+              "links": 7,
+              "bookmarks": 6,
+              "text_chars": 4227,
+              "text_sha256": "c39558dff7fd025c0cd0fe11d0f62d22f79363e93af43855209826e429913b27",
+              "links_sha256": "5bcf8bb8da3d1e4ffd264c8c29c2702029cfafc412ef6ca48b8cb42110c1f370",
+              "outline_sha256": "2da9cb4760435e19d1b327647642f3451dd38ae65751ef7ba744af808b653979",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "909b514171aa935ca671b4bb17c4ce8eaf64f7cbbca126c1581bbe72327ba99e"
+                }
+              ]
+            },
+            "pdf_sha256": "47d00631f2d54927ac6f82b88c1ec3c6d5ad8fec9ebd0f8d88cd4b91e5301905"
+          },
+          "edit": {
+            "commands": [
+              [
+                "xetex",
+                "-progname=xelatex",
+                "-fmt=<private>/xelatex.fmt",
+                "-no-pdf",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ],
+              [
+                "xdvipdfmx",
+                "-q",
+                "-o",
+                "main.pdf",
+                "main.xdv"
+              ]
+            ],
+            "samples_ms": [
+              2993.374327,
+              2855.563283,
+              2959.719307,
+              2881.542506,
+              2963.789809
+            ],
+            "median_ms": 2959.719307,
+            "pdf": {
+              "structure_sha256": "4bf4f8714baa1cfeb707322591b62e97c7275afe3d7d858bfa3bd8a25b21b079",
+              "pages": 1,
+              "links": 7,
+              "bookmarks": 6,
+              "text_chars": 4227,
+              "text_sha256": "d6f93967e6a7364f2a207267a3088e8a7e526fd3fe39c9f6d0e24bd482c795cd",
+              "links_sha256": "5bcf8bb8da3d1e4ffd264c8c29c2702029cfafc412ef6ca48b8cb42110c1f370",
+              "outline_sha256": "2da9cb4760435e19d1b327647642f3451dd38ae65751ef7ba744af808b653979",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "11167b7f208a0d5740f289c6df1f780235f81979c562135aa05939bd842ea858"
+                }
+              ]
+            },
+            "pdf_sha256": "1c088e60232b1b847b6668166cbb4386a01403330f99acc908d60531090e0000"
+          },
           "pdf": {
             "structure_sha256": "4bf4f8714baa1cfeb707322591b62e97c7275afe3d7d858bfa3bd8a25b21b079",
             "pages": 1,
@@ -578,18 +2433,127 @@
               }
             ]
           },
-          "pdf_sha256": "ab571c08078d9fcc472c17a4e19cd57eea93f93964fe3654ed67dcfe26fd52cf",
+          "pdf_sha256": "b001bda47618675863b2c5103218a8603b2123520213ce897e644598c9da8016",
           "samples_ms": [
-            5898.406772,
-            5816.893345,
-            5629.528568,
-            5727.630862,
-            6045.726611
+            5929.10546,
+            5739.918773,
+            6251.687016,
+            5996.224758,
+            5861.421546
           ],
-          "median_ms": 5816.893,
+          "median_ms": 5929.105,
           "preview_sha256": "72c98dc7e2788cd046b3c5723b87bb3aca17141c711ade6278b0e5ff6663fb08"
         },
         "lualatex": {
+          "commands": [
+            [
+              "lualatex",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "--draftmode",
+              "main.tex"
+            ],
+            [
+              "lualatex",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "main.tex"
+            ]
+          ],
+          "first": {
+            "commands": [
+              [
+                "lualatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "--draftmode",
+                "main.tex"
+              ],
+              [
+                "lualatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ]
+            ],
+            "samples_ms": [
+              9003.145479,
+              8938.736215,
+              9047.674544,
+              9015.156784,
+              8920.150302
+            ],
+            "median_ms": 9003.145479,
+            "pdf": {
+              "structure_sha256": "920729c7a4ce63847a45eaaec9df19ff8c1e0ff4cecb2d8de6acad4ec87eea2c",
+              "pages": 1,
+              "links": 7,
+              "bookmarks": 6,
+              "text_chars": 4199,
+              "text_sha256": "1ec65773a3516ee89196457e759a49ae1b95be11ce160bbe015da28baa842910",
+              "links_sha256": "5c61573e72f1fe051f5ff991499bf82545e92c8268ba781ec4bfaa16126ae552",
+              "outline_sha256": "fb2af70190627dd595d83d00963dc6500eaba48819a8f32cb347147457a8495e",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "49fa9725edf930d8d02950a32349288b4ae95475c21ce5f989e4ec6f9bb90c9e"
+                }
+              ]
+            },
+            "pdf_sha256": "2080dcab1163fc8f57579dfcfcfa46e62669b49ba537fc702c7b2136d3ba82bc"
+          },
+          "edit": {
+            "commands": [
+              [
+                "lualatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ]
+            ],
+            "samples_ms": [
+              3529.763554,
+              3567.083378,
+              3662.031449,
+              3551.767242,
+              3727.436752
+            ],
+            "median_ms": 3567.083378,
+            "pdf": {
+              "structure_sha256": "920729c7a4ce63847a45eaaec9df19ff8c1e0ff4cecb2d8de6acad4ec87eea2c",
+              "pages": 1,
+              "links": 7,
+              "bookmarks": 6,
+              "text_chars": 4199,
+              "text_sha256": "caf809a6e4118138d09462bf4b9994ec769319fe9cef70c2b06f2a42391cf7ae",
+              "links_sha256": "5c61573e72f1fe051f5ff991499bf82545e92c8268ba781ec4bfaa16126ae552",
+              "outline_sha256": "fb2af70190627dd595d83d00963dc6500eaba48819a8f32cb347147457a8495e",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "7c0a756af3d3149a62cb68cc039d086446eecc32297b0c27c0409a616ab978ff"
+                }
+              ]
+            },
+            "pdf_sha256": "bc4ed208c0f182c53eadefb97abf16cf7cdf78661f444c3cf613cad7f8dd41d7"
+          },
           "pdf": {
             "structure_sha256": "920729c7a4ce63847a45eaaec9df19ff8c1e0ff4cecb2d8de6acad4ec87eea2c",
             "pages": 1,
@@ -612,20 +2576,21 @@
               }
             ]
           },
-          "pdf_sha256": "6f28f12a309b8c5475ce6f78618f26b19096561a5d5c9a5470474a214fe93da7",
+          "pdf_sha256": "9673f309549e6ee749a3ed9f27c5ec2564f3c3fb7556bd6cd4c9b95806408287",
           "samples_ms": [
-            7017.409101,
-            6985.285089,
-            7107.68038,
-            7533.740748,
-            7102.897431
+            7142.79532,
+            6932.740524,
+            7188.562246,
+            6846.285262,
+            7199.034851
           ],
-          "median_ms": 7102.897,
+          "median_ms": 7142.795,
           "preview_sha256": "199742ea84001ca82a876d269558949dbfb8734d267fa2fd977411ed5b077517"
         }
       }
     },
     "thermal-ring": {
+      "edited_sha256": "42c4ab8b3aaffc31ab91031a25a28efff632453e8110cc26fabbf35151fb6545",
       "inputs": {
         "main.tex": "4471bb00f94e73e2912931b98743cd8ce2039269d7c75d17d4db5c0933443250",
         "references.bib": "6ca8cddb7fbbeea889674597b4e26b35c0ab8d826266ee989344717872b15e29"
@@ -635,8 +2600,119 @@
       "bibtex_runs": 2,
       "engines": {
         "latech": {
+          "commands": [
+            [
+              "latech",
+              "build",
+              "main.tex",
+              "--texlive-root",
+              "<texlive>"
+            ]
+          ],
+          "first": {
+            "commands": [
+              [
+                "latech",
+                "build",
+                "main.tex",
+                "--texlive-root",
+                "<texlive>"
+              ]
+            ],
+            "samples_ms": [
+              4201.877472,
+              4258.058867,
+              4188.137552,
+              4228.451418,
+              4226.373411
+            ],
+            "median_ms": 4226.373411,
+            "pdf": {
+              "structure_sha256": "9994ec0f28c0b5f044dfbc1fe625c676185d994ce3218c5e56835ccd74237ed2",
+              "pages": 2,
+              "links": 11,
+              "bookmarks": 7,
+              "text_chars": 7536,
+              "text_sha256": "c5c7127b9d1feeff89451a601721c5c19694c0937cfe69bf2178ffd5b907a21f",
+              "links_sha256": "5848f58f34deb392b03dcaa2158da8935fa34591fe406bbfeeabf73261a1a4b8",
+              "outline_sha256": "ba933dec9f1a9f53c4cea8595f73b4ccac72de09e5715e5d6b5190f351df08c2",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "aa0b172b51c2f09a067038f6486f3e68f743f3c5a07cde6fba61da623289b1d9"
+                },
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "5b539fabb2a23ac440da63fc97fe554e1d5c70a40d0669960c4aab48f12c7ac0"
+                }
+              ]
+            },
+            "pdf_sha256": "92418fea2dbbaf8685bf7d8b51481d080cff7aa6ecbd1da9d9ceb99009903dc0"
+          },
+          "edit": {
+            "commands": [
+              [
+                "latech",
+                "build",
+                "main.tex",
+                "--texlive-root",
+                "<texlive>"
+              ]
+            ],
+            "samples_ms": [
+              49.573904,
+              136.41225,
+              46.173304,
+              50.74403,
+              47.133584
+            ],
+            "median_ms": 49.573904,
+            "pdf": {
+              "structure_sha256": "9994ec0f28c0b5f044dfbc1fe625c676185d994ce3218c5e56835ccd74237ed2",
+              "pages": 2,
+              "links": 11,
+              "bookmarks": 7,
+              "text_chars": 7536,
+              "text_sha256": "c9631d4a9986880cb9d8e86c1deb1562a34eeb72862c5077116918f1aa648e3a",
+              "links_sha256": "5848f58f34deb392b03dcaa2158da8935fa34591fe406bbfeeabf73261a1a4b8",
+              "outline_sha256": "ba933dec9f1a9f53c4cea8595f73b4ccac72de09e5715e5d6b5190f351df08c2",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "114bd86cde9a6c7b4bdbaec5e21047d47f88fb13a4cad98757cb75cbe3d36583"
+                },
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "5b539fabb2a23ac440da63fc97fe554e1d5c70a40d0669960c4aab48f12c7ac0"
+                }
+              ]
+            },
+            "pdf_sha256": "6f7af7c898b0db9539835ab87431f08cad90698d7bc94a16a3b447be417c9705"
+          },
           "pdf": {
-            "structure_sha256": "846323cae979f8e2b8769f1f021f23dc98686122848c0dce4f5426168ff159ff",
+            "structure_sha256": "9994ec0f28c0b5f044dfbc1fe625c676185d994ce3218c5e56835ccd74237ed2",
             "pages": 2,
             "links": 11,
             "bookmarks": 7,
@@ -666,18 +2742,169 @@
               }
             ]
           },
-          "pdf_sha256": "0140bbb95717b5f35a93e77f7dfc34585e2f54126f3b2ece8ca541ac7a496050",
+          "pdf_sha256": "92418fea2dbbaf8685bf7d8b51481d080cff7aa6ecbd1da9d9ceb99009903dc0",
           "samples_ms": [
-            265.233998,
-            222.09814,
-            237.367639,
-            219.741788,
-            210.74436
+            220.972702,
+            217.464151,
+            218.011847,
+            229.212582,
+            210.537619
           ],
-          "median_ms": 222.098,
+          "median_ms": 218.012,
           "preview_sha256": "2381aa8036f1e48def563c8ed5da170d781b1574ac5667ba381fd0f98143900e"
         },
         "pdflatex": {
+          "commands": [
+            [
+              "pdflatex",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "-draftmode",
+              "main.tex"
+            ],
+            [
+              "bibtex",
+              "main"
+            ],
+            [
+              "pdflatex",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "-draftmode",
+              "main.tex"
+            ],
+            [
+              "pdflatex",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "main.tex"
+            ]
+          ],
+          "first": {
+            "commands": [
+              [
+                "pdflatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "-draftmode",
+                "main.tex"
+              ],
+              [
+                "bibtex",
+                "main"
+              ],
+              [
+                "pdflatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "-draftmode",
+                "main.tex"
+              ],
+              [
+                "pdflatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ]
+            ],
+            "samples_ms": [
+              853.564916,
+              795.79191,
+              807.223236,
+              795.214308,
+              769.476718
+            ],
+            "median_ms": 795.79191,
+            "pdf": {
+              "structure_sha256": "9994ec0f28c0b5f044dfbc1fe625c676185d994ce3218c5e56835ccd74237ed2",
+              "pages": 2,
+              "links": 11,
+              "bookmarks": 7,
+              "text_chars": 7875,
+              "text_sha256": "c73472ff143dfd71a44522a23e9f57a314522a94c32067b19668d01178948d25",
+              "links_sha256": "5848f58f34deb392b03dcaa2158da8935fa34591fe406bbfeeabf73261a1a4b8",
+              "outline_sha256": "ba933dec9f1a9f53c4cea8595f73b4ccac72de09e5715e5d6b5190f351df08c2",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "aa0b172b51c2f09a067038f6486f3e68f743f3c5a07cde6fba61da623289b1d9"
+                },
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "5b539fabb2a23ac440da63fc97fe554e1d5c70a40d0669960c4aab48f12c7ac0"
+                }
+              ]
+            },
+            "pdf_sha256": "0d159d6cdbd2c06f9e0d53f72f762dbdb3d5a172ce1180ce2d08406a13c3964d"
+          },
+          "edit": {
+            "commands": [
+              [
+                "pdflatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ]
+            ],
+            "samples_ms": [
+              302.550979,
+              262.671113,
+              272.707782,
+              280.56833,
+              264.145471
+            ],
+            "median_ms": 272.707782,
+            "pdf": {
+              "structure_sha256": "9994ec0f28c0b5f044dfbc1fe625c676185d994ce3218c5e56835ccd74237ed2",
+              "pages": 2,
+              "links": 11,
+              "bookmarks": 7,
+              "text_chars": 7875,
+              "text_sha256": "d6128c2051e09b6ab6a012e2ec8e1950be6a3d446f67c5b229acd97216530f78",
+              "links_sha256": "5848f58f34deb392b03dcaa2158da8935fa34591fe406bbfeeabf73261a1a4b8",
+              "outline_sha256": "ba933dec9f1a9f53c4cea8595f73b4ccac72de09e5715e5d6b5190f351df08c2",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "114bd86cde9a6c7b4bdbaec5e21047d47f88fb13a4cad98757cb75cbe3d36583"
+                },
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "5b539fabb2a23ac440da63fc97fe554e1d5c70a40d0669960c4aab48f12c7ac0"
+                }
+              ]
+            },
+            "pdf_sha256": "a9b3d3807c6dd0db7f36987e97681e83a6c876e7596379ae00d5e2f73bf91818"
+          },
           "pdf": {
             "structure_sha256": "9994ec0f28c0b5f044dfbc1fe625c676185d994ce3218c5e56835ccd74237ed2",
             "pages": 2,
@@ -709,18 +2936,207 @@
               }
             ]
           },
-          "pdf_sha256": "37ea1af769e5409fdf746aeaff502873c36fa565088788282890713cd499573a",
+          "pdf_sha256": "b70831e158448e734f9d5122fa1cc7aa7d2107ba3f9e130b34bf87cb3cefa32b",
           "samples_ms": [
-            831.111692,
-            953.476672,
-            866.816436,
-            873.868031,
-            851.130687
+            804.988021,
+            813.765451,
+            747.679188,
+            750.346993,
+            797.084795
           ],
-          "median_ms": 866.816,
+          "median_ms": 797.085,
           "preview_sha256": "2381aa8036f1e48def563c8ed5da170d781b1574ac5667ba381fd0f98143900e"
         },
         "xelatex": {
+          "commands": [
+            [
+              "xetex",
+              "-progname=xelatex",
+              "-fmt=<private>/xelatex.fmt",
+              "-no-pdf",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "main.tex"
+            ],
+            [
+              "bibtex",
+              "main"
+            ],
+            [
+              "xetex",
+              "-progname=xelatex",
+              "-fmt=<private>/xelatex.fmt",
+              "-no-pdf",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "main.tex"
+            ],
+            [
+              "xetex",
+              "-progname=xelatex",
+              "-fmt=<private>/xelatex.fmt",
+              "-no-pdf",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "main.tex"
+            ],
+            [
+              "xdvipdfmx",
+              "-q",
+              "-o",
+              "main.pdf",
+              "main.xdv"
+            ]
+          ],
+          "first": {
+            "commands": [
+              [
+                "xetex",
+                "-progname=xelatex",
+                "-fmt=<private>/xelatex.fmt",
+                "-no-pdf",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ],
+              [
+                "bibtex",
+                "main"
+              ],
+              [
+                "xetex",
+                "-progname=xelatex",
+                "-fmt=<private>/xelatex.fmt",
+                "-no-pdf",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ],
+              [
+                "xetex",
+                "-progname=xelatex",
+                "-fmt=<private>/xelatex.fmt",
+                "-no-pdf",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ],
+              [
+                "xdvipdfmx",
+                "-q",
+                "-o",
+                "main.pdf",
+                "main.xdv"
+              ]
+            ],
+            "samples_ms": [
+              1067.024804,
+              1035.826966,
+              1031.595468,
+              1037.932938,
+              1071.416229
+            ],
+            "median_ms": 1037.932938,
+            "pdf": {
+              "structure_sha256": "97aafb2e2dd2a6d29cf64a9fda7d7db37e0b1b46745d9bc7854128c5f476b73b",
+              "pages": 2,
+              "links": 11,
+              "bookmarks": 0,
+              "text_chars": 7559,
+              "text_sha256": "d73183c8383271b8e2bcd4c60eb889308e761b123efa70aa98f0d9797fdc2b48",
+              "links_sha256": "14a22e68dd28e91582f22ff263716eb320e4bb34a89b70144e081101d17e684f",
+              "outline_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "07594126565121ab112ed7b00e6a27cc0f7a0e1990dd81a12a9047dd8a98faae"
+                },
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "a592941aab95dae3f737c9a0a0f1e462d7b68f55b40c3e6c21cb2c2732e5546c"
+                }
+              ]
+            },
+            "pdf_sha256": "54aeeb56bcd3bfaaeadbb05cfc071a80b075cc7cd7215a0695cae288e0e11fa9"
+          },
+          "edit": {
+            "commands": [
+              [
+                "xetex",
+                "-progname=xelatex",
+                "-fmt=<private>/xelatex.fmt",
+                "-no-pdf",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ],
+              [
+                "xdvipdfmx",
+                "-q",
+                "-o",
+                "main.pdf",
+                "main.xdv"
+              ]
+            ],
+            "samples_ms": [
+              366.389005,
+              388.275486,
+              353.50241,
+              383.933873,
+              430.34728
+            ],
+            "median_ms": 383.933873,
+            "pdf": {
+              "structure_sha256": "97aafb2e2dd2a6d29cf64a9fda7d7db37e0b1b46745d9bc7854128c5f476b73b",
+              "pages": 2,
+              "links": 11,
+              "bookmarks": 0,
+              "text_chars": 7559,
+              "text_sha256": "a4a546fb2aff1a1c149e03eb32badca8b89c094d8cc435a59bf9b817de40c384",
+              "links_sha256": "14a22e68dd28e91582f22ff263716eb320e4bb34a89b70144e081101d17e684f",
+              "outline_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "bac16e08afd1383338522d61e6bb584f1bdc346240b7534e7842a62ca5626565"
+                },
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "a592941aab95dae3f737c9a0a0f1e462d7b68f55b40c3e6c21cb2c2732e5546c"
+                }
+              ]
+            },
+            "pdf_sha256": "8f479e8cfb813587b9b04ff9d1dffce8988370dcbed397d4795fdc1f36340f33"
+          },
           "pdf": {
             "structure_sha256": "97aafb2e2dd2a6d29cf64a9fda7d7db37e0b1b46745d9bc7854128c5f476b73b",
             "pages": 2,
@@ -752,18 +3168,169 @@
               }
             ]
           },
-          "pdf_sha256": "806430e38817a706c0a78a00c78df9fece2989a1b0ca57f0260c4147a56d3e29",
+          "pdf_sha256": "acc81464c4ee3660fda859cab81e8913088d7768f56cb23fd629b98bb7d4e1ed",
           "samples_ms": [
-            1260.034697,
-            1184.782511,
-            1155.836486,
-            1147.869616,
-            1159.169544
+            1077.831878,
+            1061.873751,
+            1058.667649,
+            1059.383321,
+            1066.313847
           ],
-          "median_ms": 1159.17,
+          "median_ms": 1061.874,
           "preview_sha256": "92e83dbae5386ed83f21e8f671c679a661f0ea8272ac23bdcb45a6bfeb1bc9f0"
         },
         "lualatex": {
+          "commands": [
+            [
+              "lualatex",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "--draftmode",
+              "main.tex"
+            ],
+            [
+              "bibtex",
+              "main"
+            ],
+            [
+              "lualatex",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "--draftmode",
+              "main.tex"
+            ],
+            [
+              "lualatex",
+              "-no-shell-escape",
+              "-interaction=nonstopmode",
+              "-halt-on-error",
+              "main.tex"
+            ]
+          ],
+          "first": {
+            "commands": [
+              [
+                "lualatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "--draftmode",
+                "main.tex"
+              ],
+              [
+                "bibtex",
+                "main"
+              ],
+              [
+                "lualatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "--draftmode",
+                "main.tex"
+              ],
+              [
+                "lualatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ]
+            ],
+            "samples_ms": [
+              3923.346644,
+              3755.309246,
+              3837.584884,
+              3888.960788,
+              3929.913369
+            ],
+            "median_ms": 3888.960788,
+            "pdf": {
+              "structure_sha256": "5fb98ac88f5f0fdee0c404f906a49f562a97a6ccfee4ae96d2d467e9a57ad822",
+              "pages": 2,
+              "links": 11,
+              "bookmarks": 7,
+              "text_chars": 7789,
+              "text_sha256": "b17a446c2b60f3f6afc5abbcff454553df45132d9da4b35a0cd90bb872f4f708",
+              "links_sha256": "25173c2162b2ef85b84e81a4a0ff36efc2ba05ead0b750abf8d749f34a99c322",
+              "outline_sha256": "7ede44b27d7a3282186e6fc9409468e9a2103cf777cdf45bced0d82cf693c011",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "20e7ad7e4801779c52b17e6cd436d93ff7caccd1cc2796388501b6f48ff8a385"
+                },
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "378a46baa8d05ca52648ff9f13da7b4e621f2c4546bbe504bf829aa96129c106"
+                }
+              ]
+            },
+            "pdf_sha256": "d700db6e242ad466482902af79a317ff65afe24e98ec0ff9b4352c183b4e8da2"
+          },
+          "edit": {
+            "commands": [
+              [
+                "lualatex",
+                "-no-shell-escape",
+                "-interaction=nonstopmode",
+                "-halt-on-error",
+                "main.tex"
+              ]
+            ],
+            "samples_ms": [
+              830.882471,
+              753.695103,
+              785.626038,
+              797.218679,
+              780.138074
+            ],
+            "median_ms": 785.626038,
+            "pdf": {
+              "structure_sha256": "5fb98ac88f5f0fdee0c404f906a49f562a97a6ccfee4ae96d2d467e9a57ad822",
+              "pages": 2,
+              "links": 11,
+              "bookmarks": 7,
+              "text_chars": 7789,
+              "text_sha256": "8802012314f6f0b117735eb2ceeeb33397ef44567ec4897a0c3df4850a50d1e5",
+              "links_sha256": "25173c2162b2ef85b84e81a4a0ff36efc2ba05ead0b750abf8d749f34a99c322",
+              "outline_sha256": "7ede44b27d7a3282186e6fc9409468e9a2103cf777cdf45bced0d82cf693c011",
+              "dpi": 144,
+              "page_details": [
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "1043c06ac902c6cc1a264cd0c806b6a408032e77ab52a104191c12d7b2cbe9f5"
+                },
+                {
+                  "size_pt": [
+                    612.0,
+                    792.0
+                  ],
+                  "width": 1224,
+                  "height": 1584,
+                  "rgb_sha256": "378a46baa8d05ca52648ff9f13da7b4e621f2c4546bbe504bf829aa96129c106"
+                }
+              ]
+            },
+            "pdf_sha256": "2b5ca4392ce33054b4c41f79302d612c19f9825415ddc08cc81aba42e561fb15"
+          },
           "pdf": {
             "structure_sha256": "5fb98ac88f5f0fdee0c404f906a49f562a97a6ccfee4ae96d2d467e9a57ad822",
             "pages": 2,
@@ -795,22 +3362,19 @@
               }
             ]
           },
-          "pdf_sha256": "14c4a0cba7198121e86882386fa451f5ca53486453a0fd40a211760b883469a4",
+          "pdf_sha256": "4c0cac11d904e4690885c257957b019932b18df837aa8fba39e8eb1c5e1f0681",
           "samples_ms": [
-            2432.452713,
-            2399.922892,
-            2423.027234,
-            2369.471503,
-            2512.712844
+            2226.360832,
+            2152.013803,
+            2083.937879,
+            2138.993582,
+            2210.772465
           ],
-          "median_ms": 2423.027,
+          "median_ms": 2152.014,
           "preview_sha256": "62625a15221e1dde4c1420014193503783dd02f0b6484fb551a7de68a6618a55"
         }
       }
     }
   },
-  "first_use": {
-    "project": "charging-curve",
-    "ms": 4564.61108
-  }
+  "first_use": null
 }

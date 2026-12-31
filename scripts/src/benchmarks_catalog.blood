@@ -4,6 +4,7 @@ namespace latech.scripts.showcase
 // selected by a previously published file.
 @derive(std.Json)
 priv struct BenchmarkRow {
+    @std.Json(omit_empty) scenario: str = ""
     benchmark: str
     competitor: str
     reference_ms: Summary
@@ -29,7 +30,7 @@ priv struct Suite {
 priv struct Catalog {
     @std.Json(rename: "schemaVersion") schema_version: u64 = 2
     gallery: Suite
-    gallery_first_use_ms: f64
+    @std.Json(omit_empty) gallery_first_use_ms: Option<f64>
     compiler: Suite
     compiler_first_use: MedianUsage
     editor: Suite
@@ -66,22 +67,19 @@ priv fn benchmark_catalog() -> Catalog needs { std.sys.Fs }
     let report = std.json.decode<Report>(raw)?
     validate(report)?
     if report.inspection.is_none() { fail Error { reason: "expected a Blood gallery" } }
-    let .Some(cold) = report.first_use else { fail Error { reason: "expected a separate first-use measurement" } }
+    let setup: Option<f64> = if report.scenarios { .None } else {
+        let .Some(cold) = report.first_use else { fail Error { reason: "expected a separate first-use measurement" } }
+        .Some(cold.ms)
+    }
     let suite = Suite {
         source: source.clone(), sha256: latech.scripts.archive.digest(raw),
-        revision: report.revision.clone(), date: report.date.clone()
-    }
-    for p in gallery() {
-        let item = report.cases.get(p.id)?
-        let native = item.engines.get("latech")?
-        let name = p.title.split(" · ")[0].clone()
-        for engine in ["pdflatex", "xelatex", "lualatex"] {
-            let other = item.engines.get(engine)?
-            suite.rows.push(comparison_row(name, label(engine), native.samples_ms, other.samples_ms)?)
-        }
+        revision: report.revision.clone(), date: report.date.clone(), rows: gallery_rows(report)?
     }
     let (compiler, compiler_first_use) = compiler_suite()?
-    Catalog { gallery: move suite, gallery_first_use_ms: cold.ms, compiler, compiler_first_use, editor: editor_suite()? }
+    Catalog {
+        schema_version: if report.scenarios { 3 } else { 2 },
+        gallery: move suite, gallery_first_use_ms: setup, compiler, compiler_first_use, editor: editor_suite()?
+    }
 }
 
 priv fn time_cell(summary: Summary, full: bool) -> str {
@@ -106,10 +104,19 @@ priv fn catalog_markdown(data: Catalog, full: bool) -> str {
     let prefix = if full { "../" } else { "" }
     let results = data.gallery
     let range = if full { " (minimum–maximum)" } else { "" }
-    let out = "Median wall time$range in milliseconds. **Ratio** divides the competitor’s median by Latech’s. Above 1× favors Latech. Wins count rounds in which Latech finished sooner.\n\n"
-    out.push("### Complete gallery builds\n\nLatech `${results.revision[..8]}` · ${results.date} · [Raw samples]($prefix${results.source}) · [PDFs and method](${prefix}docs/showcase/README.md#method)\n\n")
-    out.push(timing_rows(results.rows, full))
-    out.push("\n**First use.** With an empty Latech format cache, the PGFPlots paper took ${seconds(data.gallery_first_use_ms)} seconds in a separate build. All timed rounds above used warm formats.")
+    let legend = "Median wall time$range in milliseconds. **Ratio** divides the competitor’s median by Latech’s. Above 1× favors Latech. Wins count rounds in which Latech finished sooner."
+    let source = "Latech `${results.revision[..8]}` · ${results.date} · [Raw samples]($prefix${results.source}) · [PDFs and method](${prefix}docs/showcase/README.md#method)"
+    let out = ""
+    if data.gallery_first_use_ms is .Some(ms) {
+        out.push("$legend\n\n### Complete gallery builds\n\n$source\n\n")
+        out.push(timing_rows(results.rows, full))
+        out.push("\n**First use.** With an empty Latech format cache, the PGFPlots paper took ${seconds(ms)} seconds in a separate build. All timed rounds above used warm formats.")
+    } else {
+        out.push("### Gallery builds\n\n$source\n\n")
+        out.push(scenario_tables(results.rows, full))
+        if !full { out.push("\n\n[All engines, ranges and paired results](docs/BENCHMARKS.md#gallery-builds)") }
+        out.push("\n\n**Reading the earlier paper and editor tables.** $legend")
+    }
     out.push(compiler_tables(data, full))
     out.push(editor_tables(data, full))
     if !full { out.push("\n\n[Full ranges and method](docs/BENCHMARKS.md) · [Machine-readable catalog]($CATALOG)") }
@@ -134,6 +141,9 @@ priv fn refresh_catalog(path: str, update: bool, check: bool) needs { std.sys.Fs
         fail Error { reason: "--update cannot be combined with --check or a custom --data path" }
     }
     let data = benchmark_catalog()?
+    if update && data.gallery_first_use_ms.is_some() {
+        fail Error { reason: "catalog updates require all gallery scenarios" }
+    }
     let paths = [path.clone(), "README.md", "docs/BENCHMARKS.md"]
     let generated: Vec<str> = ["${std.json.encode_pretty(data)}\n"]
     let stale: Vec<str> = []

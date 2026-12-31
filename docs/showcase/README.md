@@ -1,6 +1,6 @@
 # Latech render gallery
 
-Built 2026-12-29 with [Latech `b070e31`](https://github.com/leanderriefel/latech/commit/b070e31f67412f5afa19faa89f68573b4a10279d) and three TeX Live engines. Open a preview to inspect its complete PDF. Each project uses identical source files across all four engines.
+Built 2026-12-31 with [Latech `b9a9039`](https://github.com/leanderriefel/latech/commit/b9a9039c9f554db615e414b156194f51cbce1b8f) and three TeX Live engines. Open a preview to inspect its complete PDF. Each project uses identical source files across all four engines.
 
 [Build times](#build-times) · [Method](#method) · [Raw measurements](results.json)
 
@@ -88,28 +88,65 @@ How each complete document compares with Latech
 
 ## Build times
 
-Median seconds per complete build, with the full range in parentheses. Each cell covers 5 measured builds. Lower is faster.
+### Four ways to build the same papers
 
-| Document | Latech | pdfLaTeX | XeLaTeX | LuaLaTeX |
-| --- | ---: | ---: | ---: | ---: |
-| [PGFPlots](../../examples/charging-curve) | 0.31 (0.31–0.39) | 1.11 (1.07–1.17) | 1.30 (1.25–1.36) | 1.95 (1.88–1.96) |
-| [Beamer](../../examples/charging-slides) | 0.48 (0.46–0.55) | 1.44 (1.37–1.50) | 1.56 (1.55–1.60) | 2.32 (2.26–2.35) |
-| [ACM](../../examples/lost-sample) | 0.34 (0.33–0.35) | 1.17 (1.11–1.18) | 5.82 (5.63–6.05) | 7.10 (6.99–7.53) |
-| [REVTeX](../../examples/thermal-ring) | 0.22 (0.21–0.27) | 0.87 (0.83–0.95) | 1.16 (1.15–1.26) | 2.42 (2.37–2.51) |
+Median wall time in milliseconds across 5 rounds. Lower is faster. Each paper shows the reference with the lowest median. A bold name means that engine’s slowest run beat the other engine’s fastest run.
 
-**Latech was fastest on every timed project.** Its slowest run on each project finished before any of the other engines on that project.
+First use starts with empty user caches. Installed formats and system caches stay available. Clean builds start without project outputs. Edits keep the previous build’s files. The last comparison gives the references a head start.
 
-**First use.** Starting with an empty Latech format cache, the PGFPlots paper took 4.56 seconds in a separate run. This includes creating the reusable LaTeX format. The reference distribution ships prebuilt formats.
+#### First build with empty user caches
+
+| Paper | Latech (ms) | Fastest reference (ms) | Finished first |
+| --- | ---: | ---: | --- |
+| PGFPlots | 4361.63 | pdfLaTeX 1120.17 | **pdfLaTeX** |
+| Beamer | 4567.44 | pdfLaTeX 1403.85 | **pdfLaTeX** |
+| ACM | 4332.66 | pdfLaTeX 1137.74 | **pdfLaTeX** |
+| REVTeX | 4226.37 | pdfLaTeX 795.79 | **pdfLaTeX** |
+
+#### Clean build with warm tools
+
+| Paper | Latech (ms) | Fastest reference (ms) | Finished first |
+| --- | ---: | ---: | --- |
+| PGFPlots | 308.41 | pdfLaTeX 1128.04 | **Latech** |
+| Beamer | 484.58 | pdfLaTeX 1438.53 | **Latech** |
+| ACM | 336.36 | pdfLaTeX 1161.94 | **Latech** |
+| REVTeX | 218.01 | pdfLaTeX 797.08 | **Latech** |
+
+#### Rebuild after a source edit
+
+| Paper | Latech (ms) | Fastest reference (ms) | Finished first |
+| --- | ---: | ---: | --- |
+| PGFPlots | 64.24 | pdfLaTeX 582.66 | **Latech** |
+| Beamer | 138.58 | pdfLaTeX 708.24 | **Latech** |
+| ACM | 249.10 | pdfLaTeX 589.63 | **Latech** |
+| REVTeX | 49.57 | pdfLaTeX 272.71 | **Latech** |
+
+#### First use of Latech against warm references
+
+This compares the first Latech build with each reference’s clean build in the same round. It reuses the samples above.
+
+| Paper | Latech (ms) | Fastest reference (ms) | Finished first |
+| --- | ---: | ---: | --- |
+| PGFPlots | 4361.63 | pdfLaTeX 1128.04 | **pdfLaTeX** |
+| Beamer | 4567.44 | pdfLaTeX 1438.53 | **pdfLaTeX** |
+| ACM | 4332.66 | pdfLaTeX 1161.94 | **pdfLaTeX** |
+| REVTeX | 4226.37 | pdfLaTeX 797.08 | **pdfLaTeX** |
+
+[All engines, ranges and paired results](../BENCHMARKS.md#gallery-builds)
 
 linux, AMD EPYC-Rome Processor, 8 logical CPUs. Results apply to this machine and these documents. Other fonts, line breaks and graphics backends can change the work each engine does.
 
 ## Method
 
-- All engines read identical files with LF line endings. Each build started a new process in a fresh directory. TeX formats and font caches were warm. Each project had one untimed build per engine, then the starting engine rotated.
-- Wall time includes process startup, all passes and writing the PDF. It excludes source copying, inspecting outputs, first-time format creation and package installation. The reference commands ran with shell escape disabled. REVTeX used three TeX passes and two BibTeX runs to mirror the native driver. The other jobs used two TeX passes. Only projects listed in the timing table ran measured rounds.
-- Every timed build had to reproduce its engine’s untimed page sizes, text, links, outlines and RGB hashes. A failed command or unstable result stops publication. Downloads come from the untimed runs.
+- Each timed build starts a process and ends with a PDF. Wall time includes all passes and conversion. It excludes preparing inputs, installing packages, and checking outputs. The starting engine rotates each round.
+- First use gives each engine a new home directory, XDG cache, user TeX tree, and Latech cache for each sample. Installed assets, system caches, and the operating system’s page cache remain available. XeLaTeX starts with a prebuilt private format.
+- A clean build uses warm tools in a fresh project directory. The edit then changes the source in that directory and keeps the caches and generated files. We omit unchanged rebuilds because the reference commands have no equivalent check for an up-to-date PDF.
+- PGFPlots and Beamer change `about 63 percent` to `about 63.2 percent`. ACM changes `A failed sensor` to `A faulty sensor`. REVTeX changes `identical metal blocks` to `identical steel blocks`.
+- Latech runs `build` in every case. Clean builds take two native passes, or three with two native BibTeX runs for REVTeX. The [reference commands](results.json) run TeX twice, or three times for REVTeX with one BibTeX run after the first pass.
+- After an edit, all four engines run one TeX pass without BibTeX, including on REVTeX. Latech keeps the format and auxiliary state from the clean build. It reuses the saved preamble only if it is still valid. Edit times include the cost of any new preamble capture.
+- Intermediate pdfLaTeX and LuaLaTeX passes use draft mode to avoid writing disposable PDFs. XeLaTeX converts only the final XDV with `xdvipdfmx`. Every reference build produces a fully rendered PDF.
+- Output checks compare each engine with its own untimed builds. The downloadable PDFs and previews show the documents before the edit. Cross-engine differences in text, fonts, or layout can affect timings.
 - Blood inspected page boxes, fonts, links (including viewer commands) and outlines. Poppler extracted text in layout order and rendered each CropBox in RGB at 144 dpi. Portrait previews trim outer white space.
-- Each XeTeX pass includes a separate xdvipdfmx conversion. XeLaTeX used a private format built before timing.
 - Previews use pdftoppm version 26.01.0 (pdftoppm -png -singlefile). Full-page comparisons remain those of the measured run.
 - Pixel differences can come from different default fonts or positioning. Visual agreement alone cannot establish accessibility, metadata or full TeX compatibility.
 
@@ -130,7 +167,9 @@ linux, AMD EPYC-Rome Processor, 8 logical CPUs. Results apply to this machine an
 
 See the [Linux run notes](../BLOOD-SCRIPTS.md#gallery-reference-verification)
 for the measured source tree, binary hashes, CPU affinity, TeX Live setup and
-PDF differences. The [2026-12-12 Windows gallery](https://github.com/leanderriefel/latech/tree/2b7a526f9bfb12d4ea802ffcea203a1fbaa6cf5a/docs/showcase)
+PDF differences. The [2026-12-29 Linux gallery](https://github.com/leanderriefel/latech/tree/319fb204b24defc07705b2292a1cf34058496ca6/docs/showcase)
+keeps its warm timings and separate PGFPlots first use. The
+[2026-12-12 Windows gallery](https://github.com/leanderriefel/latech/tree/2b7a526f9bfb12d4ea802ffcea203a1fbaa6cf5a/docs/showcase)
 preserves the historical TeX Live 2026 timings and PyMuPDF comparisons.
 
 Verify the dated gallery with Blood. To inspect newly rendered previews in
@@ -156,77 +195,98 @@ repetitions. Historical PyMuPDF measurements stay unchanged.
 
 #### Run the four engines
 
-Use an unprivileged Linux account for Latech's private format cache. Select a
-TeX Live bin directory with `kpsewhich`, `bibtex`, `pdflatex`, `xelatex`,
+Start from a clean commit. Use an unprivileged Linux account, a new run
+directory and enough disk for 80 separate user directories at five rounds.
+Choose a TeX Live bin directory with `kpsewhich`, `bibtex`, `pdflatex`, `xelatex`,
 `xdvipdfmx` and `lualatex`. The matching TeX Live root needs indexed
 `texmf-var` and `texmf-dist` trees, the project packages, Lua font loader
-and fonts. Run from a clean compiler revision and choose a new output directory.
+and fonts. Keep installed formats and system caches intact. Use the same
+CPU affinity and priority for the runner and all its children.
 
 ```sh
+git status --short
+git rev-parse HEAD
+blood --version
 blood build --release latech.cli.main -o target/gallery-latech
 blood build --release latech.scripts.showcase.main -o target/gallery-runner
+sha256sum target/gallery-latech target/gallery-runner
 target/gallery-runner --cli target/gallery-latech \
   --output target/gallery-run --texlive-bin /usr/bin \
   --renderer /usr/bin/pdftoppm --pdftotext /usr/bin/pdftotext \
-  --rounds 5 --benchmark charging-curve charging-slides lost-sample thermal-ring \
-  --timeout 300
+  --rounds 5 --timeout 300
 ```
 
 For split installations without an `xelatex` launcher, add
 `--private-xelatex`. Blood prepares a private format with `xetex -ini`
 from the reviewed [initialization file](../../scripts/src/conformance/gallery_tools.blood).
-Both XeLaTeX modes produce XDV and explicitly run `xdvipdfmx` after
-each pass. The format is built outside the measured rounds.
+This gives XeLaTeX a ready format before timing. Both XeLaTeX modes
+convert only the final XDV to PDF. pdfLaTeX and LuaLaTeX use draft mode
+on intermediate passes. The runner requires evidence that a rerun was
+needed and checks that final references and citations have settled.
 
-To check the reference installation before a measured run, replace the
-`--rounds` and `--benchmark` options and their arguments with
-`--references-only`. This still records the selected compiler version and
-hash. It runs only the twelve reference warmups, writes `partial.json` and
-cannot publish measurements.
+For an installation check, replace `--rounds 5` with `--references-only`.
+This runs the 12 clean reference warmups. For a private subset add
+`--benchmark charging-curve` to the measured command. Both modes write
+`partial.json`. Publication requires all four papers and at least five
+complete rounds. Each input must match a reviewed hash after LF
+normalization. A failed command, font loader fallback, timeout, unresolved
+reference or unstable PDF stops publication. Keep the failed logs.
 
-Only the four pinned example projects can run here. Blood normalizes sources
-to LF, creates fresh directories, disables shell escape and bounds each
-process's time and log size. The timeout defaults to 300 seconds. All engines
-warm up once for each project. The selected benchmarks then rotate the
-starting engine across at least five measured rounds. A separate first-use
-build must create a reusable format from an empty cache. Missing programs,
-Lua font-loader fallback, changed output or a failed build stop a refresh.
-Inspect `partial.json` and the per-build logs for failed warmups. Only a
-complete `results.json` can be published.
+The runner rotates the starting engine each round and alternates whether
+first use comes before or after the clean build and its edit. Each first
+use starts with an empty private home, XDG user directories, TeX user tree
+and Latech cache. Keep the OS page cache untouched. For the asymmetric
+comparison, pair the same Latech first uses with the warmed reference
+builds from the corresponding rounds.
 
-For new measurements the runner sets `LATECH_BUILD_STATUS=1` and uses the CLI's
-default engine selection. It checks which engines created or reused their
-formats, counts completed native BibTeX runs and records the format hashes
-in `results.json`. Keep both `warm-cache` and `empty-cache` with the run.
-Replay checks the cache files and requires the same engines, in order, as
-the warmup for each document. The compiler revision check includes the
-native accelerator.
+The clean build uses a fresh project path and a warm toolchain. The runner
+copies its files aside, changes one phrase in place and keeps all previous
+output and engine state. PGFPlots and Beamer change “about 63 percent” to
+“about 63.2 percent”. ACM changes “failed sensor” to “faulty sensor”.
+REVTeX changes “metal blocks” to “steel blocks”. The edit must appear in
+extracted text and change the rendered page. A separate untimed rerun of
+each edited warmup checks convergence. We omit unchanged rebuild times
+because an up-to-date driver can skip compilation entirely and these direct
+commands provide no equivalent check across all four engines.
+
+Keep the entire run directory. The private command records include timings,
+cache paths and hashes of inherited files. `LATECH_BUILD_STATUS=1` identifies
+the native format, cache creation or reuse and completed BibTeX runs.
+`results.json` includes the order, portable commands, format hashes, PDF
+observations and raw times. Under each engine `samples_ms` holds warm
+clean builds. `first` and `edit` hold the other two sets of samples.
+`passes` and `bibtex_runs` describe the native clean build. The reference
+commands specify their own shorter schedules.
 
 #### Verify and publish locally
 
-Every warmup must match its recorded SHA-256.
-Private Blood runs require both Poppler tools during verification and publication.
-The verifier rechecks the recorded measurements, pass schedules and sample
-times. Different PDF bytes are accepted only when the fresh structure,
-layout and pixels all match that engine's warmup. Historical runs can also
-be verified without the tools when all repetitions reproduce the warmup
-bytes. On Windows append `.exe` to the compiler path and supply local tool paths.
+Replay verifies the sources, retained files, command sequence, console
+logs, native format files and every sample. Every distinct PDF must match
+its engine and scenario in pages, dimensions, fonts, links, outlines, layout
+text and rendered pixels. Review differences between engines for both the
+original and edited PDFs before committing. If a valid output is unavailable,
+document the failure and keep the last complete report dated.
 
 ```sh
-blood run latech.scripts.showcase.main -- --verify-run target/gallery-run \
+target/gallery-runner --verify-run target/gallery-run \
   --renderer /usr/bin/pdftoppm --pdftotext /usr/bin/pdftotext
-blood run latech.scripts.showcase.main -- --from-run target/gallery-run \
+target/gallery-runner --from-run target/gallery-run \
   --renderer /usr/bin/pdftoppm --pdftotext /usr/bin/pdftotext
-blood run latech.scripts.showcase.main -- --check
+target/gallery-runner --check \
+  --renderer /usr/bin/pdftoppm --pdftotext /usr/bin/pdftotext
+blood run latech.scripts.benchmarks.main -- --update
+blood run latech.scripts.benchmarks.main -- --check
+git diff --stat
 ```
 
-The publish command only updates local gallery files and requires matching
-compiler inputs. Review the files before committing.
-
-`--check` compares compiler inputs against the recorded revision. After
-compiler changes, use `--artifacts-only` with both Poppler tools to check
-the published gallery independently of the current compiler. For historical
-runs, the verifier accepts a Blood format in
-`empty-cache` or `empty-cache/formats`.
+Publication updates local files only. Record the revision, build hashes,
+machine, tool versions, cache conditions and observed differences in the
+[run notes](../BLOOD-SCRIPTS.md#gallery-reference-verification). Check the
+generated tables against the raw samples. Update the dated summary in the
+root README and review the output notes in the benchmark guide.
+After compiler changes use
+`--artifacts-only` with both Poppler tools to check the dated gallery.
+Historical reports remain verifiable. A new publication requires every
+scenario.
 
 For other native workloads see [performance notes](../PERFORMANCE.md).

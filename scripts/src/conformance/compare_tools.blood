@@ -110,6 +110,11 @@ pub fn ComparisonTools.timed(tools: ComparisonTools, commands: Vec<Vec<str>>, di
         if exit != 0 { reason = .Some("comparison process exited with $exit"); break }
     }
     let elapsed = std.sys.Clock.now() - started
+    let console = comparison_log(dir, completed)?
+    TimedRun { ms: elapsed.to_f64() / 1000000.0, exit, failure: reason, log: console }
+}
+
+pub fn comparison_log(dir: str, completed: u64) -> str needs { std.sys.Fs } fails { RenderError } {
     let console = ""
     for i in 0..completed {
         for suffix in ["stdout", "stderr"] {
@@ -121,7 +126,7 @@ pub fn ComparisonTools.timed(tools: ComparisonTools, commands: Vec<Vec<str>>, di
             console.push(std.text.from_utf8_lossy(bytes))
         }
     }
-    TimedRun { ms: elapsed.to_f64() / 1000000.0, exit, failure: reason, log: console }
+    console
 }
 
 pub fn recorder_inputs(dir: str, tree: str, stem: str) -> Map<str, str>

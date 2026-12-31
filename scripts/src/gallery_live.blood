@@ -59,44 +59,51 @@ priv fn gallery_cpu() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     std.sys.Env.var_non_empty("PROCESSOR_IDENTIFIER")
 }
 
-priv fn sample(job: GalleryJob, p: Project, item: Case, engine: str, round: u64, setup: bool,
-    mut formats: GalleryFormats) -> (Run, f64)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio }
-    fails { Error, std.sys.IoError, std.Malformed, NotFound, std.json.Bad, latech.scripts.conformance.RenderError } {
-    let dir = if setup { "${job.root}/setup" } else { "${job.root}/${p.id}/$round/$engine" }
-    stage_gallery_inputs(dir, p, item.inputs)?
-    let commands = schedule(p, job.tools.tools, engine, false)?
-    let run = job.tools.timed(commands, dir)?
-    std.sys.Fs.write_atomic("$dir/console.txt", run.log)?
-    let timing = Timing { engine: engine.clone(), ms: run.ms, commands, exit: run.exit }
-    std.sys.Fs.write_atomic("$dir/timing.json", std.json.encode_pretty(timing))?
-    if run.failure is .Some(reason) { fail Error { reason: "$reason in $dir" } }
-    check_sources(p, dir, item.inputs)?
-    if engine == "latech" {
-        check_native(mut formats, p, item.bibtex_runs, round == 0, setup, run.log)?
+priv fn collect_sample(p: Project, mut item: Case, build: GalleryAttempt, pdf: Pdf, hash: str, ms: f64, private_xe: bool)
+    fails { Error, NotFound } {
+    let id = build.engine.clone()
+    if build.round == 0 && build.kind == "clean" {
+        item.engines.insert(id.clone(), Run { pdf: pdf.clone(), pdf_sha256: hash.clone(), samples_ms: [],
+            commands: public_commands(p, id, private_xe, false)?, median_ms: .None, preview_sha256: .None })
+        return
+    }
+    let row = item.engines.get(id)?
+    if build.round == 0 && build.kind == "edit" {
+        check_edit(row.pdf, pdf, build.path)?
+        row.edit = .Some(Scenario { pdf: pdf.clone(), pdf_sha256: hash.clone(), samples_ms: [], median_ms: 0.0,
+            commands: public_commands(p, id, private_xe, true)? })
+    } else if build.edited {
+        let .Some(edit) = row.edit.take() else { fail Error { reason: "missing initial edit" } }
+        if std.json.encode(edit.pdf) != std.json.encode(pdf) { fail Error { reason: "edited PDF changed in ${build.path}" } }
+        if build.round > 0 {
+            edit.samples_ms.push(ms)
+            edit.median_ms = summarize(edit.samples_ms)?.median
+        }
+        row.edit = .Some(move edit)
     } else {
-        check_gallery_reference(engine, run.log, dir)?
-        settled(std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$dir/main.log", 16777216)?), dir)?
+        if std.json.encode(row.pdf) != std.json.encode(pdf) { fail Error { reason: "clean PDF changed in ${build.path}" } }
+        if build.kind == "first" {
+            let first = row.first.take() ?? Scenario { pdf: pdf.clone(), pdf_sha256: hash.clone(), samples_ms: [],
+                median_ms: 0.0, commands: row.commands.clone() }
+            first.samples_ms.push(ms)
+            first.median_ms = summarize(first.samples_ms)?.median
+            row.first = .Some(move first)
+        } else {
+            row.samples_ms.push(ms)
+            let median = summarize(row.samples_ms)?.median
+            row.median_ms = .Some(std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(median, 3)) ?? 0.0)
+        }
     }
-    let pdf = std.sys.Fs.read_regular_bounded_nofollow("$dir/main.pdf", 134217728)?
-    let observed = gallery_pdf(latech.scripts.conformance.observe_gallery(pdf, job.renderer, job.layout)?)?
-    validate_pdf(observed, dir)?
-    if observed.pages < p.preview || ((engine == "latech" || engine == "pdflatex") && observed.pages != p.pages) {
-        fail Error { reason: "unexpected page count in $dir" }
+    item.engines.insert(id, move row)
+}
+
+priv fn check_live_revision(revision: str) needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    check_revision(revision)?
+    let cmd = std.sys.command("git")
+    cmd.args = ["diff", "--quiet", revision.clone(), "--", ":/scripts", ":/examples"]
+    if !(std.sys.Process.run_status(cmd)?.status is .Code(0)) {
+        fail Error { reason: "runner or examples differ from measured revision $revision" }
     }
-    std.sys.Fs.write_atomic("$dir/output.json", std.json.encode_pretty(observed))?
-    std.sys.Stdio.write_out("${p.id} $engine ${std.text.fmt_f64_fixed_ties_even(run.ms, 0)} ms ${observed.pages} pages\n")?
-    if round == 0 && !setup {
-        return (Run { pdf: observed, pdf_sha256: latech.scripts.archive.digest(pdf), samples_ms: [], median_ms: .None, preview_sha256: .None }, run.ms)
-    }
-    let row = item.engines.get(engine)?
-    if std.json.encode(row.pdf) != std.json.encode(observed) { fail Error { reason: "output changed across runs in $dir" } }
-    if !setup {
-        row.samples_ms.push(run.ms)
-        let median = summarize(row.samples_ms)?.median
-        row.median_ms = .Some(std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(median, 3)) ?? 0.0)
-    }
-    (row, run.ms)
 }
 
 priv fn measure_gallery(args: Args)
@@ -114,57 +121,64 @@ priv fn measure_gallery(args: Args)
     let tools = latech.scripts.conformance.comparison_tools(args.cli ?? "", bin, root,
         (args.timeout ?? 300).to_f64(), audit.renderer, audit.layout)?
     let revision = tools.enable_gallery(bin, root, args.private_xelatex)?
-    check_revision(revision)?
+    check_live_revision(revision)?
     // Executable paths are private. Publication includes only hashes and versions.
     std.sys.Fs.write_atomic("$root/tools.json", std.json.encode_pretty(tools.tools))?
     let date = std.time.format_rfc3339(std.sys.Clock.wall())
     let report = Report {
-        revision, date: date[..10].clone(), rounds: args.rounds ?? 5, cases: [], first_use: .None,
+        scenarios: true, revision, date: date[..10].clone(), rounds: args.rounds ?? 5, cases: [], first_use: .None,
         machine: Machine { os: tools.system.clone(), arch: .Some(tools.cpu.clone()), cpu: tools.cpu.clone(),
             logical_cpus: tools.cores, model: gallery_cpu() },
         versions: tools.versions.clone(), tools_sha256: tools.hashes.clone(), inspection: .Some(STATUS_METHOD.clone())
     }
-    let job = GalleryJob { root: root.clone(), tools, renderer: audit.renderer, layout: audit.layout }
+    let job = GalleryJob { root: root.clone(), tools, renderer: audit.renderer.clone(), layout: audit.layout.clone() }
     let formats = GalleryFormats { root: root.clone() }
-    let ids = engines()
-    let timed: Vec<str> = if args.benchmark.is_empty() { ["charging-curve", "charging-slides"] } else { args.benchmark.clone() }
+    let samples: Map<str, f64> = []
     let failed = false
     for p in gallery() {
         let item = plans.get(p.id)?
-        let n: u64 = if !args.references_only && timed.contains(p.id) { report.rounds } else { 0 }
-        for round in 0..n+1 {
-            for j in 0..ids.len() {
-                let engine = ids[(round + j) % ids.len()]
-                if args.references_only && engine == "latech" { continue }
-                // Keep independent warmup failures visible. Never time a partial run.
+        item.edited_sha256 = .Some(latech.scripts.archive.digest(edited_source(p)?))
+        let timed = args.benchmark.is_empty() || args.benchmark.contains(p.id)
+        let n: u64 = if !args.references_only && timed { report.rounds } else { 0 }
+        for round in 0..=n {
+            let skip = ""
+            for build in gallery_attempts(p, round) {
+                if args.references_only && (build.engine == "latech" || build.edited) { continue }
+                if skip == build.engine { continue }
                 try {
-                    let (row, _) = sample(job, p, item, engine, round, false, mut formats)?
-                    item.engines.insert(engine.clone(), row)
+                    build_gallery(job, p, item, build)?
+                    let (pdf, hash, ms) = check_build(root, p, item, build, job.tools.tools, mut formats, mut audit)?
+                    collect_sample(p, mut item, build, pdf, hash, ms, args.private_xelatex)?
+                    report.order.push(build.path.clone())
+                    if round > 0 { samples.insert(build.path.clone(), ms) }
+                    std.sys.Stdio.write_out("${build.path} ${std.text.fmt_f64_fixed_ties_even(ms, 1)} ms ${pdf.pages} pages\n")?
                 } catch {
                     Error { reason } | latech.scripts.conformance.RenderError { reason } => {
-                        std.sys.Stdio.eprintln("${p.id} $engine: $reason")
+                        std.sys.Stdio.eprintln("${build.path}: $reason")
+                        skip = build.engine.clone()
                         failed = true
                     },
                     _ => ?
                 }
                 if failed && round > 0 { break }
             }
+            report.cases.insert(p.id.clone(), item.clone())
+            std.sys.Fs.write_atomic("$root/partial.json", std.json.encode_pretty(report))?
             if failed { break }
         }
-        report.cases.insert(p.id.clone(), item)
-        std.sys.Fs.write_atomic("$root/partial.json", std.json.encode_pretty(report))?
     }
     if failed { fail Error { reason: "incomplete gallery run. See $root/partial.json and individual build logs" } }
     if args.references_only {
         std.sys.Stdio.write_out("Verified 12 gallery reference warmups. No native builds or measured rounds.\n")?
         return
     }
-    job.tools.first_use(root)?
-    let first = gallery()[0].clone()
-    let (_, ms) = sample(job, first, report.cases.get(first.id)?, "latech", 0, true, mut formats)?
+    if !args.benchmark.is_empty() && gallery().any({ paper => !args.benchmark.contains(paper.id) }) {
+        std.sys.Stdio.write_out("Subset measured. See $root/partial.json. Publication requires all four papers.\n")?
+        return
+    }
     report.formats_sha256 = move formats.hashes
-    report.first_use = .Some(FirstUse { project: first.id.clone(), ms })
+    report.samples_sha256 = .Some(latech.scripts.archive.digest(std.json.encode(samples)))
     validate(report)?
-    check_revision(report.revision)?
+    check_live_revision(report.revision)?
     std.sys.Fs.write_atomic("$root/results.json", std.json.encode_pretty(report))?
 }

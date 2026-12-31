@@ -1,0 +1,146 @@
+namespace latech.scripts.showcase
+
+priv fn gallery_edit(p: Project) -> (str, str) fails { Error } {
+    match p.id {
+        "charging-curve" | "charging-slides" => ("about 63 percent", "about 63.2 percent"),
+        "lost-sample" => ("A failed sensor", "A faulty sensor"),
+        "thermal-ring" => ("identical metal blocks", "identical steel blocks"),
+        _ => fail Error { reason: "no reviewed edit for ${p.id}" }
+    }
+}
+
+priv fn edited_source(p: Project) -> str needs { std.sys.Fs } fails { Error, std.sys.IoError, std.Malformed } {
+    let path = "examples/${p.id}/main.tex"
+    let original = std.sys.Fs.read_text(path)?.replace("\r\n", "\n")
+    let (before, after) = gallery_edit(p)?
+    if latech.scripts.archive.digest(original) != pinned_source(path)? || original.split(before).len() != 2 {
+        fail Error { reason: "unexpected edit input $path" }
+    }
+    original.replace(before, after)
+}
+
+priv struct GalleryAttempt {
+    engine: str
+    round: u64
+    kind: str
+    path: str
+    user: str
+    edited: bool
+}
+
+priv fn gallery_attempts(p: Project, round: u64) -> Vec<GalleryAttempt> {
+    let ids = engines()
+    let builds: Vec<GalleryAttempt> = []
+    let kinds: Vec<str> = if round == 0 { ["clean", "edit", "confirm"] }
+        else if round % 2 == 1 { ["first", "clean", "edit"] }
+        else { ["clean", "edit", "first"] }
+    for i in 0..ids.len() {
+        let engine = ids[(round + i) % ids.len()]
+        let base = "${p.id}/$round/$engine"
+        for kind in kinds {
+            let path = if kind == "clean" { base.clone() } else { "$base-$kind" }
+            let user = if kind == "first" { "$base-user" } else { "warm" }
+            builds.push(GalleryAttempt { engine: engine.clone(), round, kind: kind.clone(), path, user,
+                edited: kind == "edit" || kind == "confirm" })
+        }
+    }
+    builds
+}
+
+priv fn gallery_commands(p: Project, tools: Map<str, str>, engine: str, edit: bool)
+    -> Vec<Vec<str>> fails { NotFound } {
+    if engine == "latech" { return schedule(p, tools, engine, false)? }
+    let commands: Vec<Vec<str>> = []
+    let passes: u64 = if edit { 1 } else { p.passes }
+    for i in 0..passes {
+        commands.push(latex_command(p, tools, engine, false, i + 1 < passes)?)
+        if i == 0 && !edit && has_bibliography(p) { commands.push([tools.get("bibtex")?, "main"]) }
+    }
+    if engine == "xelatex" { commands.push([tools.get("xdvipdfmx")?, "-q", "-o", "main.pdf", "main.xdv"]) }
+    commands
+}
+
+priv fn public_commands(p: Project, engine: str, private_xe: bool, edit: bool)
+    -> Vec<Vec<str>> fails { Error } {
+    let names: Map<str, str> = []
+    for id in ["latech", "pdflatex", "xelatex", "lualatex", "bibtex", "xdvipdfmx"] { names.insert(id.clone(), id.clone()) }
+    names.insert("tree", "<texlive>")
+    if private_xe {
+        names.insert("xelatex", "xetex")
+        names.insert("xelatex.fmt", "<private>/xelatex.fmt")
+    }
+    gallery_commands(p, names, engine, edit) catch { _ => fail Error { reason: "unknown gallery command" } }
+}
+
+priv fn check_edit(original: Pdf, edit: Pdf, name: str) fails { Error } {
+    validate_pdf(edit, name)?
+    if !hash_ok(edit.structure_sha256 ?? "") || edit.pages != original.pages || edit.links != original.links ||
+        edit.bookmarks != original.bookmarks || edit.text_sha256 == original.text_sha256 {
+        fail Error { reason: "invalid edited PDF for $name" }
+    }
+    let changed = false
+    for i in 0..original.pages {
+        if edit.page_details[i].size_pt != original.page_details[i].size_pt { fail Error { reason: "page size changed for $name" } }
+        if edit.page_details[i].rgb_sha256 != original.page_details[i].rgb_sha256 { changed = true }
+    }
+    if !changed { fail Error { reason: "edit invisible in $name" } }
+}
+
+priv fn validate_scenarios(report: Report) needs { std.sys.Fs } fails { Error, std.sys.IoError, std.Malformed } {
+    let order: Vec<str> = []
+    let samples: Map<str, f64> = []
+    let private_xe = report.tools_sha256.contains("xelatex.fmt")
+    for p in gallery() {
+        let .Some(item) = report.cases.get_view(p.id) else { fail Error { reason: "missing ${p.id}" } }
+        for engine in engines() {
+            let .Some(row) = item.engines.get_view(engine) else { fail Error { reason: "missing $engine" } }
+            if !report.scenarios {
+                if row.first.is_some() || row.edit.is_some() || !row.commands.is_empty() || item.edited_sha256.is_some() {
+                    fail Error { reason: "scenario data in a historical report" }
+                }
+                continue
+            }
+            let .Some(first) = row.first else { fail Error { reason: "missing first use" } }
+            let .Some(edit) = row.edit else { fail Error { reason: "missing edited build" } }
+            if row.samples_ms.len() != report.rounds || first.samples_ms.len() != report.rounds ||
+                edit.samples_ms.len() != report.rounds || first.median_ms != summarize(first.samples_ms)?.median ||
+                edit.median_ms != summarize(edit.samples_ms)?.median || !hash_ok(first.pdf_sha256) ||
+                !hash_ok(edit.pdf_sha256) || edit.pdf_sha256 == row.pdf_sha256 ||
+                std.json.encode(first.pdf) != std.json.encode(row.pdf) ||
+                row.commands != public_commands(p, engine, private_xe, false)? || first.commands != row.commands ||
+                edit.commands != public_commands(p, engine, private_xe, true)? {
+                fail Error { reason: "invalid scenario data for ${p.id}/$engine" }
+            }
+            check_edit(row.pdf, edit.pdf, "${p.id}/$engine")?
+        }
+        if !report.scenarios { continue }
+        if (item.edited_sha256 ?? "") != latech.scripts.archive.digest(edited_source(p)?) {
+            fail Error { reason: "unexpected edited source for ${p.id}" }
+        }
+        for round in 0..=report.rounds {
+            for build in gallery_attempts(p, round) {
+                order.push(build.path.clone())
+                if round > 0 {
+                    let .Some(row) = item.engines.get_view(build.engine) else { fail Error { reason: "missing samples" } }
+                    let .Some(first) = row.first else { fail Error { reason: "missing first use" } }
+                    let .Some(edit) = row.edit else { fail Error { reason: "missing edit" } }
+                    let ms = match build.kind {
+                        "first" => first.samples_ms[round-1],
+                        "edit" => edit.samples_ms[round-1],
+                        _ => row.samples_ms[round-1]
+                    }
+                    samples.insert(build.path.clone(), ms)
+                }
+                if build.engine == "latech" && build.kind != "confirm" {
+                    let cache = "${build.user}/latech"
+                    if !report.formats_sha256.contains("$cache/CVM") && !report.formats_sha256.contains("$cache/Blood") {
+                        fail Error { reason: "missing format for ${build.path}" }
+                    }
+                }
+            }
+        }
+    }
+    let digest: Option<str> = if report.scenarios { .Some(latech.scripts.archive.digest(std.json.encode(samples))) } else { .None }
+    if digest != report.samples_sha256 { fail Error { reason: "scenario samples changed or mixed" } }
+    if report.order != order { fail Error { reason: "unexpected gallery execution order" } }
+}

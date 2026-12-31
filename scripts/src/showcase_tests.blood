@@ -365,8 +365,10 @@ test "Blood replay checks private commands, exit, measured sample and recorded o
 test "Blood gallery publication distinguishes private tool provenance and independent observations" {
     provide { std.sys.Host } {
         let report = published()?
-        report.inspection = .Some(GALLERY_METHOD.clone())
-        report.formats_sha256 = []
+        if !report.scenarios {
+            report.inspection = .Some(GALLERY_METHOD.clone())
+            report.formats_sha256 = []
+        }
         report.pymupdf = .None
         let hash = latech.scripts.archive.digest(b"fixture")
         for id in ["latech", "kpsewhich", "pdftotext", "pdftoppm", "xdvipdfmx", "xetex", "xelatex"] {
@@ -379,7 +381,7 @@ test "Blood gallery publication distinguishes private tool provenance and indepe
             let item = report.cases.get(p.id)?
             for id in engines() {
                 let row = item.engines.get(id)?
-                row.pdf.structure_sha256 = .Some(hash.clone())
+                if !report.scenarios { row.pdf.structure_sha256 = .Some(hash.clone()) }
                 item.engines.insert(id.clone(), row)
             }
             report.cases.insert(p.id.clone(), item)
