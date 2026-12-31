@@ -1019,19 +1019,26 @@ static T raw_slow(VM *v) {
 }
 
 static inline __attribute__((always_inline)) T raw(VM *v) {
-    if (v->top) {
+    T initial = v->top;
+    while (v->top) {
         Frame *f = &v->stack[v->top - 1];
-        if (f->n && !f->literal) {
-            T t = *f->p;
-            if (t - ARG - 1 >= 9) {
-                if (v->outer && v->restricted && t >= CS && !(t & LITERAL) && (meaning(v, t).flags & OUTER))
-                    fail(v, BAD);
-                charge(v, 1);
-                f->n--;
-                f->p++;
-                return t;
-            }
+        if (!f->n) {
+            // The slow reader charges before reporting a restricted outer
+            // command. Keep that ordering across frame boundaries.
+            if (f->src || v->outer) break;
+            pop(v);
+            continue;
         }
+        T t = *f->p;
+        if (f->literal || t - ARG - 1 < 9) break;
+        // Only the slow reader consumes a zero shipout sentinel as EOF.
+        if (!t && v->top != initial) break;
+        if (v->outer && v->restricted && t >= CS && !(t & LITERAL) && (meaning(v, t).flags & OUTER))
+            fail(v, BAD);
+        charge(v, 1);
+        f->n--;
+        f->p++;
+        return t;
     }
     return raw_slow(v);
 }
