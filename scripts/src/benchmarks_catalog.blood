@@ -141,6 +141,9 @@ priv fn refresh_catalog(path: str, update: bool, check: bool) needs { std.sys.Fs
         fail Error { reason: "--update cannot be combined with --check or a custom --data path" }
     }
     let data = benchmark_catalog()?
+    if update && data.gallery_first_use_ms.is_some() {
+        fail Error { reason: "catalog updates require all gallery scenarios" }
+    }
     let paths = [path.clone(), "README.md", "docs/BENCHMARKS.md"]
     let generated: Vec<str> = ["${std.json.encode_pretty(data)}\n"]
     let stale: Vec<str> = []
