@@ -49,7 +49,17 @@ priv struct Pdf {
 }
 
 @derive(std.Json)
+priv struct Scenario {
+    samples_ms: Vec<f64>
+    median_ms: f64
+    pdf: Pdf
+    pdf_sha256: str
+}
+
+@derive(std.Json)
 priv struct Run {
+    @std.Json(omit_empty) first: Option<Scenario> = .None
+    @std.Json(omit_empty) edit: Option<Scenario> = .None
     pdf: Pdf
     pdf_sha256: str
     samples_ms: Vec<f64>
@@ -80,6 +90,7 @@ priv struct FirstUse { project: str, ms: f64 }
 
 @derive(std.Json)
 priv struct Report {
+    @std.Json(omit_empty) scenarios: bool = false
     revision: str
     date: str
     machine: Machine
