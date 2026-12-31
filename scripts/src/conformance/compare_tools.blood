@@ -114,7 +114,7 @@ pub fn ComparisonTools.timed(tools: ComparisonTools, commands: Vec<Vec<str>>, di
     TimedRun { ms: elapsed.to_f64() / 1000000.0, exit, failure: reason, log: console }
 }
 
-pub fn comparison_log(dir: str, completed: u64) -> str needs { std.sys.Fs } fails { RenderError, std.sys.IoError } {
+pub fn comparison_log(dir: str, completed: u64) -> str needs { std.sys.Fs } fails { RenderError } {
     let console = ""
     for i in 0..completed {
         for suffix in ["stdout", "stderr"] {
