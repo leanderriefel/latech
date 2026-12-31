@@ -78,6 +78,7 @@ priv struct Parser {
     expanded: bool = false
     spacing: MathSpacing = NORMAL_SPACING
     optional_list: bool = false
+    bare_text_box: bool = false
     numerators: Map<u64, bool> = []
     style_sensitive: u64 = 0
     protected: u64 = 0

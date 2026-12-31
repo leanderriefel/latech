@@ -179,9 +179,9 @@ The other seven runtime files matched byte for byte.
 ## Fast Math comparison
 
 Fast Math passed all 88 native package tests and 2,228 feature assertions.
-Compared with `a6bc0d21`, the 38,972 differential cases retained the same
+Compared with `319fb204`, the 38,972 differential cases retained the same
 12,468 MathML results and 26,504 errors, including messages and positions.
-The WASM module measures 830,281 bytes with zero imports and six exports.
+The WASM module measures 834,109 bytes with zero imports and six exports.
 The [symbol lookup measurements](PERFORMANCE.md#fast-math-symbol-lookup-on-2026-12-29)
 compare warm renders and fresh Node processes.
 
@@ -199,6 +199,55 @@ continued through the full list.
 Fast Math produced a different tree for 850 valid pairs and rejected 435.
 The rejection comparison counts any exception from KaTeX, including 47
 exceptions outside its usual parse errors.
+
+### Boxed math in text arguments
+
+A text command takes one token or a braced group. In
+`\text{\text\boxed x b}`, the inner `\text` gets only `\boxed`.
+Fast Math reports the missing box content at UTF-16 offset 11.
+Both `\text{\boxed x}` and `\text{\text{\boxed x} b}` render.
+
+In text mode, `\TextOrMath` selects its first argument. In
+`\text{\TextOrMath{\text\boxed x}{q}}`, the error is at offset 23.
+In `\text{\TextOrMath\text{\text\boxed x}{\boxed x}\text\boxed y}`,
+the selected `\text` takes the group after the ignored branch. The
+final `\boxed` is incomplete at offset 52.
+
+The renderer checks the original tokens after an otherwise successful
+parse, including any infix restyling. Existing errors take precedence.
+The check follows literal text commands, `\fbox` and `\reflectbox`
+through opening groups. It can enter a grouped first choice or skip
+the two groups following a selected text command. It stops at a closing
+brace, a math shift or an unsupported command along that path.
+
+The check skips expressions with definitions, `\expandafter`,
+`\noexpand` or combining marks attached to braces or percent signs.
+It also skips expressions containing a `\verb` token or a control word
+starting with `\verb@`. KaTeX can read `@` as a verbatim delimiter in
+`\verb@abc@`, while Fast Math reads the whole control word. An apparent
+box inside verbatim text can therefore belong to an ignored branch.
+
+A complete replacement such as `\def\a{\boxed x}\text{\text\a}`
+still renders. Some incomplete boxes remain accepted, including those
+after unrelated commands. If a skipped group and a later text command
+both contain incomplete boxes, Fast Math can report the later one.
+Branch rendering is unchanged. For example,
+`\text{\TextOrMath\text{\boxed z}{\boxed x}}` can still show the unused
+`z` where KaTeX shows `x`.
+
+Native and offline-installed WASM agreed on the following comparisons
+with `319fb204`. Every changed result was a new rejection of an input
+that KaTeX 0.19.1 also rejected. Existing errors kept their messages
+and UTF-16 offsets.
+
+| Expression and option pairs | Pairs checked | New rejections | Same offset as KaTeX | Invalid inputs still rendered |
+| --- | ---: | ---: | ---: | ---: |
+| Archived comparisons | 1,045,559 | 13,646 | 13,352 | 107,688 |
+| Nested choices and verbatim text | 51,006 | 6,026 | 4,944 | 12,380 |
+| Delimiters, text commands and nesting limits | 29,204 | 2,758 | 2,758 | 11,750 |
+
+These sets overlap. The archive includes the 38,972 frozen outcomes
+checked against the previous release alone.
 
 ### Text spacing after boxed
 

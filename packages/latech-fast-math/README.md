@@ -316,6 +316,14 @@ groups. `\boxed` also accepts one unbraced math token inside text, so
 `\text{\boxed x}`, `\text{a\boxed\alpha b}`, and `\textbf{\boxed x}` match
 KaTeX. A control word consumes the spaces that follow it.
 
+Put braces around a box that serves as a text argument. In
+`\text{\text\boxed x b}`, the inner `\text` receives only `\boxed`.
+Fast Math reports the incomplete box at UTF-16 offset 11. Write
+`\text{\text{\boxed x} b}` to include the box content. The
+[argument check](../../docs/BLOOD-SCRIPTS.md#boxed-math-in-text-arguments)
+covers literal text commands. Macro replacements and some nested choices
+can still hide an incomplete box.
+
 In `\text{\boxed{q} post}`, the space before `post` survives. This also
 works after a single character or control symbol, as in `\text{\boxed\# b}`.
 For `\def\a#1{\boxed{#1}}`, `\text{\a\alpha b}` has no space before `b`,
