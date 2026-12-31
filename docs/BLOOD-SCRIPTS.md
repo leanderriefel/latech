@@ -575,8 +575,8 @@ executables, versions, input hashes, commands and samples.
 The runner completed 558 commands across 240 timed builds and 48 untimed
 builds. All 288 builds succeeded. Each paper and engine had one clean
 warmup, one edit and an extra pass over the edited source to confirm
-convergence. The timed edit used the same path and saved state as its
-clean build. We checked the source edit, prior files, final logs and
+convergence. Each timed edit kept the project directory, files and caches
+from its clean build. We checked the source edit, prior files, final logs and
 the PDF against the corresponding untimed output. Each reference
 intermediate pass reported a need to rerun.
 
@@ -587,8 +587,17 @@ The clean builds and edits reused the format from the first warmup.
 CVM took two passes for PGFPlots, Beamer and ACM. REVTeX required three
 passes with two native BibTeX runs. The reference commands used one
 BibTeX run after pass one. Each edit took a single pass without BibTeX.
-A separate diagnostic run with `LATECH_TIMINGS=1` confirmed preamble
-reuse on all four edits. The measured builds left that option unset.
+
+Latech kept the auxiliary state for all 20 timed edits. On five edits,
+a change to a clock value used by the preamble invalidated the saved
+copy. The PDF creation timestamp advanced by one second in ACM rounds
+2 through 5. The TeX time register advanced by one minute in REVTeX
+round 2. The edit times include the cost of capturing a new preamble
+in each of those five builds.
+
+We identified the captures from the saved preambles and build records.
+The timed builds left `LATECH_TIMINGS` unset. A separate diagnostic run
+with `LATECH_TIMINGS=1` showed preamble reuse on all four of its edits.
 
 pdfLaTeX finished first on all four papers with empty user caches.
 Latech also lost to pdfLaTeX when only the reference tools were warm.
