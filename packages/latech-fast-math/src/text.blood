@@ -134,6 +134,50 @@ priv fn box_text_gap(p: Parser) -> bool {
         p.tokens[i].expansion == gap.expansion && p.tokens[i].pos == gap.pos + (i - p.at)
 }
 
+// Expansion and branch selection can put an unrelated token after a
+// text command. Confirm the argument on the original input, stopping
+// when a command can change which tokens belong to the caller.
+priv fn literal_text_box(mut p: Parser) -> Option<u64> {
+    for i in 0..p.tokens.len() {
+        let t = p.tokens[i].text
+        // KaTeX can open verbatim text with @, which our lexer includes
+        // in a control word along with any following letters.
+        if t == "\\verb" || t.starts_with("\\verb@") { return .None }
+        // KaTeX groups a delimiter and its combining marks into one token.
+        if (t is "{" | "}" | "%") && i + 1 < p.tokens.len() && combining(p.tokens[i+1].text) {
+            return .None
+        }
+    }
+    let text = false
+    while p.at < p.tokens.len() {
+        skip(mut p)
+        let token = peek(p).to_owned()
+        if token is "" | "}" | "$$" { break }
+        p.at += 1
+        if !token.starts_with("\\") { continue }
+        skip(mut p)
+        if token == "\\TextOrMath" && text {
+            if eat(mut p, "{") { continue }
+            // A selected text command takes the group after the ignored
+            // branch. Neither group is part of the following argument.
+            if !control_word(peek(p)) || !is_text(peek(p)[1..]) { break }
+            p.at += 1
+            for _ in 0..2 {
+                skip(mut p)
+                if peek(p) != "{" { return .None }
+                scan_branch(mut p, false) ?? return .None
+            }
+            continue
+        }
+        let name: view str = token[1..]
+        if !is_text(name) && !(name is "fbox" | "reflectbox") { break }
+        if peek(p) == "\\boxed" { return .Some(position(p)) }
+        if !eat(mut p, "{") { break }
+        text = true
+    }
+    .None
+}
+
 priv fn text_argument(mut p: Parser, depth: u64, font: TextFont = TextFont {}, rest: bool = false, wrap: bool = true) -> str fails { ParseError } {
     check_depth(p, depth)?
     if !rest { skip(mut p) }
@@ -257,6 +301,7 @@ priv fn text_argument(mut p: Parser, depth: u64, font: TextFont = TextFont {}, r
                 } else if name == "vdots" {
                     parts.push(text_vdots())
                 } else if name == "boxed" {
+                    if !braced { p.bare_text_box = true }
                     let body = flat(mut p, depth + 1, "", 0)?
                     parts.push("<menclose notation=\"box\"><mstyle scriptlevel=\"0\" displaystyle=\"false\"><mstyle scriptlevel=\"0\" displaystyle=\"true\">$body</mstyle></mstyle></menclose>")
                     if peek(p) == " " && !box_text_gap(p) { skip(mut p) }

@@ -25,6 +25,13 @@ priv fn render_checked(source: str, options: Options, callback: bool, decisions:
         p = Parser { tokens: expand(move raw, end)?, end, options, expanded, callback, decisions: decisions.to_vec(), numerators }
         body = list(mut p, "", 0, "", style)?
     }
+    if p.bare_text_box && !expanded {
+        let (raw, _) = lex(source, 0)?
+        let input = Parser { tokens: raw, end, options }
+        if literal_text_box(mut input) is .Some(position) {
+            fail ParseError { message: "Expected braces around \\boxed and its argument", position }
+        }
+    }
     if p.tag != "" {
         body = "<mtable width=\"100%\"><mtr><mtd width=\"50%\"></mtd><mtd>$body</mtd><mtd width=\"50%\"></mtd><mtd>${p.tag}</mtd></mtr></mtable>"
     }
