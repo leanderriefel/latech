@@ -94,7 +94,7 @@ priv fn check_build(root: str, p: Project, item: Case, build: GalleryAttempt, to
     let dir = "$root/${build.path}"
     let timing = check_receipt(root, p, build, tools)?
     let inputs = item.inputs.clone()
-    if build.edited { inputs.insert("main.tex", item.edited_sha256 ?? "") }
+    if build.edited { inputs.insert("main.tex", (item.edited_sha256 ?? "").clone()) }
     check_sources(p, dir, inputs)?
     let log = std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$dir/console.txt", 16777216)?)
     if log != latech.scripts.conformance.comparison_log(dir, timing.commands.len())? {

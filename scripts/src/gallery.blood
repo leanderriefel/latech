@@ -120,7 +120,9 @@ priv fn markdown(report: Report) -> str fails { Error, NotFound } {
     if report.scenarios {
         out.push("## Method\n\n")
         out.push("- Each timed build starts a process and ends with a PDF. Wall time includes all passes and conversion. It excludes preparing inputs, installing packages, and checking outputs. The starting engine rotates each round.\n")
-        out.push("- First use gives each engine a new home directory, XDG cache, user TeX tree, and Latech cache for each sample. Installed assets, system caches, and the operating system’s page cache remain available. XeLaTeX starts with a prebuilt private format.\n")
+        out.push("- First use gives each engine a new home directory, XDG cache, user TeX tree, and Latech cache for each sample. Installed assets, system caches, and the operating system’s page cache remain available.")
+        if report.tools_sha256.contains("xelatex.fmt") { out.push(" XeLaTeX starts with a prebuilt private format.") }
+        out.push("\n")
         out.push("- A clean build uses warm tools in a fresh project directory. The edit then changes the source in that directory and keeps the caches and generated files. We omit unchanged rebuilds because the reference commands have no equivalent check for an up-to-date PDF.\n")
         out.push("- PGFPlots and Beamer change `about 63 percent` to `about 63.2 percent`. ACM changes `A failed sensor` to `A faulty sensor`. REVTeX changes `identical metal blocks` to `identical steel blocks`.\n")
         out.push("- Latech runs `build` in every case. Clean builds take two native passes, or three with two native BibTeX runs for REVTeX. The [reference commands](results.json) run TeX twice, or three times for REVTeX with one BibTeX run after the first pass. For each edit, Latech reuses the saved preamble. All four engines run one TeX pass without BibTeX, including on REVTeX.\n")
