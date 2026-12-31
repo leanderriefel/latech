@@ -546,11 +546,16 @@ typedef struct {
 } Image;
 typedef struct {
     const T *p;
-    T n, mark, params, one;
+    T n, mark;
+    Byte params, state;
     bool literal, watched;
+    // A pushed-back token and a source line never share a frame.
+    union {
+        T one;
+        int eol;
+    };
     const Byte *src;
     size_t pos, end, next;
-    int eol, state;
     T line, file;
 } Frame;
 typedef struct {
@@ -794,10 +799,10 @@ static void set(VM *v, T key, Eq x, bool global) {
 static inline Frame *frame(VM *v) {
     if (v->top == DEPTH) fail(v, DEPTH_ERROR);
     Frame *f = &v->stack[v->top++];
-    // Token frames never consult the file cursor. Initializing only the
-    // common fields keeps a single lookahead from clearing a whole frame.
+    // Reset the four byte-sized fields together. A token frame needs no
+    // source cursor, and a replacement must clear watched.
     f->mark = v->at;
-    f->params = 0;
+    f->params = f->state = 0;
     f->literal = f->watched = false;
     f->src = NULL;
     return f;

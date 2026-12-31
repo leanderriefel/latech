@@ -17,6 +17,152 @@ and [ec91cc55](BLOOD-BENCHMARKS-ec91cc55.md) ([samples](../benchmarks/blood-ec91
 The [parser](../benchmarks/parser-877f57ea.tsv) and
 [layout](../benchmarks/layout-4f873bc2.tsv) samples cover individual components.
 
+## Warm builds with smaller CVM frames on 2026-12-31
+
+With the PDF emitter from `591c65f6`, **Beamer saved 14.95 ms per warm
+clean build and 5.44 ms per edit** in the median pair with a fixed
+document clock. PGFPlots was inconclusive. REVTeX clean builds may
+have slowed slightly. We compared each Latech revision with and without
+the frame change. These measurements cannot establish full
+recovery against `d6358166` or a lead over another engine.
+
+CVM now uses the same slot for a pushed-back token in a token frame
+and the end-of-line value in a source frame. The parameter count and
+scanner state fit in bytes. On x86-64 each frame shrank from 80 to 64
+bytes, reducing the space reserved for 16,384 frames by 256 KiB per VM.
+Clang 21 can index the stack with one shift and initialize the count
+and flags together.
+
+### Matched builds on `591c65f6`
+
+We built both CLIs with Blood 0.0.23 in release mode. The only engine
+change was the frame layout and reset. Both sides of each pair ran on
+the same logical CPU of a shared eight-vCPU AMD EPYC-Rome Linux VM. We timed
+`latech build main.tex --texlive-root …` from launch to exit, excluding
+project setup and output checks. A warm clean build used a fresh project
+and an existing user format. Each edit changed `main.tex` in place and
+kept the PDF, auxiliary files and preamble cache from that build.
+
+We fixed the document clock with `SOURCE_DATE_EPOCH=1798725600` and
+`FORCE_SOURCE_DATE=1`. Format creation used the live clock. We ran 48
+pairs per project across four logical CPUs. After reviewing those results,
+we ran 32 more with the starting order reversed. Each release ran first
+40 times per project. We kept every observation.
+
+The table gives median paired changes in milliseconds and sign-test
+intervals for the median. Negative means faster with smaller frames.
+“Faster” counts pairs with a shorter elapsed time. The intervals have
+at least 95% nominal coverage for independent continuous pairs. Treat
+them as descriptive given the shared host, repeated runs, follow-up
+measurements and multiple comparisons. The two releases had overlapping
+elapsed time ranges for every project and stage.
+
+| Project | Clean change in ms (interval) | Faster | Edit change in ms (interval) | Faster |
+| --- | ---: | ---: | ---: | ---: |
+| PGFPlots | −1.97 (−8.53 to +2.66) | 43/80 | −0.83 (−2.91 to +0.70) | 44/80 |
+| Beamer | −14.95 (−20.81 to −8.59) | 54/80 | −5.44 (−8.18 to −3.86) | 60/80 |
+| ACM | −7.83 (−9.78 to −0.86) | 50/80 | −1.24 (−3.63 to +1.33) | 45/80 |
+| REVTeX | +1.29 (−4.90 to +5.69) | 37/80 | −0.06 (−1.17 to +1.00) | 40/80 |
+| All four | −4.98 (−8.48 to −1.30) | 184/320 | −1.41 (−2.29 to −0.63) | 189/320 |
+
+Across all four projects, the median paired percentage change was
+−1.59% for warm clean builds and −2.03% for edits. We calculated the
+percentage change within each pair before taking the median.
+Clean changes ranged from −112.83 to +185.17 ms and edits
+from −55.72 to +61.62 ms.
+
+Beamer improved in both orders and both series. Clean savings fell
+from 16.78 to 11.45 ms. The clean interval for the repeat included zero,
+and one CPU showed almost no clean change across both series (+0.02%).
+Edit savings rose from 4.49 to 8.36 ms. PGFPlots clean builds went
+from 1.03 ms slower to 3.10 ms faster. REVTeX clean builds had a small
+median loss in both series and a mean loss of 2.74 ms overall. The
+median rose 1.11% with the baseline first and fell 1.60% with it last.
+
+The builds mostly occupied one CPU. The median ratio of process CPU
+time to elapsed time was 99% for warm clean builds and 96% for edits.
+In the largest clean loss, Beamer took 636 ms but used only 465 ms of
+CPU time.
+Eight separate Beamer clean pairs under `perf stat` showed 1.39% fewer
+user instructions but 1.83% more user cycles at the median. The counters
+alone cannot explain the wall time change.
+
+### Live clock on `591c65f6`
+
+Six pairs per project started with independent empty user, format and
+project caches. The OS page cache and installed TeX indexes remained
+available. First use improved in 20 of 24 pairs, with a median change
+of −108.18 ms (−3.01%, range −490.41 to +75.05 ms). The sign-test
+interval was −143.36 to −37.20 ms. Subsequent warm clean builds changed
+by −4.38 ms (14/24 faster) and edits by −3.42 ms (16/24 faster).
+Both warm intervals included zero. The mean edit cost rose 2.78 ms.
+Beamer won all six clean builds and edits, while PGFPlots lost four
+clean builds and five edits.
+
+The fixed-clock ACM clean gain did not hold in 32 additional live pairs.
+Clean builds took 1.86 ms longer in the median pair (15/32 faster).
+Edits split evenly (16/32 faster), with a median change of −0.38 ms
+and a mean of +4.37 ms (range −211.04 to +247.34 ms).
+A one-second clock change can force ACM to rebuild its preamble. Between
+clean build and edit, PDF timestamps changed only for the smaller-frame
+release in seven pairs and only for the baseline in six. There was no
+stable ACM edit gain.
+
+Both releases read each other's formats. Fixed-clock PDFs matched byte
+for byte. Only ACM metadata varied with the live clock. Text, 144 dpi
+MuPDF and Poppler renders, links, citations, generated files, pass counts,
+BibTeX runs and diagnostics agreed. All 32,903 direct comparisons of
+status, token charges and output matched, including redefined `\relax`
+at 1,486 charges. A separate stock format capture recorded 183,413 hits
+and 485,710,823 token charges.
+
+### Earlier trial on `3f0ade4f`
+
+The original trial used the same frame change on `3f0ade4f`, before
+`591c65f6` changed REVTeX text extraction. These results are separate
+from the measurements above. Each pair ran on one of four logical CPUs
+of the same shared eight-vCPU AMD EPYC-Rome VM. Each release ran before
+the other in 44 of 88 rounds per project. The 24-round Beamer and ACM
+repeat used all six orders of three releases, including `d6358166`.
+That control was built at `4762cf7c`, which had identical compiler sources.
+The table shows medians and full ranges of fixed-clock paired changes.
+
+| Project | Clean change in ms (range) | Faster | Edit change in ms (range) | Faster |
+| --- | ---: | ---: | ---: | ---: |
+| PGFPlots | −12.36 (−106.00 to +58.83) | 61/88 | −1.78 (−38.71 to +60.81) | 56/88 |
+| Beamer | −10.43 (−177.63 to +72.59) | 58/88 | −2.82 (−69.01 to +147.15) | 59/88 |
+| ACM | −2.01 (−99.51 to +87.01) | 47/88 | −0.57 (−55.64 to +34.64) | 48/88 |
+| REVTeX | +0.68 (−27.66 to +84.50) | 42/88 | −0.15 (−22.40 to +29.32) | 45/88 |
+
+Across 352 fixed-clock pairs per stage, warm clean builds saved
+5.08 ms (1.74%) and edits saved 1.20 ms (1.63%). The smaller frames
+won 208 pairs at each stage. The median gains on PGFPlots and Beamer
+held in both orders. ACM and REVTeX showed no clear improvement.
+
+For Beamer clean builds, the 95% sign-test interval for the median
+paired change was −20.31 to −2.92 ms (95.78% nominal coverage).
+Treat it as descriptive because repeated runs on a shared host can be
+correlated. The median paired reduction on Beamer clean builds was
+1.07% when the smaller-frame release ran before the baseline and 2.84%
+when it ran after the baseline. In the three-release repeat, `3f0ade4f`
+itself beat `d6358166` by 0.36% in the median Beamer clean pair. The
+smaller frames saved 2.19% against the same control in that repeat.
+
+In eight separate Beamer clean comparisons the smaller frame cut user
+instructions by 1.39% in the median pair, but user cycles rose 0.63%.
+Adding only the frame flag and reset from `3f0ade4f` to `d6358166`
+increased the instruction count by 0.007%. The rest of the original
+change added 0.34%. Moving the definition reader out of line changed
+the generated assignment code and cut instructions by 0.49% against
+`3f0ade4f` without a clear cycle saving. These controls leave the
+original slowdown partly unexplained.
+
+With the live clock, first use changed by −22.28 ms (−0.66%, 16/24
+faster, range −291.62 to +288.68 ms). Warm clean builds changed by
+−3.78 ms (14/24 faster). Edits saved 2.28 ms at the median but cost
+4.98 ms more on average. In 32 more live ACM pairs the median edit
+cost rose 0.86 ms and the mean rose 29.56 ms.
+
 ## Repeated expansions during format creation on 2026-12-31
 
 The first PDF arrived **719 ms sooner** in the median pair. The new
