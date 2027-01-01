@@ -18,7 +18,7 @@ separate control and contribute no scored rows.
 <!-- benchmarks-all:start -->
 ### Gallery builds
 
-Latech `b9a9039c` · 2026-12-31 · [Raw samples](../docs/showcase/results.json) · [PDFs and method](../docs/showcase/README.md#method)
+Latech `fc4d0256` · 2027-01-01 · [Raw samples](../docs/showcase/results.json) · [PDFs and method](../docs/showcase/README.md#method)
 
 Median wall time in milliseconds across 5 rounds. Lower is faster. Parentheses show the minimum and maximum. The last three columns count paired rounds. Each paper uses the same Latech runs against all three engines.
 
@@ -28,52 +28,52 @@ First use starts with empty user caches. Installed formats and system caches sta
 
 | Paper | Reference | Latech (ms) | Reference (ms) | Latech first | Reference first | Ties |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| PGFPlots | pdfLaTeX | 4361.63 (4238.21–4530.36) | 1120.17 (1110.33–1138.50) | 0 | 5 | 0 |
-| PGFPlots | XeLaTeX | 4361.63 (4238.21–4530.36) | 1324.62 (1243.19–1361.27) | 0 | 5 | 0 |
-| PGFPlots | LuaLaTeX | 4361.63 (4238.21–4530.36) | 3428.62 (3393.11–3436.12) | 0 | 5 | 0 |
-| Beamer | pdfLaTeX | 4567.44 (4446.94–4929.13) | 1403.85 (1390.43–1449.88) | 0 | 5 | 0 |
-| Beamer | XeLaTeX | 4567.44 (4446.94–4929.13) | 1552.06 (1525.22–1667.62) | 0 | 5 | 0 |
-| Beamer | LuaLaTeX | 4567.44 (4446.94–4929.13) | 3955.95 (3910.82–4003.85) | 0 | 5 | 0 |
-| ACM | pdfLaTeX | 4332.66 (4223.09–4457.99) | 1137.74 (1121.30–1164.65) | 0 | 5 | 0 |
-| ACM | XeLaTeX | 4332.66 (4223.09–4457.99) | 5960.16 (5692.85–6021.57) | 5 | 0 | 0 |
-| ACM | LuaLaTeX | 4332.66 (4223.09–4457.99) | 9003.15 (8920.15–9047.67) | 5 | 0 | 0 |
-| REVTeX | pdfLaTeX | 4226.37 (4188.14–4258.06) | 795.79 (769.48–853.56) | 0 | 5 | 0 |
-| REVTeX | XeLaTeX | 4226.37 (4188.14–4258.06) | 1037.93 (1031.60–1071.42) | 0 | 5 | 0 |
-| REVTeX | LuaLaTeX | 4226.37 (4188.14–4258.06) | 3888.96 (3755.31–3929.91) | 0 | 5 | 0 |
+| PGFPlots | pdfLaTeX | 2286.40 (2175.68–2759.38) | 868.14 (760.71–1044.99) | 0 | 5 | 0 |
+| PGFPlots | XeLaTeX | 2286.40 (2175.68–2759.38) | 1069.16 (901.01–1180.29) | 0 | 5 | 0 |
+| PGFPlots | LuaLaTeX | 2286.40 (2175.68–2759.38) | 1924.03 (1759.68–2238.52) | 0 | 5 | 0 |
+| Beamer | pdfLaTeX | 2191.67 (2064.58–3183.51) | 999.45 (906.29–1120.69) | 0 | 5 | 0 |
+| Beamer | XeLaTeX | 2191.67 (2064.58–3183.51) | 1269.52 (1081.18–1409.33) | 0 | 5 | 0 |
+| Beamer | LuaLaTeX | 2191.67 (2064.58–3183.51) | 2235.88 (2030.67–2808.91) | 2 | 3 | 0 |
+| ACM | pdfLaTeX | 2448.62 (1977.10–2642.05) | 900.55 (752.46–984.39) | 0 | 5 | 0 |
+| ACM | XeLaTeX | 2448.62 (1977.10–2642.05) | 3881.54 (3757.86–4257.63) | 5 | 0 | 0 |
+| ACM | LuaLaTeX | 2448.62 (1977.10–2642.05) | 5500.03 (4563.64–5852.63) | 5 | 0 | 0 |
+| REVTeX | pdfLaTeX | 2528.00 (2253.93–2729.43) | 684.49 (585.02–736.47) | 0 | 5 | 0 |
+| REVTeX | XeLaTeX | 2528.00 (2253.93–2729.43) | 1012.39 (961.58–1064.36) | 0 | 5 | 0 |
+| REVTeX | LuaLaTeX | 2528.00 (2253.93–2729.43) | 2479.36 (2239.72–2626.79) | 2 | 3 | 0 |
 
 #### Clean build with warm tools
 
 | Paper | Reference | Latech (ms) | Reference (ms) | Latech first | Reference first | Ties |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| PGFPlots | pdfLaTeX | 308.41 (295.62–340.85) | 1128.04 (1104.46–1429.19) | 5 | 0 | 0 |
-| PGFPlots | XeLaTeX | 308.41 (295.62–340.85) | 1302.13 (1266.52–1374.61) | 5 | 0 | 0 |
-| PGFPlots | LuaLaTeX | 308.41 (295.62–340.85) | 1900.76 (1852.85–1943.79) | 5 | 0 | 0 |
-| Beamer | pdfLaTeX | 484.58 (455.19–516.86) | 1438.53 (1419.08–1487.49) | 5 | 0 | 0 |
-| Beamer | XeLaTeX | 484.58 (455.19–516.86) | 1564.84 (1540.85–1581.03) | 5 | 0 | 0 |
-| Beamer | LuaLaTeX | 484.58 (455.19–516.86) | 2345.48 (2260.29–2394.97) | 5 | 0 | 0 |
-| ACM | pdfLaTeX | 336.36 (320.50–352.76) | 1161.94 (1103.10–1182.22) | 5 | 0 | 0 |
-| ACM | XeLaTeX | 336.36 (320.50–352.76) | 5929.11 (5739.92–6251.69) | 5 | 0 | 0 |
-| ACM | LuaLaTeX | 336.36 (320.50–352.76) | 7142.80 (6846.29–7199.03) | 5 | 0 | 0 |
-| REVTeX | pdfLaTeX | 218.01 (210.54–229.21) | 797.08 (747.68–813.77) | 5 | 0 | 0 |
-| REVTeX | XeLaTeX | 218.01 (210.54–229.21) | 1061.87 (1058.67–1077.83) | 5 | 0 | 0 |
-| REVTeX | LuaLaTeX | 218.01 (210.54–229.21) | 2152.01 (2083.94–2226.36) | 5 | 0 | 0 |
+| PGFPlots | pdfLaTeX | 253.08 (242.39–288.89) | 915.16 (762.22–971.54) | 5 | 0 | 0 |
+| PGFPlots | XeLaTeX | 253.08 (242.39–288.89) | 923.09 (894.12–1035.31) | 5 | 0 | 0 |
+| PGFPlots | LuaLaTeX | 253.08 (242.39–288.89) | 1456.96 (1261.14–1545.73) | 5 | 0 | 0 |
+| Beamer | pdfLaTeX | 322.93 (290.59–434.24) | 1025.75 (933.14–1043.00) | 5 | 0 | 0 |
+| Beamer | XeLaTeX | 322.93 (290.59–434.24) | 1163.87 (1080.70–1269.86) | 5 | 0 | 0 |
+| Beamer | LuaLaTeX | 322.93 (290.59–434.24) | 1594.84 (1556.37–2030.77) | 5 | 0 | 0 |
+| ACM | pdfLaTeX | 280.19 (236.66–304.94) | 763.16 (739.43–928.53) | 5 | 0 | 0 |
+| ACM | XeLaTeX | 280.19 (236.66–304.94) | 4047.97 (3491.93–5341.86) | 5 | 0 | 0 |
+| ACM | LuaLaTeX | 280.19 (236.66–304.94) | 4665.25 (4045.08–4769.02) | 5 | 0 | 0 |
+| REVTeX | pdfLaTeX | 172.15 (155.63–241.61) | 696.75 (634.63–737.51) | 5 | 0 | 0 |
+| REVTeX | XeLaTeX | 172.15 (155.63–241.61) | 956.37 (910.96–988.58) | 5 | 0 | 0 |
+| REVTeX | LuaLaTeX | 172.15 (155.63–241.61) | 1844.03 (1620.61–1935.35) | 5 | 0 | 0 |
 
 #### Rebuild after a source edit
 
 | Paper | Reference | Latech (ms) | Reference (ms) | Latech first | Reference first | Ties |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| PGFPlots | pdfLaTeX | 64.24 (62.51–72.76) | 582.66 (530.18–646.79) | 5 | 0 | 0 |
-| PGFPlots | XeLaTeX | 64.24 (62.51–72.76) | 660.17 (629.86–677.74) | 5 | 0 | 0 |
-| PGFPlots | LuaLaTeX | 64.24 (62.51–72.76) | 977.59 (941.39–995.76) | 5 | 0 | 0 |
-| Beamer | pdfLaTeX | 138.58 (134.55–169.35) | 708.24 (694.99–732.50) | 5 | 0 | 0 |
-| Beamer | XeLaTeX | 138.58 (134.55–169.35) | 790.14 (786.70–841.89) | 5 | 0 | 0 |
-| Beamer | LuaLaTeX | 138.58 (134.55–169.35) | 1188.94 (1149.63–1217.99) | 5 | 0 | 0 |
-| ACM | pdfLaTeX | 249.10 (86.98–258.75) | 589.63 (549.83–646.38) | 5 | 0 | 0 |
-| ACM | XeLaTeX | 249.10 (86.98–258.75) | 2959.72 (2855.56–2993.37) | 5 | 0 | 0 |
-| ACM | LuaLaTeX | 249.10 (86.98–258.75) | 3567.08 (3529.76–3727.44) | 5 | 0 | 0 |
-| REVTeX | pdfLaTeX | 49.57 (46.17–136.41) | 272.71 (262.67–302.55) | 5 | 0 | 0 |
-| REVTeX | XeLaTeX | 49.57 (46.17–136.41) | 383.93 (353.50–430.35) | 5 | 0 | 0 |
-| REVTeX | LuaLaTeX | 49.57 (46.17–136.41) | 785.63 (753.70–830.88) | 5 | 0 | 0 |
+| PGFPlots | pdfLaTeX | 60.67 (58.84–73.05) | 491.42 (397.35–531.92) | 5 | 0 | 0 |
+| PGFPlots | XeLaTeX | 60.67 (58.84–73.05) | 489.74 (458.43–528.57) | 5 | 0 | 0 |
+| PGFPlots | LuaLaTeX | 60.67 (58.84–73.05) | 741.36 (631.94–922.37) | 5 | 0 | 0 |
+| Beamer | pdfLaTeX | 105.33 (79.03–137.50) | 496.05 (467.61–573.18) | 5 | 0 | 0 |
+| Beamer | XeLaTeX | 105.33 (79.03–137.50) | 566.74 (534.69–688.79) | 5 | 0 | 0 |
+| Beamer | LuaLaTeX | 105.33 (79.03–137.50) | 1046.62 (756.69–1110.08) | 5 | 0 | 0 |
+| ACM | pdfLaTeX | 68.18 (60.43–202.35) | 415.88 (361.80–502.01) | 5 | 0 | 0 |
+| ACM | XeLaTeX | 68.18 (60.43–202.35) | 1977.42 (1687.09–2356.31) | 5 | 0 | 0 |
+| ACM | LuaLaTeX | 68.18 (60.43–202.35) | 2253.19 (2074.66–2563.39) | 5 | 0 | 0 |
+| REVTeX | pdfLaTeX | 37.54 (35.66–120.82) | 233.31 (194.01–260.45) | 5 | 0 | 0 |
+| REVTeX | XeLaTeX | 37.54 (35.66–120.82) | 318.87 (286.13–354.27) | 5 | 0 | 0 |
+| REVTeX | LuaLaTeX | 37.54 (35.66–120.82) | 607.27 (533.22–690.97) | 5 | 0 | 0 |
 
 #### First use of Latech against warm references
 
@@ -81,18 +81,18 @@ This compares the first Latech build with each reference’s clean build in the 
 
 | Paper | Reference | Latech (ms) | Reference (ms) | Latech first | Reference first | Ties |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| PGFPlots | pdfLaTeX | 4361.63 (4238.21–4530.36) | 1128.04 (1104.46–1429.19) | 0 | 5 | 0 |
-| PGFPlots | XeLaTeX | 4361.63 (4238.21–4530.36) | 1302.13 (1266.52–1374.61) | 0 | 5 | 0 |
-| PGFPlots | LuaLaTeX | 4361.63 (4238.21–4530.36) | 1900.76 (1852.85–1943.79) | 0 | 5 | 0 |
-| Beamer | pdfLaTeX | 4567.44 (4446.94–4929.13) | 1438.53 (1419.08–1487.49) | 0 | 5 | 0 |
-| Beamer | XeLaTeX | 4567.44 (4446.94–4929.13) | 1564.84 (1540.85–1581.03) | 0 | 5 | 0 |
-| Beamer | LuaLaTeX | 4567.44 (4446.94–4929.13) | 2345.48 (2260.29–2394.97) | 0 | 5 | 0 |
-| ACM | pdfLaTeX | 4332.66 (4223.09–4457.99) | 1161.94 (1103.10–1182.22) | 0 | 5 | 0 |
-| ACM | XeLaTeX | 4332.66 (4223.09–4457.99) | 5929.11 (5739.92–6251.69) | 5 | 0 | 0 |
-| ACM | LuaLaTeX | 4332.66 (4223.09–4457.99) | 7142.80 (6846.29–7199.03) | 5 | 0 | 0 |
-| REVTeX | pdfLaTeX | 4226.37 (4188.14–4258.06) | 797.08 (747.68–813.77) | 0 | 5 | 0 |
-| REVTeX | XeLaTeX | 4226.37 (4188.14–4258.06) | 1061.87 (1058.67–1077.83) | 0 | 5 | 0 |
-| REVTeX | LuaLaTeX | 4226.37 (4188.14–4258.06) | 2152.01 (2083.94–2226.36) | 0 | 5 | 0 |
+| PGFPlots | pdfLaTeX | 2286.40 (2175.68–2759.38) | 915.16 (762.22–971.54) | 0 | 5 | 0 |
+| PGFPlots | XeLaTeX | 2286.40 (2175.68–2759.38) | 923.09 (894.12–1035.31) | 0 | 5 | 0 |
+| PGFPlots | LuaLaTeX | 2286.40 (2175.68–2759.38) | 1456.96 (1261.14–1545.73) | 0 | 5 | 0 |
+| Beamer | pdfLaTeX | 2191.67 (2064.58–3183.51) | 1025.75 (933.14–1043.00) | 0 | 5 | 0 |
+| Beamer | XeLaTeX | 2191.67 (2064.58–3183.51) | 1163.87 (1080.70–1269.86) | 0 | 5 | 0 |
+| Beamer | LuaLaTeX | 2191.67 (2064.58–3183.51) | 1594.84 (1556.37–2030.77) | 0 | 5 | 0 |
+| ACM | pdfLaTeX | 2448.62 (1977.10–2642.05) | 763.16 (739.43–928.53) | 0 | 5 | 0 |
+| ACM | XeLaTeX | 2448.62 (1977.10–2642.05) | 4047.97 (3491.93–5341.86) | 5 | 0 | 0 |
+| ACM | LuaLaTeX | 2448.62 (1977.10–2642.05) | 4665.25 (4045.08–4769.02) | 5 | 0 | 0 |
+| REVTeX | pdfLaTeX | 2528.00 (2253.93–2729.43) | 696.75 (634.63–737.51) | 0 | 5 | 0 |
+| REVTeX | XeLaTeX | 2528.00 (2253.93–2729.43) | 956.37 (910.96–988.58) | 0 | 5 | 0 |
+| REVTeX | LuaLaTeX | 2528.00 (2253.93–2729.43) | 1844.03 (1620.61–1935.35) | 0 | 5 | 0 |
 
 **Reading the earlier paper and editor tables.** Median wall time (minimum–maximum) in milliseconds. **Ratio** divides the competitor’s median by Latech’s. Above 1× favors Latech. Wins count rounds in which Latech finished sooner.
 
@@ -195,11 +195,32 @@ The Beamer slides have no shared section or reference target. Only launch, open 
 
 ## Gallery method and output checks
 
-The [current method](showcase/README.md#method) and [raw samples](showcase/results.json)
-describe the gallery tables above. The [December 31 run notes](BLOOD-SCRIPTS.md#gallery-scenarios-on-2026-12-31)
-cover the machine, build hashes, cache checks and output differences.
+The [January 1 Boat run](BLOOD-SCRIPTS.md#gallery-scenarios-on-2027-01-01)
+measured five rounds of each build. [Raw samples](showcase/results.json)
+and the [method](showcase/README.md#method) show what each engine did.
+
+- **First use.** Every engine started with empty user caches.
+  pdfLaTeX finished before Latech in all 20 pairs. The references had
+  ready formats. Latech built its own each time.
+- **Clean project with warm tools.** Latech finished before every
+  reference in all five rounds on each paper. Its medians ranged from
+  172 ms on REVTeX to 323 ms on Beamer.
+- **After an edit.** Latech again finished before every reference.
+  Its medians ranged from 38 to 105 ms. The two slowest ACM edits
+  included a new preamble capture.
+- **First use against warm references.** We paired the first-use Latech
+  samples with the clean reference builds in the same round. Latech
+  lost to pdfLaTeX on every paper. It finished before XeLaTeX and
+  LuaLaTeX only on ACM.
+
+The first-use ranges for Latech and LuaLaTeX overlapped on three
+papers. Latech finished sooner in two of five pairs on Beamer and
+REVTeX and in none on PGFPlots. On Beamer, Latech had the lower median
+despite losing three pairs. On ACM, Latech finished before XeLaTeX
+and LuaLaTeX in every first-use pair. Its range stayed separate from both.
+
 Latech and pdfLaTeX matched in pixels across all nine pages before and
-after the edit. REVTeX text extraction differed. XeLaTeX and LuaLaTeX
+after the edits. REVTeX layout text differed. XeLaTeX and LuaLaTeX
 produced different pixels, and XeLaTeX omitted the seven REVTeX bookmarks.
 See [what matched in the PDFs](BLOOD-SCRIPTS.md#what-matched-in-the-pdfs)
 before using timings to compare output quality.

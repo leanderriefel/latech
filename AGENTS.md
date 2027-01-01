@@ -69,9 +69,9 @@ private inputs, credentials and transient process details out of Git.
   the revision, checks, remaining blockers and any changed scope.
 - Maintain a public gallery of complex documents with source, PDFs,
   reference comparisons and measured build times. Refresh it occasionally
-  after meaningful engine or corpus changes, locally and without a timer.
+  after meaningful engine or corpus changes, on Boat and without a timer.
   Label the measured revision, engines, machine, method and differences.
-  Use the [local refresh instructions](docs/showcase/README.md#refresh-locally).
+  Use the [gallery refresh instructions](docs/showcase/README.md#refresh-locally).
   Compare first use, clean builds with warm tools, and rebuilds after a real
   edit. Also show first-use Latech against warmed references. Report losses
   and overlapping ranges as clearly as wins. Keep previous measurements
@@ -104,10 +104,16 @@ private inputs, credentials and transient process details out of Git.
   and pinned revisions. Scanner success and expected rejections are not compiler
   compatibility passes. Manually verify real CLI inputs, framed LSP sessions,
   PDF extraction/rendering, and representative performance runs as well.
-- Run substantial conformance, rendering and performance jobs locally. Do not
-  add automatic long GitHub Actions jobs or schedules. Use GitHub Actions only
-  for occasional explicitly selected checks when needed; preserve the user's
-  limited free allowance.
+- Run all benchmarks on Boat. Share one sandbox across active benchmark
+  workers. Use separate working directories and hold an exclusive
+  `flock /tmp/latech-bench.lock` for each complete timed series. Keep every
+  engine, control and round in a comparison on the same host. Record the
+  setup and retrieve the evidence before the last worker releases the sandbox.
+  If Boat is unavailable, report the blocker and keep the last dated results.
+- Run substantial conformance and rendering checks locally when they are
+  independent of a benchmark. Do not add automatic long GitHub Actions jobs
+  or schedules. Use GitHub Actions only for occasional explicitly selected
+  checks to preserve the user's limited free allowance.
 - Keep the basic experience runnable locally. Run Blood check, lint, tests and
   relevant builds before reporting completion.
 - Record PIDs for preview/development servers and stop owned process trees after
