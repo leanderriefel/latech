@@ -15,7 +15,7 @@ analysis; the execution frontend additionally uses lazy, dynamic catcodes.
 
 ## Project progress
 
-[Render gallery](docs/showcase/README.md) · [Four-engine benchmarks](docs/showcase/README.md#build-times) · [Run locally](docs/showcase/README.md#refresh-locally)
+[Render gallery](docs/showcase/README.md) · [Four-engine benchmarks](docs/showcase/README.md#build-times) · [Run on Boat](docs/showcase/README.md#run-the-four-engines)
 
 **74 of 101 milestones verified (73% overall).** Each item separated by `·`
 is one milestone. The percentages count verified milestones on `main` and
@@ -42,14 +42,21 @@ remain open.
 
 ## Verified benchmarks
 
-On 2026-12-31, **pdfLaTeX finished first on all four papers with empty
-user caches.** With warm tools, **Latech finished first** both on a
-clean project and after a small source edit. The tables measure the wait
-for a finished PDF. See [all engines and ranges](docs/BENCHMARKS.md).
+In the [2027-01-01 Boat run](docs/BLOOD-SCRIPTS.md#gallery-scenarios-on-2027-01-01),
+**pdfLaTeX had the lowest median on all four papers with empty
+user caches.** It also beat first-use Latech in every pair when we gave
+the references warm tools. **Latech finished first in every warm clean
+build and after every small edit.**
+
+First-use times for Latech and LuaLaTeX overlapped on PGFPlots, Beamer
+and REVTeX. The [full tables](docs/BENCHMARKS.md#gallery-builds) show
+every engine, range and paired result. The tables measure the wait for
+each engine's finished PDF.
 
 The [output check](docs/BLOOD-SCRIPTS.md#what-matched-in-the-pdfs) found
-matching Latech and pdfLaTeX pixels on all nine pages. REVTeX text
-extraction differed. XeLaTeX omitted the seven REVTeX bookmarks.
+matching Latech and pdfLaTeX pixels on all nine pages before and after the
+edits. REVTeX text extraction differed. XeLaTeX omitted the seven REVTeX
+bookmarks.
 
 The paper and editor tables cover earlier revisions. On 2026-12-27,
 pdfLaTeX finished sooner in all 24 paper pairs.
@@ -57,7 +64,7 @@ pdfLaTeX finished sooner in all 24 paper pairs.
 <!-- benchmarks:start -->
 ### Gallery builds
 
-Latech `b9a9039c` · 2026-12-31 · [Raw samples](docs/showcase/results.json) · [PDFs and method](docs/showcase/README.md#method)
+Latech `fc4d0256` · 2027-01-01 · [Raw samples](docs/showcase/results.json) · [PDFs and method](docs/showcase/README.md#method)
 
 Median wall time in milliseconds across 5 rounds. Lower is faster. Each paper shows the reference with the lowest median. A bold name means that engine’s slowest run beat the other engine’s fastest run.
 
@@ -67,28 +74,28 @@ First use starts with empty user caches. Installed formats and system caches sta
 
 | Paper | Latech (ms) | Fastest reference (ms) | Finished first |
 | --- | ---: | ---: | --- |
-| PGFPlots | 4361.63 | pdfLaTeX 1120.17 | **pdfLaTeX** |
-| Beamer | 4567.44 | pdfLaTeX 1403.85 | **pdfLaTeX** |
-| ACM | 4332.66 | pdfLaTeX 1137.74 | **pdfLaTeX** |
-| REVTeX | 4226.37 | pdfLaTeX 795.79 | **pdfLaTeX** |
+| PGFPlots | 2286.40 | pdfLaTeX 868.14 | **pdfLaTeX** |
+| Beamer | 2191.67 | pdfLaTeX 999.45 | **pdfLaTeX** |
+| ACM | 2448.62 | pdfLaTeX 900.55 | **pdfLaTeX** |
+| REVTeX | 2528.00 | pdfLaTeX 684.49 | **pdfLaTeX** |
 
 #### Clean build with warm tools
 
 | Paper | Latech (ms) | Fastest reference (ms) | Finished first |
 | --- | ---: | ---: | --- |
-| PGFPlots | 308.41 | pdfLaTeX 1128.04 | **Latech** |
-| Beamer | 484.58 | pdfLaTeX 1438.53 | **Latech** |
-| ACM | 336.36 | pdfLaTeX 1161.94 | **Latech** |
-| REVTeX | 218.01 | pdfLaTeX 797.08 | **Latech** |
+| PGFPlots | 253.08 | pdfLaTeX 915.16 | **Latech** |
+| Beamer | 322.93 | pdfLaTeX 1025.75 | **Latech** |
+| ACM | 280.19 | pdfLaTeX 763.16 | **Latech** |
+| REVTeX | 172.15 | pdfLaTeX 696.75 | **Latech** |
 
 #### Rebuild after a source edit
 
 | Paper | Latech (ms) | Fastest reference (ms) | Finished first |
 | --- | ---: | ---: | --- |
-| PGFPlots | 64.24 | pdfLaTeX 582.66 | **Latech** |
-| Beamer | 138.58 | pdfLaTeX 708.24 | **Latech** |
-| ACM | 249.10 | pdfLaTeX 589.63 | **Latech** |
-| REVTeX | 49.57 | pdfLaTeX 272.71 | **Latech** |
+| PGFPlots | 60.67 | XeLaTeX 489.74 | **Latech** |
+| Beamer | 105.33 | pdfLaTeX 496.05 | **Latech** |
+| ACM | 68.18 | pdfLaTeX 415.88 | **Latech** |
+| REVTeX | 37.54 | pdfLaTeX 233.31 | **Latech** |
 
 #### First use of Latech against warm references
 
@@ -96,10 +103,10 @@ This compares the first Latech build with each reference’s clean build in the 
 
 | Paper | Latech (ms) | Fastest reference (ms) | Finished first |
 | --- | ---: | ---: | --- |
-| PGFPlots | 4361.63 | pdfLaTeX 1128.04 | **pdfLaTeX** |
-| Beamer | 4567.44 | pdfLaTeX 1438.53 | **pdfLaTeX** |
-| ACM | 4332.66 | pdfLaTeX 1161.94 | **pdfLaTeX** |
-| REVTeX | 4226.37 | pdfLaTeX 797.08 | **pdfLaTeX** |
+| PGFPlots | 2286.40 | pdfLaTeX 915.16 | **pdfLaTeX** |
+| Beamer | 2191.67 | pdfLaTeX 1025.75 | **pdfLaTeX** |
+| ACM | 2448.62 | pdfLaTeX 763.16 | **pdfLaTeX** |
+| REVTeX | 2528.00 | pdfLaTeX 696.75 | **pdfLaTeX** |
 
 [All engines, ranges and paired results](docs/BENCHMARKS.md#gallery-builds)
 
@@ -163,12 +170,10 @@ across identical builds. Editing the body runs TeX again. Use
 `LATECH_TIMINGS=1` to see where time goes.
 
 **Render gallery.** Compare [16 PDFs from four engines](docs/showcase/README.md).
-On 2026-12-29, [Latech `b070e31f`](https://github.com/leanderriefel/latech/commit/b070e31f67412f5afa19faa89f68573b4a10279d)
-matched pdfLaTeX pixel for pixel on all nine pages at 144 dpi. All 124
-links and 14 bookmarks matched. [REVTeX text extraction](docs/DOCUMENT-MATRIX.md#revtex-text-extraction)
-and [the per-page font lists in Beamer and REVTeX](docs/BENCHMARKS.md#gallery-method-and-output-checks)
-differed. A later [CVM font update](docs/SOURCE-PDF.md#font-lists-for-pages-and-forms)
-matched pdfLaTeX's font lists on all nine pages.
+Latech and pdfLaTeX matched in page sizes, font lists, 124 links and
+14 bookmarks. The [REVTeX diagram](docs/BLOOD-SCRIPTS.md#what-matched-in-the-pdfs)
+now contributes 12 fewer stray characters to MuPDF's extracted text.
+[Layout text still differs](docs/DOCUMENT-MATRIX.md#revtex-text-extraction).
 
 **Editor.** PDF exports run once by default. To [resolve references and
 citations](docs/LSP-SOURCE.md#export-the-research-paper), set

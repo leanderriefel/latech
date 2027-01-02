@@ -542,97 +542,113 @@ raster hashes. Blood checks the archived PDF bytes, dimensions, bookmarks
 and historical link counts. It makes fresh Poppler observations and only
 compares those digests with reports from the same inspection method.
 
-### Gallery scenarios on 2026-12-31
+### Gallery scenarios on 2027-01-01
 
-We measured [`b9a9039c`](https://github.com/leanderriefel/latech/commit/b9a9039c9f554db615e414b156194f51cbce1b8f)
-from a clean source snapshot. The CLI inputs match `319fb204`.
-The [gallery](showcase/README.md#build-times) and
-[full tables](BENCHMARKS.md#gallery-builds) use this run only. The older
-measurements below used a different reference schedule.
+We measured [`fc4d0256`](https://github.com/leanderriefel/latech/commit/fc4d0256061fbe5a66f7261dbbf9c11a18f01875)
+on one [Boat](https://boat.dev) sandbox. The [gallery](showcase/README.md#build-times)
+and [full tables](BENCHMARKS.md#gallery-builds) use only those five rounds.
+The [December 31 gallery](https://github.com/leanderriefel/latech/tree/9d27b237d55bdeb1edbff4992538f55fb8c39d0c/docs/showcase)
+measured `b9a9039c` on a different machine. Comparing the two reports
+cannot isolate the effect of compiler changes.
 
-The unprivileged runner and its children shared logical CPU 5 at nice
-level 19 on an eight-vCPU Linux x86-64 AMD EPYC-Rome VM. We serialized
-the run and checked the machine and CPU 5 for contention before starting.
-They were 5.6% and 5.5% busy over four seconds. The machine was shared,
-so these ranges include scheduling noise. We kept every measured round.
+The sandbox had four AMD EPYC virtual CPUs and 7.7 GiB of RAM. We used
+Ubuntu 26.04 in a container on an Ubuntu 24.04 x86-64 host. The unprivileged
+runner and its children shared logical CPU 2 at nice level 19. We held the
+[sandbox lock](showcase/README.md#run-the-four-engines) for the full series.
+In the four seconds before the run, the machine was 1.0% busy and CPU 2
+was 0.7% busy. A virtual machine can still experience scheduling delays.
 
-We built the release CLI and runner with Blood 0.0.23
-(build `304e45c1`, store `ce5d0f30`).
-The [refresh commands](showcase/README.md#refresh-locally) used
-`--private-xelatex` and five rounds. `TEXMFCNF` selected one indexed
-TeX Live 2025/Debian installation for all engines. The installation had
-pdfLaTeX and LuaLaTeX formats. The runner built the XeLaTeX format once
-outside the timings. The [report](showcase/results.json) records the
-executables, versions, input hashes, commands and samples.
+We built the release CLI and runner from a clean checkout with Blood
+0.0.23 (build `304e45c1`, store `ce5d0f30`) and Clang and LLD 21.1.8.
+The [raw report](showcase/results.json) records the inputs, edited source
+hashes, tool versions, commands, build order, format hashes and samples.
 
 | File | SHA-256 |
 | --- | --- |
-| Latech | `06d69a7bfc03788837ce9d5effbd59b1a52a377bcf14c65b3d6f4665a0cf3ff1` |
-| Gallery runner | `05e7759a21282837f5055f382c7117e58ac3ee123fe58f4e0f8a41deea61759f` |
-| Runner output before preview metadata | `67c1c4cf8665076c921e8abbe3f0001cc138d61ca4ba3dd6331d6f09f562b34c` |
-| Published [results.json](showcase/results.json) | `9a2662d7b012e8efb8fe4eb6d011bce9310a18df3e4ea2cc0c86cec0f4c8274b` |
+| Latech | `e9a3af509f0f04d6d6c0275cfd2053788e62cfad2075acfd9edb05ef98d24121` |
+| Gallery runner | `ecdb2b6484154b7f63c0a199771679af5256b62c45989423e6c20c4ab96a4516` |
+| Runner output before preview metadata | `74e5dd04eaaf968887a40587b726d5202a9056f2ff9991a61bafd93fe4987f27` |
+| Published [results.json](showcase/results.json) | `ae748e0df5c24a1cc542e60b0e5334600aa6deb6ebdc94b2b5e25af71ffdded6` |
 
-The runner completed 558 commands across 240 timed builds and 48 untimed
-builds. All 288 builds succeeded. Each paper and engine had one clean
-warmup, one edit and an extra pass over the edited source to confirm
-convergence. Each timed edit kept the project directory, files and caches
-from its clean build. We checked the source edit, prior files, final logs and
-the PDF against the corresponding untimed output. Each reference
-intermediate pass reported a need to rerun.
+#### What setup time includes
 
-Each of the 80 first-use builds had a separate user directory containing
-three fresh directories for the home, TeX user tree and Latech cache.
-Latech created a private CVM format on all 20 of its first uses.
-The clean builds and edits reused the format from the first warmup.
-CVM took two passes for PGFPlots, Beamer and ACM. REVTeX required three
-passes with two native BibTeX runs. The reference commands used one
-BibTeX run after pass one. Each edit took a single pass without BibTeX.
+All four engines used the same indexed TeX Live 2025/Debian tree.
+Ubuntu supplied `texlive-binaries` version `2025.20250727.75242+ds-5build1`
+and TeX Live packages version `2025.20260124-1`. We copied
+`/usr/share/texlive/texmf-dist` and `/var/lib/texmf` into one root as
+`texmf-dist` and `texmf-var`. We added the distribution files from
+`texlive-luatex` and `texlive-xetex` and the Latin Modern OpenType fonts,
+then rebuilt both indexes with `mktexlsr`. `TEXMFCNF` selected that root.
+pdfLaTeX and LuaLaTeX had installed formats. The split installation
+had XeTeX and `xdvipdfmx` but no `xelatex` launcher. We used
+`--private-xelatex` to prepare a format once before timing.
 
-Latech kept the auxiliary state for all 20 timed edits. On five edits,
-a change to a clock value used by the preamble invalidated the saved
-copy. The PDF creation timestamp advanced by one second in ACM rounds
-2 through 5. The TeX time register advanced by one minute in REVTeX
-round 2. The edit times include the cost of capturing a new preamble
-in each of those five builds.
+Each of the 80 first-use builds got a fresh home, XDG user directories,
+TeX user tree and Latech cache. Installed software, fonts, system caches
+and the OS page cache remained available. Latech created its CVM format
+inside each of its 20 first-use builds. The references started with
+their formats ready. The asymmetric comparison also gives each reference
+warm user caches. It pairs existing samples by round.
 
-We identified the captures from the saved preambles and build records.
-The timed builds left `LATECH_TIMINGS` unset. A separate diagnostic run
-with `LATECH_TIMINGS=1` showed preamble reuse on all four of its edits.
+In a separate diagnostic run on Boat, [CVM setup](../crates/latech-cli/src/source/cvm.blood)
+took 2.15 to 2.42 seconds on first use and 2 to 3 milliseconds on a
+clean build with warm tools. Across the four first uses, process CPU
+time ranged from 97% to 100% of wall time. The three reference engines
+also used over 99% of one CPU during the REVTeX first-use checks. Those
+diagnostics used `LATECH_TIMINGS=1` and are excluded from the tables.
 
-pdfLaTeX finished first on all four papers with empty user caches.
-Latech also lost to pdfLaTeX when only the reference tools were warm.
-On ACM, Latech's first use beat both XeLaTeX and LuaLaTeX in both
-comparisons. With warm tools, Latech finished first on all four clean
-builds and all four edits. These results cover small edits that leave
-the bibliography, references and page count unchanged.
+#### What the builds did
+
+All 558 commands succeeded. We kept all 240 timed builds and verified
+48 untimed builds. Each paper and engine had one clean warmup, an edit
+and a further pass to confirm convergence. Warm clean builds used fresh
+project paths and warm tools. Latech reused the format from the first
+warmup. Each edit changed the source in place and kept the clean build's
+outputs and auxiliary state. The live document clock remained enabled.
+
+First use and clean builds took two TeX passes, or three for REVTeX.
+Latech ran native BibTeX twice on REVTeX. The references ran BibTeX
+once after pass one. Each edit took one TeX pass without BibTeX.
+The [edits](showcase/README.md#method) leave citations and page counts
+unchanged. A larger edit could require more passes.
+
+We checked all 20 timed Latech edits against the saved preamble headers,
+file times and build records. ACM rounds 4 and 5 crossed a second.
+The creation timestamps in the PDFs changed, which invalidated the
+saved preambles. Those edits took 174.96 and 202.35 ms, including
+recapture. The other three took 60.43 to 68.18 ms. None of the five
+REVTeX edits crossed a minute or replaced the preamble. Its slowest
+edit took 120.82 ms. The timed commands did not log preamble hits.
 
 #### What matched in the PDFs
 
-Replay inspected the 240 distinct PDF content hashes across all 288
-builds. A separate check read all 558
-command records and the inherited project files, checked the tool hashes,
-and confirmed the layout text and 72 full-page RGB hashes for the 32
-original and edited outputs. The 12 clean reference PDFs reproduced the
-December 29 observations, including page structure. Skipping redundant
-BibTeX runs and intermediate PDF writes preserved those results. The only
-changes in the 16 clean observations were the Latech structure digests
-for Beamer and REVTeX after the [font list change](SOURCE-PDF.md#font-lists-for-pages-and-forms).
+Replay checked all 288 PDFs, which had 239 distinct SHA-256 hashes.
+A separate check matched the command records, source edits, inherited
+files, format hashes and executable hashes. It verified layout text,
+fonts and 72 full-page RGB rasters for the 32 original and edited outputs.
 
-For both the original and the edited documents, Latech and pdfLaTeX
-matched on nine pages of RGB pixels at 144 dpi, page dimensions, font
-resources, 124 links and 14 bookmarks. The [REVTeX layout text](DOCUMENT-MATRIX.md#revtex-text-extraction)
-still differs around math delimiters and the ring diagram. These
-checks do not establish equivalent text extraction or accessibility.
+For both versions of the papers, Latech and pdfLaTeX matched in page
+dimensions, font lists, 124 links, 14 bookmarks and all nine pages of
+RGB pixels at 144 dpi. All four engines linked the REVTeX citation to
+Fourier's bibliography entry on page 2. Poppler's `-layout` text matched
+between Latech and pdfLaTeX on the other three papers. Its default
+reading order differed on ACM and Beamer as well.
+
+Compared with the December 31 PDFs, MuPDF 1.28.7 extracted 12 fewer
+stray diagram characters from each Latech REVTeX version after
+[the picture fix](https://github.com/leanderriefel/latech/commit/591c65f68433603e10b72eeda7d572f740271b95).
+The diagram labels remained. Poppler's [REVTeX layout text](DOCUMENT-MATRIX.md#revtex-text-extraction)
+still differs from pdfLaTeX around math delimiters, accents and the
+diagram. The pixel match does not establish text or accessibility parity.
 
 XeLaTeX and LuaLaTeX produced different pixels and link positions from
-Latech on each paper. The ACM installation lacked Libertine, Inconsolata
-and NewTX Math. Latech and pdfLaTeX used Computer Modern for the text,
-while XeLaTeX and LuaLaTeX used Latin Modern. XeLaTeX rounded the slide
-box to 453.54 by 255.12 points, compared with 453.543 by 255.118.
-On REVTeX, both Blood and Poppler found zero bookmarks in the XeLaTeX
-PDF and seven in the other three. This also held after the edit.
-The timings describe each engine's settled output on the same input.
-XeLaTeX bookmark parity on this paper remains unavailable.
+Latech on every paper. The ACM installation lacked Libertine, Inconsolata
+and NewTX Math. Latech and pdfLaTeX used Computer Modern for text, while
+XeLaTeX and LuaLaTeX used Latin Modern. XeLaTeX rounded the slide box
+to 453.54 by 255.12 points, compared with 453.543 by 255.118.
+On both REVTeX versions, XeLaTeX produced no bookmarks. The other
+three engines produced seven each. The timings therefore describe the
+wait for each engine's own settled output.
 
 ### Four-engine run on 2026-12-29
 

@@ -1,6 +1,6 @@
 # Latech render gallery
 
-Built 2026-12-31 with [Latech `b9a9039`](https://github.com/leanderriefel/latech/commit/b9a9039c9f554db615e414b156194f51cbce1b8f) and three TeX Live engines. Open a preview to inspect its complete PDF. Each project uses identical source files across all four engines.
+Built 2027-01-01 with [Latech `fc4d025`](https://github.com/leanderriefel/latech/commit/fc4d0256061fbe5a66f7261dbbf9c11a18f01875) and three TeX Live engines. Open a preview to inspect its complete PDF. Each project uses identical source files across all four engines.
 
 [Build times](#build-times) · [Method](#method) · [Raw measurements](results.json)
 
@@ -98,28 +98,28 @@ First use starts with empty user caches. Installed formats and system caches sta
 
 | Paper | Latech (ms) | Fastest reference (ms) | Finished first |
 | --- | ---: | ---: | --- |
-| PGFPlots | 4361.63 | pdfLaTeX 1120.17 | **pdfLaTeX** |
-| Beamer | 4567.44 | pdfLaTeX 1403.85 | **pdfLaTeX** |
-| ACM | 4332.66 | pdfLaTeX 1137.74 | **pdfLaTeX** |
-| REVTeX | 4226.37 | pdfLaTeX 795.79 | **pdfLaTeX** |
+| PGFPlots | 2286.40 | pdfLaTeX 868.14 | **pdfLaTeX** |
+| Beamer | 2191.67 | pdfLaTeX 999.45 | **pdfLaTeX** |
+| ACM | 2448.62 | pdfLaTeX 900.55 | **pdfLaTeX** |
+| REVTeX | 2528.00 | pdfLaTeX 684.49 | **pdfLaTeX** |
 
 #### Clean build with warm tools
 
 | Paper | Latech (ms) | Fastest reference (ms) | Finished first |
 | --- | ---: | ---: | --- |
-| PGFPlots | 308.41 | pdfLaTeX 1128.04 | **Latech** |
-| Beamer | 484.58 | pdfLaTeX 1438.53 | **Latech** |
-| ACM | 336.36 | pdfLaTeX 1161.94 | **Latech** |
-| REVTeX | 218.01 | pdfLaTeX 797.08 | **Latech** |
+| PGFPlots | 253.08 | pdfLaTeX 915.16 | **Latech** |
+| Beamer | 322.93 | pdfLaTeX 1025.75 | **Latech** |
+| ACM | 280.19 | pdfLaTeX 763.16 | **Latech** |
+| REVTeX | 172.15 | pdfLaTeX 696.75 | **Latech** |
 
 #### Rebuild after a source edit
 
 | Paper | Latech (ms) | Fastest reference (ms) | Finished first |
 | --- | ---: | ---: | --- |
-| PGFPlots | 64.24 | pdfLaTeX 582.66 | **Latech** |
-| Beamer | 138.58 | pdfLaTeX 708.24 | **Latech** |
-| ACM | 249.10 | pdfLaTeX 589.63 | **Latech** |
-| REVTeX | 49.57 | pdfLaTeX 272.71 | **Latech** |
+| PGFPlots | 60.67 | XeLaTeX 489.74 | **Latech** |
+| Beamer | 105.33 | pdfLaTeX 496.05 | **Latech** |
+| ACM | 68.18 | pdfLaTeX 415.88 | **Latech** |
+| REVTeX | 37.54 | pdfLaTeX 233.31 | **Latech** |
 
 #### First use of Latech against warm references
 
@@ -127,14 +127,14 @@ This compares the first Latech build with each reference’s clean build in the 
 
 | Paper | Latech (ms) | Fastest reference (ms) | Finished first |
 | --- | ---: | ---: | --- |
-| PGFPlots | 4361.63 | pdfLaTeX 1128.04 | **pdfLaTeX** |
-| Beamer | 4567.44 | pdfLaTeX 1438.53 | **pdfLaTeX** |
-| ACM | 4332.66 | pdfLaTeX 1161.94 | **pdfLaTeX** |
-| REVTeX | 4226.37 | pdfLaTeX 797.08 | **pdfLaTeX** |
+| PGFPlots | 2286.40 | pdfLaTeX 915.16 | **pdfLaTeX** |
+| Beamer | 2191.67 | pdfLaTeX 1025.75 | **pdfLaTeX** |
+| ACM | 2448.62 | pdfLaTeX 763.16 | **pdfLaTeX** |
+| REVTeX | 2528.00 | pdfLaTeX 696.75 | **pdfLaTeX** |
 
 [All engines, ranges and paired results](../BENCHMARKS.md#gallery-builds)
 
-linux, AMD EPYC-Rome Processor, 8 logical CPUs. Results apply to this machine and these documents. Other fonts, line breaks and graphics backends can change the work each engine does.
+linux, AMD EPYC, 4 logical CPUs. Results apply to this machine and these documents. Other fonts, line breaks and graphics backends can change the work each engine does.
 
 ## Method
 
@@ -165,7 +165,11 @@ linux, AMD EPYC-Rome Processor, 8 logical CPUs. Results apply to this machine an
 
 ### Refresh locally
 
-See the [Linux run notes](../BLOOD-SCRIPTS.md#gallery-reference-verification)
+Measure on [Boat](https://boat.dev) and bring the complete run back for
+local verification and publication. To check an existing gallery, use
+the local commands below without starting a sandbox.
+
+See the [Boat run notes](../BLOOD-SCRIPTS.md#gallery-scenarios-on-2027-01-01)
 for the measured source tree, binary hashes, CPU affinity, TeX Live setup and
 PDF differences. The [2026-12-29 Linux gallery](https://github.com/leanderriefel/latech/tree/319fb204b24defc07705b2292a1cf34058496ca6/docs/showcase)
 keeps its warm timings and separate PGFPlots first use. The
@@ -195,25 +199,44 @@ repetitions. Historical PyMuPDF measurements stay unchanged.
 
 #### Run the four engines
 
+Use one Boat sandbox for all active benchmarks. If a sandbox is already
+in use, share it and choose a separate working directory. Otherwise create
+one with `boat new --personal --ttl 7200 --name "latech: gallery" --no-env --json`.
+Use the ID from the ready event for every Boat command.
+Keep the builds, controls and rounds for a comparison on that machine.
+Never combine observations across hosts or runs.
+
+Run the following steps inside the sandbox with `boat exec`.
 Start from a clean commit. Use an unprivileged Linux account, a new run
 directory and enough disk for 80 separate user directories at five rounds.
 Choose a TeX Live bin directory with `kpsewhich`, `bibtex`, `pdflatex`, `xelatex`,
 `xdvipdfmx` and `lualatex`. The matching TeX Live root needs indexed
 `texmf-var` and `texmf-dist` trees, the project packages, Lua font loader
 and fonts. Keep installed formats and system caches intact. Use the same
-CPU affinity and priority for the runner and all its children.
+CPU affinity and priority for the runner and all its children. Pick one
+available logical CPU. The example uses CPU 2. Hold the shared lock for
+the entire series and keep other heavy work off the machine. When using
+containers, mount the same lock file from the host into each one.
 
 ```sh
+set -eu
+exec 8>/tmp/latech-bench.lock
+flock 8
+mkdir -p target/tmp
+export TMPDIR="$PWD/target/tmp" BLOOD_THREADS=1
+export BLOOD_CACHE_MAX_GB=2 BLOOD_NO_VERDICT_CACHE=1
 git status --short
 git rev-parse HEAD
 blood --version
+blood pkg fetch
 blood build --release latech.cli.main -o target/gallery-latech
 blood build --release latech.scripts.showcase.main -o target/gallery-runner
 sha256sum target/gallery-latech target/gallery-runner
-target/gallery-runner --cli target/gallery-latech \
+nice -n 19 taskset -c 2 target/gallery-runner --cli target/gallery-latech \
   --output target/gallery-run --texlive-bin /usr/bin \
   --renderer /usr/bin/pdftoppm --pdftotext /usr/bin/pdftotext \
   --rounds 5 --timeout 300
+flock -u 8
 ```
 
 For split installations without an `xelatex` launcher, add
@@ -259,6 +282,14 @@ clean builds. `first` and `edit` hold the other two sets of samples.
 commands specify their own shorter schedules.
 
 #### Verify and publish locally
+
+Copy the run directory, executables and build logs back to the same
+revision locally. Preserve empty directories and subsecond file times
+with a format such as `tar --format=pax`. Verify the archive's SHA-256
+after transfer and compare the CLI hash
+with `tools_sha256.latech` in the run report. Keep the sandbox available
+until all workers have verified their copies. The sandbox owner can then
+run `boat delete <id> --yes`.
 
 Replay verifies the sources, retained files, command sequence, console
 logs, native format files and every sample. Every distinct PDF must match
