@@ -7,21 +7,24 @@ The release preference is `follow-family`. Follow verified successors within eac
 ## Worker settings
 
 Follow the [standing project instructions](../../AGENTS.md#standing-project-preferences)
-on every start and resume. Astra coordinates three worker slots. All delegated
-roles in [setup](setup.md) use the same settings, including reviews and retries.
+on every start and resume. Astra coordinates three Neon worker slots. All
+delegated worker roles in [setup](setup.md) use the same Neon settings,
+including reviewers, verifiers and retries.
 
 | T3 Code role | Provider | Model | Reasoning effort | Speed |
 | --- | --- | --- | --- | --- |
-| All three workers | `codex` | `gpt-6.3-astra` | `high` | Inherit |
+| All three workers | `antigravity` | `gemini-4-neon` | `high` | Inherit |
 
 Confirm the model through the [client adapter](harnesses.md). Pass
-`reasoningEffort` separately. The limits on optional expert consultations
-do not apply to these workers. Count reviewers within the three slots.
+`thought_level` separately (`high` is the provider default). The limits
+on optional expert consultations do not apply to these workers. Count
+reviewers and verifiers within the three slots.
 
-Rate-limit fallback is disabled. Never start or resume Neon, even after a
-quota reset. If Astra is unavailable, report the blocked assignment and
-keep the other slots working. These settings override the generic fallback
-and review panel defaults in every client.
+Rate-limit fallback is disabled. Use Neon exclusively for every worker
+assignment. Do not start or fall back to Astra or any other model for
+worker roles. If Neon is unavailable, report the blocked assignment and
+leave the slot open. These settings override the generic fallback and
+review panel defaults in every client.
 
 ## Change these preferences
 
